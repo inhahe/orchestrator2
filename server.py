@@ -216,6 +216,43 @@ def _prepare_agent_comms_env() -> None:
     os.environ[agent_comms.TOLD_BY_ENV] = f"orchestrator2:{os.getpid()}"
 
 
+DETACH_OUTPUT_ENV = "ORCH2_DETACH_OUTPUT"
+
+
+def _release_detach_output() -> None:
+    """Stop writing to the file a ``--detach`` parent captures our output in.
+
+    The parent reads that file only if we die before serving; once the port
+    answers it has gone, and the file would otherwise take every console log
+    record for the hub's lifetime and outlive it in ``%TEMP%``.  So the
+    process's stdout and stderr go to the null device from here on (the
+    ``--log-file`` and its excepthook still record everything) and the file is
+    deleted.  Does nothing unless a ``--detach`` parent named the file in
+    :data:`DETACH_OUTPUT_ENV`.
+    """
+    path = os.environ.pop(DETACH_OUTPUT_ENV, None)
+    if not path:
+        return
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except (OSError, ValueError, AttributeError):
+            pass
+    # On Windows the C runtime's dup2 also repoints the process's std handles,
+    # which are what a child started later with inherited stdio (the Claude
+    # CLI) is given.
+    devnull = os.open(os.devnull, os.O_RDWR)
+    try:
+        for fd in (1, 2):
+            os.dup2(devnull, fd)
+    finally:
+        os.close(devnull)
+    try:
+        os.unlink(path)
+    except OSError as exc:
+        log.warning("could not delete the --detach output file %s: %s", path, exc)
+
+
 def _detach_child_env(cfg: Config) -> dict[str, str]:
     """The environment for the headless child a ``--detach`` launch hands off to.
 
@@ -791,6 +828,9 @@ _HOLDERS_CACHE_TTL = 8.0
 _source_baseline: dict[str, float] = {}
 _stale_cache: tuple[float, dict[str, Any]] | None = None
 _STALE_CACHE_TTL = 10.0
+_PROJECT_ROOT = Path(__file__).resolve().parent
+#: ``__file__`` -> its resolved path if it is in this project, else None.
+_project_file_memo: dict[str, Path | None] = {}
 #: When this process started, so it can say how old the code it runs is.
 _started_at = time.time()
 
@@ -828,9 +868,6 @@ def _foreign_holders() -> dict[str, Any]:
     except Exception:
         log.warning("foreign-holder scan failed", exc_info=True)
         holders = {}
-_PROJECT_ROOT = Path(__file__).resolve().parent
-#: ``__file__`` -> its resolved path if it is in this project, else None.
-_project_file_memo: dict[str, Path | None] = {}
     _holders_cache = (now, holders)
     return holders
 
@@ -4126,7 +4163,8 @@ async def api_restart() -> dict[str, Any]:
             log.error("restart: replacement exited early rc=%s", rc)
             return {"ok": False,
                     "error": f"replacement crashed (exit {rc})",
-                    "detail": "See the new console window for the error."}
+                    "detail": "See the new console window for the error, or "
+                              f"{LAUNCH_ERROR_LOG} if it has closed."}
 
     log.info("restart: replacement alive (pid %s), handing over port %s",
              proc.pid, port)
@@ -7511,11 +7549,11 @@ def _require_dependencies() -> None:
         lines.append("  (This is not the Windows Python. If you meant to use the "
                      "Windows install, run it from Windows — a server started here "
                      "cannot share paths or sessions with that one.)")
-    # stderr, not stdout: a --detach launch discards its headless child's
-    # stdout and relays only stderr, so this is the stream that reaches the
-    # terminal.  The log keeps it once that terminal has closed.
-    print("\n".join(lines), file=sys.stderr)
-    _file_log(logging.ERROR, "%s", "\n".join(lines))
+    # Also to launch-error.log, the --log-file and (hidden console) a dialog:
+    # a tray launch's console and a failed restart's are gone or unseen.
+    text = "\n".join(lines)
+    print(text, file=sys.stderr)
+    _report_launch_failure(text)
     sys.exit(1)
 
 
@@ -8731,13 +8769,17 @@ def main() -> None:
         else:
             kwargs["start_new_session"] = True
 
+        # Both streams: a child that says why it is stopping on stdout is as
+        # worth relaying as one that says so on stderr.
+        child_env_vars = _detach_child_env(config)
+        child_env_vars[DETACH_OUTPUT_ENV] = err_path
         proc = subprocess.Popen(
             child_argv,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=err_file,
+            stdout=err_file,
+            stderr=subprocess.STDOUT,
             close_fds=True,
-            env=_detach_child_env(config),
+            env=child_env_vars,
             **kwargs,
         )
         err_file.close()
@@ -8755,7 +8797,10 @@ def main() -> None:
         while _time.monotonic() < deadline:
             rc = proc.poll()
             if rc is not None:
-                err = Path(err_path).read_text(errors="replace").strip()
+                try:
+                    err = Path(err_path).read_text(errors="replace").strip()
+                except OSError:     # it got as far as serving and released it
+                    err = ""
                 print(f"Failed to start (exit {rc}):", file=sys.stderr)
                 if err:
                     for line in err.splitlines()[-20:]:
@@ -8810,6 +8855,11 @@ def main() -> None:
     # uvicorn starts (needed for --open and the startup message).
     # A restart child (--wait-port) retries the same port while the old
     # instance finishes exiting, so the browser can reload in place.
+    # It joins no hub, so it can pre-flight before that wait (see below): the
+    # old hub watches it for only ~3 s before handing over the port, and stays
+    # up only if the replacement dies inside that window.
+    if config.wait_port:
+        _require_dependencies()
     sock, actual_port = _bind_port(
         "0.0.0.0", config.port, wait_secs=20.0 if config.wait_port else 0.0
     )
@@ -8863,7 +8913,8 @@ def main() -> None:
     # so checking earlier would reject launches that would have worked; and
     # checking later would leave a splash page listening on a bound socket
     # while the real import dies with a traceback behind it.
-    _require_dependencies()
+    if not config.wait_port:
+        _require_dependencies()
     _prepare_agent_comms_env()
 
     url = f"http://localhost:{actual_port}"
@@ -8890,6 +8941,8 @@ def main() -> None:
     )
     _splash_thread.start()
     _splash_ready.wait(timeout=5)  # ensure the socket is listening first
+    # A --detach parent stops reading our output once this splash answers.
+    _release_detach_output()
 
     if config.open_browser:
         # Cache-buster forces a fresh navigation instead of re-focusing a stale

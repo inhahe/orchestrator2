@@ -146,7 +146,8 @@ def test_a_headless_server_that_died_starting_is_in_the_log_file(
         pid = 4242
 
         def __init__(self, argv, **kw):
-            kw["stderr"].write("ImportError: no module named fastapi\n")
+            assert kw["stderr"] == subprocess.STDOUT    # both streams in one file
+            kw["stdout"].write("ImportError: no module named fastapi\n")
 
         def poll(self):
             return 3

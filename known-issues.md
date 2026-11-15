@@ -1,5 +1,25 @@
 # Known issues / tech debt — orchestrator2
 
+## Another machine on the `D:` share could not start: agent-comms was "missing" — FIXED (2026-11-15)
+
+Logoplex3 reaches this tree through a `D:` mapped to `\\Logoplex4\D`, and so
+runs Logoplex4's `D:\python314`. There, agent-comms is an editable install
+(`pip install -e ../agent-comms`), and setuptools' finder,
+`site-packages/__editable___agent_comms_1_0_0_finder.py`, had recorded the
+package under the resolved UNC name `\\DESKTOP-T84VAT6\D\...` (the name `D:`
+resolved to when it was installed; see the stall-probe entry below). That host
+name is not reachable from Logoplex3, so `import agent_comms` failed and the
+pre-flight refused to start. The finder's `MAPPING` was edited back to
+`D:\visual studio projects\agent-comms\agent_comms`, which is right on every
+machine that sees the share as `D:`. **A future `pip install -e` of agent-comms
+will write the UNC form again**: re-edit the finder afterwards, or install it
+non-editable.
+
+The failure was also silent under `--detach`: the pre-flight printed to
+stdout, which the `--detach` parent discarded, so the log said only "server
+shut down". It now reports on stderr and through `_report_launch_failure`, and
+the parent captures both streams (design.md §10a).
+
 ## A CLI that does not report its state cannot be kept from folding a prompt into its own turn — OPEN (2026-10-23)
 
 What holds a prompt back from a turn the CLI starts by itself (for a finished

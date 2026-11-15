@@ -153,8 +153,9 @@ to say *which* interpreter lacked the package, which is the whole question when
 a Windows Python and a WSL `python3` can both run this file.
 `_require_dependencies()` closes that: it `find_spec`s every required
 distribution (locating without importing, so the lazy imports stay lazy) and
-prints all the missing ones at once, `sys.executable`, and the exact
-`pip install -r requirements.txt` line to run. A package older than
+reports all the missing ones at once, `sys.executable`, and the exact
+`pip install -r requirements.txt` line to run: on stderr and through
+`_report_launch_failure` (§10a), then exits 1. A package older than
 `_MIN_VERSIONS` allows is refused the same way, with the upgrade of that one
 package (`pip install --upgrade "<its requirements line>"`; `--upgrade -r`
 would move every package to its newest release too): agent-comms comes from a
@@ -164,7 +165,11 @@ its halts to errors logged at DEBUG. Releases compare with missing numbers read
 as 0 (`_older_than`: `1.1` is `1.1.0`). It is called **after every path
 that exits without serving and before the splash pre-server starts** — earlier
 would reject hub joins that need none of those packages, later would leave a
-splash listening on a bound socket with a traceback behind it.
+splash listening on a bound socket with a traceback behind it. A ⟳ Restart
+replacement (`--wait-port`), which joins no hub, checks before `_bind_port`
+waits up to 20 s for the old hub's port: the old hub hands the port over if
+the replacement is still alive ~3 s after starting, so only a check inside
+that window keeps the old hub up when the replacement cannot run.
 
 ### Central-hub reuse
 
@@ -296,7 +301,7 @@ refusal so far is renaming a session the launch did not choose (§9a).
 `_file_log`, which writes to the file handlers alone because the console has
 said so in words already. The cases are: joined the hub, and which session it
 opened or already had open; failed, with the message `launch-error.log` gets
-(`_report_launch_failure`); started a headless server, with its pid, or saw it
+(`_report_launch_failure`; a failed dependency pre-flight is one); started a headless server, with its pid, or saw it
 die while starting, with its last output; and fell back to a separate server.
 A launch that argparse refuses has not set up its log yet, so `_file_log`
 opens the `--log-file` on its command line for that one record. The hub logs
@@ -5613,7 +5618,21 @@ look — and argparse errors are exactly that: `parse_args()` runs before
 So `main()` parses through **`_parse_args_or_report()`**, which tees argparse's
 stderr into a buffer and, on a non-zero exit, calls `_report_launch_failure()`:
 append the message plus the full command line to `launch-error.log` beside
-`server.py`, and pop a dialog **only** when `_console_is_hidden()`.
+`server.py`, and pop a dialog **only** when `_console_is_hidden()`. The
+dependency pre-flight (§4, Startup) reports through it too.
+
+A `--detach` launch hands off to a `CREATE_NO_WINDOW` child, whose console no
+one sees. The parent captures the child's stdout **and** stderr in one temp
+file and, if the child dies before its port answers, prints the last 20 lines
+and logs them (`launch: the headless server ... exited`). Once the port
+answers, which the splash pre-server makes happen right after the pre-flight,
+the parent has gone and nothing reads the file. So the child, told the file's
+path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the
+splash listens: fds 1 and 2 go to the null device (the CRT's `dup2` repoints
+the std handles too, so the Claude CLI inherits valid ones) and the file is
+deleted. Otherwise every console log record of a hub's lifetime piled up in
+`%TEMP%`, one file per launch. The `--log-file` and its excepthook still
+record everything after that point.
 
 `_console_is_hidden()` is deliberately narrower than `not _console_is_visible()`
 (which the picker uses for a different question — "can a TUI be seen here?").

@@ -24,8 +24,11 @@ experience from here on.  These tests pin the pre-flight that replaces it.
 
 import builtins
 import importlib.util
+import logging
 import os
+import subprocess
 import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -36,6 +39,29 @@ import server  # noqa: E402
 
 
 REQ_TXT = Path(server.__file__).resolve().parent / "requirements.txt"
+
+
+@pytest.fixture(autouse=True)
+def _no_real_failure_report(tmp_path, monkeypatch):
+    """A failed pre-flight reports through ``_report_launch_failure``: keep its
+    launch-error.log out of the project and its dialog off the screen."""
+    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
+    monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
+
+
+@pytest.fixture
+def log_file(tmp_path):
+    """A ``--log-file`` set up the way main() sets one up."""
+    path = tmp_path / "orchestrator2.log"
+    handler = logging.FileHandler(str(path), encoding="utf-8")
+    handler.setFormatter(logging.Formatter(server._FILE_LOG_FMT))
+    root = logging.getLogger()
+    root.addHandler(handler)
+    try:
+        yield path
+    finally:
+        root.removeHandler(handler)
+        handler.close()
 
 
 def _spec_for(monkeypatch, present):
@@ -210,6 +236,60 @@ def test_a_broken_spec_counts_as_missing(monkeypatch, capsys):
     assert "psutil" in capsys.readouterr().err
 
 
+def test_a_failed_check_is_kept_where_a_closed_console_cannot_lose_it(
+        monkeypatch, log_file, tmp_path):
+    """A tray launch's console is hidden and a failed restart's closes with it:
+    the --log-file showed only 'server shut down', and nothing said why."""
+    _spec_for(monkeypatch, set(server._REQUIRED_MODULES) - {"agent_comms"})
+
+    with pytest.raises(SystemExit):
+        server._require_dependencies()
+
+    logged = log_file.read_text(encoding="utf-8")
+    assert "launch failed: orchestrator2 can't start: missing 1" in logged
+    assert "agent-comms" in logged
+    assert "agent-comms" in (tmp_path / "launch-error.log").read_text(encoding="utf-8")
+
+
+# --- the --detach child's captured output -----------------------------------
+
+_RELEASE_CHILD = textwrap.dedent("""
+    import subprocess, sys
+    sys.path.insert(0, sys.argv[1])
+    import server
+    print("before", flush=True)
+    server._release_detach_output()
+    print("after: lost", flush=True)
+    # A process started now inherits the std handles, as the Claude CLI does:
+    # they must be valid, not the ones the release closed.
+    rc = subprocess.call([sys.executable, "-c", "print('grandchild')"])
+    sys.exit(10 + rc)
+""")
+
+
+def test_the_detach_child_lets_go_of_its_captured_output(tmp_path):
+    """Once serving, the parent has stopped reading it: the hub's console log
+    must not keep growing in it, nor the file outlive the hub in %TEMP%."""
+    out = tmp_path / "captured.log"
+    script = tmp_path / "child.py"
+    script.write_text(_RELEASE_CHILD, encoding="utf-8")
+    env = dict(os.environ, **{server.DETACH_OUTPUT_ENV: str(out)})
+    with open(out, "w", encoding="utf-8") as fh:
+        proc = subprocess.Popen(
+            [sys.executable, str(script), str(Path(server.__file__).parent)],
+            stdin=subprocess.DEVNULL, stdout=fh, stderr=subprocess.STDOUT, env=env)
+    assert proc.wait(timeout=120) == 10, "the grandchild could not start"
+    assert not out.exists(), "the captured-output file was left behind"
+
+
+def test_without_a_detach_parent_the_output_is_left_alone(monkeypatch):
+    monkeypatch.delenv(server.DETACH_OUTPUT_ENV, raising=False)
+    dup2 = []
+    monkeypatch.setattr(os, "dup2", lambda *a: dup2.append(a))
+    server._release_detach_output()
+    assert dup2 == []
+
+
 def test_checking_does_not_import_the_dependencies(monkeypatch):
     """The lazy imports are a startup optimisation; the check must not undo them."""
     _spec_for(monkeypatch, set(server._REQUIRED_MODULES))
@@ -339,6 +419,34 @@ def test_the_check_runs_before_anything_starts_listening(monkeypatch):
         server.main()
 
     assert started == [], "splash pre-server started before the pre-flight"
+
+
+def test_a_restart_child_checks_before_waiting_for_the_port(monkeypatch):
+    """The old hub hands over its port if the replacement is still alive ~3 s
+    after starting; a replacement that waited up to 20 s for that port before
+    finding a package missing would leave no server at all."""
+    monkeypatch.setattr(
+        sys, "argv",
+        ["server.py", "--wait-port", "--skip-auto-login", "--port", "8299"],
+    )
+    _no_hub(monkeypatch)
+    order = []
+
+    def bind(*a, **kw):
+        order.append("bind")
+        return _FakeSock(), 8299
+
+    def boom():
+        order.append("check")
+        raise _Boom()
+
+    monkeypatch.setattr(server, "_bind_port", bind)
+    monkeypatch.setattr(server, "_require_dependencies", boom)
+
+    with pytest.raises(_Boom):
+        server.main()
+
+    assert order == ["check"]
 
 
 def test_the_serving_path_prepares_the_environment_its_clis_inherit(monkeypatch):
