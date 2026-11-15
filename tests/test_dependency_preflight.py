@@ -42,11 +42,19 @@ REQ_TXT = Path(server.__file__).resolve().parent / "requirements.txt"
 
 
 @pytest.fixture(autouse=True)
-def _no_real_failure_report(tmp_path, monkeypatch):
+def _isolated(tmp_path, monkeypatch):
     """A failed pre-flight reports through ``_report_launch_failure``: keep its
-    launch-error.log out of the project and its dialog off the screen."""
+    launch-error.log out of the project and its dialog off the screen.  And
+    the tests that run ``main()`` must not leave its ``config`` behind, nor
+    the environment it takes the account and key out of."""
     monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
     monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
+    monkeypatch.setattr(server, "config", server.config)
+    for var in ("ANTHROPIC_API_KEY", "CLAUDE_CONFIG_DIR", server.DETACH_OUTPUT_ENV):
+        if var in os.environ:
+            monkeypatch.setenv(var, os.environ[var])
+        else:
+            monkeypatch.delenv(var, raising=False)
 
 
 @pytest.fixture
@@ -97,7 +105,7 @@ def test_a_missing_package_stops_the_launch(monkeypatch, capsys):
 
     assert exc.value.code == 1
     captured = capsys.readouterr()
-    # On stderr: a --detach launch throws its headless child's stdout away.
+    # On stderr, with every other reason a launch stops (_stop_launch).
     assert captured.out == ""
     out = captured.err
     assert "uvicorn" in out
@@ -260,9 +268,16 @@ _RELEASE_CHILD = textwrap.dedent("""
     print("before", flush=True)
     server._release_detach_output()
     print("after: lost", flush=True)
-    # A process started now inherits the std handles, as the Claude CLI does:
-    # they must be valid, not the ones the release closed.
-    rc = subprocess.call([sys.executable, "-c", "print('grandchild')"])
+    # A process started now inherits the std error handle, as the Claude CLI
+    # does: it must be valid, not the one the release closed.  (With all
+    # three streams left as None, Windows' Popen hands over no handles at
+    # all, and so would not notice.)
+    try:
+        rc = subprocess.run(
+            [sys.executable, "-c", "import sys; sys.stderr.write('grandchild')"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE).returncode
+    except OSError:
+        rc = 5
     sys.exit(10 + rc)
 """)
 
@@ -365,7 +380,7 @@ def test_joining_a_hub_does_not_run_the_check(monkeypatch, capsys):
     monkeypatch.setattr(server, "_probe_hub", lambda port: {"app": "orchestrator2"})
     monkeypatch.setattr(server, "_launch_into_hub", lambda *a, **kw: "s7")
 
-    def boom():
+    def boom(**_kw):
         raise _Boom()
 
     monkeypatch.setattr(server, "_require_dependencies", boom)
@@ -385,7 +400,7 @@ def test_the_serving_path_runs_the_check(monkeypatch):
     _no_hub(monkeypatch)
     monkeypatch.setattr(server, "_bind_port", lambda *a, **kw: (_FakeSock(), 8299))
 
-    def boom():
+    def boom(**_kw):
         raise _Boom()
 
     monkeypatch.setattr(server, "_require_dependencies", boom)
@@ -410,7 +425,7 @@ def test_the_check_runs_before_anything_starts_listening(monkeypatch):
         lambda *a, **kw: started.append(True),
     )
 
-    def boom():
+    def boom(**_kw):
         raise _Boom()
 
     monkeypatch.setattr(server, "_require_dependencies", boom)
@@ -424,7 +439,8 @@ def test_the_check_runs_before_anything_starts_listening(monkeypatch):
 def test_a_restart_child_checks_before_waiting_for_the_port(monkeypatch):
     """The old hub hands over its port if the replacement is still alive ~3 s
     after starting; a replacement that waited up to 20 s for that port before
-    finding a package missing would leave no server at all."""
+    finding a package missing would leave no server at all.  Nor may it look
+    for its session first: that search spans every directory and account."""
     monkeypatch.setattr(
         sys, "argv",
         ["server.py", "--wait-port", "--skip-auto-login", "--port", "8299"],
@@ -434,13 +450,18 @@ def test_a_restart_child_checks_before_waiting_for_the_port(monkeypatch):
 
     def bind(*a, **kw):
         order.append("bind")
-        return _FakeSock(), 8299
+        raise _Boom()           # it got this far without checking
 
-    def boom():
+    def settle(cfg):
+        order.append("settle")
+        return cfg, None, None
+
+    def boom(**_kw):
         order.append("check")
         raise _Boom()
 
     monkeypatch.setattr(server, "_bind_port", bind)
+    monkeypatch.setattr(server, "_settle_launch_resume", settle)
     monkeypatch.setattr(server, "_require_dependencies", boom)
 
     with pytest.raises(_Boom):
@@ -456,7 +477,7 @@ def test_the_serving_path_prepares_the_environment_its_clis_inherit(monkeypatch)
     )
     _no_hub(monkeypatch)
     monkeypatch.setattr(server, "_bind_port", lambda *a, **kw: (_FakeSock(), 8299))
-    monkeypatch.setattr(server, "_require_dependencies", lambda: None)
+    monkeypatch.setattr(server, "_require_dependencies", lambda **_kw: None)
 
     def boom():
         raise _Boom()

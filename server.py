@@ -772,7 +772,8 @@ def _recent_disk_sessions(limit: int = 40) -> list[dict[str, Any]]:
         flush_title_index()
     except Exception:
         log.debug("title index flush failed", exc_info=True)
-    _disk_sessions_cache = (now, out)
+    # Stamped after the scan, which can outlast the TTL (see stale_sources).
+    _disk_sessions_cache = (time.monotonic(), out)
     return out
 
 
@@ -868,7 +869,7 @@ def _foreign_holders() -> dict[str, Any]:
     except Exception:
         log.warning("foreign-holder scan failed", exc_info=True)
         holders = {}
-    _holders_cache = (now, holders)
+    _holders_cache = (time.monotonic(), holders)     # after the scan: see stale_sources
     return holders
 
 
@@ -891,8 +892,11 @@ def _project_modules() -> list[tuple[str, Path]]:
             # runs on the event loop.  A module's file does not move.
             try:
                 p = Path(f).resolve()
+            except OSError:
+                continue        # the share may answer next time: not memoized
+            try:
                 p.relative_to(root)
-            except (ValueError, OSError):
+            except ValueError:
                 p = None
             _project_file_memo[f] = p
         p = _project_file_memo[f]
@@ -920,7 +924,8 @@ def snapshot_sources() -> int:
 def stale_sources() -> dict[str, Any]:
     """Which loaded source files have changed on disk since we read them.
 
-    **Blocking** (a few dozen ``stat`` calls) but trivially cheap, and cached
+    **Blocking** (a few dozen ``stat`` calls, and seconds on a network share
+    the first time), so callers on the event loop run it in a thread; cached
     for ``_STALE_CACHE_TTL`` because the lobby asks on every tick.
 
     Only ``.py`` counts. Templates, CSS and JS are re-read per request, so a
@@ -987,7 +992,7 @@ def _probe_hub_running(port: int) -> dict[str, Any] | None:
         # not one of ours — debug, not warning, or the log fills with noise
         # about a condition the UI already reports honestly as "unknown".
         log.debug("hub probe on port %s failed: %s", port, exc)
-    _hub_probe_cache[port] = (now, result)
+    _hub_probe_cache[port] = (time.monotonic(), result)   # after the probe: see stale_sources
     return result
 
 
@@ -1072,10 +1077,11 @@ async def _session_list_payload(include_recent: bool = True) -> dict[str, Any]:
     """
     running = [rt.meta() for rt in runtimes.values()]
     running.sort(key=lambda m: m.get("last_activity", 0), reverse=True)
-    # Cheap (cached stats) and it rides every payload, including the fast one:
-    # a hub running stale code is exactly the thing you want to learn about
-    # *before* you start reading its session list for clues.
-    stale = stale_sources()
+    # It rides every payload, including the fast one: a hub running stale code
+    # is exactly the thing you want to learn about *before* you start reading
+    # its session list for clues.  Off the loop, as a scan of a tree on a
+    # network share takes seconds.
+    stale = await asyncio.to_thread(stale_sources)
     # The same goes for a halt: it is why the sessions listed are idle.
     halts = await asyncio.to_thread(_halts_payload)
     if not include_recent:
@@ -2073,7 +2079,9 @@ async def _deferred_bridge_startup(*, start: bool) -> None:
         # `lifespan` for exactly that reason: sdk_bridge and its dependencies
         # are loaded *by this function*, and a baseline that missed them would
         # never notice a change to the file where most of the logic lives.
-        log.info("source snapshot: %d loaded project modules", snapshot_sources())
+        # Off the loop: on a network share it resolves every module (seconds).
+        log.info("source snapshot: %d loaded project modules",
+                 await asyncio.to_thread(snapshot_sources))
 
 
 # ---------------------------------------------------------------------------
@@ -4163,8 +4171,9 @@ async def api_restart() -> dict[str, Any]:
             log.error("restart: replacement exited early rc=%s", rc)
             return {"ok": False,
                     "error": f"replacement crashed (exit {rc})",
-                    "detail": "See the new console window for the error, or "
-                              f"{LAUNCH_ERROR_LOG} if it has closed."}
+                    "detail": "See the new console window for the error. A "
+                              "rejected flag or a missing package is also in "
+                              f"{LAUNCH_ERROR_LOG}."}
 
     log.info("restart: replacement alive (pid %s), handing over port %s",
              proc.pid, port)
@@ -7488,8 +7497,11 @@ def _requirement_line(requirements: Path, dist: str) -> str:
     return dist
 
 
-def _require_dependencies() -> None:
+def _require_dependencies(*, dialog: bool = False) -> None:
     """Fail with an actionable message, not a traceback, if deps are missing.
+
+    *dialog*: show the failure in a dialog as well, for a launch that meant to
+    open a tab (see ``_report_launch_failure``).
 
     ``fastapi``/``uvicorn`` are imported deep inside ``main()`` (see the note at
     the top of this file), so a Python without them gets ~40 lines of startup
@@ -7549,12 +7561,9 @@ def _require_dependencies() -> None:
         lines.append("  (This is not the Windows Python. If you meant to use the "
                      "Windows install, run it from Windows — a server started here "
                      "cannot share paths or sessions with that one.)")
-    # Also to launch-error.log, the --log-file and (hidden console) a dialog:
-    # a tray launch's console and a failed restart's are gone or unseen.
-    text = "\n".join(lines)
-    print(text, file=sys.stderr)
-    _report_launch_failure(text)
-    sys.exit(1)
+    # Also to launch-error.log, the --log-file and a dialog: a tray launch's
+    # console and a failed restart's are gone or unseen.
+    _stop_launch("\n".join(lines), dialog=dialog, code=1)
 
 
 def _probe_hub(port: int) -> dict | None:
@@ -8262,6 +8271,19 @@ def _setup_file_logging(log_path: str, fmt: str) -> None:
 
     sys.excepthook = _excepthook
 
+    # A thread's, which only reaches stderr otherwise: a --detach hub's stderr
+    # is the null device once it serves (_release_detach_output).
+    _original_thread_hook = _threading.excepthook
+
+    def _thread_excepthook(args: Any) -> None:
+        if args.exc_type is not SystemExit:
+            _flog.error("Uncaught exception in thread %s",
+                        getattr(args.thread, "name", "?"),
+                        exc_info=(args.exc_type, args.exc_value, args.exc_traceback))
+        _original_thread_hook(args)
+
+    _threading.excepthook = _thread_excepthook
+
     atexit.register(lambda: _flog.info("--- server shut down (pid %d) ---", os.getpid()))
 
 
@@ -8466,13 +8488,13 @@ def _tell_launch(message: str, *, dialog: bool) -> None:
         _show_error_dialog("orchestrator2", message)
 
 
-def _stop_launch(message: str, *, dialog: bool) -> NoReturn:
+def _stop_launch(message: str, *, dialog: bool, code: int = 2) -> NoReturn:
     """End a launch that must not go ahead, saying why on its console, in
     ``launch-error.log`` and the ``--log-file``, and in a dialog if *dialog*
-    (see ``_report_launch_failure``)."""
+    (see ``_report_launch_failure``); the process exits with *code*."""
     print(message, file=sys.stderr)
     _report_launch_failure(message, dialog=dialog)
-    sys.exit(2)
+    sys.exit(code)
 
 
 def _console_is_hidden() -> bool:
@@ -8565,6 +8587,15 @@ def main() -> None:
     """Launch the server."""
     global config
 
+    # A --detach child's stdout and stderr share the file its parent relays
+    # if it dies starting.  Block-buffered, stdout would land after the
+    # traceback that ended it, so a notice would read as coming after it.
+    if os.environ.get(DETACH_OUTPUT_ENV):
+        try:
+            sys.stdout.reconfigure(line_buffering=True)
+        except (AttributeError, ValueError):
+            pass
+
     # Parse args early so we can get the port and store for startup().
     # Via _parse_args_or_report so a bad flag cannot fail silently under the
     # tray launcher — see _report_launch_failure.
@@ -8601,6 +8632,13 @@ def main() -> None:
 
     if config.log_file:
         _setup_file_logging(config.log_file, _FILE_LOG_FMT)
+
+    # A ⟳ Restart replacement (--wait-port) joins no hub, so nothing argues
+    # for checking late (see the general pre-flight below), and it must check
+    # early: the old hub hands over its port if the replacement is still alive
+    # ~3 s after starting, and stays up only if it dies inside that window.
+    if config.wait_port:
+        _require_dependencies(dialog=config.open_browser)
 
     # --resume (no id) / --copy: show the full-screen terminal picker so the
     # user can choose a project + session to resume (or copy in from another
@@ -8854,12 +8892,8 @@ def main() -> None:
     # Bind the socket ourselves so we know the actual port before
     # uvicorn starts (needed for --open and the startup message).
     # A restart child (--wait-port) retries the same port while the old
-    # instance finishes exiting, so the browser can reload in place.
-    # It joins no hub, so it can pre-flight before that wait (see below): the
-    # old hub watches it for only ~3 s before handing over the port, and stays
-    # up only if the replacement dies inside that window.
-    if config.wait_port:
-        _require_dependencies()
+    # instance finishes exiting, so the browser can reload in place.  It has
+    # pre-flighted already, before anything slow (see after the log setup).
     sock, actual_port = _bind_port(
         "0.0.0.0", config.port, wait_secs=20.0 if config.wait_port else 0.0
     )
@@ -8914,7 +8948,7 @@ def main() -> None:
     # checking later would leave a splash page listening on a bound socket
     # while the real import dies with a traceback behind it.
     if not config.wait_port:
-        _require_dependencies()
+        _require_dependencies(dialog=config.open_browser)
     _prepare_agent_comms_env()
 
     url = f"http://localhost:{actual_port}"
@@ -8940,9 +8974,11 @@ def main() -> None:
         name="splash-preserver", daemon=True,
     )
     _splash_thread.start()
-    _splash_ready.wait(timeout=5)  # ensure the socket is listening first
-    # A --detach parent stops reading our output once this splash answers.
-    _release_detach_output()
+    # Ensure the socket is listening first.  A --detach parent stops reading
+    # our output once the splash answers; one that never answered leaves the
+    # parent waiting on that output, so it is kept.
+    if _splash_ready.wait(timeout=5):
+        _release_detach_output()
 
     if config.open_browser:
         # Cache-buster forces a fresh navigation instead of re-focusing a stale
@@ -8965,6 +9001,13 @@ def main() -> None:
         fastapi_app, host="0.0.0.0", port=actual_port, log_level="info",
         ws_ping_interval=None, ws_ping_timeout=None,
     )
+    # uvicorn's config (applied just above) gives its "uvicorn" logger a
+    # console handler of its own and stops it propagating, so its errors --
+    # an ASGI app's traceback among them -- never reached the --log-file.
+    uvicorn_log = logging.getLogger("uvicorn")
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.FileHandler):
+            uvicorn_log.addHandler(handler)
     server = uvicorn.Server(uvi_config)
 
     # Stop the splash pre-server and hand the still-listening socket to uvicorn.

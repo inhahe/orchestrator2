@@ -60,11 +60,12 @@ which took 2 h 20 min.
   collection starts finds the reset in the past, and the bridge (correctly)
   schedules from the clamp instead. They pass when run alone. Fix: compute the
   reset inside each test, or in a fixture.
-* `tests/test_stale_sources.py::test_the_check_is_cached` calls
-  `stale_sources()` twice and expects one scan inside `_STALE_CACHE_TTL`
-  (10 s). When stat-ing every loaded module takes longer than that, as over
-  the share, the second call is outside the TTL. Fix: freeze the clock
-  (`server.time.monotonic`) in the test rather than relying on speed.
+* ~~`tests/test_stale_sources.py::test_the_check_is_cached`~~ — FIXED
+  (2026-11-15, 923b020). Not the test: `stale_sources()` stamped its cache
+  with the time before the scan, and a scan over the share (a `resolve()` per
+  loaded module, 3-5 s) outlasted the 10 s TTL on a slow run, so the entry was
+  stale as it was stored. It is now stamped after the scan, resolved paths are
+  memoized, and the scan runs off the event loop.
 * `tests/test_model_list.py::test_a_hanging_api_does_not_hang_the_command`
   (blocked 53 s against a 2 s budget) and
   `::test_a_second_show_moments_later_does_not_refetch` (fetched twice) fail

@@ -166,8 +166,10 @@ as 0 (`_older_than`: `1.1` is `1.1.0`). It is called **after every path
 that exits without serving and before the splash pre-server starts** — earlier
 would reject hub joins that need none of those packages, later would leave a
 splash listening on a bound socket with a traceback behind it. A ⟳ Restart
-replacement (`--wait-port`), which joins no hub, checks before `_bind_port`
-waits up to 20 s for the old hub's port: the old hub hands the port over if
+replacement (`--wait-port`), which joins no hub, checks as soon as its log is
+set up, before the session search (which can span every directory and
+account) and before `_bind_port` waits up to 20 s for the old hub's port: the
+old hub hands the port over if
 the replacement is still alive ~3 s after starting, so only a check inside
 that window keeps the old hub up when the replacement cannot run.
 
@@ -4618,8 +4620,16 @@ warning band directly above the lobby's notice bar, next to ⟳ Restart, which
 is the entire remedy. Not dismissable: it is a fact about the code you are
 looking at, and it stops being true the moment you act on it.
 
-Pinned by `tests/test_stale_sources.py` (16) and the `stale` mutation target
-(`server.py` × 15), plus the banner half in `lobby_running_card.test.js`. The
+Over a network share the scan is slow: resolving a module's path is a round
+trip, seconds for all of `sys.modules`. So each module's resolved path is
+memoized (a failed resolve is not, so a passing SMB error cannot hide a
+module for the hub's life), the scan and the snapshot run in a thread, and
+the 10 s cache is stamped when the scan *ends*. Stamped at its start, a scan
+slower than the TTL expired as it was stored. The disk-session, foreign-holder
+and hub-probe caches stamp after their work for the same reason.
+
+Pinned by `tests/test_stale_sources.py` (18) and the `stale` mutation target
+(`server.py` × 17), plus the banner half in `lobby_running_card.test.js`. The
 sweep's one survivor is worth recording: removing the *call site* of
 `snapshot_sources` was invisible, because every test established its own
 baseline. Without it the first check baselines whatever it finds and nothing is
@@ -5631,8 +5641,14 @@ path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the
 splash listens: fds 1 and 2 go to the null device (the CRT's `dup2` repoints
 the std handles too, so the Claude CLI inherits valid ones) and the file is
 deleted. Otherwise every console log record of a hub's lifetime piled up in
-`%TEMP%`, one file per launch. The `--log-file` and its excepthook still
-record everything after that point.
+`%TEMP%`, one file per launch. It keeps the file if the splash never
+answered, as the parent is then still waiting on it. After the release, the
+`--log-file` is the record: `_setup_file_logging` hooks uncaught exceptions
+of the process and of its threads, and `main()` gives the file handler to the
+`uvicorn` logger, which uvicorn's own config stops from propagating (its
+errors, an ASGI app's traceback among them, had never reached the file).
+Without a `--log-file` a detached hub keeps no record, as before, when its
+only record was a randomly named temp file nobody knew to read.
 
 `_console_is_hidden()` is deliberately narrower than `not _console_is_visible()`
 (which the picker uses for a different question — "can a TUI be seen here?").

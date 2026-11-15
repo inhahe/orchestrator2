@@ -79,6 +79,25 @@ def test_third_party_modules_are_ignored():
     assert not any(n.startswith("json") for n in names), names
 
 
+def test_a_module_the_share_failed_to_resolve_is_tried_again(monkeypatch):
+    """Resolving is memoized, but not a failure: one SMB error would otherwise
+    hide a module's edits for the life of the hub."""
+    path = ROOT / "_fake_flaky.py"
+    _fake_module(monkeypatch, "_fake_flaky", path)
+    real = server.Path.resolve
+    failures = [OSError(64, "The specified network name is no longer available")]
+
+    def flaky(self, *a, **kw):
+        if self.name == "_fake_flaky.py" and failures:
+            raise failures.pop()
+        return real(self, *a, **kw)
+
+    monkeypatch.setattr(server.Path, "resolve", flaky)
+    monkeypatch.setattr(server, "_project_file_memo", {})
+    assert "_fake_flaky" not in {n for n, _p in server._project_modules()}
+    assert "_fake_flaky" in {n for n, _p in server._project_modules()}
+
+
 def test_only_python_is_tracked(monkeypatch):
     """A module claiming a non-.py file (namespace packages, frozen imports)
     is not something we can compare meaningfully."""

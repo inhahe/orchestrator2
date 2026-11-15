@@ -863,15 +863,16 @@ STALE_MUTATIONS = [
      "        base = _source_baseline.get(key, 0.0)"),
 
     ("third-party and stdlib files count, so a pip install cries wolf",
-     "        try:\n"
-     "            p = Path(f).resolve()\n"
-     "            p.relative_to(root)\n"
-     "        except (ValueError, OSError):\n"
-     "            continue",
-     "        try:\n"
-     "            p = Path(f).resolve()\n"
-     "        except (ValueError, OSError):\n"
-     "            continue"),
+     "                p.relative_to(root)\n"
+     "            except ValueError:\n"
+     "                p = None",
+     "                pass\n"
+     "            except ValueError:\n"
+     "                p = None"),
+
+    ("a module the share once failed to resolve is never tracked again",
+     "                continue        # the share may answer next time: not memoized",
+     "                p = None"),
 
     ("non-Python files count, so a CSS edit demands a server restart",
      '        if not f or not f.endswith(".py"):',
@@ -889,6 +890,10 @@ STALE_MUTATIONS = [
      "    if _stale_cache is not None and now - _stale_cache[0] < _STALE_CACHE_TTL:\n"
      "        return _stale_cache[1]",
      ""),
+
+    ("a scan slower than the TTL is stale as it is stored, so every tick scans",
+     "    _stale_cache = (time.monotonic(), info)",
+     "    _stale_cache = (now, info)"),
 
     ("the cache never expires, so a change is never noticed",
      "    if _stale_cache is not None and now - _stale_cache[0] < _STALE_CACHE_TTL:",
@@ -908,7 +913,8 @@ STALE_MUTATIONS = [
 
     ("the snapshot is never taken, so the first check baselines whatever it "
      "finds and nothing is ever stale",
-     '        log.info("source snapshot: %d loaded project modules", snapshot_sources())',
+     '        log.info("source snapshot: %d loaded project modules",\n'
+     "                 await asyncio.to_thread(snapshot_sources))",
      ""),
 ]
 
@@ -1731,8 +1737,24 @@ PREFLIGHT_MUTATIONS = [
      ""),
 
     ("the serving path leaves the environment as it found it",
-     "    _require_dependencies()\n    _prepare_agent_comms_env()\n",
-     "    _require_dependencies()\n"),
+     "        _require_dependencies(dialog=config.open_browser)\n    _prepare_agent_comms_env()\n",
+     "        _require_dependencies(dialog=config.open_browser)\n"),
+
+    ("a failed check reaches only the console, gone with a hidden or closed one",
+     '    _stop_launch("\\n".join(lines), dialog=dialog, code=1)',
+     '    print("\\n".join(lines), file=sys.stderr)\n    sys.exit(1)'),
+
+    ("a failed check goes to stdout, which a --detach parent used to discard",
+     '    _stop_launch("\\n".join(lines), dialog=dialog, code=1)',
+     '    print("\\n".join(lines))\n    _report_launch_failure("\\n".join(lines))\n    sys.exit(1)'),
+
+    ("a restart replacement checks only after waiting for the old hub's port",
+     "    if config.wait_port:\n        _require_dependencies(dialog=config.open_browser)\n\n",
+     ""),
+
+    ("the --detach child keeps writing into the parent's file for its lifetime",
+     "    path = os.environ.pop(DETACH_OUTPUT_ENV, None)",
+     "    path = None"),
 ]
 
 HALTLOBBY_MUTATIONS = [
