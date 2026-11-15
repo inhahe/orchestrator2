@@ -828,6 +828,9 @@ def _foreign_holders() -> dict[str, Any]:
     except Exception:
         log.warning("foreign-holder scan failed", exc_info=True)
         holders = {}
+_PROJECT_ROOT = Path(__file__).resolve().parent
+#: ``__file__`` -> its resolved path if it is in this project, else None.
+_project_file_memo: dict[str, Path | None] = {}
     _holders_cache = (now, holders)
     return holders
 
@@ -839,18 +842,25 @@ def _project_modules() -> list[tuple[str, Path]]:
     does not make *this* hub stale, and their files change for reasons the
     operator did not cause and cannot act on from here.
     """
-    root = Path(__file__).resolve().parent
+    root = _PROJECT_ROOT
     out: list[tuple[str, Path]] = []
     for name, mod in list(sys.modules.items()):
         f = getattr(mod, "__file__", None)
         if not f or not f.endswith(".py"):
             continue
-        try:
-            p = Path(f).resolve()
-            p.relative_to(root)
-        except (ValueError, OSError):
-            continue
-        out.append((name, p))
+        if f not in _project_file_memo:
+            # Memoized: resolving is a round trip per module when the tree is
+            # on a network share (seconds for all of sys.modules), and this
+            # runs on the event loop.  A module's file does not move.
+            try:
+                p = Path(f).resolve()
+                p.relative_to(root)
+            except (ValueError, OSError):
+                p = None
+            _project_file_memo[f] = p
+        p = _project_file_memo[f]
+        if p is not None:
+            out.append((name, p))
     return out
 
 
@@ -902,7 +912,9 @@ def stale_sources() -> dict[str, Any]:
         "newest": newest or None,
         "started_at": _started_at,
     }
-    _stale_cache = (now, info)
+    # Stamped after the scan: one slower than the TTL would otherwise be
+    # stale the moment it was stored, and every tick would scan again.
+    _stale_cache = (time.monotonic(), info)
     return info
 
 

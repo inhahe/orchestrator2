@@ -221,6 +221,26 @@ def test_the_cache_expires(monkeypatch):
     assert len(calls) == 2, "a change would never be noticed"
 
 
+def test_a_scan_slower_than_the_ttl_is_still_cached(monkeypatch):
+    """On a network share the scan took 5 s: stamped with its start, the
+    entry expired as it was stored, and every lobby tick scanned again on
+    the event loop."""
+    clock = [1000.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    calls = []
+
+    def slow_scan():
+        calls.append(1)
+        clock[0] += server._STALE_CACHE_TTL + 1
+        return []
+
+    monkeypatch.setattr(server, "_project_modules", slow_scan)
+    server._stale_cache = None
+    server.stale_sources()
+    server.stale_sources()
+    assert len(calls) == 1, "the cache was stale the moment it was stored"
+
+
 # ---------------------------------------------------------------------------
 # The baseline is actually taken
 # ---------------------------------------------------------------------------
