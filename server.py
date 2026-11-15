@@ -7481,23 +7481,29 @@ def _require_dependencies() -> None:
         return
 
     requirements = Path(__file__).resolve().parent / "requirements.txt"
+    lines: list[str] = []
     if missing:
-        print(f"orchestrator2 can't start: missing {len(missing)} required "
-              f"package(s): {', '.join(missing)}")
+        lines.append(f"orchestrator2 can't start: missing {len(missing)} required "
+                     f"package(s): {', '.join(missing)}")
     if stale:
-        print(f"orchestrator2 can't start: too old: {', '.join(stale.values())}")
-    print(f"  Interpreter: {sys.executable}")
+        lines.append(f"orchestrator2 can't start: too old: {', '.join(stale.values())}")
+    lines.append(f"  Interpreter: {sys.executable}")
     if missing:
-        print(f"  Install with: {sys.executable} -m pip install -r {requirements}")
+        lines.append(f"  Install with: {sys.executable} -m pip install -r {requirements}")
     for dist in stale:
         # That one alone: --upgrade -r would move every package listed to its
         # newest release as well.
-        print(f'  Upgrade with: {sys.executable} -m pip install --upgrade '
-              f'"{_requirement_line(requirements, dist)}"')
+        lines.append(f'  Upgrade with: {sys.executable} -m pip install --upgrade '
+                     f'"{_requirement_line(requirements, dist)}"')
     if sys.platform != "win32":
-        print("  (This is not the Windows Python. If you meant to use the "
-              "Windows install, run it from Windows — a server started here "
-              "cannot share paths or sessions with that one.)")
+        lines.append("  (This is not the Windows Python. If you meant to use the "
+                     "Windows install, run it from Windows — a server started here "
+                     "cannot share paths or sessions with that one.)")
+    # stderr, not stdout: a --detach launch discards its headless child's
+    # stdout and relays only stderr, so this is the stream that reaches the
+    # terminal.  The log keeps it once that terminal has closed.
+    print("\n".join(lines), file=sys.stderr)
+    _file_log(logging.ERROR, "%s", "\n".join(lines))
     sys.exit(1)
 
 

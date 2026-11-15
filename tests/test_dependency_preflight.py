@@ -59,7 +59,7 @@ def _spec_for(monkeypatch, present):
 def test_a_complete_environment_passes_silently(monkeypatch, capsys):
     _spec_for(monkeypatch, set(server._REQUIRED_MODULES))
     server._require_dependencies()  # must not raise SystemExit
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr() == ("", "")
 
 
 def test_a_missing_package_stops_the_launch(monkeypatch, capsys):
@@ -70,7 +70,10 @@ def test_a_missing_package_stops_the_launch(monkeypatch, capsys):
         server._require_dependencies()
 
     assert exc.value.code == 1
-    out = capsys.readouterr().out
+    captured = capsys.readouterr()
+    # On stderr: a --detach launch throws its headless child's stdout away.
+    assert captured.out == ""
+    out = captured.err
     assert "uvicorn" in out
     # The four that ARE installed must not be blamed.
     assert "fastapi" not in out.split("Install with")[0]
@@ -83,7 +86,7 @@ def test_every_missing_package_is_named_at_once(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         server._require_dependencies()
 
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     for dist in server._REQUIRED_MODULES.values():
         assert dist in out, f"{dist} not reported as missing"
     assert str(len(server._REQUIRED_MODULES)) in out
@@ -96,7 +99,7 @@ def test_the_message_names_the_interpreter(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         server._require_dependencies()
 
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     labelled = [ln for ln in out.splitlines() if "Interpreter:" in ln]
     assert labelled, "no interpreter line in:\n" + out
     assert sys.executable in labelled[0]
@@ -108,7 +111,7 @@ def test_the_message_gives_a_runnable_install_command(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         server._require_dependencies()
 
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     assert "-m pip install -r" in out
     assert str(REQ_TXT) in out
 
@@ -131,7 +134,7 @@ def test_an_agent_comms_older_than_this_code_needs_stops_the_launch(monkeypatch,
     _installed(monkeypatch, {"agent-comms": "0.9.2"})
     with pytest.raises(SystemExit):
         server._require_dependencies()
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     assert "too old: agent-comms 0.9.2 (needs 1.0.0 or newer)" in out
     line = next(ln.strip() for ln in REQ_TXT.read_text(encoding="utf-8").splitlines()
                 if ln.startswith("agent-comms"))
@@ -143,7 +146,7 @@ def test_an_agent_comms_new_enough_passes(monkeypatch, capsys):
     _spec_for(monkeypatch, set(server._REQUIRED_MODULES))
     _installed(monkeypatch, {"agent-comms": "1.0.0"})
     server._require_dependencies()
-    assert capsys.readouterr().out == ""
+    assert capsys.readouterr() == ("", "")
 
 
 def test_a_release_is_read_from_its_leading_numbers():
@@ -160,7 +163,7 @@ def test_the_distribution_name_is_reported_not_the_module_name(monkeypatch, caps
     with pytest.raises(SystemExit):
         server._require_dependencies()
 
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     assert "claude-agent-sdk" in out
 
 
@@ -173,7 +176,7 @@ def test_a_non_windows_launch_is_told_it_is_not_the_windows_python(
     with pytest.raises(SystemExit):
         server._require_dependencies()
 
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     assert "Windows" in out
 
 
@@ -184,7 +187,7 @@ def test_a_windows_launch_is_not_given_the_wsl_hint(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         server._require_dependencies()
 
-    out = capsys.readouterr().out
+    out = capsys.readouterr().err
     assert "not the Windows Python" not in out
 
 
@@ -204,7 +207,7 @@ def test_a_broken_spec_counts_as_missing(monkeypatch, capsys):
     with pytest.raises(SystemExit):
         server._require_dependencies()
 
-    assert "psutil" in capsys.readouterr().out
+    assert "psutil" in capsys.readouterr().err
 
 
 def test_checking_does_not_import_the_dependencies(monkeypatch):
