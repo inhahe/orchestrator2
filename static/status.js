@@ -91,7 +91,7 @@ const Status = (() => {
   // snapshot was *sent*; a background tab the browser froze is handed every
   // snapshot it missed at once, and showed each old clock in turn.  "working"
   // had the mirror-image fault: it counted from this tab's first sight of the
-  // state, so a tab opened four minutes into a turn read "working (0:00:00)".
+  // state, so a tab opened four minutes into a turn read "working (0:0:00)".
   let _localTimerInterval = null;
   let _localTimerClass = null;    // busy_class being timed
   let _localTimerStart = null;    // epoch ms when the state began
@@ -102,7 +102,7 @@ const Status = (() => {
     const secs = Math.max(0, Math.round((Date.now() - _localTimerStart) / 1000));
     const label = _localTimerClass === 'connecting'
       ? `${_localTimerPrefix} (${secs}s)`
-      : `${_localTimerPrefix} (${_fmtDuration(secs)})`;
+      : `${_localTimerPrefix} (${Util.formatDuration(secs)})`;
     _set(elState, 'textContent', label);
   }
 
@@ -133,10 +133,6 @@ const Status = (() => {
     _localTimerClass = null;
     _localTimerStart = null;
     _localTimerPrefix = null;
-  }
-
-  function _fmtDuration(totalSecs) {
-    return Util.formatDuration(totalSecs, 'clock');
   }
 
   function update(status) {
@@ -310,13 +306,6 @@ const Status = (() => {
     }
   }
 
-  // CLI subprocess memory.
-  //
-  // The bundled claude.exe leaks committed private bytes per turn, and the
-  // backend recycles it (disconnect + --resume) once it crosses the limit.
-  // This field is a gauge on that, but it is *noise* for the 99% of the time
-  // the process is small — so it stays hidden until it reaches half the
-  // recycle threshold, i.e. only once it's genuinely on its way there.
   // --- Scheduled wakeup (/loop) -------------------------------------------
   //
   // The loop injects prompts into the conversation on a timer, from outside
@@ -381,7 +370,7 @@ const Status = (() => {
     // could not tell its presence from its absence, which is the
     // definition of code no test can justify.
     const left = _wakeupAt - Date.now() / 1000;
-    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left), 'clock');
+    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left));
     // A deferral count is not decoration: it means the wakeup keeps landing
     // mid-turn and is being pushed back, and at the cap it is dropped rather
     // than fired.  "armed" on its own would imply it will happen.
@@ -438,6 +427,13 @@ const Status = (() => {
     _set(elAgent, 'title', parts.join(' '));
   }
 
+  // CLI subprocess memory.
+  //
+  // The bundled claude.exe leaks committed private bytes per turn, and the
+  // backend recycles it (disconnect + --resume) once it crosses the limit.
+  // This field is a gauge on that, but it is *noise* for the 99% of the time
+  // the process is small — so it stays hidden until it reaches half the
+  // recycle threshold, i.e. only once it's genuinely on its way there.
   function _updateCliMem(status) {
     if (!elCliMem) return;
     const bytes = status.cli_mem;

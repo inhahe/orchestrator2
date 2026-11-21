@@ -398,6 +398,17 @@ test('a state this page does not know is told by busy alone', () => {
   }
 });
 
+test('a card closing for want of viewers counts down in the status bar\'s clock', () => {
+  // h:mm:ss, as "working" and "loop" are written: not "4m 59s".
+  const p = makePage();
+  p.win.Util = p.win.__Util;            // the real clock, not the test's stub
+  const at = Math.floor(Date.now() / 1000) + 300;
+  p.render([Object.assign({}, OURS, { viewers: 0, idle_deadline: at })]);
+  const badge = p.card(0).querySelector('.lobby-countdown');
+  assert(badge, 'no countdown badge');
+  assert(/^closing in 0:0[45]:\d\d$/.test(textOf(badge)), textOf(badge));
+});
+
 test('closing a card says what it cuts off, whatever its dot shows', () => {
   // Compacting is a turn too; and its tasks and loop go with it.
   const p = makePage().render([Object.assign({}, OURS, {

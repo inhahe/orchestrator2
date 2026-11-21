@@ -1528,7 +1528,7 @@ test('bg-wait keeps ticking between snapshots', (h) => {
 
 test('a turn already under way shows how long it has been going', (h) => {
   // "working" counted from this tab's first sight of the state, so a tab opened
-  // four minutes into a turn read "working (0:00:00)".
+  // four minutes into a turn read "working (0:0:00)".
   statusOf(h, { busy_class: 'working', busy_label: 'working (0:04:00)',
                 busy_prefix: 'working', busy_since: h.now / 1000 - 240 });
   assert(stateText(h) === 'working (0:04:00)', stateText(h));

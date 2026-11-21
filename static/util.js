@@ -6,28 +6,19 @@
 
 const Util = (() => {
   /**
-   * Format a duration given in seconds.
+   * A duration as the clock every time in the page is written in, counting
+   * up or down: "H:MM:SS" (e.g. "0:02:25", "6:09:26"), minutes and seconds
+   * zero-padded, as the hub's state.fmt_duration writes it.
    *
-   * @param {number} totalSecs  Duration in seconds (negatives clamp to 0).
-   * @param {'clock'|'compact'} [style='clock']  Output style:
-   *   - 'clock'   → "H:MM:SS"  (e.g. "0:02:25", "6:09:26") — zero-padded
-   *                 minutes and seconds, as the hub's state.fmt_duration.
-   *   - 'compact' → "Hh Mm Ss" (e.g. "2m 25s", "45s", "1h 2m 25s") —
-   *                 leading zero units dropped.
+   * @param {number} totalSecs  Duration in seconds (negatives clamp to 0;
+   *                            fractions are dropped).
    * @returns {string}
    */
-  function formatDuration(totalSecs, style = 'clock') {
+  function formatDuration(totalSecs) {
     totalSecs = Math.max(0, Math.floor(totalSecs || 0));
     const h = Math.floor(totalSecs / 3600);
     const m = Math.floor((totalSecs % 3600) / 60);
     const s = totalSecs % 60;
-
-    if (style === 'compact') {
-      if (h > 0) return `${h}h ${m}m ${s}s`;
-      if (m > 0) return `${m}m ${s}s`;
-      return `${s}s`;
-    }
-    // 'clock'
     return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 

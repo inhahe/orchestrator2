@@ -1134,7 +1134,7 @@ const Lobby = (() => {
   function _fmtCountdown(epochSecs) {
     const secs = Math.floor(epochSecs - Date.now() / 1000);
     if (secs <= 0) return 'now';
-    return Util.formatDuration(secs, 'compact');
+    return Util.formatDuration(secs);
   }
 
   // While the lobby is open, tick the "closing in …" badges once a second so

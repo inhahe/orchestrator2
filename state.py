@@ -38,8 +38,10 @@ log = logging.getLogger(__name__)
 
 def fmt_duration(seconds: float) -> str:
     """Colon-separated elapsed clock: ``0:00:04``, ``0:02:28``, ``6:09:26``.
-    The page's ``Util.formatDuration`` writes the same, as it ticks on."""
-    total = int(seconds)
+    The page's ``Util.formatDuration`` writes the same, as it ticks on:
+    fractions dropped, and a negative time, or no number at all (NaN), is
+    ``0:00:00``."""
+    total = int(seconds) if seconds > 0 else 0
     h, rem = divmod(total, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02d}:{s:02d}"

@@ -188,6 +188,10 @@ CLOCK_STATE_MUTATIONS = [
     ("the hub's clock leaves its minutes one digit (6:9:26)",
      '    return f"{h}:{m:02d}:{s:02d}"',
      '    return f"{h}:{m}:{s:02d}"'),
+
+    ("the hub writes a negative time as -1:59:59, where the page writes 0:00:00",
+     "    total = int(seconds) if seconds > 0 else 0\n",
+     "    total = int(seconds)\n"),
 ]
 
 CLOCK_UTIL_MUTATIONS = [
@@ -198,8 +202,8 @@ CLOCK_UTIL_MUTATIONS = [
 
 STATUSLOOP_MUTATIONS = [
     ("the loop counts down in another shape than the clocks beside it",
-     "    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left), 'clock');",
-     "    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left), 'compact');"),
+     "    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left));",
+     "    let text = left < 1 ? 'now' : Math.round(left) + 's';"),
 
     ("the wakeup countdown is never shown (the original gap)",
      "      const show = at !== null;",
@@ -1023,6 +1027,10 @@ NEWTAB_MUTATIONS = [
 ]
 
 LOBBYCARD_MUTATIONS = [
+    ("the closing badge counts down in another shape than the status bar",
+     "    return Util.formatDuration(secs);\n",
+     "    return secs + 's';\n"),
+
     ("two nulls compare equal again, so a foreign card claims to be current "
      "(the original bug)",
      "    const isCurrent = !!m.rid && m.rid === _currentRid && !m.foreign;",
@@ -4513,7 +4521,7 @@ STATUSTIMER_MUTATIONS = [
      "                  || (cls === 'bg-wait' && since !== null);\n",
      "                  || false;\n"),
 
-    ("an older hub's bg-wait is timed from nothing and reads 0:0:00",
+    ("an older hub's bg-wait is timed from nothing and reads 0:00:00",
      "                  || (cls === 'bg-wait' && since !== null);\n",
      "                  || (cls === 'bg-wait');\n"),
 

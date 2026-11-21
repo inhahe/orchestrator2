@@ -7,7 +7,7 @@ once -- replayed in order, each showed its own old clock.  The status now also
 carries ``busy_since`` (epoch seconds) and ``busy_prefix`` (the label without
 its clock), and status.js counts from the start.  The same fixes "working":
 it counted from the tab's first sight of the state, so a tab opened four
-minutes into a turn read 0:00:00.
+minutes into a turn read 0:0:00.
 """
 
 from __future__ import annotations
