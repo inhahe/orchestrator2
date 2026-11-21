@@ -91,7 +91,7 @@ const Status = (() => {
   // snapshot was *sent*; a background tab the browser froze is handed every
   // snapshot it missed at once, and showed each old clock in turn.  "working"
   // had the mirror-image fault: it counted from this tab's first sight of the
-  // state, so a tab opened four minutes into a turn read "working (0:0:00)".
+  // state, so a tab opened four minutes into a turn read "working (0:00:00)".
   let _localTimerInterval = null;
   let _localTimerClass = null;    // busy_class being timed
   let _localTimerStart = null;    // epoch ms when the state began
@@ -381,7 +381,7 @@ const Status = (() => {
     // could not tell its presence from its absence, which is the
     // definition of code no test can justify.
     const left = _wakeupAt - Date.now() / 1000;
-    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left), 'compact');
+    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left), 'clock');
     // A deferral count is not decoration: it means the wakeup keeps landing
     // mid-turn and is being pushed back, and at the cap it is dropped rather
     // than fired.  "armed" on its own would imply it will happen.

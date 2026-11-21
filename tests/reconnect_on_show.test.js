@@ -884,9 +884,9 @@ function statusOf(h, extra) {
 test('an armed wakeup shows a countdown in the status bar', (h) => {
   const els = statusOf(h, { wakeup_at: h.now / 1000 + 300 });
   assert(!els.field.hidden, 'the field stayed hidden while a wakeup was armed');
-  assert(/\d/.test(els.field.textContent), els.field.textContent);
-  assert(/m/.test(els.field.textContent),
-         `expected a minutes countdown, got ${els.field.textContent}`);
+  // The same clock as "working" and "bg wait": minutes and seconds two digits.
+  assert(els.field.textContent === '0:05:00',
+         `expected a 0:05:00 countdown, got ${els.field.textContent}`);
 });
 
 test('the label and separator appear with it', (h) => {
@@ -969,7 +969,7 @@ test('the countdown ticks down without a new status update', (h) => {
   const after = els.field.textContent;
   assert(after !== before,
          `the countdown froze at ${before} over a minute of clock`);
-  assert(/4m/.test(after), `expected ~4m left, got ${after}`);
+  assert(after === '0:04:00', `expected 0:04:00 left, got ${after}`);
 });
 
 test('the ticker stops when the wakeup is cancelled', (h) => {
@@ -1502,17 +1502,17 @@ function stateText(h) {
 }
 
 test('bg-wait counts from when it began, whatever snapshot is shown', (h) => {
-  // A snapshot sent five minutes ago, processed now: its label says 0:0:30,
+  // A snapshot sent five minutes ago, processed now: its label says 0:00:30,
   // but the wait began 5m30s ago -- and that is what must be shown.
-  statusOf(h, { busy_class: 'bg-wait', busy_label: 'bg wait (2) (0:0:30)',
+  statusOf(h, { busy_class: 'bg-wait', busy_label: 'bg wait (2) (0:00:30)',
                 busy_prefix: 'bg wait (2)', busy_since: h.now / 1000 - 330 });
-  assert(stateText(h) === 'bg wait (2) (0:5:30)', stateText(h));
+  assert(stateText(h) === 'bg wait (2) (0:05:30)', stateText(h));
 });
 
 test('a backlog of old snapshots does not count through old times', (h) => {
   const since = h.now / 1000 - 600;
   for (let i = 0; i < 5; i++) {
-    statusOf(h, { busy_class: 'bg-wait', busy_label: `bg wait (1) (0:0:${10 + i})`,
+    statusOf(h, { busy_class: 'bg-wait', busy_label: `bg wait (1) (0:00:${10 + i})`,
                   busy_prefix: 'bg wait (1)', busy_since: since });
     assert(stateText(h) === 'bg wait (1) (0:10:00)',
            `snapshot ${i} showed ${stateText(h)}`);
@@ -1523,15 +1523,15 @@ test('bg-wait keeps ticking between snapshots', (h) => {
   statusOf(h, { busy_class: 'bg-wait', busy_prefix: 'bg wait (1)',
                 busy_since: h.now / 1000 - 60 });
   h.tickIntervals(5);
-  assert(stateText(h) === 'bg wait (1) (0:1:05)', stateText(h));
+  assert(stateText(h) === 'bg wait (1) (0:01:05)', stateText(h));
 });
 
 test('a turn already under way shows how long it has been going', (h) => {
   // "working" counted from this tab's first sight of the state, so a tab opened
-  // four minutes into a turn read "working (0:0:00)".
-  statusOf(h, { busy_class: 'working', busy_label: 'working (0:4:00)',
+  // four minutes into a turn read "working (0:00:00)".
+  statusOf(h, { busy_class: 'working', busy_label: 'working (0:04:00)',
                 busy_prefix: 'working', busy_since: h.now / 1000 - 240 });
-  assert(stateText(h) === 'working (0:4:00)', stateText(h));
+  assert(stateText(h) === 'working (0:04:00)', stateText(h));
 });
 
 test('a new turn restarts the clock', (h) => {
@@ -1539,7 +1539,7 @@ test('a new turn restarts the clock', (h) => {
                 busy_since: h.now / 1000 - 240 });
   statusOf(h, { busy_class: 'working', busy_prefix: 'working',
                 busy_since: h.now / 1000 - 3 });
-  assert(stateText(h) === 'working (0:0:03)', stateText(h));
+  assert(stateText(h) === 'working (0:00:03)', stateText(h));
 });
 
 test('a changed task count is shown without waiting for the next tick', (h) => {
@@ -1552,8 +1552,8 @@ test('a changed task count is shown without waiting for the next tick', (h) => {
 test('an older hub without busy_since still shows its own bg-wait label', (h) => {
   // Static files are re-read per request, so this page can be newer than the
   // hub serving it.
-  statusOf(h, { busy_class: 'bg-wait', busy_label: 'bg wait (2) (0:3:00)' });
-  assert(stateText(h) === 'bg wait (2) (0:3:00)', stateText(h));
+  statusOf(h, { busy_class: 'bg-wait', busy_label: 'bg wait (2) (0:03:00)' });
+  assert(stateText(h) === 'bg wait (2) (0:03:00)', stateText(h));
 });
 
 /* ---- closing the tab (static/leave_guard.js) --------------------------- */

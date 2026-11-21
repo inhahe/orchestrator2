@@ -10,7 +10,8 @@ const Util = (() => {
    *
    * @param {number} totalSecs  Duration in seconds (negatives clamp to 0).
    * @param {'clock'|'compact'} [style='clock']  Output style:
-   *   - 'clock'   → "H:M:SS"   (e.g. "0:2:25") — zero-padded seconds.
+   *   - 'clock'   → "H:MM:SS"  (e.g. "0:02:25", "6:09:26") — zero-padded
+   *                 minutes and seconds, as the hub's state.fmt_duration.
    *   - 'compact' → "Hh Mm Ss" (e.g. "2m 25s", "45s", "1h 2m 25s") —
    *                 leading zero units dropped.
    * @returns {string}
@@ -27,7 +28,7 @@ const Util = (() => {
       return `${s}s`;
     }
     // 'clock'
-    return `${h}:${m}:${String(s).padStart(2, '0')}`;
+    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
   }
 
   /**

@@ -3796,7 +3796,7 @@ between: the drip, and the view pinned to the bottom throughout. Now:
   ticker still suppresses it) and `busy_prefix`, and `status.js` counts from
   the start for connecting, compacting, working and bg-wait. "working" gains
   too: it counted from the tab's first sight of the state, so a tab opened
-  mid-turn read 0:0:00. A hub too old to send `busy_since` gets the old
+  mid-turn read 0:00:00. A hub too old to send `busy_since` gets the old
   behaviour — static files are re-read per request, so a page can be newer
   than its hub.
 

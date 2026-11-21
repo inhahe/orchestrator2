@@ -37,11 +37,12 @@ log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 def fmt_duration(seconds: float) -> str:
-    """Colon-separated elapsed clock: ``0:0:04``, ``0:2:28``, ``1:4:05``."""
+    """Colon-separated elapsed clock: ``0:00:04``, ``0:02:28``, ``6:09:26``.
+    The page's ``Util.formatDuration`` writes the same, as it ticks on."""
     total = int(seconds)
     h, rem = divmod(total, 3600)
     m, s = divmod(rem, 60)
-    return f"{h}:{m}:{s:02d}"
+    return f"{h}:{m:02d}:{s:02d}"
 
 
 def fmt_countdown(seconds: float) -> str:

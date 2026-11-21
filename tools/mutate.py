@@ -182,7 +182,25 @@ PANELSTOGGLE_MUTATIONS = [
      "    elToggleCount.title = '';"),
 ]
 
+# The elapsed clock, h:mm:ss, the hub's and the page's alike.
+# tests/test_clock_format.py, and the status bar's in reconnect_on_show.test.js.
+CLOCK_STATE_MUTATIONS = [
+    ("the hub's clock leaves its minutes one digit (6:9:26)",
+     '    return f"{h}:{m:02d}:{s:02d}"',
+     '    return f"{h}:{m}:{s:02d}"'),
+]
+
+CLOCK_UTIL_MUTATIONS = [
+    ("the page's clock leaves its minutes one digit (6:9:26)",
+     "    return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;",
+     "    return `${h}:${m}:${String(s).padStart(2, '0')}`;"),
+]
+
 STATUSLOOP_MUTATIONS = [
+    ("the loop counts down in another shape than the clocks beside it",
+     "    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left), 'clock');",
+     "    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left), 'compact');"),
+
     ("the wakeup countdown is never shown (the original gap)",
      "      const show = at !== null;",
      "      const show = false;"),
@@ -9542,6 +9560,10 @@ TARGETS = {
                 MOVECMD_MUTATIONS, "node"),
     "panelstoggle": ("static/status.js", "tests/reconnect_on_show.test.js",
                      PANELSTOGGLE_MUTATIONS, "node"),
+    "clock-state": ("state.py", "tests/test_clock_format.py",
+                    CLOCK_STATE_MUTATIONS, "pytest"),
+    "clock-util": ("static/util.js", "tests/test_clock_format.py",
+                   CLOCK_UTIL_MUTATIONS, "pytest"),
     "statusloop": ("static/status.js", "tests/reconnect_on_show.test.js",
                    STATUSLOOP_MUTATIONS, "node"),
     "chat-modal": ("static/chat.js", "tests/reconnect_on_show.test.js",

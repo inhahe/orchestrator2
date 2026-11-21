@@ -168,7 +168,7 @@ def test_compacting_label_is_timed():
     blob = state_to_status_dict(st, Config())
 
     assert blob["busy_class"] == "compacting"
-    assert blob["busy_label"].startswith("compacting (0:2:2"), (
+    assert blob["busy_label"].startswith("compacting (0:02:2"), (
         f"expected ~2m21s of elapsed time, got {blob['busy_label']!r}")
 
 

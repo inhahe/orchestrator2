@@ -342,10 +342,10 @@ function dotOf(card) {
 
 test('a session waiting on background tasks has the purple dot', () => {
   const p = makePage().render([Object.assign({}, OURS, {
-    busy_class: 'bg-wait', busy_label: 'bg wait (2) (0:3:00)', bg_count: 2 })]);
+    busy_class: 'bg-wait', busy_label: 'bg wait (2) (0:03:00)', bg_count: 2 })]);
   const d = dotOf(p.card(0));
   assert(d.colour === 'var(--indicator-bg-wait)', d.colour);
-  assert(d.title === 'bg wait (2) (0:3:00)', d.title);
+  assert(d.title === 'bg wait (2) (0:03:00)', d.title);
   assert(!/\bidle\b/.test(d.cls), 'called idle: ' + d.cls);
 });
 
