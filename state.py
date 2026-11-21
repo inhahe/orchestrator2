@@ -47,22 +47,6 @@ def fmt_duration(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}"
 
 
-def fmt_countdown(seconds: float) -> str:
-    """Human-readable countdown: ``4s``, ``1m 23s``, ``1h 4m 5s``, ``18h 3m``.
-
-    Used for time-until-an-event (e.g. rate-limit reset), which reads more
-    naturally as ``2h 30m`` than as a colon clock.
-    """
-    if seconds < 60:
-        return f"{int(seconds)}s"
-    total = int(seconds)
-    h, rem = divmod(total, 3600)
-    m, s = divmod(rem, 60)
-    if h >= 1:
-        return f"{h}h {m}m {s}s" if h < 10 else f"{h}h {m}m"
-    return f"{m}m {s}s"
-
-
 def fmt_tok(n: int) -> str:
     """Compact token count: ``42``, ``3k``, ``175k``, ``1M``, ``1.25M``."""
     if n >= 1_000_000:
@@ -1064,9 +1048,6 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
                     "label": label,
                     "percent_used": pct,
                 }
-                if is_hit and state.rate_limit_resets_at:
-                    delta = max(0, state.rate_limit_resets_at - now_ts)
-                    entry["reset_in"] = fmt_countdown(float(delta))
                 rate_limits[label] = entry
     elif billed_to_api_key(state):
         # What the key was charged, not the session's whole cost, which counts

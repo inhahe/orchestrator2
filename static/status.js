@@ -530,8 +530,7 @@ const Status = (() => {
       if (pct != null) {
         const pctStr = Math.round(pct) + '%';
         parts.push(label + ' ' + pctStr);
-        tipParts.push(`${label}: ${pctStr} used` +
-          (info.reset_in ? ` (resets in ${info.reset_in})` : ''));
+        tipParts.push(`${label}: ${pctStr} used`);
       }
     }
     _set(elRateLimit, 'textContent', parts.join(' | ') || '--');
