@@ -47,6 +47,16 @@ def fmt_duration(seconds: float) -> str:
     return f"{h}:{m:02d}:{s:02d}"
 
 
+def is_rate_limited(state: "State", now_ts: int | None = None) -> bool:
+    """Whether *state*'s session is stopped by a usage limit still in force:
+    rejected, with a reset still to come.  *now_ts*: the time to judge by
+    (epoch seconds), else now."""
+    now = int(time.time()) if now_ts is None else now_ts
+    return bool(state.rate_limit_status == "rejected"
+                and state.rate_limit_resets_at
+                and state.rate_limit_resets_at > now)
+
+
 def fmt_tok(n: int) -> str:
     """Compact token count: ``42``, ``3k``, ``175k``, ``1M``, ``1.25M``."""
     if n >= 1_000_000:
@@ -493,13 +503,7 @@ def in_bg_wait(state: State) -> bool:
     ``SDKBridge._arm_bg_done_bell`` therefore re-asks after a grace period
     instead of trusting the first answer.
     """
-    now_ts = int(time.time())
-    rate_limited = bool(
-        state.rate_limit_status == "rejected"
-        and state.rate_limit_resets_at
-        and state.rate_limit_resets_at > now_ts
-    )
-    return not (state.busy or state.connecting or rate_limited)
+    return not (state.busy or state.connecting or is_rate_limited(state))
 
 
 # ---------------------------------------------------------------------------
@@ -918,18 +922,15 @@ def busy_state(state: "State", now_ts: int | None = None
     # serialises identically and the ticker still suppresses it.
     busy_prefix: str | None = None
     since_mono: float | None = None
-    rate_limited = (
-        state.rate_limit_status == "rejected"
-        and state.rate_limit_resets_at
-        and state.rate_limit_resets_at > now_ts
-    )
-    # A resume pending after a usage limit (--resume-after-limit).  On the
-    # label rather than a field of its own: it is what the session will do
-    # next, and the state is where one looks for that.
+    # When the limit lifts, on the label: what the session will do next is
+    # where one looks for that.  A resume pending after a usage limit
+    # (--resume-after-limit) is when the session carries on; with none, it
+    # is the reset itself.
     resumes = (f" · resumes {fmt_reset_time(int(state.limit_resume_at))}"
                if state.limit_resume_at else "")
-    if rate_limited:
-        busy_label = "rate limited" + resumes
+    if is_rate_limited(state, now_ts):
+        busy_label = "rate limited" + (
+            resumes or f" · resets {fmt_reset_time(int(state.rate_limit_resets_at))}")
         busy_class = "error"
     elif state.connecting:
         if state.connect_started_at is not None:
@@ -1012,43 +1013,23 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
     session_title = state.session_title
 
     # --- Plan / cost ---
-    rate_field: str | None = None
     rate_limits: dict[str, Any] = {}
     cost = f"${state.total_cost_usd:.4f}"
     cost_note = "What this session has cost, as Claude Code counts it."
     if state.is_subscription:
         plan_field = f"{state.subscription_plan or 'sub'}"
         plan_title = "Claude subscription plan"
-        is_hit = (
-            state.rate_limit_status == "rejected"
-            and state.rate_limit_resets_at
-            and state.rate_limit_resets_at > now_ts
-        )
-        if is_hit:
-            resets = state.rate_limit_resets_at or 0
-            rate_field = f"rate-limit reset: {fmt_reset_time(resets)}"
-        elif state.rate_limit_utils:
-            order = list(RL_TYPE_LABEL.keys())
-            seen = [t for t in order if t in state.rate_limit_utils]
-            seen += [
-                t for t in state.rate_limit_utils
-                if t not in RL_TYPE_LABEL
-            ]
-            parts = [
-                f"{state.rate_limit_utils[t] * 100:.0f}% / "
-                f"{RL_TYPE_LABEL.get(t, t)}"
-                for t in seen
-            ]
-            rate_field = ", ".join(parts)
-            # Structured data for the frontend's rate-limit display.
-            for t in seen:
-                label = RL_TYPE_LABEL.get(t, t)
-                pct = round(state.rate_limit_utils[t] * 100, 1)
-                entry: dict[str, Any] = {
-                    "label": label,
-                    "percent_used": pct,
-                }
-                rate_limits[label] = entry
+        # Each window's share used, in the known windows' order -- while a
+        # limit is hit too, when they matter most.  When a hit limit resets
+        # is on the state's label (busy_state).
+        known = [w for w in RL_TYPE_LABEL if w in state.rate_limit_utils]
+        others = [w for w in state.rate_limit_utils if w not in RL_TYPE_LABEL]
+        for w in known + others:
+            label = RL_TYPE_LABEL.get(w, w)
+            rate_limits[label] = {
+                "label": label,
+                "percent_used": round(state.rate_limit_utils[w] * 100, 1),
+            }
     elif billed_to_api_key(state):
         # What the key was charged, not the session's whole cost, which counts
         # its subscription turns too; and never called a balance, which
@@ -1128,7 +1109,6 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
         "config_dir": str(account_dir(getattr(config, "config_dir", None))),
         "account": state.account,
         "is_subscription": state.is_subscription,
-        "rate_field": rate_field,
         "rate_limits": rate_limits,
         "model": model_display,
         "effort": effort_display,

@@ -881,6 +881,18 @@ function statusOf(h, extra) {
   };
 }
 
+test('the rate-limit field says what it is, with figures or without', (h) => {
+  // "--" alone said nothing, and the figures' tooltip only repeated them.
+  const el = h.win.document.getElementById('status-ratelimit');
+  statusOf(h, { rate_limits: {} });
+  assert(el.textContent === '--', el.textContent);
+  assert(/^Rate limits: how much of each of the plan/.test(el.title), el.title);
+  statusOf(h, { rate_limits: { '5h': { label: '5h', percent_used: 100 },
+                               '7d': { label: '7d', percent_used: 62 } } });
+  assert(el.textContent === '5h 100% | 7d 62%', el.textContent);
+  assert(/^Rate limits: how much of each of the plan/.test(el.title), el.title);
+});
+
 test('an armed wakeup shows a countdown in the status bar', (h) => {
   const els = statusOf(h, { wakeup_at: h.now / 1000 + 300 });
   assert(!els.field.hidden, 'the field stayed hidden while a wakeup was armed');

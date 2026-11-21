@@ -515,26 +515,26 @@ const Status = (() => {
     }
   }
 
+  // What the rate-limit field is, whether or not it has figures: they say
+  // only how much, and "--" says nothing at all.
+  const RATE_LIMIT_TITLE = 'Rate limits: how much of each of the plan’s '
+    + 'usage windows has been used (5h: the five-hour session window; '
+    + '7d: the weekly ones).  When a limit is hit, the state says when it '
+    + 'resets.';
+
   function _updateRateLimits(rl) {
+    _set(elRateLimit, 'title', RATE_LIMIT_TITLE);
     if (!rl || Object.keys(rl).length === 0) {
       _set(elRateLimit, 'textContent', '--');
-      _set(elRateLimit, 'title', '');
       if (elRateLimit.style.color) elRateLimit.style.color = '';
       return;
     }
     const parts = [];
-    const tipParts = [];
     for (const [key, info] of Object.entries(rl)) {
-      const label = info.label || key;
       const pct = info.percent_used;
-      if (pct != null) {
-        const pctStr = Math.round(pct) + '%';
-        parts.push(label + ' ' + pctStr);
-        tipParts.push(`${label}: ${pctStr} used`);
-      }
+      if (pct != null) parts.push((info.label || key) + ' ' + Math.round(pct) + '%');
     }
     _set(elRateLimit, 'textContent', parts.join(' | ') || '--');
-    _set(elRateLimit, 'title', tipParts.join('\n'));
 
     // Color the rate limit based on max usage.
     const maxPct = Math.max(

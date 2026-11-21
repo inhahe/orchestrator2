@@ -572,7 +572,8 @@ def test_the_limit_message_does_not_wipe_the_rejection(tmp_path, monkeypatch):
     asyncio.run(br.run_turn("go"))
     assert st.rate_limit_status == "rejected"
     assert st.rate_limit_resets_at == RESET
-    assert state_to_status_dict(st, br.config)["busy_label"] == "rate limited"
+    assert state_to_status_dict(st, br.config)["busy_label"].startswith(
+        "rate limited · resets ")
 
 
 def test_off_by_default_it_only_says_it_could(tmp_path, monkeypatch):
@@ -1119,6 +1120,38 @@ async def _anoop(*a, **k):
 # ---------------------------------------------------------------------------
 # The status bar
 # ---------------------------------------------------------------------------
+
+def test_without_a_resume_the_label_says_when_the_limit_resets():
+    # Nothing else in the status bar says when it lifts.
+    from state import fmt_reset_time
+    st = init_state_from_config(Config())
+    st.rate_limit_status, st.rate_limit_resets_at = "rejected", RESET
+    assert state_to_status_dict(st, Config())["busy_label"] == (
+        f"rate limited · resets {fmt_reset_time(RESET)}")
+
+
+def test_a_hit_limit_still_shows_how_much_of_each_window_is_used():
+    # The figures matter most while a limit is hit; they were dropped then.
+    st = init_state_from_config(Config())
+    st.is_subscription = True
+    st.rate_limit_status, st.rate_limit_resets_at = "rejected", RESET
+    st.rate_limit_utils = {"seven_day": 0.62, "five_hour": 1.0}
+    limits = state_to_status_dict(st, Config())["rate_limits"]
+    assert list(limits) == ["5h", "7d"]
+    assert limits["5h"]["percent_used"] == 100.0
+    assert limits["7d"]["percent_used"] == 62.0
+
+
+def test_a_limit_is_in_force_until_its_reset():
+    from state import is_rate_limited
+    st = init_state_from_config(Config())
+    assert not is_rate_limited(st, int(NOW))
+    st.rate_limit_status, st.rate_limit_resets_at = "rejected", int(NOW) + 60
+    assert is_rate_limited(st, int(NOW))
+    assert not is_rate_limited(st, int(NOW) + 60), "still in force at its reset"
+    st.rate_limit_status = "allowed"
+    assert not is_rate_limited(st, int(NOW))
+
 
 def test_the_label_says_when_it_resumes():
     st = init_state_from_config(Config())

@@ -200,6 +200,29 @@ CLOCK_UTIL_MUTATIONS = [
      "    return `${h}:${m}:${String(s).padStart(2, '0')}`;"),
 ]
 
+# A hit usage limit says when it resets, and its windows' figures stay.
+# tests/test_resume_after_limit.py, tests/reconnect_on_show.test.js.
+RATELIMIT_STATE_MUTATIONS = [
+    ("a hit limit with no resume armed says nothing of when it lifts",
+     "        busy_label = \"rate limited\" + (\n"
+     "            resumes or f\" · resets {fmt_reset_time(int(state.rate_limit_resets_at))}\")\n",
+     "        busy_label = \"rate limited\" + resumes\n"),
+
+    ("a hit limit drops its windows' figures",
+     "        for w in known + others:\n",
+     "        for w in ([] if is_rate_limited(state, now_ts) else known + others):\n"),
+
+    ("a limit is still in force at its reset",
+     "                and state.rate_limit_resets_at > now)\n",
+     "                and state.rate_limit_resets_at >= now)\n"),
+]
+
+RATELIMIT_STATUS_MUTATIONS = [
+    ("the rate-limit field is left with no tooltip, or a stale one",
+     "    _set(elRateLimit, 'title', RATE_LIMIT_TITLE);\n",
+     ""),
+]
+
 STATUSLOOP_MUTATIONS = [
     ("the loop counts down in another shape than the clocks beside it",
      "    let text = left < 1 ? 'now' : Util.formatDuration(Math.round(left));",
@@ -9572,6 +9595,10 @@ TARGETS = {
                     CLOCK_STATE_MUTATIONS, "pytest"),
     "clock-util": ("static/util.js", "tests/test_clock_format.py",
                    CLOCK_UTIL_MUTATIONS, "pytest"),
+    "ratelimit-state": ("state.py", "tests/test_resume_after_limit.py",
+                        RATELIMIT_STATE_MUTATIONS, "pytest"),
+    "ratelimit-status": ("static/status.js", "tests/reconnect_on_show.test.js",
+                         RATELIMIT_STATUS_MUTATIONS, "node"),
     "statusloop": ("static/status.js", "tests/reconnect_on_show.test.js",
                    STATUSLOOP_MUTATIONS, "node"),
     "chat-modal": ("static/chat.js", "tests/reconnect_on_show.test.js",

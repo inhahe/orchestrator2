@@ -180,7 +180,7 @@ def test_the_status_bar_says_what_a_key_session_spent_on_keys():
     assert "API key (Anthropic Console sign-in)" in s["plan_title"]
     assert "not the key's balance" in s["plan_title"]
     assert "$1997.3091" in s["plan_title"]
-    assert s["rate_field"] is None
+    assert s["rate_limits"] == {}
 
 
 def test_the_status_bar_shows_the_plan_for_a_subscription():
