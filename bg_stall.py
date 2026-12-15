@@ -25,12 +25,17 @@ So this module does not decide a task is *finished* -- it never removes a row or
 invents a completion. It decides whether a task is still *doing* anything, which
 is a question we can actually answer:
 
-* **output** -- the CLI streams the task's stdout to a file whose path we can
-  resolve; a size/mtime that has not moved is a task producing nothing;
+* **output** -- the CLI streams the task's stdout to a file we can find; a
+  size/mtime that has not moved is a task producing nothing.  A background
+  agent's file is its transcript, so it moves with every step the agent takes;
+* **progress** -- the CLI's ``task_progress`` messages, which it sends for an
+  agent as it works;
 * **CPU** -- the task's own process, found among the CLI's descendants; zero CPU
-  growth is a task computing nothing.
+  growth is a task computing nothing;
+* **disk I/O** -- read and write operation counts for the same process tree,
+  which move for a task copying data while its CPU stays near zero.
 
-Only when *both* say "nothing, for a long time" is a task called ``STALLED``,
+Only when *all* say "nothing, for a long time" is a task called ``STALLED``,
 and only ``STALLED`` stops a task from holding open the things background work
 is allowed to hold open (idle teardown, a deferred ``/model``, bg-wait parking).
 If we cannot find the process we cannot prove the CPU half, so the worst we will
@@ -41,6 +46,7 @@ a session that *is* working, reaped because it looked idle.
 
 from __future__ import annotations
 
+import os
 import re
 import tempfile
 from pathlib import Path
@@ -63,33 +69,57 @@ QUIET = "quiet"       # produced nothing for a while, but we cannot see its proc
 STALLED = "stalled"   # produced nothing *and* burned no CPU: proven hung
 
 
-def _sanitize(s: str) -> str:
-    """Match the CLI's path sanitiser (any non-alphanumeric to ``-``)."""
-    return re.sub(r"[^a-zA-Z0-9]", "-", s)
+def cli_temp_root(tempdir: str | None = None) -> Path:
+    """The directory the CLI keeps its per-session scratch under.
 
-
-def task_output_path(cwd: str, session_id: str, task_id: str,
-                     *, tempdir: str | None = None) -> Path:
-    """Where the CLI streams *task_id*'s stdout.
-
-    Derived rather than configured, because the CLI tells us this path only in
-    the *completion* notification -- which is exactly the message a stuck task
-    never sends.  The tool result that starts a task does state it in prose
-    ("Output is being written to: ..."), so this layout is observable:
-
-        %TEMP%/claude/<sanitised cwd>/<session id>/tasks/<task id>.output
-
-    A wrong guess is safe: the file simply will not exist, the probe reports no
-    output information, and the task can never be called STALLED on the CPU
-    half alone.
+    *tempdir* overrides the base, for tests.  Otherwise the base is the CLI's
+    own: ``CLAUDE_CODE_TMPDIR`` when set -- the CLI inherits the hub's
+    environment -- else the temp directory (``/tmp`` off Windows), and the
+    directory in it is ``claude`` on Windows and ``claude-<uid>`` elsewhere.
     """
-    base = Path(tempdir or tempfile.gettempdir())
+    if tempdir is not None:
+        base = tempdir
+    else:
+        base = (os.environ.get("CLAUDE_CODE_TMPDIR")
+                or (tempfile.gettempdir() if os.name == "nt" else "/tmp"))
+    name = "claude" if os.name == "nt" else f"claude-{os.getuid()}"
+    return Path(base) / name
+
+
+def find_task_output(session_id: str, task_id: str,
+                     *, tempdir: str | None = None) -> Path | None:
+    """The file the CLI streams *task_id*'s stdout to, or None if none exists.
+
+    The CLI names this path only in prose, in the tool result that starts the
+    task ("Output is being written to: ..."), and in the completion
+    notification -- which is the one message a stuck task never sends.  So it
+    is found on disk instead, at
+
+        <cli_temp_root>/<project folder>/<session id>/tasks/<task id>.output
+
+    The project folder's name is the CLI's own choice and cannot be computed
+    from the cwd (an opaque hash in current builds, a sanitised cwd in older
+    ones, and either way not what ``Path.resolve`` makes of a drive mapped to a
+    share), so any folder is accepted there: the session id, a UUID, is what
+    picks out the session.
+
+    Not finding it leaves the output signal still, so the task is judged on
+    its progress reports and its process's CPU and disk I/O alone -- and with
+    no process identified (a background agent) it is QUIET at worst.
+    """
+    root = cli_temp_root(tempdir)
     try:
-        resolved = str(Path(cwd).resolve(strict=False))
+        folders = list(root.iterdir())
     except OSError:
-        resolved = cwd
-    return (base / "claude" / _sanitize(resolved) / str(session_id)
-            / "tasks" / f"{task_id}.output")
+        return None
+    for folder in folders:
+        candidate = folder / session_id / "tasks" / f"{task_id}.output"
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
 
 
 def read_output_signature(path: Path) -> tuple[int, float] | None:
@@ -269,14 +299,20 @@ def update_probe(entry: dict, *, now: float,
 
 def quiet_for(entry: dict, *, now: float) -> float:
     """Seconds since this task last did anything we could observe."""
-    # max, not min: quiet means *neither* signal has moved, so the clock runs
-    # from the most recent evidence of activity.  Taking the older of the two
-    # would call a task stalled while its output file was still growing.
-    quiet_since = max(
+    # max, not min: quiet means *no* signal has moved, so the clock runs from
+    # the most recent evidence of activity.  Taking the oldest would call a
+    # task stalled while its output file was still growing.
+    signals = [
         entry.get("output_changed_at", now),
         entry.get("cpu_changed_at", now),
         entry.get("io_changed_at", now),
-    )
+    ]
+    # Only when the CLI has sent one: a task it never reports progress for
+    # (a shell command) must not have this signal default to "just now".
+    progress_at = entry.get("last_progress_at")
+    if progress_at is not None:
+        signals.append(progress_at)
+    quiet_since = max(signals)
     return max(0.0, now - quiet_since)
 
 

@@ -2303,8 +2303,18 @@ GHOSTQUEUE_MUTATIONS = [
 BGSTALL_MUTATIONS = [
     ("the quiet clock runs from the *older* signal, so a task whose output "
      "file is still growing is called stalled -- the bug the first draft had",
-     '    quiet_since = max(\n        entry.get("output_changed_at", now),\n        entry.get("cpu_changed_at", now),\n        entry.get("io_changed_at", now),\n    )',
-     '    quiet_since = min(\n        entry.get("output_changed_at", now),\n        entry.get("cpu_changed_at", now),\n        entry.get("io_changed_at", now),\n    )'),
+     '    quiet_since = max(signals)',
+     '    quiet_since = min(signals)'),
+
+    ("the CLI's progress reports are ignored, so a background agent that is "
+     "working -- it has no process to sample -- reads as silent",
+     '    if progress_at is not None:\n        signals.append(progress_at)\n',
+     ''),
+
+    ("a task the CLI never reports progress for has the signal default to "
+     "'just now', so nothing is ever quiet and a hung task pins the session",
+     '    progress_at = entry.get("last_progress_at")',
+     '    progress_at = entry.get("last_progress_at", now)'),
 
     ("a task we merely lost track of is declared stalled, releasing every "
      "gate holding a session that may well be working",
@@ -2383,12 +2393,27 @@ BGSTALL_MUTATIONS = [
      "            continue",
      "        cmdline = \" \".join(proc.cmdline() or [])"),
 
-    ("the output path stops matching the CLI's layout, so no task ever has "
-     "output information and the CPU half decides alone",
-     '    return (base / "claude" / _sanitize(resolved) / str(session_id)\n'
-     '            / "tasks" / f"{task_id}.output")',
-     '    return (base / "claude" / str(session_id)\n'
-     '            / "tasks" / f"{task_id}.output")'),
+    ("the project folder is computed from the cwd again, so no session on a "
+     "current CLI ever has output information and every agent reads as silent",
+     '        folders = list(root.iterdir())',
+     '        folders = [root / re.sub(r"[^a-zA-Z0-9]", "-", '
+     'str(Path.cwd().resolve()))]'),
+
+    ("the session id no longer picks the file out, so a task is looked for "
+     "where no session keeps one",
+     '        candidate = folder / session_id / "tasks" / f"{task_id}.output"',
+     '        candidate = folder / "tasks" / f"{task_id}.output"'),
+
+    ("a missing temp root raises instead of reporting nothing",
+     '    try:\n        folders = list(root.iterdir())\n    except OSError:\n'
+     '        return None',
+     '    folders = list(root.iterdir())'),
+
+    ("CLAUDE_CODE_TMPDIR is ignored, so a CLI told to keep its scratch "
+     "elsewhere is looked for in the wrong place",
+     '        base = (os.environ.get("CLAUDE_CODE_TMPDIR")\n'
+     '                or (tempfile.gettempdir() if os.name == "nt" else "/tmp"))',
+     '        base = (tempfile.gettempdir() if os.name == "nt" else "/tmp")'),
 
     ("a missing output file raises instead of reporting nothing",
      "    try:\n"
@@ -2427,6 +2452,25 @@ BGSTALL_MUTATIONS = [
     ('I/O is measured in bytes, so a task re-reading the same cached page looks idle',
      '            ops = int(io.read_count) + int(io.write_count)',
      '            ops = int(io.read_bytes) + int(io.write_bytes)'),
+]
+
+BGSTALLPROBE_MUTATIONS = [
+    ("the found output file is not kept, so the probe searches every session "
+     "folder the CLI ever made again every fifteen seconds",
+     '            entry["output_path"] = out_path\n',
+     ''),
+
+    ("a known output file is searched for again regardless, and lost when the "
+     "search cannot find it",
+     '        if known_path is None:\n'
+     '            found = find_task_output(session_id, tid, tempdir=tempdir)',
+     '        if True:\n'
+     '            found = find_task_output(session_id, tid, tempdir=tempdir)'),
+
+    ("the found file is never read, so the output signal stays blind",
+     '        sig = (read_output_signature(Path(known_path))\n'
+     '               if known_path is not None else None)',
+     '        sig = None'),
 ]
 
 BGSTALLWIRE_MUTATIONS = [
@@ -9621,6 +9665,8 @@ TARGETS = {
                    GHOSTQUEUE_MUTATIONS, "pytest"),
     "bgstall": ("bg_stall.py", "tests/test_bg_stall.py",
                 BGSTALL_MUTATIONS, "pytest"),
+    "bgstall-probe": ("sdk_bridge.py", "tests/test_bg_stall.py",
+                      BGSTALLPROBE_MUTATIONS, "pytest"),
     "btw": ("sdk_bridge.py", "tests/test_queue_drain.py",
             BTW_MUTATIONS, "pytest"),
     "btwfork": ("btw.py", "tests/test_btw_fork.py",

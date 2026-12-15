@@ -1769,11 +1769,25 @@ things, and the disagreement was an abandoned hung process nobody could see.
 
 `bg_stall.py` therefore does **not** decide a task is finished — it never
 removes a row or invents a completion. It decides whether a task is still
-*doing* anything, which is answerable from two signals:
+*doing* anything, which is answerable from these signals:
 
-- **output** — the CLI streams task stdout to a path we can derive
-  (`%TEMP%/claude/<sanitised cwd>/<session>/tasks/<task id>.output`); a
-  size/mtime that has not moved is a task producing nothing;
+- **output** — the CLI streams task stdout to
+  `<temp>/claude/<project folder>/<session>/tasks/<task id>.output`; a
+  size/mtime that has not moved is a task producing nothing. The file is
+  *found*, not derived (`find_task_output`), and its path kept on the entry
+  (`output_path`) once found. The CLI states the path only in the starting tool
+  result's prose and in the completion a stuck task never sends, and the
+  project folder's name is not computable: current builds use an opaque hash,
+  older ones the sanitised cwd, and a cwd on a drive mapped to a share
+  resolves to a name the CLI never used. So any folder is accepted there, and
+  the session id, a UUID, picks the file out. `<temp>` is
+  `CLAUDE_CODE_TMPDIR` when set, else the temp directory (`/tmp` and
+  `claude-<uid>` off Windows), as in the CLI. A background agent's file is a
+  hard link to its transcript, so it grows with every step the agent takes;
+- **progress** — the CLI's `task_progress` messages (`last_progress_at`),
+  which it sends for an agent as it works. A background agent has no command
+  line to match a process by, so without these and its output file the panel
+  would call a working agent silent;
 - **CPU** — the task's process tree, summed. The descendants matter: what we
   match is the task's *shell*, and a shell sleeps while a child compiles or
   runs tests, so reading it alone reports a flat zero for a task working hard.
@@ -1798,18 +1812,28 @@ fixture-only suite had the shell at fault (single process, so the descendant
 sum looked unnecessary), the match passing (hand-written command lines are not
 wrapped), and the outermost-vs-innermost choice backwards.
 
-Only when **all three** have been still for `STALL_AFTER_S` (300 s, the same
+Only when **every signal** has been still for `STALL_AFTER_S` (300 s, the same
 bar as the idle grace) is a task `STALLED`. If the process cannot be identified the
 CPU half is unprovable, so the worst said is `QUIET`, which annotates and
 changes nothing — "I lost track of it" is a statement about us, not the task.
 Guessing the other way would reintroduce the failure this project keeps
 re-learning: a session that *is* working, reaped because it looked idle.
 
-**What STALLED changes is holds, not rows.** Six places let background work
+A background agent (`task_type` `local_agent`) is always in that position: it
+has no command line, so it is never `STALLED`, only `QUIET` when its transcript
+and its progress messages have both stopped. Its row exists only while it is
+taking steps (model requests and tool calls), not while it waits for a job of
+its own: when it stops to wait for a background job, the CLI reports
+the agent *completed*, the job's own row holds the gates meanwhile (and is
+judged like any other job), and the agent is reported *started* again, under
+the same task id, when the job's end wakes it.
+
+**What STALLED changes is holds, not rows.** Eight places let background work
 defer something — idle teardown, a deferred `/model`, its flush, the
-`bg-all-done` wakeup, the rolling context trim, and bg-wait parking. All six go
-through `SDKBridge._active_bg_tasks()`, and a test pins the count so a seventh
-reading the raw registry can't quietly appear. This matters most for the idle
+`bg-all-done` wakeup, the rolling context trim, bg-wait parking, the CLI restart
+for a new compaction, and the bg-done bell at the end of a task's turn. All
+eight go through `SDKBridge._active_bg_tasks()`, and a test pins the count so a
+ninth reading the raw registry can't quietly appear. This matters most for the idle
 teardown, whose deferral is deliberately *unbounded*: "a session that keeps
 working is succeeding at its job" is right, and exactly why a task burning no
 CPU must not count — it would pin the runtime until the hub died.
@@ -1826,7 +1850,8 @@ The 2 s status ticker drives the probe, rate-limited to `BG_PROBE_INTERVAL_S`
 (15 s) and run in a thread — the Windows process-tree walk is not free, and it
 shares an event loop with token streaming.
 
-Tests: `tests/test_bg_stall.py`; mutation targets `bgstall`, `bgstall-wire`.
+Tests: `tests/test_bg_stall.py`; mutation targets `bgstall`, `bgstall-probe`,
+`bgstall-wire`.
 
 ### `/btw` — a forked side conversation
 

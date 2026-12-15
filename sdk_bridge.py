@@ -157,11 +157,11 @@ from bg_stall import (
     active_tasks,
     STALLED,
     describe_stall,
+    find_task_output,
     find_task_process,
     process_activity,
     read_output_signature,
     stall_state,
-    task_output_path,
     update_probe,
 )
 from session import (
@@ -852,9 +852,17 @@ def _btw_text_blocks(msg: Any) -> list[str]:
 
 
 def _probe_bg_tasks_blocking(
-    cwd: str, session_id: str, tasks: dict[str, str], cli_pid: int | None,
-) -> dict[str, tuple[Any, float | None, int | None, int | None, float | None]]:
+    session_id: str, tasks: dict[str, tuple[str, str | None]],
+    cli_pid: int | None, *, tempdir: str | None = None,
+) -> dict[str, tuple[Any, float | None, int | None, int | None, float | None,
+                     str | None]]:
     """Stat each task's output file and sample its process tree's activity.
+
+    *tasks* maps each task id to its command and the output file found for it
+    on an earlier probe (None until one is found).  Each result is
+    ``(output signature, cpu seconds, io operations, pid, pid create time,
+    output file)``; the caller keeps the output file, so a task's file is
+    searched for only until it has been found once.  *tempdir* is for tests.
 
     Blocking on purpose -- the caller runs it in a thread.  The child walk is
     done once for all tasks rather than per task: on Windows that walk is the
@@ -869,9 +877,14 @@ def _probe_bg_tasks_blocking(
             descendants = psutil.Process(cli_pid).children(recursive=True)
         except Exception:
             descendants = []
-    out: dict[str, tuple[Any, float | None, int | None, int | None, float | None]] = {}
-    for tid, command in tasks.items():
-        sig = read_output_signature(task_output_path(cwd, session_id, tid))
+    out: dict[str, tuple[Any, float | None, int | None, int | None,
+                         float | None, str | None]] = {}
+    for tid, (command, known_path) in tasks.items():
+        if known_path is None:
+            found = find_task_output(session_id, tid, tempdir=tempdir)
+            known_path = str(found) if found is not None else None
+        sig = (read_output_signature(Path(known_path))
+               if known_path is not None else None)
         proc = find_task_process(command, descendants)
         created = None
         if proc is not None:
@@ -881,7 +894,8 @@ def _probe_bg_tasks_blocking(
                 created = None
         activity = process_activity(proc)
         cpu_s, io_ops = activity if activity is not None else (None, None)
-        out[tid] = (sig, cpu_s, io_ops, getattr(proc, "pid", None), created)
+        out[tid] = (sig, cpu_s, io_ops, getattr(proc, "pid", None), created,
+                    known_path)
     return out
 
 
@@ -2957,22 +2971,22 @@ class SDKBridge:
         if not sid:
             return
         wanted = {
-            tid: (entry.get("command") or "")
+            tid: (entry.get("command") or "", entry.get("output_path"))
             for tid, entry in state.background_tasks.items()
         }
         try:
             probes = await asyncio.to_thread(
-                _probe_bg_tasks_blocking, self.config.cwd, sid, wanted,
-                self._cli_pid(),
+                _probe_bg_tasks_blocking, sid, wanted, self._cli_pid(),
             )
         except Exception as exc:
             log.debug("bg stall probe failed: %r", exc)
             return
         newly_stalled = []
-        for tid, (sig, cpu, io_ops, pid, created) in probes.items():
+        for tid, (sig, cpu, io_ops, pid, created, out_path) in probes.items():
             entry = state.background_tasks.get(tid)
             if entry is None:
                 continue          # finished while we were probing
+            entry["output_path"] = out_path
             was = stall_state(entry, now=now)
             update_probe(entry, now=now, output_sig=sig, cpu_s=cpu,
                          io_ops=io_ops)
