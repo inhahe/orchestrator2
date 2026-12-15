@@ -355,12 +355,12 @@ def test_an_unreadable_process_is_skipped_not_fatal():
 # The output path
 # --------------------------------------------------------------------------
 
-SID = "4b824976-bf11-4f45-a932-8db4753523f6"
+SID = "deadbeef-0000-4000-8000-000000000001"
 
 # A real starting tool result, from a background Bash call on CLI 2.1.321.
 STARTED = ("Command running in background with ID: bpi684w3o. Output is being "
-           "written to: C:\\Users\\Computer\\AppData\\Local\\Temp\\claude\\"
-           "ca7931aaad00740b\\4b824976-bf11-4f45-a932-8db4753523f6\\tasks\\"
+           "written to: C:\\Users\\someone\\AppData\\Local\\Temp\\claude\\"
+           "0123456789abcdef\\deadbeef-0000-4000-8000-000000000001\\tasks\\"
            "bpi684w3o.output. You will be notified when it completes. To check "
            "interim output, use Read on that file path.")
 
@@ -372,7 +372,11 @@ def _cli_root(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path))
     if os.name != "nt":
         monkeypatch.setattr(os, "getuid", lambda: 0, raising=False)
-    return cli_temp_root()
+    root = cli_temp_root()
+    # Fixtures are written under this root: should the override ever stop
+    # working, fail here rather than write into the CLI's real temp root.
+    assert tmp_path in root.parents, f"{root} is not under {tmp_path}"
+    return root
 
 
 def _cli_output(root, folder, session_id, task_id, text="x"):
@@ -388,8 +392,8 @@ def test_the_starting_tool_result_names_the_output_file():
     """The CLI's own word on the path, whatever its temp root and folder
     naming -- including a root the hub cannot see."""
     assert stated_output_path(STARTED) == (
-        "C:\\Users\\Computer\\AppData\\Local\\Temp\\claude\\ca7931aaad00740b\\"
-        "4b824976-bf11-4f45-a932-8db4753523f6\\tasks\\bpi684w3o.output")
+        "C:\\Users\\someone\\AppData\\Local\\Temp\\claude\\0123456789abcdef\\"
+        "deadbeef-0000-4000-8000-000000000001\\tasks\\bpi684w3o.output")
 
 
 def test_a_stated_path_with_output_in_a_folder_name_is_read_whole():
@@ -415,7 +419,7 @@ def test_the_output_file_is_found_under_the_clis_hashed_folder(tmp_path,
     """The layout of a live session on CLI 2.1.321, which names the project
     folder with a hash that cannot be computed from the cwd."""
     root = _cli_root(tmp_path, monkeypatch)
-    want = _cli_output(root, "ca7931aaad00740b", SID, "bxyeut9sj")
+    want = _cli_output(root, "0123456789abcdef", SID, "bxyeut9sj")
 
     assert find_task_output(SID, "bxyeut9sj", project_folders()) == want
 
@@ -423,8 +427,8 @@ def test_the_output_file_is_found_under_the_clis_hashed_folder(tmp_path,
 def test_the_older_sanitised_cwd_folder_is_found_too(tmp_path, monkeypatch):
     """A session started by an older CLI writes under the sanitised cwd."""
     root = _cli_root(tmp_path, monkeypatch)
-    sid = "43ee6a50-3185-4986-bd85-485dfd654408"
-    want = _cli_output(root, "D--visual-studio-projects-backup", sid,
+    sid = "deadbeef-0000-4000-8000-000000000002"
+    want = _cli_output(root, "D--projects-example", sid,
                        "bnexix9sl")
 
     assert find_task_output(sid, "bnexix9sl", project_folders()) == want
@@ -436,9 +440,9 @@ def test_a_session_under_two_project_folders_finds_the_tasks_own_file(
     directory under both names. The task id says which one holds its file;
     the stale one, listed first ('-' sorts before hex digits), must not win."""
     root = _cli_root(tmp_path, monkeypatch)
-    _cli_output(root, "--DESKTOP-T84VAT6-D-visual-studio-projects-backup", SID,
+    _cli_output(root, "--UNC-HOST-D-projects-example", SID,
                 "older1")
-    want = _cli_output(root, "ca7931aaad00740b", SID, "bxyeut9sj")
+    want = _cli_output(root, "0123456789abcdef", SID, "bxyeut9sj")
 
     assert find_task_output(SID, "bxyeut9sj", project_folders()) == want
 
@@ -448,7 +452,7 @@ def test_another_sessions_file_with_the_same_task_id_is_not_taken(
     """The session id picks the file out together with the task id: a folder
     full of other sessions must not lend one of theirs."""
     root = _cli_root(tmp_path, monkeypatch)
-    _cli_output(root, "ca7931aaad00740b",
+    _cli_output(root, "0123456789abcdef",
                 "11111111-2222-3333-4444-555555555555", "bxyeut9sj")
 
     assert find_task_output(SID, "bxyeut9sj", project_folders()) is None
@@ -524,7 +528,7 @@ def test_a_stated_path_with_no_file_is_searched_past(tmp_path, monkeypatch):
     search still finds the real file."""
     from sdk_bridge import _probe_bg_tasks_blocking
     root = _cli_root(tmp_path, monkeypatch)
-    real = _cli_output(root, "ca7931aaad00740b", SID, "b1", text="12345")
+    real = _cli_output(root, "0123456789abcdef", SID, "b1", text="12345")
 
     found, searched, out = _probe_bg_tasks_blocking(
         SID, {"b1": ("", str(tmp_path / "nowhere" / "b1.output"), True)}, None)
@@ -538,7 +542,7 @@ def test_the_probe_searches_only_while_allowed(tmp_path, monkeypatch):
     to be kept -- but not once its searches are used up."""
     from sdk_bridge import _probe_bg_tasks_blocking
     root = _cli_root(tmp_path, monkeypatch)
-    path = _cli_output(root, "ca7931aaad00740b", SID, "bxyeut9sj",
+    path = _cli_output(root, "0123456789abcdef", SID, "bxyeut9sj",
                        text="12345")
 
     found, searched, out = _probe_bg_tasks_blocking(
@@ -726,7 +730,7 @@ def test_the_bridge_finds_and_keeps_an_unstated_output_file(tmp_path,
     """A monitor states no path: the probe finds its file by session and task
     id, and keeps the path for later probes."""
     root = _cli_root(tmp_path, monkeypatch)
-    path = _cli_output(root, "ca7931aaad00740b", SID, "bxyeut9sj",
+    path = _cli_output(root, "0123456789abcdef", SID, "bxyeut9sj",
                        text="12345")
     br, st = _bridge_with(None)
     st.session_id = SID
@@ -756,7 +760,7 @@ def test_the_search_for_an_unstated_file_stops_after_its_probes(tmp_path,
 
     for _ in range(OUTPUT_SEARCH_PROBES + 2):
         _probe_once(br)
-    _cli_output(root, "ca7931aaad00740b", SID, "bxyeut9sj")
+    _cli_output(root, "0123456789abcdef", SID, "bxyeut9sj")
     _probe_once(br)
 
     entry = st.background_tasks["bxyeut9sj"]
