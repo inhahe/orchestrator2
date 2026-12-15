@@ -1845,6 +1845,11 @@ job's end wakes it. The Agent tool's own result, which for a background agent
 arrives at once ("Async agent launched…"), must not end that row:
 `complete_tool` clears the rows left under a Task or Agent tool use when it
 finishes, but not after a launch, when the row under it is the live agent's.
+The CLI sends that result as a list of text blocks, which the SDK passes on as
+dicts (`{"type": "text", "text": …}`), as it does an MCP tool's result;
+`summarize_tool_result` joins their text. Read as nothing (until 2026-12-15),
+the launch went unrecognised and the row with it, at once, and every such
+result was drawn empty.
 
 **What STALLED changes is holds, not rows.** Nine places let background work
 defer something. Eight are in the bridge — the CLI restart for a new

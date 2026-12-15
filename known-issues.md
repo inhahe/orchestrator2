@@ -1,5 +1,16 @@
 # Known issues / tech debt — orchestrator2
 
+## A background agent's row vanished at its launch, and MCP results were drawn empty — FIXED (2026-12-15)
+
+`summarize_tool_result` read a tool result's content blocks only as objects
+with `.text`, but the SDK passes the CLI's blocks on as dicts. An Agent
+launch's result ("Async agent launched…") therefore read as "", so
+`complete_tool` took it for a finished agent and dropped the agent's row the
+moment it was launched (15f1646's fix was tested with a string, which the CLI
+does not send): no progress, no stall watch, no "bg wait", and none of the
+gates background work holds. Every MCP tool result was drawn empty in the
+live chat the same way. Fixed: text blocks given as dicts are read.
+
 ## Another machine on the `D:` share could not start: agent-comms was "missing" — FIXED (2026-11-15)
 
 Logoplex3 reaches this tree through a `D:` mapped to `\\Logoplex4\D`, and so

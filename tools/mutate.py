@@ -2550,6 +2550,14 @@ BGSTALLPROBE_MUTATIONS = [
 ]
 
 BGSTALLTOOLS_MUTATIONS = [
+    ("a tool result sent as text blocks reads as nothing: an agent's launch "
+     "is not recognised and its row goes at once, and an MCP tool's result is "
+     "drawn empty",
+     "                elif isinstance(c, dict):\n"
+     "                    if c.get(\"type\") == \"text\" and isinstance(c.get(\"text\"), str):\n"
+     "                        parts.append(c[\"text\"])\n",
+     ""),
+
     ("an agent's launch result ends its live row, so a working background "
      "agent stops holding the session's gates",
      '    launched = (result_text or "").lstrip().startswith(ASYNC_AGENT_LAUNCHED)',

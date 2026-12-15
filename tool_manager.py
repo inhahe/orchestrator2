@@ -751,7 +751,9 @@ def summarize_tool_result(result_content: Any) -> str:
     """Extract and truncate tool result text from an SDK ToolResultBlock.
 
     Accepts either an SDK block (with ``.content`` / ``.text``) or a
-    plain string.
+    plain string.  A block's content is a string, or a list of the CLI's
+    content blocks as it sent them -- dicts, ``{"type": "text", "text": ...}``
+    (an Agent's result, an MCP tool's) -- whose text parts are joined.
     """
     if isinstance(result_content, str):
         text = result_content
@@ -764,6 +766,9 @@ def summarize_tool_result(result_content: Any) -> str:
             for c in content:
                 if isinstance(c, str):
                     parts.append(c)
+                elif isinstance(c, dict):
+                    if c.get("type") == "text" and isinstance(c.get("text"), str):
+                        parts.append(c["text"])
                 elif hasattr(c, "text"):
                     parts.append(c.text)
             text = "\n".join(parts)

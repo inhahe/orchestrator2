@@ -712,6 +712,38 @@ def test_an_agents_launch_result_does_not_end_its_row():
     assert "a1" in st.background_tasks
 
 
+def test_an_agents_launch_result_as_the_cli_sends_it_does_not_end_its_row():
+    """The same, with the result as the CLI sends it (2.1.321): a list of
+    text blocks, which the SDK hands on as dicts.  Read as text, the launch
+    is recognised; read as nothing, the agent's row went at once -- its
+    progress, its stall watch and the gates it holds with it."""
+    from claude_agent_sdk import ToolResultBlock
+    from tool_manager import (complete_tool, register_bg_task, register_tool_use,
+                              summarize_tool_result)
+    _br, st = _bridge_with(None)
+    register_tool_use(st, "tu-a", "Agent", {"prompt": "do the task",
+                                            "run_in_background": True})
+    register_bg_task(st, "a1", "local_agent", "a task", tool_use_id="tu-a")
+    block = ToolResultBlock("tu-a", [
+        {"type": "text", "text": "Async agent launched successfully. (This tool "
+                                 "result is internal metadata)"}], None)
+
+    complete_tool(st, "tu-a", summarize_tool_result(block), False)
+
+    assert "a1" in st.background_tasks
+
+
+def test_a_tool_result_of_text_blocks_reads_as_its_text():
+    """An MCP tool's result comes the same way, and was drawn empty."""
+    from claude_agent_sdk import ToolResultBlock
+    from tool_manager import summarize_tool_result
+    block = ToolResultBlock("tu-m", [{"type": "text", "text": "page closed"},
+                                     {"type": "image", "source": {}},
+                                     {"type": "text", "text": "2 tabs left"}], None)
+
+    assert summarize_tool_result(block) == "page closed\n2 tabs left"
+
+
 def test_a_finished_agents_leftover_rows_are_still_cleared():
     """When the Agent tool returns its agent's report, rows still registered
     under it are leaks, and go."""
