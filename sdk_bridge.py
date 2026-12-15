@@ -1136,6 +1136,12 @@ class SDKBridge:
         # The watches on stops the CLI took (_stop_not_landed), kept so that
         # a running one is not collected.
         self._stop_watches: set[asyncio.Task] = set()
+        # What came after a turn of ours' result while the turn still held
+        # the stream -- a list from that result until it is handed on, in
+        # order, to the between-turns path (_flush_after_result) -- and the
+        # lock held while that is under way.
+        self._after_result: list[Any] | None = None
+        self._after_result_lock = asyncio.Lock()
         # The session a turn of ours last ran in (_note_worked_in).
         self._worked_in_sid: str | None = None
         # The CLI has been found not to say its state (_say_the_cli_is_wordless).
@@ -3682,17 +3688,52 @@ class SDKBridge:
         if self._from_background_agent(msg):
             self._take_background_agent_message(msg)
             return
+        # A turn of ours owns what comes until its result; after it, a
+        # message is between turns, though the turn may still hold the stream.
+        ours = self.turn_active.is_set() and self._after_result is None
         # Judged as it arrives, not as it is handled: what a turn's queue
         # hands on later came before what the CLI has said since.
-        if (not self.turn_active.is_set()
+        if (not ours
                 and isinstance(msg, (AssistantMessage, UserMessage))
                 and self._after_cli_idle(msg)):
             return
         self._track_stream(msg)
+        if self._after_result is not None:
+            # The turn stops reading at its result, and the between-turns
+            # path is not the stream's until the turn lets go of it.
+            if self.turn_active.is_set():
+                self._after_result.append(msg)
+                return
+            # It has: what waits goes first (or has, if a flush is under way).
+            await self._flush_after_result()
         if self.turn_active.is_set():
             await self.turn_msg_queue.put(msg)
+            if isinstance(msg, ResultMessage):
+                self._after_result = []
         else:
             await self._handle_async_message(msg)
+
+    async def _flush_after_result(self) -> None:
+        """Hand what came after a turn of ours' result, while the turn still
+        held the stream, to the between-turns path, in the order it came --
+        once the turn has let go of the stream.  One flush at a time: a
+        second waits for the first, and so does what _route has in hand, so
+        nothing overtakes what came before it.  Called by whoever lets go of
+        the stream, before anyone claims it, and by _route for a message that
+        finds it waiting."""
+        if self._after_result is None or self.turn_active.is_set():
+            return
+        async with self._after_result_lock:
+            try:
+                while self._after_result:
+                    msg = self._after_result.pop(0)
+                    try:
+                        await self._handle_async_message(msg)
+                    except Exception:
+                        log.exception("could not handle a %s that came after "
+                                      "a turn's result", type(msg).__name__)
+            finally:
+                self._after_result = None
 
     def _from_background_agent(self, msg: Any) -> bool:
         """Whether *msg* is a background agent's: a subagent's message
@@ -6298,6 +6339,11 @@ class SDKBridge:
         if state.pending_compact_turn_end is not None:
             await self._flush_pending_compact_turn_end()
 
+        # What came after the last turn's result goes where it belongs before
+        # this turn claims the stream (the last await before it does): claimed
+        # first, the stream would add this turn's messages to it.
+        await self._flush_after_result()
+
         # A turn is starting, so any wakeup the model scheduled earlier has been
         # superseded — cancel it.  If the model still wants the loop to continue
         # it will call ScheduleWakeup again before this turn ends.
@@ -6949,6 +6995,12 @@ class SDKBridge:
                 })
             except BaseException as bx:
                 log.warning("post-turn status_update broadcast failed: %r", bx)
+            # What came after this turn's result, while it held the stream:
+            # its end shown first, then what followed.
+            try:
+                await self._flush_after_result()
+            except BaseException as bx:
+                log.warning("handing on what came after the result failed: %r", bx)
 
         # Flush any bell that was rung during this turn.
         await self._flush_bell()
@@ -7234,6 +7286,9 @@ class SDKBridge:
         text = self._pending_cli_command
         if not text:
             return
+        # What came after the last turn's result goes where it belongs before
+        # this claims the stream; nothing is awaited after it until then.
+        await self._flush_after_result()
         state = self.state
         if (self.client is None or state.busy or state.connecting
                 or self.turn_active.is_set() or self._transport_dead
@@ -7314,6 +7369,8 @@ class SDKBridge:
                 break
             if m is not INTERRUPT_SENTINEL:
                 await self._handle_async_message(m)
+        # What came after the command's result, while it held the stream.
+        await self._flush_after_result()
         if dispatcher_died:
             # The dispatcher saw ``turn_active`` set and left recovery to the
             # turn in progress -- which was us.

@@ -9767,8 +9767,8 @@ BGAGENT_MUTATIONS = [
 
     ("nothing keeps which tool uses run, nor whether a turn of the CLI's is "
      "open",
-     "        self._track_stream(msg)\n        if self.turn_active.is_set():",
-     "        if self.turn_active.is_set():"),
+     "        self._track_stream(msg)\n        if self._after_result is not None:",
+     "        if self._after_result is not None:"),
 
     ("a tool result does not end its tool use, so a foreground agent's last "
      "words after its result still count as its turn's",
@@ -9896,11 +9896,12 @@ BGAGENT_MUTATIONS = [
      "                and self._after_cli_idle(msg)):\n            return\n",
      "                and False):\n            return\n"),
 
-    ("a message is judged by what the CLI has said by the time it is "
-     "handled, so what a turn's queue hands on is dropped",
-     "        if (not self.turn_active.is_set()\n"
+    ("a message of a turn of ours is judged as one between turns, and its "
+     "output dropped after a late word",
+     "        if (not ours\n"
      "                and isinstance(msg, (AssistantMessage, UserMessage))\n",
-     "        if (isinstance(msg, (AssistantMessage, UserMessage))\n"),
+     "        if (True\n"
+     "                and isinstance(msg, (AssistantMessage, UserMessage))\n"),
 
     ("an inferred idle is taken for the CLI's own, and a turn whose init was "
      "missed is not shown",
@@ -10075,6 +10076,38 @@ BGAGENT_MUTATIONS = [
     ("a foreground agent's plan replaces the session's in a turn of the CLI's",
      "                        and msg.parent_tool_use_id is None\n",
      ""),
+
+    ("what comes after our result goes into a queue the turn no longer reads "
+     "-- a task's end there is lost, and its row says running for good",
+     "            if isinstance(msg, ResultMessage):\n                self._after_result = []\n",
+     ""),
+
+    ("a message after our result is taken for our turn's, and one after the "
+     "CLI's 'idle' opens a turn nothing ends",
+     "        ours = self.turn_active.is_set() and self._after_result is None\n",
+     "        ours = self.turn_active.is_set()\n"),
+
+    ("what came after a turn's result is not handed on when the turn ends",
+     "            try:\n                await self._flush_after_result()\n"
+     "            except BaseException as bx:\n",
+     "            try:\n                pass\n"
+     "            except BaseException as bx:\n"),
+
+    ("what waits is not handed on before the next turn claims the stream, "
+     "and goes after it has begun",
+     "        # first, the stream would add this turn's messages to it.\n"
+     "        await self._flush_after_result()\n",
+     "        # first, the stream would add this turn's messages to it.\n"),
+
+    ("a message that finds what waits does not hand it on, and overtakes it",
+     "            # It has: what waits goes first (or has, if a flush is under way).\n"
+     "            await self._flush_after_result()\n",
+     "            # It has: what waits goes first (or has, if a flush is under way).\n"),
+
+    ("a CLI command leaves what came after its result waiting",
+     "        # What came after the command's result, while it held the stream.\n"
+     "        await self._flush_after_result()\n",
+     "        # What came after the command's result, while it held the stream.\n"),
 ]
 
 BGAGENT_STATE_MUTATIONS = [

@@ -1,5 +1,17 @@
 # Known issues / tech debt — orchestrator2
 
+## What the CLI sent just after a turn's result was lost — FIXED (2026-12-15)
+
+A turn of ours stops reading its queue at its result but holds the stream a
+moment longer while it books the turn; the dispatcher kept filing messages
+into that queue, which the next turn's start discarded unread. A background
+task that ended in that moment kept its row "running" for good -- likely part
+of the "background tasks that never end" rate (design.md) -- the CLI's next
+turn lost its `init`, and its "idle" was only noted. Found by the second
+review of the background-agent batch (Fable, "altitude"). Fixed by keeping
+what comes after the result and handing it to the between-turns path, in
+order, once the turn lets go (design.md, "What comes after a turn's result").
+
 ## A background agent held its session "working", and Ctrl+C left it so for good — FIXED (2026-12-15)
 
 Reported from two sessions. "Unreal room 2" (2026-12-15): a background agent's

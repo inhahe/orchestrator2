@@ -2366,6 +2366,28 @@ ghost turn (the CLI says idle; 1 prompt(s) queued)"). `run_turn`'s wait for
 an interrupted stream's end before a new turn (`_await_interrupt_settled`)
 has the same bound.
 
+### What comes after a turn's result
+
+A turn of ours stops reading its queue at its result, but holds the stream
+(`turn_active`) a moment longer while it books the turn -- a thread hop for
+the cost, broadcasts. Whatever the CLI sent in that moment went into the
+queue nobody would read again, and the next turn's start discarded it: a
+background task's `task_updated`/`task_notification` there left its row
+"running" for good (never STALLED if it was an agent, so holding `/model`,
+the idle teardown and the trim), the CLI's next turn lost its `init`, and an
+"idle" was only noted. So `_route` keeps what comes after a turn's result in
+`_after_result` while the turn still holds the stream, and
+`_flush_after_result` hands it to the between-turns path, in the order it
+came, once the turn lets go: at the end of `run_turn`'s `finally` (after the
+turn's own end is shown), after a `/rename` exchange, before anything claims
+the stream (`run_turn`'s last await before `turn_active`, and the `/rename`
+exchange's), and by `_route` itself for a message that finds it waiting. One
+flush at a time (`_after_result_lock`): what arrives during one waits for it,
+so nothing overtakes what came before it. A message after the result is
+between turns already, and judged as one as it arrives (`_after_cli_idle`).
+Tests: `tests/test_background_agent_stream.py` ("What comes after a turn of
+ours' result"); mutation target `bgagent`.
+
 ### A launch's `--initial-prompt`
 
 Reported 2026-09-27, after the Slate OS lanes were started with

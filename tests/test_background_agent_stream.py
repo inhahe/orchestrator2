@@ -941,7 +941,7 @@ def test_the_end_of_a_task_of_the_sessions_still_rings():
 async def _our_turn_then_the_clis(br):
     """Idle taken for the CLI's while an agent works; a turn of ours, and the
     CLI going straight on to a turn of its own (the agent's end), whose init
-    comes into our turn's queue."""
+    comes after our result while our turn still holds the stream."""
     await _launch_turn(br)
     await asyncio.sleep(4 * SETTLE)
     br.turn_active.set()
@@ -966,18 +966,34 @@ def test_a_prompt_waits_for_a_turn_whose_init_came_into_ours():
     assert prompt == "next"
 
 
-def test_the_end_of_such_a_turn_lets_the_prompt_go_even_if_it_showed_nothing():
+async def _our_turn_given_up(br):
+    """Idle taken for the CLI's while an agent works; a turn of ours that
+    run_turn stopped waiting for -- interrupted, its result late -- so the
+    CLI still has it open, and nothing of it is shown here."""
+    await _launch_turn(br)
+    await asyncio.sleep(4 * SETTLE)
+    br.turn_active.set()
+    await _send(br, _init(), _said("ours"))
+    br.turn_active.clear()
+
+
+def test_the_late_result_of_a_turn_given_up_on_lets_the_prompt_go():
+    """No ghost turn to end, and no "idle" coming: its result is what lets
+    what it held go."""
     br, state, _sent = _bridge()
 
     async def go():
-        await _our_turn_then_the_clis(br)
+        await _our_turn_given_up(br)
         state.queued_prompts.append("next")
         waiter = asyncio.create_task(br._await_next_prompt())
         await asyncio.sleep(2 * SETTLE)
+        early = waiter.done()
         await _send(br, _result())
-        return await asyncio.wait_for(waiter, 4 * SETTLE + 1)
+        return early, await asyncio.wait_for(waiter, 4 * SETTLE + 1)
 
-    assert asyncio.run(go()) == "next"
+    early, prompt = asyncio.run(go())
+    assert not early, "sent into the turn the CLI still had open"
+    assert prompt == "next"
 
 
 def test_a_cli_turn_given_up_on_does_not_hold_for_good(monkeypatch):
@@ -1004,13 +1020,13 @@ def test_a_cli_turn_given_up_on_does_not_hold_for_good(monkeypatch):
     assert prompt == "next", "held for good"
 
 
-def test_the_settle_follows_a_cli_turn_that_showed_nothing():
+def test_the_settle_follows_the_late_result_of_a_turn_given_up_on():
     """Its end is a turn's end: the CLI may go straight on to another, and a
     prompt sent in that instant goes into it."""
     br, state, _sent = _bridge()
 
     async def go():
-        await _our_turn_then_the_clis(br)
+        await _our_turn_given_up(br)
         state.queued_prompts.append("next")
         waiter = asyncio.create_task(br._await_next_prompt())
         await asyncio.sleep(2 * SETTLE)
@@ -1074,6 +1090,146 @@ def test_a_permission_prompt_does_not_end_the_inference():
         return br._cli_idle_inferred, state.busy
 
     assert asyncio.run(go()) == (True, True)
+
+
+# --------------------------------------------------------------------------
+# What comes after a turn of ours' result
+# --------------------------------------------------------------------------
+
+class _Routing:
+    """A CLI whose answer to our prompt is *script*, delivered through the
+    dispatcher's own routing all at once -- already in the pipe by the time
+    the turn reads its first message, the case where what follows its
+    result arrives while it still holds the stream."""
+
+    def __init__(self, br, script):
+        self.br = br
+        self.script = script
+        self.feeds: list[asyncio.Task] = []
+
+    async def query(self, text):
+        self.feeds.append(asyncio.create_task(self._feed()))
+
+    async def _feed(self):
+        for m in self.script:
+            await self.br._route(m)
+
+    async def interrupt(self):  # pragma: no cover
+        pass
+
+
+def test_a_task_that_ends_just_after_our_result_is_not_lost():
+    """The turn stops reading its queue at its result and holds the stream a
+    moment longer: a task's end then went into that queue, unread, and its
+    row said running for good."""
+    br, state, sent = _bridge()
+    from tool_manager import register_bg_task
+    register_bg_task(state, "b1", "local_bash", "build", tool_use_id="tu-b1")
+    br.client = _Routing(br, [_cli("running"), _init(), _said("Done."), _result(),
+                              _updated("b1"), _notified("b1"), _cli("idle")])
+
+    async def go():
+        await br.run_turn("go")
+        for t in br.client.feeds:
+            await t
+
+    asyncio.run(go())
+    assert "b1" not in state.background_tasks, "its end was lost"
+    assert [m["task_id"] for m in sent if m.get("type") == "bg_complete"] == ["b1"]
+
+
+def test_what_comes_after_our_result_follows_our_turns_end():
+    br, state, sent = _bridge()
+    from tool_manager import register_bg_task
+    register_bg_task(state, "b1", "local_bash", "build", tool_use_id="tu-b1")
+    br.client = _Routing(br, [_cli("running"), _init(), _said("Done."), _result(),
+                              _updated("b1"), _notified("b1")])
+
+    async def go():
+        await br.run_turn("go")
+        for t in br.client.feeds:
+            await t
+
+    asyncio.run(go())
+    kinds = [m.get("type") for m in sent]
+    assert kinds.index("bg_complete") > kinds.index("turn_start")
+
+
+def test_what_waits_goes_before_the_next_turn_claims_the_stream():
+    """Left waiting -- a turn's end cut short -- it is handed on before the
+    next turn takes the stream, which would otherwise add to it."""
+    br, state, sent = _bridge()
+    from tool_manager import register_bg_task
+    register_bg_task(state, "b1", "local_bash", "build", tool_use_id="tu-b1")
+    br._after_result = [_updated("b1"), _notified("b1")]
+    br.client = _Routing(br, [_cli("running"), _init(), _said("Done."), _result()])
+
+    async def go():
+        await br.run_turn("go")
+        for t in br.client.feeds:
+            await t
+
+    asyncio.run(go())
+    kinds = [m.get("type") for m in sent]
+    assert "b1" not in state.background_tasks
+    assert kinds.index("bg_complete") < kinds.index("turn_start"), \
+        "what waited went after the next turn had begun"
+
+
+def test_a_message_after_our_result_and_the_clis_idle_opens_no_turn():
+    """After its result a message is between turns, though the turn still
+    holds the stream: judged as such when it arrives."""
+    br, state, _sent = _bridge()
+
+    async def go():
+        br.turn_active.set()
+        await _send(br, _cli("running"), _init(), _said("ours"), _result(),
+                    _cli("idle"), _said("a stray"))
+        br.turn_active.clear()
+        await br._flush_after_result()
+        return state.busy
+
+    assert asyncio.run(go()) is False, "a stray after the idle opened a turn"
+
+
+def test_a_message_that_finds_what_waits_comes_after_it():
+    """The turn has let go of the stream, and nothing has handed on what came
+    after its result yet: the next message does, first."""
+    br, state, sent = _bridge("running")
+    from tool_manager import register_bg_task
+    register_bg_task(state, "b1", "local_bash", "build", tool_use_id="tu-b1")
+
+    async def go():
+        br.turn_active.set()
+        await _send(br, _init(), _said("ours"), _result(),
+                    _updated("b1"), _notified("b1"))
+        br.turn_active.clear()
+        await _send(br, _said("the next turn"))
+
+    asyncio.run(go())
+    kinds = [(m.get("type"), m.get("content")) for m in sent]
+    done = kinds.index(("bg_complete", None))
+    nxt = kinds.index(("assistant_text", "the next turn"))
+    assert done < nxt, "the next turn overtook what came before it"
+
+
+def test_a_cli_command_hands_on_what_came_after_its_result():
+    """/rename claims the stream like a turn, and its result is followed by
+    the CLI's "idle"."""
+    br, _state, _sent = _bridge()
+    br._pending_cli_command = "/rename X"
+    br.client = _Routing(br, [_cli("running"), _init(),
+                              AssistantMessage(content=[TextBlock("Session renamed to: X")],
+                                               model="<synthetic>"),
+                              _result(), _cli("idle")])
+
+    async def go():
+        await br._run_pending_cli_command()
+        for t in br.client.feeds:
+            await t
+        return br._after_result
+
+    assert asyncio.run(go()) is None, "what came after its result was left waiting"
 
 
 # --------------------------------------------------------------------------
