@@ -161,6 +161,7 @@ from bg_stall import (
     find_task_output,
     find_task_process,
     process_activity,
+    project_folders,
     read_output_signature,
     stall_state,
     stated_output_path,
@@ -856,21 +857,25 @@ def _btw_text_blocks(msg: Any) -> list[str]:
 def _probe_bg_tasks_blocking(
     session_id: str, tasks: dict[str, tuple[str, str | None, bool]],
     cli_pid: int | None,
-) -> tuple[dict[str, str], dict[str, tuple[Any, float | None, int | None,
-                                          int | None, float | None]]]:
+) -> tuple[dict[str, str], set[str],
+           dict[str, tuple[Any, float | None, int | None, int | None,
+                           float | None]]]:
     """Stat each task's output file and sample its process tree's activity.
 
     *tasks* maps each task id to ``(command, output file, may search)``: the
     output file when known (stated by the task's starting tool result, or
     found by an earlier probe), and whether a probe may still search for it
-    (:data:`bg_stall.OUTPUT_SEARCH_PROBES`).  Returns the output files found
-    by this probe's searches, for the caller to keep, and per task ``(output
-    signature, cpu seconds, io operations, pid, pid create time)``.
+    (:data:`bg_stall.OUTPUT_SEARCH_PROBES`).  A task is searched for when it
+    has no output file, or one that is not there, and may still be.  Returns
+    the output files those searches found, for the caller to keep; the tasks
+    searched for, for it to count; and per task ``(output signature, cpu
+    seconds, io operations, pid, pid create time)``.
 
     Blocking on purpose -- the caller runs it in a thread.  The child walk is
     done once for all tasks rather than per task: on Windows that walk is the
     expensive part, and a session with eight background tasks would otherwise
-    pay for it eight times every poll.
+    pay for it eight times every poll.  The temp root's project folders are
+    listed once too, and only when some task is searched for.
     """
     import psutil
 
@@ -880,16 +885,22 @@ def _probe_bg_tasks_blocking(
             descendants = psutil.Process(cli_pid).children(recursive=True)
         except Exception:
             descendants = []
+    folders: list[Path] | None = None
     found: dict[str, str] = {}
+    searched: set[str] = set()
     out: dict[str, tuple[Any, float | None, int | None, int | None,
                          float | None]] = {}
     for tid, (command, output_path, may_search) in tasks.items():
-        if output_path is None and may_search:
-            hit = find_task_output(session_id, tid)
-            if hit is not None:
-                output_path = found[tid] = str(hit)
         sig = (read_output_signature(Path(output_path))
                if output_path is not None else None)
+        if sig is None and may_search:
+            if folders is None:
+                folders = project_folders()
+            searched.add(tid)
+            hit = find_task_output(session_id, tid, folders)
+            if hit is not None:
+                found[tid] = str(hit)
+                sig = read_output_signature(hit)
         proc = find_task_process(command, descendants)
         created = None
         if proc is not None:
@@ -900,7 +911,7 @@ def _probe_bg_tasks_blocking(
         activity = process_activity(proc)
         cpu_s, io_ops = activity if activity is not None else (None, None)
         out[tid] = (sig, cpu_s, io_ops, getattr(proc, "pid", None), created)
-    return found, out
+    return found, searched, out
 
 
 def _kill_task_tree(pid: int, created: float | None) -> int:
@@ -2958,9 +2969,11 @@ class SDKBridge:
     async def probe_bg_stalls(self) -> None:
         """Refresh every live background task's liveness signals.
 
-        Cheap and rate-limited: a couple of ``stat`` calls and one walk of the
-        CLI's children, every ``BG_PROBE_INTERVAL_S``, and only while tasks
-        exist.  The 2 s status ticker drives it, so the panel's stall note is
+        Cheap and rate-limited: a ``stat`` per task and one walk of the CLI's
+        children, every ``BG_PROBE_INTERVAL_S``, and only while tasks exist --
+        plus, on a task's first few probes when its output file is unknown or
+        missing, one listing of the CLI's temp root and a ``stat`` per project
+        folder.  The 2 s status ticker drives it, so the panel's stall note is
         never more than a poll behind what the OS says.
 
         Runs the whole blocking part in a thread.  ``psutil`` on Windows takes
@@ -2977,20 +2990,13 @@ class SDKBridge:
         sid = state.session_id
         if not sid:
             return
-        for entry in state.background_tasks.values():
-            # The CLI's own word on the path, kept on the entry: the tool
-            # history it comes from is bounded and outlived by a long task.
-            if entry.get("output_path") is None:
-                hist = self._bg_task_history(entry)
-                entry["output_path"] = stated_output_path(
-                    (hist or {}).get("result_text"))
         wanted = {
             tid: (entry.get("command") or "", entry.get("output_path"),
                   entry.get("output_searches", 0) < OUTPUT_SEARCH_PROBES)
             for tid, entry in state.background_tasks.items()
         }
         try:
-            found, probes = await asyncio.to_thread(
+            found, searched, probes = await asyncio.to_thread(
                 _probe_bg_tasks_blocking, sid, wanted, self._cli_pid(),
             )
         except Exception as exc:
@@ -3003,7 +3009,7 @@ class SDKBridge:
                 continue          # finished while we were probing
             if tid in found:
                 entry["output_path"] = found[tid]
-            elif entry.get("output_path") is None and wanted[tid][2]:
+            if tid in searched:
                 entry["output_searches"] = entry.get("output_searches", 0) + 1
             was = stall_state(entry, now=now)
             update_probe(entry, now=now, output_sig=sig, cpu_s=cpu,
@@ -5485,6 +5491,12 @@ class SDKBridge:
             # Store command on the entry for panel display.
             if cmd:
                 entry["command"] = cmd
+            # The path the starting tool result states, if that result came
+            # first; otherwise complete_tool records it when it comes.
+            if entry and entry.get("output_path") is None:
+                hist = self._bg_task_history(entry)
+                entry["output_path"] = stated_output_path(
+                    (hist or {}).get("result_text"))
             # One more task that would be lost if this process died now.
             self._save_bg_tasks()
             data = {
@@ -5712,7 +5724,9 @@ class SDKBridge:
         tuid = entry.get("tool_use_id")
         if not tuid:
             return None
-        for h in self.state.tool_history:
+        # Newest first, as complete_tool writes results: should a tool use
+        # ever be registered twice, its result is on the later record.
+        for h in reversed(self.state.tool_history):
             if h.get("tool_use_id") == tuid:
                 return h
         return None

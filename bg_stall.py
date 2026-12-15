@@ -50,7 +50,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Mapping
 
 # How long nothing may happen before a task is called stalled.  Five minutes
 # matches the idle-teardown grace: the same "long enough that a human would have
@@ -70,12 +70,15 @@ STALLED = "stalled"   # produced nothing *and* burned no CPU: proven hung
 
 
 # How many probes may search for a task's output file when its starting tool
-# result stated none (a monitor).  The CLI creates the file as the task starts,
+# result stated none (a monitor), or a path with no file there.  The CLI creates the file as the task starts,
 # so one not found within the first minute is not coming; the search lists
 # every project folder the CLI ever made, and must not run for a task's life.
 OUTPUT_SEARCH_PROBES = 4
 
-_STATED_OUTPUT = re.compile(r"Output is being written to: (.+?\.output)")
+# Anchored on the task file itself, `tasks/<id>.output`: a lazy match on the
+# first ".output" would stop inside a temp root named like `build.outputs`.
+_STATED_OUTPUT = re.compile(
+    r"Output is being written to: (.+?[\\/]tasks[\\/][^\\/\s]+\.output)")
 
 
 def stated_output_path(result_text: str | None) -> str | None:
@@ -91,12 +94,16 @@ def stated_output_path(result_text: str | None) -> str | None:
     return m.group(1) if m else None
 
 
-def node_windows_tmpdir(env: dict[str, str]) -> str:
+def node_windows_tmpdir(env: Mapping[str, str]) -> str:
     """What Node's ``os.tmpdir()`` returns on Windows for environment *env*:
     ``TEMP``, then ``TMP``, then ``%SystemRoot%\\temp``.  Not Python's order:
-    ``tempfile`` reads ``TMPDIR`` first, which an MSYS shell may export."""
-    return (env.get("TEMP") or env.get("TMP")
-            or os.path.join(env.get("SystemRoot") or env.get("windir")
+    ``tempfile`` reads ``TMPDIR`` first, which an MSYS shell may export.
+
+    Names are matched without regard to case, as Windows does: a copy of
+    ``os.environ`` there holds them upper-cased (``SYSTEMROOT``)."""
+    up = {k.upper(): v for k, v in env.items()}
+    return (up.get("TEMP") or up.get("TMP")
+            or os.path.join(up.get("SYSTEMROOT") or up.get("WINDIR")
                             or "C:\\Windows", "temp"))
 
 
@@ -108,15 +115,28 @@ def cli_temp_root() -> Path:
     directory in it is ``claude`` on Windows and ``claude-<uid>`` elsewhere."""
     base = os.environ.get("CLAUDE_CODE_TMPDIR")
     if not base:
-        base = node_windows_tmpdir(dict(os.environ)) if os.name == "nt" else "/tmp"
+        base = node_windows_tmpdir(os.environ) if os.name == "nt" else "/tmp"
     name = "claude" if os.name == "nt" else f"claude-{os.getuid()}"
     return Path(base) / name
 
 
-def find_task_output(session_id: str, task_id: str) -> Path | None:
-    """The file the CLI streams *task_id*'s stdout to, found on disk, or None.
+def project_folders() -> list[Path]:
+    """Every project folder under the CLI's temp root -- one per cwd the CLI
+    was ever started in -- or none when the root cannot be listed."""
+    try:
+        return list(cli_temp_root().iterdir())
+    except OSError:
+        return []
 
-    For a task whose starting tool result stated no path.  The file is
+
+def find_task_output(session_id: str, task_id: str,
+                     folders: list[Path]) -> Path | None:
+    """The file the CLI streams *task_id*'s stdout to, found on disk among
+    *folders* (:func:`project_folders`, listed once by the caller for all the
+    tasks it searches for), or None.
+
+    For a task whose starting tool result stated no path, or a path with no
+    file.  The file is
     ``<cli_temp_root>/<project folder>/<session id>/tasks/<task id>.output``,
     and the project folder's name is the CLI's own choice and cannot be
     computed from the cwd (an opaque hash in current builds, a sanitised cwd in
@@ -129,10 +149,6 @@ def find_task_output(session_id: str, task_id: str) -> Path | None:
     its process's CPU and disk I/O -- and, with no process identified, on its
     progress reports, QUIET at worst.
     """
-    try:
-        folders = list(cli_temp_root().iterdir())
-    except OSError:
-        return None
     for folder in folders:
         candidate = folder / session_id / "tasks" / f"{task_id}.output"
         try:

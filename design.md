@@ -1775,25 +1775,27 @@ removes a row or invents a completion. It decides whether a task is still
   `<temp>/claude/<project folder>/<session>/tasks/<task id>.output`; a
   size/mtime that has not moved is a task producing nothing. The path is the
   one the task's starting tool result states ("Output is being written to:
-  …", `bg_stall.stated_output_path`, read from `tool_history`), kept on the
-  entry (`output_path`) because the bounded history may drop that result while
-  the task still runs. It is the CLI's own word, right whatever its temp root
+  …", `bg_stall.stated_output_path`), recorded once on the entry
+  (`output_path`): by `tool_manager.complete_tool` when the result arrives
+  after `task_started`, by the `task_started` handler from `tool_history` when
+  it arrived before. It is the CLI's own word, right whatever its temp root
   and folder naming — even under a `CLAUDE_CODE_TMPDIR` set only in an
   account's `settings.json`, which the hub cannot see. A task whose result
-  states none (a monitor) is searched for (`bg_stall.find_task_output`): the
-  project folder's name cannot be derived from the cwd (current builds use an
-  opaque hash, older ones the sanitised cwd, and a cwd on a drive mapped to a
-  share resolves to a name the CLI never used), so any folder is accepted, and
-  the session id and task id together pick the file out, even where one
-  session has a folder under two names. `<temp>` is chosen as the CLI chooses
-  it: `CLAUDE_CODE_TMPDIR`, else Node's `os.tmpdir()` on Windows (`TEMP`,
-  `TMP`, `%SystemRoot%\temp` — not Python's order, which reads `TMPDIR`
-  first), else `/tmp` and `claude-<uid>`. The search lists every project
-  folder the CLI ever made, so it runs on a task's first
-  `OUTPUT_SEARCH_PROBES` (4) probes only: the CLI creates the file as the task
-  starts. A background agent's output file is no use here: it is an empty
-  placeholder until the CLI links it to the agent's transcript, after the
-  agent stops;
+  states none (a monitor), or a path with no file there, is searched for
+  (`bg_stall.find_task_output`): the project folder's name cannot be derived
+  from the cwd (current builds use an opaque hash, older ones the sanitised
+  cwd, and a cwd on a drive mapped to a share resolves to a name the CLI never
+  used), so any folder is accepted, and the session id and task id together
+  pick the file out, even where one session has a folder under two names.
+  `<temp>` is chosen as the CLI chooses it: `CLAUDE_CODE_TMPDIR`, else Node's
+  `os.tmpdir()` on Windows (`TEMP`, `TMP`, `%SystemRoot%\temp`, names matched
+  without regard to case — not Python's order, which reads `TMPDIR` first),
+  else `/tmp` and `claude-<uid>`. The search lists every project folder the
+  CLI ever made — once per probe, for all the tasks it looks for — so a task
+  is searched for on its first `OUTPUT_SEARCH_PROBES` (4) probes only: the
+  CLI creates the file as the task starts. A background agent's output file
+  is no use here: it is an empty placeholder until the CLI links it to the
+  agent's transcript, after the agent stops;
 - **progress** — the CLI's `task_progress` messages (`last_progress_at`),
   which it sends for a background agent at every tool call. Counted only for
   a task with no process to sample: an agent has no command line to match a
@@ -1833,13 +1835,16 @@ Guessing the other way would reintroduce the failure this project keeps
 re-learning: a session that *is* working, reaped because it looked idle.
 
 A background agent (`task_type` `local_agent`) is always in that position: it
-has no command line, so it is never `STALLED`, only `QUIET` when its transcript
-and its progress messages have both stopped. Its row exists only while it is
-taking steps (model requests and tool calls), not while it waits for a job of
-its own: when it stops to wait for a background job, the CLI reports
-the agent *completed*, the job's own row holds the gates meanwhile (and is
-judged like any other job), and the agent is reported *started* again, under
-the same task id, when the job's end wakes it.
+has no command line, so it is never `STALLED`, only `QUIET` when its progress
+messages have stopped. Its row exists only while it is taking steps (model
+requests and tool calls), not while it waits for a job of its own: when it
+stops to wait for a background job, the CLI reports the agent *completed*, the
+job's own row holds the gates meanwhile (and is judged like any other job),
+and the agent is reported *started* again, under the same task id, when the
+job's end wakes it. The Agent tool's own result, which for a background agent
+arrives at once ("Async agent launched…"), must not end that row:
+`complete_tool` clears the rows left under a Task or Agent tool use when it
+finishes, but not after a launch, when the row under it is the live agent's.
 
 **What STALLED changes is holds, not rows.** Nine places let background work
 defer something. Eight are in the bridge — the CLI restart for a new
@@ -1866,7 +1871,7 @@ The 2 s status ticker drives the probe, rate-limited to `BG_PROBE_INTERVAL_S`
 shares an event loop with token streaming.
 
 Tests: `tests/test_bg_stall.py`; mutation targets `bgstall`, `bgstall-probe`,
-`bgstall-wire`.
+`bgstall-tools`, `bgstall-wire`.
 
 ### `/btw` — a forked side conversation
 

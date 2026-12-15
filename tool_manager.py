@@ -9,7 +9,12 @@ from __future__ import annotations
 import time
 from typing import Any
 
+from bg_stall import stated_output_path
 from state import State, fmt_duration, humanize_size
+
+# How the Agent tool's result begins when it launched the agent into the
+# background and returned at once, rather than running it to its end.
+ASYNC_AGENT_LAUNCHED = "Async agent launched"
 
 
 # ---------------------------------------------------------------------------
@@ -269,14 +274,28 @@ def complete_tool(
         if parent and parent.get("current_sub_id") == tool_use_id:
             parent["current_sub_id"] = None
 
-    # If this was a Task or Agent tool result, clean up leaked bg entries.
-    if active and active.get("name") in ("Task", "Agent"):
+    # If this was a Task or Agent tool result, clean up leaked bg entries --
+    # unless the result only says the agent was launched into the background.
+    # Then the row under this tool use is that agent's own, live until its
+    # own completion arrives, and it must keep holding the session's gates.
+    launched = (result_text or "").lstrip().startswith(ASYNC_AGENT_LAUNCHED)
+    if active and active.get("name") in ("Task", "Agent") and not launched:
         leaked = [
             tid for tid, bg in state.background_tasks.items()
             if bg.get("tool_use_id") == tool_use_id
         ]
         for tid in leaked:
             state.background_tasks.pop(tid, None)
+
+    # The output file a background shell task's starting result states,
+    # recorded once on its row (when task_started came first; otherwise the
+    # bridge reads it from the history when task_started comes).
+    stated = stated_output_path(result_text)
+    if stated is not None:
+        for bg in state.background_tasks.values():
+            if (bg.get("tool_use_id") == tool_use_id
+                    and bg.get("output_path") is None):
+                bg["output_path"] = stated
 
     seq = active.get("seq") if active else None
     tool_name = active.get("name") if active else None

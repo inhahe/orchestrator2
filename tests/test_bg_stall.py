@@ -46,6 +46,7 @@ from bg_stall import (                                    # noqa: E402
     find_task_process,
     is_load_bearing,
     node_windows_tmpdir,
+    project_folders,
     quiet_for,
     stall_state,
     stated_output_path,
@@ -391,6 +392,17 @@ def test_the_starting_tool_result_names_the_output_file():
         "4b824976-bf11-4f45-a932-8db4753523f6\\tasks\\bpi684w3o.output")
 
 
+def test_a_stated_path_with_output_in_a_folder_name_is_read_whole():
+    """The path ends at the task file, `tasks/<id>.output`, not at the first
+    '.output' in it: a temp root may be named like `build.outputs`."""
+    text = ("Command running in background with ID: b1. Output is being written "
+            "to: D:/build.outputs/tmp/claude/x/" + SID + "/tasks/b1.output. "
+            "You will be notified.")
+
+    assert stated_output_path(text) == (
+        "D:/build.outputs/tmp/claude/x/" + SID + "/tasks/b1.output")
+
+
 def test_a_result_naming_no_output_file_gives_none():
     """A monitor's starting result names no path; nor does an unfinished call."""
     assert stated_output_path("Monitor started (task bxyeut9sj, expires in 2m "
@@ -405,7 +417,7 @@ def test_the_output_file_is_found_under_the_clis_hashed_folder(tmp_path,
     root = _cli_root(tmp_path, monkeypatch)
     want = _cli_output(root, "ca7931aaad00740b", SID, "bxyeut9sj")
 
-    assert find_task_output(SID, "bxyeut9sj") == want
+    assert find_task_output(SID, "bxyeut9sj", project_folders()) == want
 
 
 def test_the_older_sanitised_cwd_folder_is_found_too(tmp_path, monkeypatch):
@@ -415,7 +427,7 @@ def test_the_older_sanitised_cwd_folder_is_found_too(tmp_path, monkeypatch):
     want = _cli_output(root, "D--visual-studio-projects-backup", sid,
                        "bnexix9sl")
 
-    assert find_task_output(sid, "bnexix9sl") == want
+    assert find_task_output(sid, "bnexix9sl", project_folders()) == want
 
 
 def test_a_session_under_two_project_folders_finds_the_tasks_own_file(
@@ -428,7 +440,7 @@ def test_a_session_under_two_project_folders_finds_the_tasks_own_file(
                 "older1")
     want = _cli_output(root, "ca7931aaad00740b", SID, "bxyeut9sj")
 
-    assert find_task_output(SID, "bxyeut9sj") == want
+    assert find_task_output(SID, "bxyeut9sj", project_folders()) == want
 
 
 def test_another_sessions_file_with_the_same_task_id_is_not_taken(
@@ -439,13 +451,14 @@ def test_another_sessions_file_with_the_same_task_id_is_not_taken(
     _cli_output(root, "ca7931aaad00740b",
                 "11111111-2222-3333-4444-555555555555", "bxyeut9sj")
 
-    assert find_task_output(SID, "bxyeut9sj") is None
+    assert find_task_output(SID, "bxyeut9sj", project_folders()) is None
 
 
 def test_a_missing_temp_root_is_not_an_error(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "absent"))
 
-    assert find_task_output(SID, "bxyeut9sj") is None
+    assert project_folders() == []
+    assert find_task_output(SID, "bxyeut9sj", project_folders()) is None
 
 
 def test_the_windows_temp_dir_follows_node_not_python():
@@ -464,6 +477,14 @@ def test_the_windows_temp_dir_follows_node_not_python():
     assert node_windows_tmpdir(env) == os.path.join("W", "temp")
     del env["windir"]
     assert node_windows_tmpdir(env) == os.path.join("C:\\Windows", "temp")
+
+
+def test_environment_names_are_matched_without_regard_to_case():
+    """On Windows a copy of os.environ holds its names upper-cased
+    (SYSTEMROOT, WINDIR): a lookup of 'SystemRoot' in it would always miss."""
+    assert node_windows_tmpdir({"SYSTEMROOT": "D:\\Windows"}) == (
+        os.path.join("D:\\Windows", "temp"))
+    assert node_windows_tmpdir({"temp": "t"}) == "t"
 
 
 def test_an_empty_claude_code_tmpdir_counts_as_unset(tmp_path, monkeypatch):
@@ -490,11 +511,26 @@ def test_the_probe_reads_a_known_output_file_without_searching(tmp_path,
     known.parent.mkdir(parents=True)
     known.write_text("abc", encoding="utf-8")
 
-    found, out = _probe_bg_tasks_blocking(
+    found, searched, out = _probe_bg_tasks_blocking(
         SID, {"b1": ("", str(known), True)}, None)
 
-    assert found == {}
+    assert found == {} and searched == set()
     assert out["b1"][0][0] == 3
+
+
+def test_a_stated_path_with_no_file_is_searched_past(tmp_path, monkeypatch):
+    """A stated path that holds nothing -- a wording the pattern misread, or a
+    path the hub reads differently -- must not blind the task for life: the
+    search still finds the real file."""
+    from sdk_bridge import _probe_bg_tasks_blocking
+    root = _cli_root(tmp_path, monkeypatch)
+    real = _cli_output(root, "ca7931aaad00740b", SID, "b1", text="12345")
+
+    found, searched, out = _probe_bg_tasks_blocking(
+        SID, {"b1": ("", str(tmp_path / "nowhere" / "b1.output"), True)}, None)
+
+    assert found == {"b1": str(real)} and searched == {"b1"}
+    assert out["b1"][0][0] == 5
 
 
 def test_the_probe_searches_only_while_allowed(tmp_path, monkeypatch):
@@ -505,15 +541,34 @@ def test_the_probe_searches_only_while_allowed(tmp_path, monkeypatch):
     path = _cli_output(root, "ca7931aaad00740b", SID, "bxyeut9sj",
                        text="12345")
 
-    found, out = _probe_bg_tasks_blocking(
+    found, searched, out = _probe_bg_tasks_blocking(
         SID, {"bxyeut9sj": ("", None, True)}, None)
-    assert found == {"bxyeut9sj": str(path)}
+    assert found == {"bxyeut9sj": str(path)} and searched == {"bxyeut9sj"}
     assert out["bxyeut9sj"][0][0] == 5
 
-    found, out = _probe_bg_tasks_blocking(
+    found, searched, out = _probe_bg_tasks_blocking(
         SID, {"bxyeut9sj": ("", None, False)}, None)
-    assert found == {}
+    assert found == {} and searched == set()
     assert out["bxyeut9sj"][0] is None
+
+
+def test_the_temp_root_is_listed_once_per_probe(tmp_path, monkeypatch):
+    """The listing covers every project folder the CLI ever made: a probe
+    that searches for several tasks lists it once, and one that searches for
+    none does not list it at all."""
+    import sdk_bridge
+    _cli_root(tmp_path, monkeypatch)
+    calls = []
+    real = sdk_bridge.project_folders
+    monkeypatch.setattr(sdk_bridge, "project_folders",
+                        lambda: calls.append(1) or real())
+
+    sdk_bridge._probe_bg_tasks_blocking(
+        SID, {"a": ("", None, True), "b": ("", None, True)}, None)
+    assert len(calls) == 1
+
+    sdk_bridge._probe_bg_tasks_blocking(SID, {"a": ("", None, False)}, None)
+    assert len(calls) == 1
 
 
 def test_a_missing_output_file_is_not_an_error():
@@ -573,33 +628,97 @@ def _probe_once(br):
     asyncio.run(br.probe_bg_stalls())
 
 
-def test_the_bridge_reads_the_path_the_starting_result_stated(tmp_path,
-                                                              monkeypatch):
-    """End to end through SDKBridge.probe_bg_stalls: the path comes from the
-    task's own starting tool result, so it is right even where no search of
-    the temp root could find it, and it is kept on the entry, since the
-    bounded tool history may drop that result while the task still runs."""
+def _stated(out_file, task_id="b1"):
+    return (f"Command running in background with ID: {task_id}. Output is "
+            f"being written to: {out_file}. You will be notified.")
+
+
+def test_a_result_arriving_after_task_started_records_the_stated_path(
+        tmp_path, monkeypatch):
+    """complete_tool records the path on the task's row once, and the probe
+    reads it there: no search, which could not find a root the hub cannot
+    see, and no rescan of the bounded tool history."""
+    from tool_manager import complete_tool, register_bg_task
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "absent"))
-    out_file = tmp_path / "settings-env-root" / "b1.output"
+    out_file = tmp_path / "settings-env-root" / SID / "tasks" / "b1.output"
     out_file.parent.mkdir(parents=True)
     out_file.write_text("1234567", encoding="utf-8")
     br, st = _bridge_with(None)
     st.session_id = SID
-    st.tool_history.append({
-        "tool_use_id": "tu-1", "name": "Bash", "input": {"command": "build"},
-        "result_text": f"Command running in background with ID: b1. Output "
-                       f"is being written to: {out_file}. You will be notified."})
-    st.background_tasks["b1"] = {"name": "a build", "task_type": "local_bash",
-                                 "tool_use_id": "tu-1"}
-    br._cli_pid = lambda: None
+    register_bg_task(st, "b1", "local_bash", "a build", tool_use_id="tu-1")
 
-    _probe_once(br)
+    complete_tool(st, "tu-1", _stated(out_file), False)
     st.tool_history.clear()
+    br._cli_pid = lambda: None
     _probe_once(br)
 
     entry = st.background_tasks["b1"]
     assert entry["output_path"] == str(out_file)
     assert entry["output_sig"][0] == 7
+
+
+def test_a_result_arriving_before_task_started_is_read_from_the_history(
+        tmp_path):
+    """When the starting result came first, the task_started handler reads
+    the stated path from the tool history as it registers the row."""
+    import asyncio
+    from claude_agent_sdk.types import TaskStartedMessage
+    out_file = tmp_path / SID / "tasks" / "b1.output"
+    br, st = _bridge_with(None)
+    st.session_id = SID
+    st.tool_history.append({
+        "tool_use_id": "tu-1", "name": "Bash", "input": {"command": "build"},
+        "result_text": _stated(out_file)})
+    started = TaskStartedMessage(
+        subtype="task_started", data={}, task_id="b1", description="a build",
+        uuid="u", session_id=SID, tool_use_id="tu-1", task_type="local_bash")
+
+    asyncio.run(br._handle_system_message(started, during_turn=True))
+
+    assert st.background_tasks["b1"]["output_path"] == str(out_file)
+
+
+def test_the_history_lookup_takes_the_record_its_result_was_written_to():
+    """complete_tool writes a result into the newest record for a tool use;
+    the lookup must read that one, not an older duplicate without it."""
+    br, st = _bridge_with(None)
+    st.tool_history.append({"tool_use_id": "tu-1", "input": {"command": "c"},
+                            "result_text": None})
+    st.tool_history.append({"tool_use_id": "tu-1", "input": {"command": "c"},
+                            "result_text": "the result"})
+
+    hist = br._bg_task_history({"tool_use_id": "tu-1"})
+
+    assert hist["result_text"] == "the result"
+
+
+def test_an_agents_launch_result_does_not_end_its_row():
+    """A background agent's Agent tool result arrives at once ("Async agent
+    launched"), after its task_started. The row under that tool use is the
+    live agent's, and must keep holding the session's gates until the
+    agent's own completion: complete_tool's clean-up must leave it."""
+    from tool_manager import complete_tool, register_bg_task, register_tool_use
+    _br, st = _bridge_with(None)
+    register_tool_use(st, "tu-a", "Agent", {"prompt": "do the task"})
+    register_bg_task(st, "a1", "local_agent", "a task", tool_use_id="tu-a")
+
+    complete_tool(st, "tu-a", "Async agent launched successfully. agentId: a1",
+                  False)
+
+    assert "a1" in st.background_tasks
+
+
+def test_a_finished_agents_leftover_rows_are_still_cleared():
+    """When the Agent tool returns its agent's report, rows still registered
+    under it are leaks, and go."""
+    from tool_manager import complete_tool, register_bg_task, register_tool_use
+    _br, st = _bridge_with(None)
+    register_tool_use(st, "tu-a", "Agent", {"prompt": "do the task"})
+    register_bg_task(st, "b9", "local_bash", "a leaked job", tool_use_id="tu-a")
+
+    complete_tool(st, "tu-a", "Done: the tests pass.", False)
+
+    assert "b9" not in st.background_tasks
 
 
 def test_the_bridge_finds_and_keeps_an_unstated_output_file(tmp_path,
@@ -642,7 +761,7 @@ def test_the_search_for_an_unstated_file_stops_after_its_probes(tmp_path,
 
     entry = st.background_tasks["bxyeut9sj"]
     assert entry["output_searches"] == OUTPUT_SEARCH_PROBES
-    assert entry["output_path"] is None
+    assert entry.get("output_path") is None
 
 
 def test_progress_does_not_keep_a_task_with_a_visible_process_alive():

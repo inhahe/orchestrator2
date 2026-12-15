@@ -2401,8 +2401,8 @@ BGSTALL_MUTATIONS = [
 
     ("the project folder is computed from the cwd again, so no session on a "
      "current CLI ever has output information and every agent reads as silent",
-     '        folders = list(cli_temp_root().iterdir())',
-     '        folders = [cli_temp_root() / re.sub(r"[^a-zA-Z0-9]", "-", '
+     '        return list(cli_temp_root().iterdir())',
+     '        return [cli_temp_root() / re.sub(r"[^a-zA-Z0-9]", "-", '
      'str(Path.cwd().resolve()))]'),
 
     ("the session id no longer picks the file out, so a task is looked for "
@@ -2416,9 +2416,9 @@ BGSTALL_MUTATIONS = [
      '            if candidate.parent.is_dir():'),
 
     ("a missing temp root raises instead of reporting nothing",
-     '    try:\n        folders = list(cli_temp_root().iterdir())\n'
-     '    except OSError:\n        return None',
-     '    folders = list(cli_temp_root().iterdir())'),
+     '    try:\n        return list(cli_temp_root().iterdir())\n'
+     '    except OSError:\n        return []',
+     '    return list(cli_temp_root().iterdir())'),
 
     ("CLAUDE_CODE_TMPDIR is ignored, so a CLI told to keep its scratch "
      "elsewhere is looked for in the wrong place",
@@ -2432,12 +2432,22 @@ BGSTALL_MUTATIONS = [
 
     ("the temp dir is picked in Python's order, TMPDIR first, so a hub "
      "started from a shell that exports it looks where the CLI never writes",
-     '    return (env.get("TEMP") or env.get("TMP")',
-     '    return (env.get("TMPDIR") or env.get("TEMP") or env.get("TMP")'),
+     '    return (up.get("TEMP") or up.get("TMP")',
+     '    return (up.get("TMPDIR") or up.get("TEMP") or up.get("TMP")'),
 
     ("the Windows fallback reads windir before SystemRoot, unlike Node",
-     'env.get("SystemRoot") or env.get("windir")',
-     'env.get("windir") or env.get("SystemRoot")'),
+     'up.get("SYSTEMROOT") or up.get("WINDIR")',
+     'up.get("WINDIR") or up.get("SYSTEMROOT")'),
+
+    ("environment names are matched with their case, so the upper-cased "
+     "names of a copy of os.environ on Windows are never found",
+     '    up = {k.upper(): v for k, v in env.items()}',
+     '    up = dict(env)'),
+
+    ("the stated path ends at the first '.output' anywhere in it, so a temp "
+     "root named like build.outputs is cut short",
+     '    r"Output is being written to: (.+?[\\\\/]tasks[\\\\/][^\\\\/\\s]+\\.output)")',
+     '    r"Output is being written to: (.+?\\.output)")'),
 
     ("the stated path keeps the words around it, so no stated file is ever "
      "found",
@@ -2484,18 +2494,16 @@ BGSTALL_MUTATIONS = [
 ]
 
 BGSTALLPROBE_MUTATIONS = [
-    ("the path the starting tool result states is ignored, so a CLI whose "
-     "temp root the hub cannot see leaves every shell task blind",
+    ("the path a result that came before task_started states is ignored, so "
+     "such a task is searched for, and blind under a root the hub cannot see",
      '                entry["output_path"] = stated_output_path(\n'
      '                    (hist or {}).get("result_text"))',
      '                entry["output_path"] = None'),
 
-    ("the stated path is looked up again every probe, so it is lost once the "
-     "bounded tool history drops the task's starting result",
-     '            if entry.get("output_path") is None:\n'
-     '                hist = self._bg_task_history(entry)',
-     '            if True:\n'
-     '                hist = self._bg_task_history(entry)'),
+    ("the history lookup takes the oldest record for a tool use, not the one "
+     "complete_tool wrote the result to",
+     '        for h in reversed(self.state.tool_history):',
+     '        for h in self.state.tool_history:'),
 
     ("a found output file is not kept, so the probe searches every project "
      "folder the CLI ever made again on every probe",
@@ -2515,17 +2523,47 @@ BGSTALLPROBE_MUTATIONS = [
 
     ("a known output file is searched past, so a stale folder's file can "
      "replace the one the CLI stated",
-     '        if output_path is None and may_search:',
+     '        if sig is None and may_search:',
      '        if may_search:'),
 
     ("a task whose searches are used up is searched for anyway",
-     '        if output_path is None and may_search:',
-     '        if output_path is None:'),
+     '        if sig is None and may_search:',
+     '        if sig is None:'),
+
+    ("a search is not recorded as one, so its count never reaches the limit",
+     '            searched.add(tid)\n',
+     ''),
+
+    ("the temp root is listed again for every task searched for",
+     '            if folders is None:\n'
+     '                folders = project_folders()',
+     '            folders = project_folders()'),
 
     ("the output file is never read, so the output signal stays blind",
      '        sig = (read_output_signature(Path(output_path))\n'
      '               if output_path is not None else None)',
      '        sig = None'),
+
+    ("a found file is not read on the probe that found it",
+     '                sig = read_output_signature(hit)\n',
+     '                pass\n'),
+]
+
+BGSTALLTOOLS_MUTATIONS = [
+    ("an agent's launch result ends its live row, so a working background "
+     "agent stops holding the session's gates",
+     '    launched = (result_text or "").lstrip().startswith(ASYNC_AGENT_LAUNCHED)',
+     '    launched = False'),
+
+    ("rows left under a finished Task or Agent tool use are never cleared",
+     '    if active and active.get("name") in ("Task", "Agent") and not launched:',
+     '    if False:'),
+
+    ("the path a result that came after task_started states is not "
+     "recorded, so such a task is searched for, and blind under a root the hub "
+     "cannot see",
+     '                bg["output_path"] = stated\n',
+     '                pass\n'),
 ]
 
 BGSTALLWIRE_MUTATIONS = [
@@ -9722,6 +9760,8 @@ TARGETS = {
                 BGSTALL_MUTATIONS, "pytest"),
     "bgstall-probe": ("sdk_bridge.py", "tests/test_bg_stall.py",
                       BGSTALLPROBE_MUTATIONS, "pytest"),
+    "bgstall-tools": ("tool_manager.py", "tests/test_bg_stall.py",
+                      BGSTALLTOOLS_MUTATIONS, "pytest"),
     "btw": ("sdk_bridge.py", "tests/test_queue_drain.py",
             BTW_MUTATIONS, "pytest"),
     "btwfork": ("btw.py", "tests/test_btw_fork.py",
