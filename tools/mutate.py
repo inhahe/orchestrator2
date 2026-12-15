@@ -1997,7 +1997,7 @@ FOREIGN_MUTATIONS = [
      "        ttl = _HUB_PROBE_TTL"),
 
     ("the probe result is never cached",
-     "    _hub_probe_cache[port] = (now, result)",
+     "    _hub_probe_cache[port] = (time.monotonic(), result)",
      ""),
 
     ("a good probe is cached as long as a failed one, so busy goes stale",
@@ -6019,8 +6019,8 @@ LAUNCHRESUME_SERVER_MUTATIONS = [
      "        pass\n"),
 
     ("an unsettled launch leaves no log",
-     "    _report_launch_failure(message, dialog=dialog)\n    sys.exit(2)\n",
-     "    sys.exit(2)\n"),
+     "    _report_launch_failure(message, dialog=dialog)\n    sys.exit(code)\n",
+     "    sys.exit(code)\n"),
 
     ("the note is not printed",
      "    if _note:\n        print(_note)\n",
