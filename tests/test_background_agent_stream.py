@@ -54,6 +54,7 @@ from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config, state_to_panels_dict  # noqa: E402
 
 SETTLE = 0.2
+QUIET = 0.3
 AGENT_TU = "toolu_agent"
 STEP_TU = "toolu_step"
 DRAWN = {"assistant_text", "tool_use", "tool_result", "thinking"}
@@ -62,6 +63,7 @@ DRAWN = {"assistant_text", "tool_use", "tool_result", "thinking"}
 @pytest.fixture(autouse=True)
 def short_waits(monkeypatch):
     monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", SETTLE)
+    monkeypatch.setattr(sdk_bridge, "INTERRUPT_QUIET_S", QUIET)
     monkeypatch.setattr(sdk_bridge, "BG_DONE_BELL_GRACE", 0.3)
 
 
@@ -427,6 +429,107 @@ def test_its_own_idle_ends_the_inference():
         return br._cli_idle_inferred, state.busy
 
     assert asyncio.run(go()) == (False, False)
+
+
+# --------------------------------------------------------------------------
+# Ctrl+C on a ghost turn nothing will end
+# --------------------------------------------------------------------------
+
+async def _open_stranded(br):
+    """A ghost turn the CLI does not run: it has said "idle", and nothing
+    more of the turn will come."""
+    await br._begin_ghost_turn_if_needed()
+
+
+def test_ctrl_c_ends_a_ghost_turn_nothing_will_end():
+    br, state, sent = _bridge()
+
+    async def go():
+        await _open_stranded(br)
+        state.queued_prompts.append("are you there?")
+        waiter = asyncio.create_task(br._await_next_prompt())
+        await br.interrupt()
+        await asyncio.sleep(QUIET / 2)
+        early = state.busy
+        prompt = await asyncio.wait_for(waiter, QUIET + 4 * SETTLE + 1)
+        return early, prompt
+
+    early, prompt = asyncio.run(go())
+
+    assert early, "closed before the CLI had a moment to answer"
+    assert not state.busy
+    ends = [m for m in sent if m.get("type") == "turn_end"]
+    assert [m["subtype"] for m in ends] == ["interrupted"]
+    assert prompt == "are you there?"
+
+
+def test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result():
+    br, state, sent = _bridge("running")
+
+    async def go():
+        await _send(br, _init(), _said("working"))
+        await br.interrupt()
+        for _ in range(6):
+            await asyncio.sleep(QUIET / 3)
+            await _send(br, _said("winding down"))
+        still = state.busy
+        await _send(br, _result("error_during_execution"), _cli("idle"))
+        await asyncio.sleep(QUIET * 1.5)
+        return still
+
+    still = asyncio.run(go())
+
+    assert still, "closed while it was still answering"
+    assert not state.busy
+    ends = [m for m in sent if m.get("type") == "turn_end"]
+    assert len(ends) == 1 and ends[0]["subtype"] == "error_during_execution"
+
+
+def test_the_watch_is_for_the_turn_it_was_started_on():
+    """The interrupted turn ended on its result, and the CLI started another
+    turn of its own, silent at first (seconds before its first output)."""
+    br, state, _sent = _bridge("running")
+
+    async def go():
+        await _send(br, _init(), _said("working"))
+        await br.interrupt()
+        await _send(br, _result("error_during_execution"), _init())
+        await asyncio.sleep(QUIET * 2)
+        return state.busy
+
+    assert asyncio.run(go()), "the next turn was closed by the last one's interrupt"
+
+
+def test_a_second_ctrl_c_counts_the_quiet_from_itself():
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _open_stranded(br)
+        await br.interrupt()
+        await asyncio.sleep(QUIET * 0.6)
+        await br.interrupt()
+        await asyncio.sleep(QUIET * 0.6)
+        between = state.busy
+        await asyncio.sleep(QUIET * 0.8)
+        return between
+
+    between = asyncio.run(go())
+    assert between, "closed counting from the first Ctrl+C"
+    assert not state.busy
+
+
+def test_an_interrupt_says_in_the_log_what_it_hit(caplog):
+    br, _state, _sent = _bridge()
+
+    async def go():
+        await _open_stranded(br)
+        await br.interrupt()
+
+    with caplog.at_level(logging.INFO, logger="sdk_bridge"):
+        asyncio.run(go())
+    lines = [r.getMessage() for r in caplog.records
+             if r.getMessage().startswith("interrupt:")]
+    assert lines and "a ghost turn" in lines[0] and "idle" in lines[0], lines
 
 
 # --------------------------------------------------------------------------

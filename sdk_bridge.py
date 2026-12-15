@@ -520,6 +520,17 @@ CLI_RUNNING_POLL_S = 1.0
 # the agent's row in the background panel says what it is doing (its
 # ``task_progress``).
 
+# --- An interrupted ghost turn that goes quiet is over -----------------------
+#
+# The CLI answers the interrupt of a turn it is running with that turn's
+# result, and run_turn stops waiting for one of ours after INTERRUPT_QUIET_S
+# with nothing arriving.  A ghost turn gets the same bound: still open that
+# long after the interrupt with nothing of it arriving, it is one the CLI is
+# not running, and no result is coming to end it (_close_ghost_turn_if_quiet):
+# the interrupt is the one thing the user can do about a turn that shows
+# "working" with nothing behind it.
+INTERRUPT_QUIET_S = 5.0
+
 # --- Recovering from a dead CLI subprocess ---------------------------------
 #
 # When ``claude.exe`` dies the session becomes a zombie: state is clean, the
@@ -1036,6 +1047,13 @@ class SDKBridge:
         self._tool_uses_running: set[str] = set()
         # The background agents' parent tool uses already named in the log.
         self._bg_agent_parents_logged: set[str] = set()
+        # Which ghost turn this is, counted at each begin; and when anything of
+        # the open one last arrived, and when the user last interrupted it --
+        # for _close_ghost_turn_if_quiet, which watches one ghost turn.
+        self._ghost_gen = 0
+        self._ghost_stream_at = 0.0
+        self._ghost_interrupted_at = 0.0
+        self._ghost_quiet_watch: asyncio.Task | None = None
         # The session a turn of ours last ran in (_note_worked_in).
         self._worked_in_sid: str | None = None
         # The CLI has been found not to say its state (_say_the_cli_is_wordless).
@@ -3482,6 +3500,47 @@ class SDKBridge:
         self._turn_ended_at = time.monotonic()
         self._turn_for_task = False
 
+    def _watch_interrupted_ghost_turn(self) -> None:
+        """Start :meth:`_close_ghost_turn_if_quiet` on the open ghost turn,
+        the user having just interrupted it -- unless it already watches that
+        turn, whose quiet then counts from this interrupt."""
+        self._ghost_interrupted_at = time.monotonic()
+        t = self._ghost_quiet_watch
+        if t is not None and not t.done() and getattr(t, "ghost_gen", None) == self._ghost_gen:
+            return
+        t = asyncio.create_task(self._close_ghost_turn_if_quiet(self._ghost_gen),
+                                name="ghost-quiet-watch")
+        t.ghost_gen = self._ghost_gen  # type: ignore[attr-defined]
+        self._ghost_quiet_watch = t
+
+    async def _close_ghost_turn_if_quiet(self, gen: int) -> None:
+        """Close ghost turn *gen*, which the user interrupted, once nothing of
+        it has arrived for INTERRUPT_QUIET_S since the later of the interrupt
+        and its last message: a turn the CLI is not running, which no result
+        will end (see INTERRUPT_QUIET_S).  Returns as soon as that turn ends
+        some other way, or the bridge stops."""
+        state = self.state
+        while True:
+            if (self.stop_event.is_set() or self._ghost_gen != gen
+                    or not state.busy or self.turn_active.is_set()):
+                return
+            since = max(self._ghost_interrupted_at, self._ghost_stream_at)
+            left = since + INTERRUPT_QUIET_S - time.monotonic()
+            if left <= 0:
+                break
+            await asyncio.sleep(left)
+        started = state.turn_started_at
+        self._abandon_ghost_turn(
+            "interrupted, and nothing more of it came in %.0fs" % INTERRUPT_QUIET_S)
+        await self.broadcast({
+            "type": "turn_end",
+            "subtype": "interrupted",
+            "duration": fmt_duration(time.monotonic() - (started or time.monotonic())),
+            "turns": state.turns,
+        })
+        await self._broadcast_status()
+        self._poke_after_ghost_turn()
+
     # ------------------------------------------------------------------
     # Message dispatcher
     # ------------------------------------------------------------------
@@ -4873,8 +4932,10 @@ class SDKBridge:
         state = self.state
         if self.turn_active.is_set():
             return False
+        self._ghost_stream_at = time.monotonic()
         if state.busy:
             return True
+        self._ghost_gen += 1
         # This ghost turn IS the post-compact continuation that the deferred
         # turn_end was waiting for — it will book the turn and emit its own
         # turn_end, so drop the pending one to avoid a duplicate marker.
@@ -5999,11 +6060,10 @@ class SDKBridge:
         # After a user interrupt we keep draining the SDK's wind-down stream
         # *inside* run_turn until the CLI's terminating ResultMessage lands,
         # so none of it leaks to the between-turns async path as a ghost turn
-        # (the "I interrupted but it just kept working" symptom).  This
-        # timeout is the safety net for the case the old INTERRUPT_SENTINEL
-        # early-break guarded: an interrupt while the SDK isn't streaming,
-        # where no further message — and no ResultMessage — ever arrives.
-        _INTERRUPT_DRAIN_TIMEOUT = 5.0
+        # (the "I interrupted but it just kept working" symptom).
+        # INTERRUPT_QUIET_S bounds the wait for the case where no further
+        # message -- and no ResultMessage -- ever arrives: an interrupt while
+        # the SDK isn't streaming.
 
         async def _announce_interrupt() -> None:
             """Flag the turn interrupted; give the user instant feedback once.
@@ -6124,12 +6184,12 @@ class SDKBridge:
                     try:
                         msg = await asyncio.wait_for(
                             self.turn_msg_queue.get(),
-                            timeout=_INTERRUPT_DRAIN_TIMEOUT,
+                            timeout=INTERRUPT_QUIET_S,
                         )
                     except asyncio.TimeoutError:
                         log.info(
                             "run_turn: interrupt drain quiet for %.0fs — stopping",
-                            _INTERRUPT_DRAIN_TIMEOUT,
+                            INTERRUPT_QUIET_S,
                         )
                         await _finish_interrupt()
                         break
@@ -7874,6 +7934,12 @@ class SDKBridge:
         # The sentinel lets the loop tick once and notice
         # ``interrupt_event`` is set.
         live = self.turn_active.is_set()
+        log.info("interrupt: %s (the CLI says %s; %d prompt(s) queued)",
+                 "a turn of ours" if live else
+                 "a ghost turn" if self.state.busy else "no turn",
+                 (self._cli_state or "nothing")
+                 + (", inferred" if self._cli_idle_inferred else ""),
+                 len(self.state.queued_prompts))
         if live:
             try:
                 self.turn_msg_queue.put_nowait(INTERRUPT_SENTINEL)
@@ -7902,6 +7968,7 @@ class SDKBridge:
             if self.state.busy:
                 self._interrupt_settled.clear()
                 self._ghost_interrupted = True
+                self._watch_interrupted_ghost_turn()
 
         # Issue the interrupt *before* poking the parked worker, so the
         # wind-down is at least in flight before a new turn can be started.

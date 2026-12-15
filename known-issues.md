@@ -1,15 +1,39 @@
 # Known issues / tech debt — orchestrator2
 
-## A background agent's row vanished at its launch, and MCP results were drawn empty — FIXED (2026-12-15)
+## A background agent held its session "working", and Ctrl+C left it so for good — FIXED (2026-12-15)
 
-`summarize_tool_result` read a tool result's content blocks only as objects
-with `.text`, but the SDK passes the CLI's blocks on as dicts. An Agent
-launch's result ("Async agent launched…") therefore read as "", so
-`complete_tool` took it for a finished agent and dropped the agent's row the
-moment it was launched (15f1646's fix was tested with a string, which the CLI
-does not send): no progress, no stall watch, no "bg wait", and none of the
-gates background work holds. Every MCP tool result was drawn empty in the
-live chat the same way. Fixed: text blocks given as dicts are read.
+Reported from two sessions. "Unreal room 2" (2026-12-15): a background agent's
+`browser_evaluate` hung on an endless loop in its own test page (04:05-04:35,
+until the CLI's 1800 s MCP idle timeout), then its `browser_close` hung too
+(04:35-05:04). The session read "working" from 04:00:20 to 05:04:20 with the
+user's prompt held ("queued prompt held: a turn is under way"); Ctrl+C at
+05:04:18 stopped the agent, and the session then read "working" for good, the
+prompt still held. "Good Photons c" (2026-12-14 02:28-02:34): an agent the
+session had just launched streamed for 94 s; the first Ctrl+C stopped it, the
+seven after it said "Interrupting…" and nothing else, and after a reload the
+page showed the turn's closing report under a status still "working", with
+no prompt going out.
+
+Causes (design.md, "A background agent's messages are not a turn of the
+session" and "Ctrl+C on a ghost turn the CLI is not running"): the CLI
+streams a background agent's messages on the session's stream, naming the
+Agent tool use, and the hub took them for a ghost turn. When an interrupt
+stops the agent, the CLI says "idle" and only then sends the agent's last two
+messages, which opened a second ghost turn that no result or state change
+would end; and an interrupt of a ghost turn had no bound on waiting for a
+result. The reload showed different text because the session's history does
+not have the agent's work (it is in the agent's own transcript). The same
+mechanism held every session "working" for as long as any background agent
+of its worked.
+
+Fixed by dropping a subagent's message whose parent tool use is not running,
+taking a CLI that waits silently for its background tasks for idle after
+`TURN_END_SETTLE_S` (its next `init` still a turn of its own), and closing an
+interrupted ghost turn that has gone quiet for `INTERRUPT_QUIET_S`. The
+agent's row in the background panel shows its current step and stops it
+(`stop_task`). The log now has every interrupt and every word the CLI says
+about its state, which the diagnosis had to infer from "queued prompt held"
+lines.
 
 ## A background agent's row vanished at its launch, and MCP results were drawn empty — FIXED (2026-12-15)
 

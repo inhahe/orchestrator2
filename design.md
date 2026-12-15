@@ -1324,7 +1324,9 @@ message loop instead would leave us guessing whether the `query()` we'd already
 sent had been discarded along with the interrupt. Interrupting an *idle*
 session doesn't clear the event (no stream, no terminator, so waiting would
 stall every later turn), and `run_turn`'s `finally` re-sets it unconditionally
-so a stale clear can never outlive a turn.
+so a stale clear can never outlive a turn. A ghost turn whose terminator never
+comes is closed once it has been quiet for `INTERRUPT_QUIET_S` ("Ctrl+C on a
+ghost turn the CLI is not running"), which sets the event too.
 
 **Output continuing after an interrupt is a background task, not a runaway —
 and we render it.** From a report: *"often when i hit ctrl-c to interrupt a
@@ -2247,6 +2249,23 @@ agent works goes to the session at once -- once the CLI is taken for idle
 (the "running" bullet above): the CLI, waiting for the agent, runs it as a
 turn of its own. Tests: `tests/test_background_agent_stream.py`, whose
 sequences are the probe's; mutation target `bgagent`.
+
+### Ctrl+C on a ghost turn the CLI is not running
+
+The CLI answers the interrupt of a turn it is running with that turn's
+result, and `run_turn` stops waiting for one of ours after `INTERRUPT_QUIET_S`
+(5 s) with nothing arriving. A ghost turn had no such bound: if the CLI was
+not running it -- the case above, or any other way a ghost turn can be left
+without its result -- an interrupt changed nothing, however often it was
+pressed. Now `interrupt()` of a ghost turn starts `_close_ghost_turn_if_quiet`
+for that turn (`_ghost_gen` counts them): once nothing of it has arrived for
+`INTERRUPT_QUIET_S` since the later of the interrupt and its last message
+(`_ghost_stream_at`), it is closed as abandoned, marked "interrupted", and
+the prompt waiting behind it is sent. A turn still winding down, or one that
+ends on its result, is left alone, and so is the next turn the CLI starts --
+silent for seconds before its first output -- which is not the one
+interrupted. Every interrupt is logged with what it hit ("interrupt: a ghost
+turn (the CLI says idle; 1 prompt(s) queued)").
 
 ### A launch's `--initial-prompt`
 

@@ -9801,6 +9801,60 @@ BGAGENT_MUTATIONS = [
      "        if value != was or was_inferred:\n",
      "        if False:\n"),
 
+    ("Ctrl+C on a ghost turn nothing will end does nothing, however often "
+     "it is pressed -- the seven presses",
+     "                self._ghost_interrupted = True\n"
+     "                self._watch_interrupted_ghost_turn()\n",
+     "                self._ghost_interrupted = True\n"),
+
+    ("an interrupted ghost turn is closed at once, before the CLI can answer",
+     "            if left <= 0:\n                break\n            await asyncio.sleep(left)\n",
+     "            break\n"),
+
+    ("the quiet is counted from the interrupt alone, so a turn still winding "
+     "down is cut off",
+     "            since = max(self._ghost_interrupted_at, self._ghost_stream_at)\n",
+     "            since = self._ghost_interrupted_at\n"),
+
+    ("a ghost turn's messages are not noted, so one still answering is cut off",
+     "        self._ghost_stream_at = time.monotonic()\n        if state.busy:\n"
+     "            return True\n",
+     "        if state.busy:\n            return True\n"),
+
+    ("a second Ctrl+C does not restart the quiet",
+     "        self._ghost_interrupted_at = time.monotonic()\n"
+     "        t = self._ghost_quiet_watch\n",
+     "        t = self._ghost_quiet_watch\n"
+     "        if t is None or t.done():\n"
+     "            self._ghost_interrupted_at = time.monotonic()\n"),
+
+    ("the watch closes whatever ghost turn is open, the CLI's next one too",
+     "            if (self.stop_event.is_set() or self._ghost_gen != gen\n",
+     "            if (self.stop_event.is_set()\n"),
+
+    ("ghost turns are not counted, so the watch cannot tell the next one "
+     "from the one it watches",
+     "        self._ghost_gen += 1\n",
+     ""),
+
+    ("the closed turn is not marked interrupted",
+     "        await self.broadcast({\n            \"type\": \"turn_end\",\n"
+     "            \"subtype\": \"interrupted\",\n",
+     "        await self.broadcast({\n            \"type\": \"turn_end\",\n"
+     "            \"subtype\": \"success\",\n"),
+
+    ("the prompt waiting behind the closed turn is never sent",
+     "        await self._broadcast_status()\n        self._poke_after_ghost_turn()\n\n"
+     "    # ------------------------------------------------------------------\n"
+     "    # Message dispatcher\n",
+     "        await self._broadcast_status()\n\n"
+     "    # ------------------------------------------------------------------\n"
+     "    # Message dispatcher\n"),
+
+    ("an interrupt leaves no trace in the log",
+     "        log.info(\"interrupt: %s (the CLI says %s; %d prompt(s) queued)\",\n",
+     "        log.debug(\"interrupt: %s (the CLI says %s; %d prompt(s) queued)\",\n"),
+
     ("what a background agent is doing is not kept, and it is shown nowhere",
      "                if activity:\n                    entry[\"activity\"] = activity\n",
      ""),
