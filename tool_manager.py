@@ -787,7 +787,10 @@ def summarize_tool_result(result_content: Any) -> str:
         text = result_content
     elif hasattr(result_content, "content"):
         content = result_content.content
-        if isinstance(content, (str, list)):
+        if content is None:
+            # A result with no content: nothing, as history reads it.
+            text = ""
+        elif isinstance(content, (str, list)):
             text = content_text(content)
         else:
             text = str(content)

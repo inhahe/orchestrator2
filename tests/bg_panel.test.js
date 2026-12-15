@@ -174,6 +174,27 @@ test('a task being stopped is not offered a second stop', () => {
   assert(p.row('a1').querySelector('.item-note').textContent === 'stopping');
 });
 
+test('but its process, found meanwhile, can still be killed', () => {
+  const p = makePage().show([{ ...SHELL, kill_note: 'stopping' }]);
+  const btn = p.row('b1').querySelector('.bg-kill-btn');
+  assert(btn && /process tree/.test(btn.title),
+         'a hung task the CLI did not stop cannot be stopped at all');
+});
+
+test('an ended task is drawn as it ended', () => {
+  const p = makePage().show([], [
+    { task_id: 'c1', name: 'build', status: 'completed', duration: '0:40' },
+    { task_id: 'k1', name: 'stopped agent', status: 'killed', duration: '0:12' },
+    { task_id: 'f1', name: 'tests', status: 'failed', duration: '0:05' },
+  ]);
+  const icon = (id) => p.row(id).querySelector('.item-icon').textContent;
+  assert(icon('c1') === '✓', `completed: ${icon('c1')}`);
+  assert(icon('k1') === '◼' && p.row('k1').classList.contains('stopped'),
+         `a stopped task is drawn as completed: ${icon('k1')}`);
+  assert(icon('f1') === '✗' && p.row('f1').classList.contains('error'),
+         `a failed task is drawn as completed: ${icon('f1')}`);
+});
+
 test('a finished task has neither a button nor a step', () => {
   const p = makePage().show([], [{ ...AGENT, status: 'completed', duration: '0:12' }]);
   const row = p.row('a1');

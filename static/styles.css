@@ -343,6 +343,7 @@ html, body {
 .panel-item.running  .item-icon { color: var(--icon-running); }
 .panel-item.complete .item-icon { color: var(--icon-complete); }
 .panel-item.error    .item-icon { color: var(--icon-error); }
+.panel-item.stopped  .item-icon { color: var(--text-muted); }
 
 /* Expandable bg-task rows: caret on the right, inline command detail below */
 .panel-item .item-caret {
@@ -848,6 +849,7 @@ html, body {
 .tool-status-icon.running   { color: var(--icon-running); }
 .tool-status-icon.complete  { color: var(--icon-complete); }
 .tool-status-icon.error     { color: var(--icon-error); }
+.tool-status-icon.stopped   { color: var(--text-muted); }
 
 .tool-name {
   font-weight: 600;

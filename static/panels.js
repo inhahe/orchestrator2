@@ -57,8 +57,12 @@ const Panels = (() => {
       const running = (panels.background_tasks || []).map(t => ({
         ...t, status: 'running', elapsed: _elapsed(t.started_at)
       }));
+      // An ended task as it ended: a stop (the CLI says "killed" of a task
+      // it was asked to stop) is not a completion.
+      const STOPPED = ['stopped', 'killed', 'cancelled'];
       const grace = (panels.completed_bg || []).map(t => ({
-        ...t, status: t.is_error ? 'error' : 'complete'
+        ...t, status: t.is_error || t.status === 'failed' ? 'error'
+                    : STOPPED.includes(t.status) ? 'stopped' : 'complete'
       }));
       _renderBg([...running, ...grace]);
     }
@@ -255,8 +259,10 @@ const Panels = (() => {
     let html = '';
     for (const t of tasks) {
       const isRunning = t.status === 'running';
-      const icon = isRunning ? '\u25B6' : '\u2713';
-      const cls = isRunning ? 'running' : 'complete';
+      const ICONS = { running: '\u25B6', error: '\u2717', stopped: '\u25FC',
+                      complete: '\u2713' };
+      const cls = ICONS[t.status] ? t.status : 'complete';
+      const icon = ICONS[cls];
       const name = t.name || t.command || '(unnamed)';
       const dur = t.elapsed || t.duration || '';
       const tid = t.task_id || '';
@@ -278,12 +284,14 @@ const Panels = (() => {
       const noteHtml = note
         ? `<span class="item-note">${_esc(note)}</span>` : '';
       // A process we identified is killed; anything else -- a background
-      // agent has no process of its own -- the CLI is asked to stop.  Not
-      // offered again while a stop is under way.
+      // agent has no process of its own -- the CLI is asked to stop.  While
+      // the CLI's stop is under way it is not asked again; a process found
+      // meanwhile can still be killed.
       const killTitle = t.stop_with === 'process'
         ? "Kill this task's process tree"
         : 'Have Claude Code stop this task';
-      const killHtml = (isRunning && t.kill_note !== 'stopping')
+      const killHtml = (isRunning
+                        && (t.kill_note !== 'stopping' || t.stop_with === 'process'))
         ? `<button class="bg-kill-btn" data-bg-kill="${_esc(tid)}"
                    data-bg-kill-name="${_esc(name)}"
                    title="${_esc(killTitle)}">\u2715</button>`

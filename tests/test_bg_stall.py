@@ -744,6 +744,14 @@ def test_a_tool_result_of_text_blocks_reads_as_its_text():
     assert summarize_tool_result(block) == "page closed\n2 tabs left"
 
 
+def test_a_tool_result_with_no_content_reads_as_nothing():
+    """As history reads it, not "None"."""
+    from claude_agent_sdk import ToolResultBlock
+    from tool_manager import summarize_tool_result
+
+    assert summarize_tool_result(ToolResultBlock("tu-n", None, None)) == ""
+
+
 def test_a_finished_agents_leftover_rows_are_still_cleared():
     """When the Agent tool returns its agent's report, rows still registered
     under it are leaks, and go."""

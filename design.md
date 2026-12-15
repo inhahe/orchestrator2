@@ -1871,7 +1871,11 @@ turn of the session"). A task ends at whichever comes first of its
 `task_notification` and a `task_updated` with an ending status
 (`TASK_END_STATUSES`, the SDK's terminal ones: "killed" is what the CLI
 sends for a task it was asked to stop, and the notification after it is
-sometimes left out).
+sometimes left out). The later of the two is a duplicate, so what a task
+wrote, when the message that ended it carries none (a patch never does), is
+read from the output file its start stated. An ended task is drawn as it
+ended, in the panel (✓, ✗, or ◼ for a stop, "killed" included) and in the
+chat ("Background task stopped").
 
 **What STALLED changes is holds, not rows.** Nine places let background work
 defer something. Eight are in the bridge — the CLI restart for a new
@@ -1895,10 +1899,13 @@ killed, after checking the recorded `create_time` so a recycled pid can't be
 shot. Any other (`"cli"`) -- a background agent has no process of its own --
 is stopped by the CLI: the SDK's `stop_task` control request, which ends an
 agent with its own jobs, and reports the end on the stream, which closes the
-row (the row reads "stopping" meanwhile, with no ✕ to send a second stop, or
-"the CLI could not stop it"). The ✕ asks first: what the task has not
-reported is lost with it, and the button, shown on hover, is easy to hit
-unseen with a tap. **Nothing kills on a timer**: the panel reports and the
+row (measured: the same millisecond). The row reads "stopping" meanwhile,
+with no ✕ to ask the CLI again -- though a process found meanwhile can be
+killed -- or "the CLI could not stop it"; still there `STOP_GRACE_S` (30 s)
+later, it reads "the CLI has not stopped it" and has its ✕ back
+(`_stop_not_landed`). The ✕ asks first: what the task has not reported is
+lost with it, and the button, shown on hover, is easy to hit unseen with a
+tap. **Nothing kills on a timer**: the panel reports and the
 person reading it decides.
 
 The 2 s status ticker drives the probe, rate-limited to `BG_PROBE_INTERVAL_S`
@@ -1906,9 +1913,9 @@ The 2 s status ticker drives the probe, rate-limited to `BG_PROBE_INTERVAL_S`
 shares an event loop with token streaming.
 
 Tests: `tests/test_bg_stall.py`, and for the row's activity and ✕
-`tests/test_background_agent_stream.py` and `tests/bg_panel.test.js`;
-mutation targets `bgstall`, `bgstall-probe`, `bgstall-tools`, `bgstall-wire`,
-`bgagent-state`, `bgpanel`.
+`tests/test_background_agent_stream.py`, `tests/bg_panel.test.js` and
+`tests/bg_complete.test.js`; mutation targets `bgstall`, `bgstall-probe`,
+`bgstall-tools`, `bgstall-wire`, `bgagent-state`, `bgpanel`, `bgchat`.
 
 ### `/btw` — a forked side conversation
 
@@ -2173,8 +2180,15 @@ So:
   between: that turn's `init` then reaches our turn's queue, which is no
   longer read, and the turn shows here only at its first output, seconds
   later. Without this, a prompt went into it in that gap. Its result -- with
-  a ghost turn or without one -- lets what waited go; so does the CLI's own
-  "idle".
+  a ghost turn or without one -- lets what waited go, from a settle as after
+  any turn's end; so does the CLI's own "idle". Nothing else is sure to end
+  it: a result we stopped waiting for (an interrupt `run_turn` gave up on, a
+  `/rename` that timed out) may never come, and under an inferred idle no
+  "idle" will. So a turn of the CLI's open with nothing of it shown (no ghost
+  turn, none of ours) is taken for over after `CLI_RUNNING_UNSEEN_S`, by the
+  same watch as below -- started by an open turn as well as a "running" --
+  past the first output of any turn measured. Its state and an open turn are
+  forgotten together (`_forget_cli_state`: a new CLI, a wait that gave up).
 - **A "running" no turn comes of is taken for "idle".** Every turn opens with
   an `init` within milliseconds of its "running", or of the result before it.
   "Running" with no turn open (no ghost turn, none of ours, none of the CLI's
@@ -2186,9 +2200,11 @@ So:
   (the 2.1.280 measurements: "running" after a task's end means it had gone
   idle). So `_cli_running_unseen`, started by `_note_cli_state` at each
   "running", takes it for "idle" once no turn has been open for
-  `TURN_END_SETTLE_S` while a background agent's row is open -- long past any
-  `init` that could be coming -- and for `CLI_RUNNING_UNSEEN_S` (30 s, with a
-  warning) otherwise, a path the measurements did not reach; then it runs
+  `TURN_END_SETTLE_S` while a background task that keeps the CLI waiting is
+  open -- any but a shell: an agent is the measured one, and other kinds
+  (workflows, remote agents) are not known not to -- long past any `init`
+  that could be coming, and for `CLI_RUNNING_UNSEEN_S` (30 s, with a warning)
+  otherwise, a path the measurements did not reach; then it runs
   `_on_cli_idle`. Everything held back would otherwise wait for every agent,
   or for good. **Taken, not said** (`_cli_idle_inferred`): the CLI is still in
   its run loop, so a turn it starts from there -- for a task's end, or for a
@@ -2280,20 +2296,28 @@ could be judged before its parent had been seen. Each parent whose messages
 are taken out is logged once ("taking the messages of a subagent whose tool
 use is over (under …)").
 
-**Its tool uses are still kept** (`_take_background_agent_message`, at most
-`BG_AGENT_TOOL_USES_KEPT`): a background job the agent starts -- a dev
-server, a build -- is a row of the session's background panel, reported on
-the session's stream, and the row's command and output file come from the
-tool use that started it and its result (`_bg_task_history`,
+**Its command-running tool uses are still kept** (`_take_background_agent_message`,
+at most `BG_AGENT_TOOL_USES_KEPT`, the command and its result only): a
+background job the agent starts -- a dev server, a build -- is a row of the
+session's background panel, reported on the session's stream, naming the
+agent's own Bash tool use (measured against 2.1.321), and the row's command
+and output file come from that tool use and its result (`_bg_task_history`,
 `note_stated_output`). Without them its process is never found, so a hung
 one could never be called STALLED and would hold idle teardown, `/model`,
-the recycle and the trim for good.
+the recycle and the trim for good. The row takes what it needs when the job
+starts -- its command, and `agent_job` -- so nothing about it depends on the
+tool use still being kept when the job ends, many of the agent's tool calls
+later.
 
 **The bg-done bell is for the session's own tasks.** It is armed only for a
 task that completed or failed -- not one that was stopped, which nothing
-dealt with -- and not for a job a background agent started, whose end goes
-to the agent, which works on. (The agent no longer being a ghost turn, the
-session reads idle while it works, and either would otherwise ring.)
+dealt with -- and not for a job a background agent started (`agent_job`),
+whose end goes to the agent, which works on. The CLI runs a turn of its own
+about a stopped agent too (measured: `task_updated` "killed", `task_notification`
+"stopped", then a turn for the notification): that turn rings the bell at the
+next idle only if a task of the session's completed or failed since the CLI
+was last idle (`_dealt_task_ends`). (The agent no longer being a ghost turn,
+the session reads idle while it works, and either would otherwise ring.)
 
 What the session shows of the agent instead is its row in the background
 panel, below. And with nothing holding the session, a prompt sent while the
@@ -2303,11 +2327,13 @@ turn of its own.
 
 A **foreground** agent's messages are its turn's, but its words are not the
 session's reply: `run_turn` draws them as blocks of their own (`assistant_text`
-with `delta: false`), outside the turn's streamed reply, which the API-error
-and sign-in checks read -- an agent's own failed call used to mark the
-session's turn an API error. How a foreground agent's steps should be drawn
-(nested under its tool call, or only its result, as history does) is open;
-see `known-issues.md`.
+with `delta: false`, blank ones not at all), outside the turn's streamed
+reply, which the API-error and sign-in checks read -- an agent's own failed
+call used to mark the session's turn an API error. Nor is its plan the
+session's: a TodoWrite of an agent's does not replace the plan panel's, in a
+turn of ours or one of the CLI's. How a foreground agent's steps should be
+drawn (nested under its tool call, or only its result, as history does) is
+open; see `known-issues.md`.
 
 Tests: `tests/test_background_agent_stream.py`, whose sequences are the
 probe's, and the shared message builders in `tests/cli_stream.py`; mutation
@@ -2321,18 +2347,24 @@ result, and `run_turn` stops waiting for one of ours after `INTERRUPT_QUIET_S`
 not running it -- the case above, or any other way a ghost turn can be left
 without its result -- an interrupt changed nothing, however often it was
 pressed. Now `interrupt()` of a ghost turn has `_close_ghost_turn_if_quiet`
-watch it: once the CLI has no turn open (`_cli_turn_open`) and nothing has
-shown it alive for `INTERRUPT_QUIET_S` (`_ghost_quiet_since`: the interrupt,
-or any message the dispatcher routes, a system message too), it is closed as
-abandoned, marked "interrupted", and the prompt waiting behind it is sent. A
-turn the CLI still has open is left to its result, however slowly the
-interrupt acts -- closing it early would let its late result end the next
-turn of ours. So is a turn still winding down, and the next one the CLI
-starts, which is not interrupted (`_ghost_interrupted`, which also tells the
-watch, already running, which turn it watches). Every interrupt is logged
-with what it hit ("interrupt: a ghost turn (the CLI says idle; 1 prompt(s)
-queued)"). `run_turn`'s wait for an interrupted stream's end before a new
-turn (`_await_interrupt_settled`) has the same bound.
+watch it: once nothing has shown it alive for `INTERRUPT_QUIET_S`
+(`_ghost_quiet_since`: the interrupt, or a message of a turn the dispatcher
+routes -- an assistant, user or result message, or a turn's own system
+message, `_TURN_SYSTEM_SUBTYPES`; not a background task's news, which an
+agent sends every few seconds whatever the turn does), it is closed as
+abandoned, marked "interrupted", and the prompt waiting behind it is sent.
+While the CLI has a turn open (`_cli_turn_open`) the wait is
+`CLI_RUNNING_UNSEEN_S` instead: that turn's result would end it, however
+slowly the interrupt acts, and closing it early would let the late result
+end the next turn of ours -- but a result that late is not coming, and the
+CLI's turn is forgotten with the ghost turn. A turn still winding down is
+left alone, and so is the next one the CLI starts, which is not interrupted
+(`_ghost_interrupted`, which also tells the watch, already running, which
+turn it watches); one interrupted while the watch was closing another is
+watched in turn. Every interrupt is logged with what it hit ("interrupt: a
+ghost turn (the CLI says idle; 1 prompt(s) queued)"). `run_turn`'s wait for
+an interrupted stream's end before a new turn (`_await_interrupt_settled`)
+has the same bound.
 
 ### A launch's `--initial-prompt`
 

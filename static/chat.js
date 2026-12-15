@@ -1255,13 +1255,18 @@ const Chat = (() => {
   function _addBgComplete(msg) {
     const el = document.createElement('div');
     const isErr = msg.status === 'error' || msg.status === 'failed';
+    // Ended by a stop -- the user's, or an interrupt's: "killed" is what the
+    // CLI says of a task it was asked to stop.
+    const isStopped = msg.status === 'stopped' || msg.status === 'killed'
+                      || msg.status === 'cancelled';
     const name = msg.name ? _esc(msg.name) : '';
     const cmd = msg.command;
     const summary = msg.summary || '';       // model's task summary
     const output = msg.output || '';         // actual captured stdout
-    const icon = isErr ? '\u2717' : '\u2713';
-    const statusCls = isErr ? 'error' : 'complete';
-    const label = isErr ? 'Background task failed' : 'Background task completed';
+    const icon = isErr ? '\u2717' : isStopped ? '\u25fc' : '\u2713';
+    const statusCls = isErr ? 'error' : isStopped ? 'stopped' : 'complete';
+    const label = isErr ? 'Background task failed'
+                : isStopped ? 'Background task stopped' : 'Background task completed';
 
     el.className = 'msg msg-tool';
     // Show command, model summary, and actual output as three distinct

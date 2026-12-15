@@ -34,6 +34,7 @@ import asyncio
 import logging
 import os
 import sys
+import time
 
 import pytest
 
@@ -511,9 +512,14 @@ def test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result():
     assert len(ends) == 1 and ends[0]["subtype"] == "error_during_execution"
 
 
+def _retrying():
+    from claude_agent_sdk.types import SystemMessage
+    return SystemMessage(subtype="api_retry", data={"error": "overloaded"})
+
+
 def test_any_message_of_the_turn_shows_it_alive():
-    """A slow wind-down may send only system messages (a task's end, a
-    status): they count."""
+    """A slow wind-down may send only system messages of its own (a retry,
+    a status): they count."""
     br, state, _sent = _bridge("running")
 
     async def go():
@@ -521,10 +527,27 @@ def test_any_message_of_the_turn_shows_it_alive():
         await br.interrupt()
         for _ in range(6):
             await asyncio.sleep(QUIET / 3)
-            await _send(br, _updated("b-other", "running"))
+            await _send(br, _retrying())
         return state.busy
 
     assert asyncio.run(go()), "closed while system messages of it were coming"
+
+
+def test_an_agents_progress_does_not_keep_a_turn_alive():
+    """An agent reports a step every few seconds, whatever the turn does:
+    counted, it would keep a dead turn open for as long as any agent works."""
+    br, state, _sent = _bridge("running")
+
+    async def go():
+        await _send(br, _said("working"))
+        await br.interrupt()
+        for _ in range(6):
+            await asyncio.sleep(QUIET / 3)
+            await _send(br, _progress("Running npm test"))
+        await asyncio.sleep(QUIET / 2)
+        return state.busy
+
+    assert not asyncio.run(go()), "an agent's steps kept the dead turn open"
 
 
 def test_the_watch_leaves_a_turn_the_cli_still_has_open():
@@ -543,6 +566,53 @@ def test_the_watch_leaves_a_turn_the_cli_still_has_open():
     assert asyncio.run(go()), "closed a turn the CLI was still running"
     ends = [m for m in sent if m.get("type") == "turn_end"]
     assert [m["subtype"] for m in ends] == ["error_during_execution"]
+
+
+def test_but_a_result_that_late_is_not_coming(monkeypatch):
+    """Its result has not come in CLI_RUNNING_UNSEEN_S: it will not, and
+    the turn, and the CLI's, are taken for over."""
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 3 * QUIET)
+    br, state, sent = _bridge("running")
+
+    async def go():
+        await _send(br, _init(), _said("working"))
+        await br.interrupt()
+        await asyncio.sleep(QUIET * 4.5)
+        return state.busy, br._cli_turn_open
+
+    assert asyncio.run(go()) == (False, False), "held for good"
+    ends = [m for m in sent if m.get("type") == "turn_end"]
+    assert [m["subtype"] for m in ends] == ["interrupted"]
+
+
+def test_a_turn_interrupted_while_another_is_closed_is_watched_too():
+    """Another turn begins, and is interrupted, while the watch is still
+    telling the tabs it closed the first: the watch goes on to it."""
+    cfg = parse_args([])
+    state = init_state_from_config(cfg)
+    br = None
+    hooked: list[bool] = []
+
+    async def bcast(msg: dict) -> None:
+        if (msg.get("type") == "turn_end" and msg.get("subtype") == "interrupted"
+                and not hooked):
+            hooked.append(True)
+            await br._route(_said("another turn"))
+            await br.interrupt()
+
+    br = SDKBridge(config=cfg, state=state, broadcaster=bcast)
+    br.client = FakeClient()
+    br._set_cli_state("running")
+
+    async def go():
+        await _send(br, _said("working"))
+        await br.interrupt()
+        await asyncio.sleep(QUIET * 2.8)
+        return hooked, state.busy
+
+    hooked_, busy = asyncio.run(go())
+    assert hooked_, "the first turn was not closed"
+    assert not busy, "the turn interrupted during the close-out was left open"
 
 
 def test_the_watch_is_for_the_turn_it_was_started_on():
@@ -664,6 +734,14 @@ def test_a_job_the_agent_starts_keeps_its_command_and_output_file():
     assert row.get("output_path") == "C:\\tmp\\tasks\\b9.output"
 
 
+def _agent_runs(tid: str, command: str | None = "make") -> AssistantMessage:
+    inp = {"command": command} if command else {"file_path": "big.txt",
+                                                "content": "x" * 1000}
+    return AssistantMessage(content=[ToolUseBlock(tid, "Bash" if command else "Write",
+                                                  inp)],
+                            model="m", parent_tool_use_id=AGENT_TU)
+
+
 def test_only_so_many_of_an_agents_tool_uses_are_kept(monkeypatch):
     monkeypatch.setattr(sdk_bridge, "BG_AGENT_TOOL_USES_KEPT", 2)
     br, _state, _sent = _bridge()
@@ -671,12 +749,143 @@ def test_only_so_many_of_an_agents_tool_uses_are_kept(monkeypatch):
     async def go():
         await _launch_turn(br)
         for i in range(3):
-            await _send(br, AssistantMessage(
-                content=[ToolUseBlock(f"t{i}", "Read", {})], model="m",
-                parent_tool_use_id=AGENT_TU))
+            await _send(br, _agent_runs(f"t{i}"))
 
     asyncio.run(go())
     assert list(br._bg_agent_tool_uses) == ["t1", "t2"]
+
+
+def test_only_its_tool_uses_that_run_a_command_are_kept():
+    """Only they can start a job; a Write's whole file would be kept for
+    nothing, and push out the one that matters."""
+    br, _state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await _send(br, _agent_runs("w1", command=None), _agent_runs("b1"))
+
+    asyncio.run(go())
+    assert list(br._bg_agent_tool_uses) == ["b1"]
+    assert br._bg_agent_tool_uses["b1"]["input"] == {"command": "make"}
+
+
+def test_an_agents_job_is_known_for_one_after_its_tool_use_is_forgotten(monkeypatch):
+    """The agent works on through many tool calls before its job ends."""
+    monkeypatch.setattr(sdk_bridge, "BG_AGENT_TOOL_USES_KEPT", 1)
+    br, state, sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await _send(br, *_agent_job())
+        await _send(br, _agent_runs("later"))
+        await asyncio.sleep(4 * SETTLE)
+        await _send(br, _updated("b9"), _notified("b9"))
+        await asyncio.sleep(0.6)
+
+    asyncio.run(go())
+    assert JOB_TU not in br._bg_agent_tool_uses
+    assert "bg-done" not in _bells(sent)
+    done = [m for m in sent if m.get("type") == "bg_complete" and m["task_id"] == "b9"]
+    assert done and done[0]["command"] == "python -m http.server 8731", \
+        "its command was lost with its tool use"
+
+
+def test_a_stopped_agent_rings_no_bell_for_the_turn_the_cli_runs_about_it():
+    """As measured: stopped, the agent's end starts a turn of the CLI's, for
+    a task-notification, which ends before the CLI goes idle."""
+    br, _state, sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await asyncio.sleep(4 * SETTLE)
+        await _send(br, *_stopped(), _init(), _said("The agent was stopped."),
+                    _cli_result(origin={"kind": "task-notification"}),
+                    _cli("idle"))
+        await asyncio.sleep(0.6)
+
+    asyncio.run(go())
+    assert "bg-done" not in _bells(sent)
+
+
+def test_what_was_dealt_with_before_the_cli_was_idle_is_not_counted_again():
+    """A task of the session's ended and the CLI went idle; much later the
+    user stops an agent: the turn about that is not a task dealt with."""
+    br, state, sent = _bridge()
+    from tool_manager import register_bg_task
+    register_bg_task(state, "b1", "local_bash", "build", tool_use_id="tu-b1")
+
+    async def go():
+        await _send(br, _updated("b1"), _notified("b1"), _cli("idle"))
+        await asyncio.sleep(0.6)                 # b1's own bell
+        await _launch_turn(br)
+        await asyncio.sleep(4 * SETTLE)
+        await _send(br, *_stopped(), _init(), _said("The agent was stopped."),
+                    _cli_result(origin={"kind": "task-notification"}),
+                    _cli("idle"))
+        await asyncio.sleep(0.6)
+
+    asyncio.run(go())
+    assert _bells(sent).count("bg-done") == 1, _bells(sent)
+
+
+def test_a_wait_that_gave_up_on_the_cli_forgets_its_turn_too():
+    """Its state and an open turn of its are forgotten together: either left
+    would hold everything still."""
+    br, _state, _sent = _bridge("running")
+
+    async def go():
+        await _send(br, _init())
+        await br._await_ghost_settled(timeout=0.1)
+        return br._cli_state, br._cli_turn_open, br._cli_quiet.is_set()
+
+    assert asyncio.run(go()) == (None, False, True)
+
+
+def test_a_foreground_agents_plan_in_a_turn_of_the_clis_is_not_the_sessions():
+    br, state, _sent = _bridge()
+    state.current_todos = [{"content": "the session's step", "status": "pending"}]
+    agent_plan = AssistantMessage(content=[ToolUseBlock(
+        "toolu_plan", "TodoWrite",
+        {"todos": [{"content": "the agent's step", "status": "pending"}]})],
+        model="m", parent_tool_use_id=AGENT_TU)
+
+    asyncio.run(_send(br, _cli("running"), _init(), _launch(background=False),
+                      agent_plan))
+
+    assert [t["content"] for t in state.current_todos] == ["the session's step"]
+
+
+def test_a_stop_that_does_not_land_says_so(monkeypatch):
+    """Its ✕ is held back while a stop is under way; one that has not
+    landed is offered again."""
+    monkeypatch.setattr(sdk_bridge, "STOP_GRACE_S", 0.2)
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await br.kill_bg_task("a1")
+        during = state.background_tasks["a1"]["kill_note"]
+        await asyncio.sleep(0.4)
+        return during, state.background_tasks["a1"]["kill_note"]
+
+    assert asyncio.run(go()) == ("stopping", "the CLI has not stopped it")
+
+
+def test_a_killed_shell_shows_what_it_wrote(tmp_path):
+    """A "killed" patch carries no output, and the notification after it,
+    which would, is a duplicate: what it wrote is read from the file its
+    start stated."""
+    out = tmp_path / "b9.output"
+    out.write_text("serving on 8731\n", encoding="utf-8")
+    br, state, sent = _bridge()
+    from tool_manager import register_bg_task
+    register_bg_task(state, "b9", "local_bash", "dev server", tool_use_id="tu-b9")
+    state.background_tasks["b9"]["output_path"] = str(out)
+
+    asyncio.run(_send(br, _updated("b9", "killed"), _notified("b9", "stopped")))
+
+    done = [m for m in sent if m.get("type") == "bg_complete"]
+    assert len(done) == 1 and done[0]["output"] == "serving on 8731\n", done
 
 
 def _bells(sent):
@@ -769,6 +978,62 @@ def test_the_end_of_such_a_turn_lets_the_prompt_go_even_if_it_showed_nothing():
         return await asyncio.wait_for(waiter, 4 * SETTLE + 1)
 
     assert asyncio.run(go()) == "next"
+
+
+def test_a_cli_turn_given_up_on_does_not_hold_for_good(monkeypatch):
+    """A turn of ours run_turn stopped waiting for -- interrupted, its result
+    late -- with the CLI waiting for an agent, so saying nothing: its result
+    may never come, and nothing else would free what it holds."""
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.5)
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await asyncio.sleep(4 * SETTLE)          # idle taken
+        br.turn_active.set()
+        await _send(br, _init(), _said("ours"))
+        br.turn_active.clear()                   # run_turn gave up
+        state.queued_prompts.append("next")
+        waiter = asyncio.create_task(br._await_next_prompt())
+        await asyncio.sleep(0.3)
+        early = waiter.done()
+        return early, await asyncio.wait_for(waiter, 2)
+
+    early, prompt = asyncio.run(go())
+    assert not early, "sent at once into the turn the CLI still had open"
+    assert prompt == "next", "held for good"
+
+
+def test_the_settle_follows_a_cli_turn_that_showed_nothing():
+    """Its end is a turn's end: the CLI may go straight on to another, and a
+    prompt sent in that instant goes into it."""
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _our_turn_then_the_clis(br)
+        state.queued_prompts.append("next")
+        waiter = asyncio.create_task(br._await_next_prompt())
+        await asyncio.sleep(2 * SETTLE)
+        ended = time.monotonic()
+        await _send(br, _result())
+        await asyncio.wait_for(waiter, 4 * SETTLE + 1)
+        return time.monotonic() - ended
+
+    assert asyncio.run(go()) >= SETTLE * 0.9, "sent without the settle"
+
+
+def test_a_cli_waiting_for_another_kind_of_task_is_soon_taken_for_idle():
+    """Only a shell is known not to keep the CLI waiting."""
+    br, state, _sent = _bridge()
+    from tool_manager import register_bg_task
+    register_bg_task(state, "w1", "local_workflow", "a workflow", tool_use_id="tu-w1")
+
+    async def go():
+        await _send(br, _cli("running"))
+        await asyncio.sleep(4 * SETTLE)
+        return br._cli_state, br._cli_idle_inferred
+
+    assert asyncio.run(go()) == ("idle", True)
 
 
 def test_a_turn_of_ours_waits_for_a_turn_whose_init_came_into_ours():
@@ -881,26 +1146,55 @@ def test_after_an_inferred_idle_a_message_still_opens_a_turn():
 # A foreground agent's words
 # --------------------------------------------------------------------------
 
-def test_a_foreground_agents_words_are_not_the_sessions_reply():
-    """They were added to the turn's reply, drawn as part of it, and read for
-    its errors: an agent's own failed call marked the session's turn an API
-    error."""
-    br, state, sent = _bridge()
-
+def _foreground_agent_turn(br, *agent_msgs):
+    """A client whose turn runs a foreground agent that sends *agent_msgs*."""
     class Client:
         async def query(self, prompt):
-            for m in (_launch(background=False),
-                      _agent_says("API Error: 529 Overloaded"),
+            for m in (_launch(background=False), *agent_msgs,
                       _agent_result("done"), _said("All done."), _result()):
                 br.turn_msg_queue.put_nowait(m)
 
         async def interrupt(self):  # pragma: no cover
             pass
 
-    br.client = Client()
+    return Client()
+
+
+def test_a_foreground_agents_words_are_not_the_sessions_reply():
+    """Its words are drawn as a block of their own, not streamed into the
+    session's reply, which the API-error check reads: an agent's own failed
+    call is not the session's."""
+    br, state, sent = _bridge()
+    br.client = _foreground_agent_turn(br, _agent_says("API Error: 529 Overloaded"))
+
     asyncio.run(br.run_turn("go"))
 
     texts = [(m["content"], m["delta"]) for m in sent
              if m.get("type") == "assistant_text"]
     assert ("API Error: 529 Overloaded", False) in texts, texts
-    assert state.needs_user_attention is None, "the agent's failure was the session's"
+    assert state.api_error_repeat_count == 0, "the agent's failure was the session's"
+
+
+def test_a_foreground_agents_blank_words_are_not_drawn():
+    """A block of only whitespace would cut the session's reply in two."""
+    br, _state, sent = _bridge()
+    br.client = _foreground_agent_turn(br, _agent_says("\n\n"))
+
+    asyncio.run(br.run_turn("go"))
+
+    assert not [m for m in sent if m.get("type") == "assistant_text"
+                and not (m.get("content") or "").strip()]
+
+
+def test_a_foreground_agents_plan_is_not_the_sessions():
+    br, state, _sent = _bridge()
+    state.current_todos = [{"content": "the session's step", "status": "pending"}]
+    agent_plan = AssistantMessage(content=[ToolUseBlock(
+        "toolu_plan", "TodoWrite",
+        {"todos": [{"content": "the agent's step", "status": "pending"}]})],
+        model="m", parent_tool_use_id=AGENT_TU)
+    br.client = _foreground_agent_turn(br, agent_plan)
+
+    asyncio.run(br.run_turn("go"))
+
+    assert [t["content"] for t in state.current_todos] == ["the session's step"]
