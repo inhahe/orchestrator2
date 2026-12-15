@@ -1771,30 +1771,36 @@ things, and the disagreement was an abandoned hung process nobody could see.
 removes a row or invents a completion. It decides whether a task is still
 *doing* anything, which is answerable from these signals:
 
-- **output** — the CLI streams task stdout to
+- **output** — the CLI streams a shell task's stdout to
   `<temp>/claude/<project folder>/<session>/tasks/<task id>.output`; a
-  size/mtime that has not moved is a task producing nothing. The session's
-  `tasks` directory is not derived from the cwd, because the project folder's
-  name cannot be: current builds use an opaque hash, older ones the sanitised
-  cwd, and a cwd on a drive mapped to a share resolves to a name the CLI never
-  used. The bridge keeps the directory per session (`_bg_tasks_dir`) and gets
-  it two ways. A completion's `output_file` is the CLI's own word on it
-  (`bg_stall.session_tasks_dir`), right even under a `CLAUDE_CODE_TMPDIR` set
-  only in an account's `settings.json`, which the hub cannot see, and it
-  outranks a find. Until a completion has come, each probe searches every
-  project folder for the session id, a UUID, until it finds the directory
-  (`bg_stall.find_session_tasks_dir`), with
-  `<temp>` chosen as the CLI chooses it: `CLAUDE_CODE_TMPDIR`, else Node's
-  `os.tmpdir()` on Windows (`TEMP`, `TMP`, `%SystemRoot%\temp` — not Python's
-  order, which reads `TMPDIR` first), else `/tmp` and `claude-<uid>`. A
-  background agent's file is a hard link to its transcript, so it grows with
-  every step the agent takes;
+  size/mtime that has not moved is a task producing nothing. The path is the
+  one the task's starting tool result states ("Output is being written to:
+  …", `bg_stall.stated_output_path`, read from `tool_history`), kept on the
+  entry (`output_path`) because the bounded history may drop that result while
+  the task still runs. It is the CLI's own word, right whatever its temp root
+  and folder naming — even under a `CLAUDE_CODE_TMPDIR` set only in an
+  account's `settings.json`, which the hub cannot see. A task whose result
+  states none (a monitor) is searched for (`bg_stall.find_task_output`): the
+  project folder's name cannot be derived from the cwd (current builds use an
+  opaque hash, older ones the sanitised cwd, and a cwd on a drive mapped to a
+  share resolves to a name the CLI never used), so any folder is accepted, and
+  the session id and task id together pick the file out, even where one
+  session has a folder under two names. `<temp>` is chosen as the CLI chooses
+  it: `CLAUDE_CODE_TMPDIR`, else Node's `os.tmpdir()` on Windows (`TEMP`,
+  `TMP`, `%SystemRoot%\temp` — not Python's order, which reads `TMPDIR`
+  first), else `/tmp` and `claude-<uid>`. The search lists every project
+  folder the CLI ever made, so it runs on a task's first
+  `OUTPUT_SEARCH_PROBES` (4) probes only: the CLI creates the file as the task
+  starts. A background agent's output file is no use here: it is an empty
+  placeholder until the CLI links it to the agent's transcript, after the
+  agent stops;
 - **progress** — the CLI's `task_progress` messages (`last_progress_at`),
-  which it sends for an agent as it works. Counted only for a task with no
-  process to sample: a background agent has no command line to match a process
-  by, so without these and its output file the panel would call a working
-  agent silent, while for a task whose process we can see, CPU and I/O decide,
-  and a progress report must not keep a hung one from being called stalled;
+  which it sends for a background agent at every tool call. Counted only for
+  a task with no process to sample: an agent has no command line to match a
+  process by and no live output file, so without these the panel would call
+  a working agent silent, while for a task whose process we can see, CPU and
+  I/O decide, and a progress report must not keep a hung one from being
+  called stalled;
 - **CPU** — the task's process tree, summed. The descendants matter: what we
   match is the task's *shell*, and a shell sleeps while a child compiles or
   runs tests, so reading it alone reports a flat zero for a task working hard.

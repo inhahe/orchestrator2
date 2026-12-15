@@ -156,13 +156,14 @@ from bg_stall import (
     BG_PROBE_INTERVAL_S,
     active_tasks,
     STALLED,
+    OUTPUT_SEARCH_PROBES,
     describe_stall,
-    find_session_tasks_dir,
+    find_task_output,
     find_task_process,
     process_activity,
     read_output_signature,
-    session_tasks_dir,
     stall_state,
+    stated_output_path,
     update_probe,
 )
 from session import (
@@ -853,18 +854,18 @@ def _btw_text_blocks(msg: Any) -> list[str]:
 
 
 def _probe_bg_tasks_blocking(
-    session_id: str, tasks_dir: str | None, tasks: dict[str, str],
+    session_id: str, tasks: dict[str, tuple[str, str | None, bool]],
     cli_pid: int | None,
-) -> tuple[str | None, dict[str, tuple[Any, float | None, int | None,
-                                     int | None, float | None]]]:
+) -> tuple[dict[str, str], dict[str, tuple[Any, float | None, int | None,
+                                          int | None, float | None]]]:
     """Stat each task's output file and sample its process tree's activity.
 
-    *tasks_dir* is the session's task output directory if already known, and
-    *tasks* maps each task id to its command.  Returns the tasks directory --
-    *tasks_dir*, or the one found for *session_id* when it was None, or None
-    if there is none yet -- and, per task, ``(output signature, cpu seconds,
-    io operations, pid, pid create time)``.  The caller keeps the directory,
-    so it is searched for once per session, not once per task.
+    *tasks* maps each task id to ``(command, output file, may search)``: the
+    output file when known (stated by the task's starting tool result, or
+    found by an earlier probe), and whether a probe may still search for it
+    (:data:`bg_stall.OUTPUT_SEARCH_PROBES`).  Returns the output files found
+    by this probe's searches, for the caller to keep, and per task ``(output
+    signature, cpu seconds, io operations, pid, pid create time)``.
 
     Blocking on purpose -- the caller runs it in a thread.  The child walk is
     done once for all tasks rather than per task: on Windows that walk is the
@@ -873,20 +874,22 @@ def _probe_bg_tasks_blocking(
     """
     import psutil
 
-    if tasks_dir is None:
-        found = find_session_tasks_dir(session_id)
-        tasks_dir = str(found) if found is not None else None
     descendants = []
     if cli_pid:
         try:
             descendants = psutil.Process(cli_pid).children(recursive=True)
         except Exception:
             descendants = []
+    found: dict[str, str] = {}
     out: dict[str, tuple[Any, float | None, int | None, int | None,
                          float | None]] = {}
-    for tid, command in tasks.items():
-        sig = (read_output_signature(Path(tasks_dir) / f"{tid}.output")
-               if tasks_dir is not None else None)
+    for tid, (command, output_path, may_search) in tasks.items():
+        if output_path is None and may_search:
+            hit = find_task_output(session_id, tid)
+            if hit is not None:
+                output_path = found[tid] = str(hit)
+        sig = (read_output_signature(Path(output_path))
+               if output_path is not None else None)
         proc = find_task_process(command, descendants)
         created = None
         if proc is not None:
@@ -897,7 +900,7 @@ def _probe_bg_tasks_blocking(
         activity = process_activity(proc)
         cpu_s, io_ops = activity if activity is not None else (None, None)
         out[tid] = (sig, cpu_s, io_ops, getattr(proc, "pid", None), created)
-    return tasks_dir, out
+    return found, out
 
 
 def _kill_task_tree(pid: int, created: float | None) -> int:
@@ -1016,10 +1019,6 @@ class SDKBridge:
         self._keep_cost_lock = asyncio.Lock()
         # Monotonic stamp of the last background-task liveness probe.
         self._bg_probe_at: float = 0.0
-        # (session id, directory) where the CLI writes that session's
-        # background task output: learned from a completion's reported path,
-        # or found by bg_stall.find_session_tasks_dir; one session at a time.
-        self._bg_tasks_dir: tuple[str, str] | None = None
         # The in-flight /btw fork, and a counter for naming them.  One at
         # a time: each fork is a whole CLI process and a full transcript
         # load, so letting them pile up would be a memory footgun on a
@@ -2978,31 +2977,34 @@ class SDKBridge:
         sid = state.session_id
         if not sid:
             return
+        for entry in state.background_tasks.values():
+            # The CLI's own word on the path, kept on the entry: the tool
+            # history it comes from is bounded and outlived by a long task.
+            if entry.get("output_path") is None:
+                hist = self._bg_task_history(entry)
+                entry["output_path"] = stated_output_path(
+                    (hist or {}).get("result_text"))
         wanted = {
-            tid: (entry.get("command") or "")
+            tid: (entry.get("command") or "", entry.get("output_path"),
+                  entry.get("output_searches", 0) < OUTPUT_SEARCH_PROBES)
             for tid, entry in state.background_tasks.items()
         }
-        known = self._bg_tasks_dir
-        known_dir = known[1] if known is not None and known[0] == sid else None
         try:
-            tasks_dir, probes = await asyncio.to_thread(
-                _probe_bg_tasks_blocking, sid, known_dir, wanted,
-                self._cli_pid(),
+            found, probes = await asyncio.to_thread(
+                _probe_bg_tasks_blocking, sid, wanted, self._cli_pid(),
             )
         except Exception as exc:
             log.debug("bg stall probe failed: %r", exc)
             return
-        # Kept unless a completion taught this session's directory while the
-        # search ran: the CLI's reported path outranks what we found.
-        current = self._bg_tasks_dir
-        if (tasks_dir is not None and known_dir is None
-                and (current is None or current[0] != sid)):
-            self._bg_tasks_dir = (sid, tasks_dir)
         newly_stalled = []
         for tid, (sig, cpu, io_ops, pid, created) in probes.items():
             entry = state.background_tasks.get(tid)
             if entry is None:
                 continue          # finished while we were probing
+            if tid in found:
+                entry["output_path"] = found[tid]
+            elif entry.get("output_path") is None and wanted[tid][2]:
+                entry["output_searches"] = entry.get("output_searches", 0) + 1
             was = stall_state(entry, now=now)
             update_probe(entry, now=now, output_sig=sig, cpu_s=cpu,
                          io_ops=io_ops)
@@ -5455,11 +5457,6 @@ class SDKBridge:
             output_file = getattr(msg, "output_file", None)
             output = None
             if output_file:
-                # The CLI's own word on where its session's task output
-                # goes, so the stall probe need not search for it.
-                learned = session_tasks_dir(output_file)
-                if learned is not None:
-                    self._bg_tasks_dir = (learned[0], str(learned[1]))
                 try:
                     output = Path(output_file).read_text(encoding="utf-8", errors="replace")
                 except Exception:
@@ -5705,9 +5702,19 @@ class SDKBridge:
         tool = self.state.active_tools.get(tuid)
         if tool:
             return (tool.get("input") or {}).get("command")
+        hist = self._bg_task_history(entry)
+        return (hist.get("input") or {}).get("command") if hist else None
+
+    def _bg_task_history(self, entry: dict) -> dict | None:
+        """The tool-history record of the tool call that started a background
+        task (its input, and its ``result_text`` once it returned), or None
+        when it has none or has aged out of the bounded history."""
+        tuid = entry.get("tool_use_id")
+        if not tuid:
+            return None
         for h in self.state.tool_history:
             if h.get("tool_use_id") == tuid:
-                return (h.get("input") or {}).get("command")
+                return h
         return None
 
     def resolve_permission(self, allow: bool) -> None:

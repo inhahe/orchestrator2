@@ -25,11 +25,12 @@ So this module does not decide a task is *finished* -- it never removes a row or
 invents a completion. It decides whether a task is still *doing* anything, which
 is a question we can actually answer:
 
-* **output** -- the CLI streams the task's stdout to a file we can find; a
-  size/mtime that has not moved is a task producing nothing.  A background
-  agent's file is its transcript, so it moves with every step the agent takes;
+* **output** -- the CLI streams a shell task's stdout to a file whose path its
+  starting tool result states; a size/mtime that has not moved is a task
+  producing nothing.  An agent's file is no use: it is an empty placeholder
+  until the CLI links it to the agent's transcript, after the agent stops;
 * **progress** -- the CLI's ``task_progress`` messages, which it sends for an
-  agent as it works; counted only for a task with no process to sample;
+  agent at every tool call; counted only for a task with no process to sample;
 * **CPU** -- the task's own process, found among the CLI's descendants; zero CPU
   growth is a task computing nothing;
 * **disk I/O** -- read and write operation counts for the same process tree,
@@ -68,74 +69,78 @@ QUIET = "quiet"       # produced nothing for a while, but we cannot see its proc
 STALLED = "stalled"   # produced nothing *and* burned no CPU: proven hung
 
 
+# How many probes may search for a task's output file when its starting tool
+# result stated none (a monitor).  The CLI creates the file as the task starts,
+# so one not found within the first minute is not coming; the search lists
+# every project folder the CLI ever made, and must not run for a task's life.
+OUTPUT_SEARCH_PROBES = 4
+
+_STATED_OUTPUT = re.compile(r"Output is being written to: (.+?\.output)")
+
+
+def stated_output_path(result_text: str | None) -> str | None:
+    """The output file a background shell task's starting tool result names
+    ("Output is being written to: ..."), or None when it names none.
+
+    This is the CLI's own word on the path, so it holds whatever the CLI's
+    temp root and folder naming are -- including a ``CLAUDE_CODE_TMPDIR`` set
+    only in an account's ``settings.json``, which the hub cannot see."""
+    if not result_text:
+        return None
+    m = _STATED_OUTPUT.search(result_text)
+    return m.group(1) if m else None
+
+
+def node_windows_tmpdir(env: dict[str, str]) -> str:
+    """What Node's ``os.tmpdir()`` returns on Windows for environment *env*:
+    ``TEMP``, then ``TMP``, then ``%SystemRoot%\\temp``.  Not Python's order:
+    ``tempfile`` reads ``TMPDIR`` first, which an MSYS shell may export."""
+    return (env.get("TEMP") or env.get("TMP")
+            or os.path.join(env.get("SystemRoot") or env.get("windir")
+                            or "C:\\Windows", "temp"))
+
+
 def cli_temp_root() -> Path:
-    """The directory the CLI keeps its per-session scratch under.
-
-    Chosen as the CLI chooses it, from the environment it inherits from the
-    hub: ``CLAUDE_CODE_TMPDIR`` when set; else, on Windows, Node's
-    ``os.tmpdir()`` -- ``TEMP``, then ``TMP``, then ``%SystemRoot%\\temp``, which
-    is not Python's order (``tempfile`` reads ``TMPDIR`` first) -- and ``/tmp``
-    elsewhere.  The directory in it is ``claude`` on Windows and
-    ``claude-<uid>`` elsewhere.
-
-    A ``CLAUDE_CODE_TMPDIR`` set only in an account's ``settings.json`` reaches
-    the CLI and not the hub; a completion's reported path still finds the
-    directory then (:func:`session_tasks_dir`).
-    """
+    """The directory the CLI keeps its per-session scratch under, chosen as
+    the CLI chooses it from the environment it inherits from the hub:
+    ``CLAUDE_CODE_TMPDIR`` when set (an empty value counts as unset), else
+    :func:`node_windows_tmpdir` on Windows and ``/tmp`` elsewhere; the
+    directory in it is ``claude`` on Windows and ``claude-<uid>`` elsewhere."""
     base = os.environ.get("CLAUDE_CODE_TMPDIR")
     if not base:
-        if os.name == "nt":
-            base = (os.environ.get("TEMP") or os.environ.get("TMP")
-                    or os.path.join(os.environ.get("SystemRoot")
-                                    or os.environ.get("windir")
-                                    or "C:\\Windows", "temp"))
-        else:
-            base = "/tmp"
+        base = node_windows_tmpdir(dict(os.environ)) if os.name == "nt" else "/tmp"
     name = "claude" if os.name == "nt" else f"claude-{os.getuid()}"
     return Path(base) / name
 
 
-def find_session_tasks_dir(session_id: str) -> Path | None:
-    """The directory the CLI streams *session_id*'s background task output
-    into, one ``<task id>.output`` per task, or None if there is none yet.
+def find_task_output(session_id: str, task_id: str) -> Path | None:
+    """The file the CLI streams *task_id*'s stdout to, found on disk, or None.
 
-    It is ``<cli_temp_root>/<project folder>/<session id>/tasks``.  The project
-    folder's name is the CLI's own choice and cannot be computed from the cwd
-    (an opaque hash in current builds, a sanitised cwd in older ones, and
-    either way not what ``Path.resolve`` makes of a drive mapped to a share),
-    so any folder is accepted there: the session id, a UUID, is what picks out
-    the session.
+    For a task whose starting tool result stated no path.  The file is
+    ``<cli_temp_root>/<project folder>/<session id>/tasks/<task id>.output``,
+    and the project folder's name is the CLI's own choice and cannot be
+    computed from the cwd (an opaque hash in current builds, a sanitised cwd in
+    older ones, and either way not what ``Path.resolve`` makes of a drive
+    mapped to a share), so any folder is accepted there.  The session id and
+    the task id together pick the file out, even where one session has a
+    folder under two project names.
 
-    Not finding it leaves the output signal still, so a task is judged on its
-    process's CPU and disk I/O alone -- and with no process identified (a
-    background agent) it is QUIET at worst.
+    Not finding it leaves the output signal still, so the task is judged on
+    its process's CPU and disk I/O -- and, with no process identified, on its
+    progress reports, QUIET at worst.
     """
     try:
         folders = list(cli_temp_root().iterdir())
     except OSError:
         return None
     for folder in folders:
-        candidate = folder / session_id / "tasks"
+        candidate = folder / session_id / "tasks" / f"{task_id}.output"
         try:
-            if candidate.is_dir():
+            if candidate.is_file():
                 return candidate
         except OSError:
             continue
     return None
-
-
-def session_tasks_dir(output_file: str) -> tuple[str, Path] | None:
-    """``(session id, tasks directory)`` from the path of one task's output
-    file as the CLI reported it in a completion, or None when the path is not
-    ``.../<session id>/tasks/<task id>.output``.
-
-    The CLI states this path itself, so it holds whatever the CLI's temp root
-    and folder naming are -- including an override the hub cannot see."""
-    path = Path(output_file)
-    tasks = path.parent
-    if tasks.name != "tasks" or not tasks.parent.name:
-        return None
-    return tasks.parent.name, tasks
 
 
 def read_output_signature(path: Path) -> tuple[int, float] | None:
@@ -341,10 +346,9 @@ def stall_state(entry: dict, *, now: float,
     """WORKING, QUIET or STALLED for one task.
 
     STALLED requires every signal to be still and a process we could actually
-    see.  A task
-    we have merely lost track of is QUIET: it annotates the row and nothing
-    more, because "I cannot find its process" is a statement about us, not
-    about the task.
+    see.  A task we have merely lost track of is QUIET: it annotates the row
+    and nothing more, because "I cannot find its process" is a statement
+    about us, not about the task.
     """
     if not entry.get("stall_probed"):
         # Never probed: we know nothing, so claim nothing.

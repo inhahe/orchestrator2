@@ -2405,10 +2405,15 @@ BGSTALL_MUTATIONS = [
      '        folders = [cli_temp_root() / re.sub(r"[^a-zA-Z0-9]", "-", '
      'str(Path.cwd().resolve()))]'),
 
-    ("the session id no longer picks the directory out, so a session's tasks "
-     "are looked for where no session keeps them",
-     '        candidate = folder / session_id / "tasks"',
-     '        candidate = folder / "tasks"'),
+    ("the session id no longer picks the file out, so a task is looked for "
+     "where no session keeps one",
+     '        candidate = folder / session_id / "tasks" / f"{task_id}.output"',
+     '        candidate = folder / "tasks" / f"{task_id}.output"'),
+
+    ("the task id no longer picks the folder out, so a session with a folder "
+     "under two project names reads the stale one",
+     '            if candidate.is_file():',
+     '            if candidate.parent.is_dir():'),
 
     ("a missing temp root raises instead of reporting nothing",
      '    try:\n        folders = list(cli_temp_root().iterdir())\n'
@@ -2420,16 +2425,24 @@ BGSTALL_MUTATIONS = [
      '    base = os.environ.get("CLAUDE_CODE_TMPDIR")',
      '    base = None'),
 
-    ("the temp root is picked in Python's order, TMPDIR first, so a hub "
-     "started from a shell that exports it looks where the CLI never writes",
-     '            base = (os.environ.get("TEMP") or os.environ.get("TMP")',
-     '            base = (os.environ.get("TMPDIR") or os.environ.get("TEMP")\n'
-     '                    or os.environ.get("TMP")'),
+    ("an empty CLAUDE_CODE_TMPDIR counts as set, so the search looks under "
+     "the cwd's 'claude' folder",
+     '    if not base:',
+     '    if base is None:'),
 
-    ("any reported path teaches a tasks directory, so a completion whose "
-     "file lies elsewhere points the probe at the wrong place",
-     '    if tasks.name != "tasks" or not tasks.parent.name:\n        return None\n',
-     ''),
+    ("the temp dir is picked in Python's order, TMPDIR first, so a hub "
+     "started from a shell that exports it looks where the CLI never writes",
+     '    return (env.get("TEMP") or env.get("TMP")',
+     '    return (env.get("TMPDIR") or env.get("TEMP") or env.get("TMP")'),
+
+    ("the Windows fallback reads windir before SystemRoot, unlike Node",
+     'env.get("SystemRoot") or env.get("windir")',
+     'env.get("windir") or env.get("SystemRoot")'),
+
+    ("the stated path keeps the words around it, so no stated file is ever "
+     "found",
+     '    return m.group(1) if m else None',
+     '    return m.group(0) if m else None'),
 
     ("a missing output file raises instead of reporting nothing",
      "    try:\n"
@@ -2471,39 +2484,48 @@ BGSTALL_MUTATIONS = [
 ]
 
 BGSTALLPROBE_MUTATIONS = [
-    ("the found tasks directory is not kept, so the probe lists every project "
-     "folder the CLI ever made again every fifteen seconds",
-     '            self._bg_tasks_dir = (sid, tasks_dir)\n',
-     '            pass\n'),
+    ("the path the starting tool result states is ignored, so a CLI whose "
+     "temp root the hub cannot see leaves every shell task blind",
+     '                entry["output_path"] = stated_output_path(\n'
+     '                    (hist or {}).get("result_text"))',
+     '                entry["output_path"] = None'),
 
-    ("a known tasks directory is searched for again regardless, and lost when "
-     "the search cannot find it -- as it cannot for one a completion taught",
-     '    if tasks_dir is None:\n'
-     '        found = find_session_tasks_dir(session_id)',
-     '    if True:\n'
-     '        found = find_session_tasks_dir(session_id)'),
+    ("the stated path is looked up again every probe, so it is lost once the "
+     "bounded tool history drops the task's starting result",
+     '            if entry.get("output_path") is None:\n'
+     '                hist = self._bg_task_history(entry)',
+     '            if True:\n'
+     '                hist = self._bg_task_history(entry)'),
 
-    ("the tasks directory is never read, so the output signal stays blind",
-     '        sig = (read_output_signature(Path(tasks_dir) / f"{tid}.output")\n'
-     '               if tasks_dir is not None else None)',
-     '        sig = None'),
-
-    ("a search that ends after a completion taught the directory overwrites "
-     "the CLI's reported path with its own find",
-     '                and (current is None or current[0] != sid)):',
-     '                and True):'),
-
-    ("a completion's reported path is ignored, so a CLI whose temp root the "
-     "hub cannot see stays blind for the whole session",
-     '                learned = session_tasks_dir(output_file)\n'
-     '                if learned is not None:\n'
-     '                    self._bg_tasks_dir = (learned[0], str(learned[1]))\n',
+    ("a found output file is not kept, so the probe searches every project "
+     "folder the CLI ever made again on every probe",
+     '            if tid in found:\n'
+     '                entry["output_path"] = found[tid]\n',
      ''),
 
-    ("the kept directory is used for any session, so after a switch the "
-     "probe reads the last session's files for this one's tasks",
-     '        known_dir = known[1] if known is not None and known[0] == sid else None',
-     '        known_dir = known[1] if known is not None else None'),
+    ("the searches are never counted, so an unfound file is searched for "
+     "every fifteen seconds for the task's whole life",
+     '                entry["output_searches"] = entry.get("output_searches", 0) + 1\n',
+     '                pass\n'),
+
+    ("the search limit is ignored, so an unfound file is searched for every "
+     "fifteen seconds for the task's whole life",
+     '                  entry.get("output_searches", 0) < OUTPUT_SEARCH_PROBES)',
+     '                  True)'),
+
+    ("a known output file is searched past, so a stale folder's file can "
+     "replace the one the CLI stated",
+     '        if output_path is None and may_search:',
+     '        if may_search:'),
+
+    ("a task whose searches are used up is searched for anyway",
+     '        if output_path is None and may_search:',
+     '        if output_path is None:'),
+
+    ("the output file is never read, so the output signal stays blind",
+     '        sig = (read_output_signature(Path(output_path))\n'
+     '               if output_path is not None else None)',
+     '        sig = None'),
 ]
 
 BGSTALLWIRE_MUTATIONS = [
