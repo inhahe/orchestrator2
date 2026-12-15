@@ -1773,21 +1773,28 @@ removes a row or invents a completion. It decides whether a task is still
 
 - **output** — the CLI streams task stdout to
   `<temp>/claude/<project folder>/<session>/tasks/<task id>.output`; a
-  size/mtime that has not moved is a task producing nothing. The file is
-  *found*, not derived (`find_task_output`), and its path kept on the entry
-  (`output_path`) once found. The CLI states the path only in the starting tool
-  result's prose and in the completion a stuck task never sends, and the
-  project folder's name is not computable: current builds use an opaque hash,
-  older ones the sanitised cwd, and a cwd on a drive mapped to a share
-  resolves to a name the CLI never used. So any folder is accepted there, and
-  the session id, a UUID, picks the file out. `<temp>` is
-  `CLAUDE_CODE_TMPDIR` when set, else the temp directory (`/tmp` and
-  `claude-<uid>` off Windows), as in the CLI. A background agent's file is a
-  hard link to its transcript, so it grows with every step the agent takes;
+  size/mtime that has not moved is a task producing nothing. The session's
+  `tasks` directory is not derived from the cwd, because the project folder's
+  name cannot be: current builds use an opaque hash, older ones the sanitised
+  cwd, and a cwd on a drive mapped to a share resolves to a name the CLI never
+  used. The bridge keeps the directory per session (`_bg_tasks_dir`) and gets
+  it two ways. A completion's `output_file` is the CLI's own word on it
+  (`bg_stall.session_tasks_dir`), right even under a `CLAUDE_CODE_TMPDIR` set
+  only in an account's `settings.json`, which the hub cannot see, and it
+  outranks a find. Until a completion has come, each probe searches every
+  project folder for the session id, a UUID, until it finds the directory
+  (`bg_stall.find_session_tasks_dir`), with
+  `<temp>` chosen as the CLI chooses it: `CLAUDE_CODE_TMPDIR`, else Node's
+  `os.tmpdir()` on Windows (`TEMP`, `TMP`, `%SystemRoot%\temp` — not Python's
+  order, which reads `TMPDIR` first), else `/tmp` and `claude-<uid>`. A
+  background agent's file is a hard link to its transcript, so it grows with
+  every step the agent takes;
 - **progress** — the CLI's `task_progress` messages (`last_progress_at`),
-  which it sends for an agent as it works. A background agent has no command
-  line to match a process by, so without these and its output file the panel
-  would call a working agent silent;
+  which it sends for an agent as it works. Counted only for a task with no
+  process to sample: a background agent has no command line to match a process
+  by, so without these and its output file the panel would call a working
+  agent silent, while for a task whose process we can see, CPU and I/O decide,
+  and a progress report must not keep a hung one from being called stalled;
 - **CPU** — the task's process tree, summed. The descendants matter: what we
   match is the task's *shell*, and a shell sleeps while a child compiles or
   runs tests, so reading it alone reports a flat zero for a task working hard.
@@ -1828,12 +1835,14 @@ the agent *completed*, the job's own row holds the gates meanwhile (and is
 judged like any other job), and the agent is reported *started* again, under
 the same task id, when the job's end wakes it.
 
-**What STALLED changes is holds, not rows.** Eight places let background work
-defer something — idle teardown, a deferred `/model`, its flush, the
-`bg-all-done` wakeup, the rolling context trim, bg-wait parking, the CLI restart
-for a new compaction, and the bg-done bell at the end of a task's turn. All
-eight go through `SDKBridge._active_bg_tasks()`, and a test pins the count so a
-ninth reading the raw registry can't quietly appear. This matters most for the idle
+**What STALLED changes is holds, not rows.** Nine places let background work
+defer something. Eight are in the bridge — the CLI restart for a new
+compaction, a CLI recycle, a deferred reconnect (`/model`) and its flush, the
+bg-done bell at the end of a task's turn, the `bg-all-done` wakeup, the rolling
+context trim and bg-wait parking — and all eight go through
+`SDKBridge._active_bg_tasks()`, with a test pinning the count so another
+reading the raw registry can't quietly appear. The ninth, the hub's idle
+teardown, calls `bg_stall.active_tasks` directly. This matters most for the idle
 teardown, whose deferral is deliberately *unbounded*: "a session that keeps
 working is succeeding at its job" is right, and exactly why a task burning no
 CPU must not count — it would pin the runtime until the hub died.

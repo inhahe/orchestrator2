@@ -40,10 +40,10 @@ for builds that may not be in use.
 Fixed with a wider one: by 2026-11 the CLI no longer named the folder after the
 cwd at all (current builds use an opaque hash), so the probe found no output
 file for *any* session, and every background agent's row read "no output for
-N m" while it worked. `bg_stall.find_task_output` now finds the file under any
-project folder by the session id, without computing the folder from the cwd,
-and keeps the path on the entry once found; design.md, "Background tasks that
-never end". The original report:
+N m" while it worked. The bridge now learns each session's `tasks` directory
+from a completion's reported `output_file`, and until then finds it under any
+project folder by the session id, never computing the folder from the cwd;
+design.md, "Background tasks that never end". The original report:
 
 `bg_stall.task_output_path` resolves the session's cwd (`Path.resolve`) before
 turning it into the CLI's project directory name. On this machine `D:`

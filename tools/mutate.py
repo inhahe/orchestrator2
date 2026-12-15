@@ -2308,8 +2308,14 @@ BGSTALL_MUTATIONS = [
 
     ("the CLI's progress reports are ignored, so a background agent that is "
      "working -- it has no process to sample -- reads as silent",
-     '    if progress_at is not None:\n        signals.append(progress_at)\n',
+     '    if progress_at is not None and not entry.get("proc_known"):\n'
+     '        signals.append(progress_at)\n',
      ''),
+
+    ("progress counts for a task whose process we can see, so a heartbeat "
+     "keeps a hung shell command from ever being called stalled",
+     '    if progress_at is not None and not entry.get("proc_known"):',
+     '    if progress_at is not None:'),
 
     ("a task the CLI never reports progress for has the signal default to "
      "'just now', so nothing is ever quiet and a hung task pins the session",
@@ -2395,25 +2401,35 @@ BGSTALL_MUTATIONS = [
 
     ("the project folder is computed from the cwd again, so no session on a "
      "current CLI ever has output information and every agent reads as silent",
-     '        folders = list(root.iterdir())',
-     '        folders = [root / re.sub(r"[^a-zA-Z0-9]", "-", '
+     '        folders = list(cli_temp_root().iterdir())',
+     '        folders = [cli_temp_root() / re.sub(r"[^a-zA-Z0-9]", "-", '
      'str(Path.cwd().resolve()))]'),
 
-    ("the session id no longer picks the file out, so a task is looked for "
-     "where no session keeps one",
-     '        candidate = folder / session_id / "tasks" / f"{task_id}.output"',
-     '        candidate = folder / "tasks" / f"{task_id}.output"'),
+    ("the session id no longer picks the directory out, so a session's tasks "
+     "are looked for where no session keeps them",
+     '        candidate = folder / session_id / "tasks"',
+     '        candidate = folder / "tasks"'),
 
     ("a missing temp root raises instead of reporting nothing",
-     '    try:\n        folders = list(root.iterdir())\n    except OSError:\n'
-     '        return None',
-     '    folders = list(root.iterdir())'),
+     '    try:\n        folders = list(cli_temp_root().iterdir())\n'
+     '    except OSError:\n        return None',
+     '    folders = list(cli_temp_root().iterdir())'),
 
     ("CLAUDE_CODE_TMPDIR is ignored, so a CLI told to keep its scratch "
      "elsewhere is looked for in the wrong place",
-     '        base = (os.environ.get("CLAUDE_CODE_TMPDIR")\n'
-     '                or (tempfile.gettempdir() if os.name == "nt" else "/tmp"))',
-     '        base = (tempfile.gettempdir() if os.name == "nt" else "/tmp")'),
+     '    base = os.environ.get("CLAUDE_CODE_TMPDIR")',
+     '    base = None'),
+
+    ("the temp root is picked in Python's order, TMPDIR first, so a hub "
+     "started from a shell that exports it looks where the CLI never writes",
+     '            base = (os.environ.get("TEMP") or os.environ.get("TMP")',
+     '            base = (os.environ.get("TMPDIR") or os.environ.get("TEMP")\n'
+     '                    or os.environ.get("TMP")'),
+
+    ("any reported path teaches a tasks directory, so a completion whose "
+     "file lies elsewhere points the probe at the wrong place",
+     '    if tasks.name != "tasks" or not tasks.parent.name:\n        return None\n',
+     ''),
 
     ("a missing output file raises instead of reporting nothing",
      "    try:\n"
@@ -2455,22 +2471,39 @@ BGSTALL_MUTATIONS = [
 ]
 
 BGSTALLPROBE_MUTATIONS = [
-    ("the found output file is not kept, so the probe searches every session "
+    ("the found tasks directory is not kept, so the probe lists every project "
      "folder the CLI ever made again every fifteen seconds",
-     '            entry["output_path"] = out_path\n',
+     '            self._bg_tasks_dir = (sid, tasks_dir)\n',
+     '            pass\n'),
+
+    ("a known tasks directory is searched for again regardless, and lost when "
+     "the search cannot find it -- as it cannot for one a completion taught",
+     '    if tasks_dir is None:\n'
+     '        found = find_session_tasks_dir(session_id)',
+     '    if True:\n'
+     '        found = find_session_tasks_dir(session_id)'),
+
+    ("the tasks directory is never read, so the output signal stays blind",
+     '        sig = (read_output_signature(Path(tasks_dir) / f"{tid}.output")\n'
+     '               if tasks_dir is not None else None)',
+     '        sig = None'),
+
+    ("a search that ends after a completion taught the directory overwrites "
+     "the CLI's reported path with its own find",
+     '                and (current is None or current[0] != sid)):',
+     '                and True):'),
+
+    ("a completion's reported path is ignored, so a CLI whose temp root the "
+     "hub cannot see stays blind for the whole session",
+     '                learned = session_tasks_dir(output_file)\n'
+     '                if learned is not None:\n'
+     '                    self._bg_tasks_dir = (learned[0], str(learned[1]))\n',
      ''),
 
-    ("a known output file is searched for again regardless, and lost when the "
-     "search cannot find it",
-     '        if known_path is None:\n'
-     '            found = find_task_output(session_id, tid, tempdir=tempdir)',
-     '        if True:\n'
-     '            found = find_task_output(session_id, tid, tempdir=tempdir)'),
-
-    ("the found file is never read, so the output signal stays blind",
-     '        sig = (read_output_signature(Path(known_path))\n'
-     '               if known_path is not None else None)',
-     '        sig = None'),
+    ("the kept directory is used for any session, so after a switch the "
+     "probe reads the last session's files for this one's tasks",
+     '        known_dir = known[1] if known is not None and known[0] == sid else None',
+     '        known_dir = known[1] if known is not None else None'),
 ]
 
 BGSTALLWIRE_MUTATIONS = [

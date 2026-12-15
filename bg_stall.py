@@ -29,7 +29,7 @@ is a question we can actually answer:
   size/mtime that has not moved is a task producing nothing.  A background
   agent's file is its transcript, so it moves with every step the agent takes;
 * **progress** -- the CLI's ``task_progress`` messages, which it sends for an
-  agent as it works;
+  agent as it works; counted only for a task with no process to sample;
 * **CPU** -- the task's own process, found among the CLI's descendants; zero CPU
   growth is a task computing nothing;
 * **disk I/O** -- read and write operation counts for the same process tree,
@@ -48,7 +48,6 @@ from __future__ import annotations
 
 import os
 import re
-import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -69,57 +68,74 @@ QUIET = "quiet"       # produced nothing for a while, but we cannot see its proc
 STALLED = "stalled"   # produced nothing *and* burned no CPU: proven hung
 
 
-def cli_temp_root(tempdir: str | None = None) -> Path:
+def cli_temp_root() -> Path:
     """The directory the CLI keeps its per-session scratch under.
 
-    *tempdir* overrides the base, for tests.  Otherwise the base is the CLI's
-    own: ``CLAUDE_CODE_TMPDIR`` when set -- the CLI inherits the hub's
-    environment -- else the temp directory (``/tmp`` off Windows), and the
-    directory in it is ``claude`` on Windows and ``claude-<uid>`` elsewhere.
+    Chosen as the CLI chooses it, from the environment it inherits from the
+    hub: ``CLAUDE_CODE_TMPDIR`` when set; else, on Windows, Node's
+    ``os.tmpdir()`` -- ``TEMP``, then ``TMP``, then ``%SystemRoot%\\temp``, which
+    is not Python's order (``tempfile`` reads ``TMPDIR`` first) -- and ``/tmp``
+    elsewhere.  The directory in it is ``claude`` on Windows and
+    ``claude-<uid>`` elsewhere.
+
+    A ``CLAUDE_CODE_TMPDIR`` set only in an account's ``settings.json`` reaches
+    the CLI and not the hub; a completion's reported path still finds the
+    directory then (:func:`session_tasks_dir`).
     """
-    if tempdir is not None:
-        base = tempdir
-    else:
-        base = (os.environ.get("CLAUDE_CODE_TMPDIR")
-                or (tempfile.gettempdir() if os.name == "nt" else "/tmp"))
+    base = os.environ.get("CLAUDE_CODE_TMPDIR")
+    if not base:
+        if os.name == "nt":
+            base = (os.environ.get("TEMP") or os.environ.get("TMP")
+                    or os.path.join(os.environ.get("SystemRoot")
+                                    or os.environ.get("windir")
+                                    or "C:\\Windows", "temp"))
+        else:
+            base = "/tmp"
     name = "claude" if os.name == "nt" else f"claude-{os.getuid()}"
     return Path(base) / name
 
 
-def find_task_output(session_id: str, task_id: str,
-                     *, tempdir: str | None = None) -> Path | None:
-    """The file the CLI streams *task_id*'s stdout to, or None if none exists.
+def find_session_tasks_dir(session_id: str) -> Path | None:
+    """The directory the CLI streams *session_id*'s background task output
+    into, one ``<task id>.output`` per task, or None if there is none yet.
 
-    The CLI names this path only in prose, in the tool result that starts the
-    task ("Output is being written to: ..."), and in the completion
-    notification -- which is the one message a stuck task never sends.  So it
-    is found on disk instead, at
+    It is ``<cli_temp_root>/<project folder>/<session id>/tasks``.  The project
+    folder's name is the CLI's own choice and cannot be computed from the cwd
+    (an opaque hash in current builds, a sanitised cwd in older ones, and
+    either way not what ``Path.resolve`` makes of a drive mapped to a share),
+    so any folder is accepted there: the session id, a UUID, is what picks out
+    the session.
 
-        <cli_temp_root>/<project folder>/<session id>/tasks/<task id>.output
-
-    The project folder's name is the CLI's own choice and cannot be computed
-    from the cwd (an opaque hash in current builds, a sanitised cwd in older
-    ones, and either way not what ``Path.resolve`` makes of a drive mapped to a
-    share), so any folder is accepted there: the session id, a UUID, is what
-    picks out the session.
-
-    Not finding it leaves the output signal still, so the task is judged on
-    its progress reports and its process's CPU and disk I/O alone -- and with
-    no process identified (a background agent) it is QUIET at worst.
+    Not finding it leaves the output signal still, so a task is judged on its
+    process's CPU and disk I/O alone -- and with no process identified (a
+    background agent) it is QUIET at worst.
     """
-    root = cli_temp_root(tempdir)
     try:
-        folders = list(root.iterdir())
+        folders = list(cli_temp_root().iterdir())
     except OSError:
         return None
     for folder in folders:
-        candidate = folder / session_id / "tasks" / f"{task_id}.output"
+        candidate = folder / session_id / "tasks"
         try:
-            if candidate.is_file():
+            if candidate.is_dir():
                 return candidate
         except OSError:
             continue
     return None
+
+
+def session_tasks_dir(output_file: str) -> tuple[str, Path] | None:
+    """``(session id, tasks directory)`` from the path of one task's output
+    file as the CLI reported it in a completion, or None when the path is not
+    ``.../<session id>/tasks/<task id>.output``.
+
+    The CLI states this path itself, so it holds whatever the CLI's temp root
+    and folder naming are -- including an override the hub cannot see."""
+    path = Path(output_file)
+    tasks = path.parent
+    if tasks.name != "tasks" or not tasks.parent.name:
+        return None
+    return tasks.parent.name, tasks
 
 
 def read_output_signature(path: Path) -> tuple[int, float] | None:
@@ -307,10 +323,14 @@ def quiet_for(entry: dict, *, now: float) -> float:
         entry.get("cpu_changed_at", now),
         entry.get("io_changed_at", now),
     ]
-    # Only when the CLI has sent one: a task it never reports progress for
-    # (a shell command) must not have this signal default to "just now".
+    # Progress counts only for a task with no process we can sample -- a
+    # background agent, for which it is the one sign of steps being taken.
+    # Where we can see the process, its CPU and I/O say whether it works, and
+    # a progress report must not keep a hung one from being called stalled.
+    # Nor may a task the CLI never reported progress for have this signal
+    # default to "just now".
     progress_at = entry.get("last_progress_at")
-    if progress_at is not None:
+    if progress_at is not None and not entry.get("proc_known"):
         signals.append(progress_at)
     quiet_since = max(signals)
     return max(0.0, now - quiet_since)
@@ -320,7 +340,8 @@ def stall_state(entry: dict, *, now: float,
                 stall_after: float = STALL_AFTER_S) -> str:
     """WORKING, QUIET or STALLED for one task.
 
-    STALLED requires *both* halves and a process we could actually see.  A task
+    STALLED requires every signal to be still and a process we could actually
+    see.  A task
     we have merely lost track of is QUIET: it annotates the row and nothing
     more, because "I cannot find its process" is a statement about us, not
     about the task.
