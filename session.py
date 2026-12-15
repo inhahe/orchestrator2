@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from account import account_dir
-from tool_manager import awaits_reply, format_tool_header
+from tool_manager import awaits_reply, content_text, format_tool_header
 
 log = logging.getLogger(__name__)
 
@@ -413,7 +413,7 @@ def _record_text(msg: Any) -> str:
     """The plain text of a record's ``message``, tool blocks aside."""
     if not isinstance(msg, dict):
         return ""
-    return _extract_text(msg.get("content")).strip()
+    return content_text(msg.get("content")).strip()
 
 
 def _has_tool_result(rec: dict) -> bool:
@@ -2390,22 +2390,6 @@ def _classify_user_text(text: str) -> str:
     return "user"
 
 
-def _extract_text(content: Any) -> str:
-    """Pull plain text from a message-content field (str or list)."""
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, dict):
-                if block.get("type") == "text" and isinstance(block.get("text"), str):
-                    parts.append(block["text"])
-                elif isinstance(block.get("text"), str):
-                    parts.append(block["text"])
-        return "\n".join(parts)
-    return ""
-
-
 # How much of a session JSONL to read from the front when gathering list
 # metadata.  cwd, the first user message, and the AI title all live in the
 # opening records, so a bounded head read captures them without touching the
@@ -2459,7 +2443,7 @@ def _absorb_session_record(
         msg = rec.get("message")
         text = ""
         if isinstance(msg, dict):
-            text = _extract_text(msg.get("content"))
+            text = content_text(msg.get("content"))
         elif isinstance(msg, str):
             text = msg
         text = text.strip()
@@ -2895,7 +2879,7 @@ def render_session_history(
                 and isinstance(msg, dict):
             body = origin.get("body")
             if not isinstance(body, str) or not body.strip():
-                body = _extract_text(msg.get("content"))
+                body = content_text(msg.get("content"))
             messages.append({
                 "type": "peer_message",
                 "name": origin.get("name") or origin.get("from") or "another session",
@@ -2980,7 +2964,7 @@ def render_session_history(
                         inner = block.get("content")
                         text = (
                             inner if isinstance(inner, str)
-                            else _extract_text(inner)
+                            else content_text(inner)
                         )
                         text = (text or "").strip()
                         is_error = bool(block.get("is_error"))
@@ -3113,7 +3097,7 @@ def render_session_markdown(jsonl: Path) -> str:
                             inner = block.get("content")
                             text = (
                                 inner if isinstance(inner, str)
-                                else _extract_text(inner)
+                                else content_text(inner)
                             )
                             text = (text or "").strip() or "(empty)"
                             body.append(

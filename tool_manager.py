@@ -238,6 +238,20 @@ def register_tool_use(
     return seq
 
 
+def note_stated_output(state: State, tool_use_id: str, result_text: str | None) -> None:
+    """Record the output file a background shell task's starting result
+    states (*result_text*, of tool use *tool_use_id*) on the task's row, once
+    -- when task_started came first; otherwise the bridge reads it from the
+    tool use's record when task_started comes."""
+    stated = stated_output_path(result_text)
+    if stated is None:
+        return
+    for bg in state.background_tasks.values():
+        if (bg.get("tool_use_id") == tool_use_id
+                and bg.get("output_path") is None):
+            bg["output_path"] = stated
+
+
 def complete_tool(
     state: State,
     tool_use_id: str,
@@ -287,15 +301,7 @@ def complete_tool(
         for tid in leaked:
             state.background_tasks.pop(tid, None)
 
-    # The output file a background shell task's starting result states,
-    # recorded once on its row (when task_started came first; otherwise the
-    # bridge reads it from the history when task_started comes).
-    stated = stated_output_path(result_text)
-    if stated is not None:
-        for bg in state.background_tasks.values():
-            if (bg.get("tool_use_id") == tool_use_id
-                    and bg.get("output_path") is None):
-                bg["output_path"] = stated
+    note_stated_output(state, tool_use_id, result_text)
 
     seq = active.get("seq") if active else None
     tool_name = active.get("name") if active else None
@@ -747,31 +753,42 @@ def _bg_entry_index(state: State) -> dict[int, tuple[str, dict[str, Any]]]:
 # Summarise tool result text (for history storage)
 # ---------------------------------------------------------------------------
 
+def content_text(content: Any) -> str:
+    """The text of a message's or a tool result's *content*: a string, or a
+    list of content blocks whose text parts are joined by newlines.  A block
+    is a dict as the CLI sent it (``{"type": "text", "text": ...}``: in a
+    transcript, and in a tool result the SDK hands on as it came), an SDK
+    block with ``.text``, or a bare string; one without text (an image) adds
+    nothing.  The one reader for the live chat and for history, so the two
+    cannot disagree about a shape."""
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    parts: list[str] = []
+    for block in content:
+        if isinstance(block, str):
+            parts.append(block)
+        elif isinstance(block, dict):
+            if isinstance(block.get("text"), str):
+                parts.append(block["text"])
+        elif isinstance(getattr(block, "text", None), str):
+            parts.append(block.text)
+    return "\n".join(parts)
+
+
 def summarize_tool_result(result_content: Any) -> str:
     """Extract and truncate tool result text from an SDK ToolResultBlock.
 
-    Accepts either an SDK block (with ``.content`` / ``.text``) or a
-    plain string.  A block's content is a string, or a list of the CLI's
-    content blocks as it sent them -- dicts, ``{"type": "text", "text": ...}``
-    (an Agent's result, an MCP tool's) -- whose text parts are joined.
+    Accepts either an SDK block (with ``.content``) or a plain string; the
+    block's content is read by :func:`content_text`.
     """
     if isinstance(result_content, str):
         text = result_content
     elif hasattr(result_content, "content"):
         content = result_content.content
-        if isinstance(content, str):
-            text = content
-        elif isinstance(content, list):
-            parts = []
-            for c in content:
-                if isinstance(c, str):
-                    parts.append(c)
-                elif isinstance(c, dict):
-                    if c.get("type") == "text" and isinstance(c.get("text"), str):
-                        parts.append(c["text"])
-                elif hasattr(c, "text"):
-                    parts.append(c.text)
-            text = "\n".join(parts)
+        if isinstance(content, (str, list)):
+            text = content_text(content)
         else:
             text = str(content)
     else:

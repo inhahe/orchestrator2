@@ -47,23 +47,30 @@ function makePage() {
                           runScripts: 'outside-only', pretendToBeVisual: false });
   const win = dom.window;
   const posts = [];
+  const asked = [];
   win.fetch = (url, opts) => {
     posts.push({ url, body: JSON.parse(opts.body) });
     return Promise.resolve({ json: () => Promise.resolve({ ok: true }) });
   };
-  win.eval(PANELS_JS + '\n;globalThis.__Panels = Panels;');
-  const Panels = win.__Panels;
-  Panels.init();
-  return {
-    win, Panels, posts,
+  const page = {
+    win, posts, asked, answer: true,
     show(tasks, completed) {
-      Panels.update({ background_tasks: tasks, completed_bg: completed || [] });
+      this.Panels.update({ background_tasks: tasks, completed_bg: completed || [] });
       return this;
     },
     row(id) {
       return win.document.querySelector(`#panel-bg-body .panel-item[data-bg-id="${id}"]`);
     },
+    activity(id) {
+      return win.document.querySelector(
+        `#panel-bg-body .panel-item-activity[data-bg-activity="${id}"]`);
+    },
   };
+  win.confirm = (text) => { asked.push(text); return page.answer; };
+  win.eval(PANELS_JS + '\n;globalThis.__Panels = Panels;');
+  page.Panels = win.__Panels;
+  page.Panels.init();
+  return page;
 }
 
 const AGENT = {
@@ -78,24 +85,46 @@ const SHELL = {
 
 test('a running agent shows what it is doing', () => {
   const p = makePage().show([AGENT]);
-  const act = p.row('a1').querySelector('.item-activity');
-  assert(act, 'no activity on the row');
+  const act = p.activity('a1');
+  assert(act, 'no activity line under the row');
   assert(act.textContent === AGENT.activity, `activity reads "${act.textContent}"`);
+});
+
+test('what it is doing is a line of its own, not a part of the row', () => {
+  const p = makePage().show([AGENT]);
+  assert(!p.row('a1').contains(p.activity('a1')),
+         'the activity shares the row with the name, and squeezes it out');
+  assert(p.row('a1').nextElementSibling === p.activity('a1'),
+         'the activity line is not right under its row');
 });
 
 test('a new step replaces the old one', () => {
   const p = makePage().show([AGENT]);
   p.show([{ ...AGENT, activity: 'Running npm test' }]);
-  const act = p.row('a1').querySelector('.item-activity');
-  assert(act && act.textContent === 'Running npm test',
+  assert(p.activity('a1').textContent === 'Running npm test',
          'the row kept showing the step before');
+});
+
+test('a new step does not rebuild the panel', () => {
+  const p = makePage().show([AGENT, SHELL]);
+  const before = p.row('b1');
+  p.show([{ ...AGENT, activity: 'Running npm test' }, SHELL]);
+  assert(p.row('b1') === before,
+         'every step rebuilt every row: a selection in an open command is lost');
+});
+
+test('a task that has said nothing yet has an empty line, to be filled in place', () => {
+  const p = makePage().show([{ ...AGENT, activity: null }]);
+  assert(p.activity('a1') && p.activity('a1').textContent === '',
+         'no empty line, or it says something');
+  p.show([AGENT]);
+  assert(p.activity('a1').textContent === AGENT.activity, 'its first step was not shown');
 });
 
 test('a quiet task keeps what it was last doing beside the stall note', () => {
   const p = makePage().show([{ ...AGENT, stall_note: 'no progress for 29m' }]);
-  const row = p.row('a1');
-  assert(row.querySelector('.item-activity'), 'the last step went missing');
-  const note = row.querySelector('.item-note');
+  assert(p.activity('a1').textContent === AGENT.activity, 'the last step went missing');
+  const note = p.row('a1').querySelector('.item-note');
   assert(note && note.textContent === 'no progress for 29m', 'the stall note went missing');
 });
 
@@ -120,13 +149,29 @@ test('a task whose process is found later gets the button for that', () => {
   assert(/process tree/.test(title), `still "${title}"`);
 });
 
-test('stopping an agent asks the hub for it, in this session', () => {
+test('stopping an agent asks first, then asks the hub for it, in this session', () => {
   const p = makePage().show([AGENT]);
   p.row('a1').querySelector('.bg-kill-btn').click();
+  assert(p.asked.length === 1 && p.asked[0].includes(AGENT.name),
+         `asked: ${JSON.stringify(p.asked)}`);
   assert(p.posts.length === 1, `${p.posts.length} requests`);
   assert(p.posts[0].url === '/api/bg/kill', p.posts[0].url);
   assert(p.posts[0].body.task_id === 'a1' && p.posts[0].body.rid === 's7',
          JSON.stringify(p.posts[0].body));
+});
+
+test('a stop the user declines is not sent', () => {
+  const p = makePage().show([AGENT]);
+  p.answer = false;
+  p.row('a1').querySelector('.bg-kill-btn').click();
+  assert(p.posts.length === 0, 'stopped without the user agreeing');
+});
+
+test('a task being stopped is not offered a second stop', () => {
+  const p = makePage().show([{ ...AGENT, kill_note: 'stopping' }]);
+  assert(!p.row('a1').querySelector('.bg-kill-btn'),
+         'a second stop would be sent, and its failure would hide the first');
+  assert(p.row('a1').querySelector('.item-note').textContent === 'stopping');
 });
 
 test('a finished task has neither a button nor a step', () => {
@@ -134,7 +179,7 @@ test('a finished task has neither a button nor a step', () => {
   const row = p.row('a1');
   assert(row, 'the finished row is not shown');
   assert(!row.querySelector('.bg-kill-btn'), 'a finished task offers a stop');
-  assert(!row.querySelector('.item-activity'), 'a finished task shows a step');
+  assert(!p.activity('a1'), 'a finished task shows a step');
 });
 
 console.log(`\n${ran - failures}/${ran} passed`);

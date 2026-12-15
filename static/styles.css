@@ -271,18 +271,20 @@ html, body {
   flex-shrink: 0;
   white-space: nowrap;
 }
-/* What a background task is doing (a background agent's current step).  It
-   gives way to the name, and is cut short rather than widening the panel. */
-.panel-item .item-activity {
+/* What a background task is doing (a background agent's current step), on a
+   line of its own under its row, so that neither it nor the name squeezes
+   the other out; cut short rather than widening the panel.  Hidden until the
+   task says. */
+.panel-item-activity {
   font-size: 10px;
   color: var(--text-muted);
-  flex: 0 1 auto;
-  min-width: 0;
-  max-width: 55%;
+  padding: 0 6px 3px 24px;
+  margin-top: -3px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.panel-item-activity:empty { display: none; }
 .panel-item.stalled .item-icon { opacity: 0.45; }
 .panel-item.stalled .item-name { color: var(--text-muted); }
 /* /btw — a side exchange answered in a fork of the conversation.

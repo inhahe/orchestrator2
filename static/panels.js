@@ -237,15 +237,19 @@ const Panels = (() => {
     // the DOM directly, so it doesn't depend on a re-render.)  Expansion state
     // is deliberately excluded from the signature: after a click we've already
     // updated the DOM, and keeping the sig stable prevents a needless rebuild.
-    // The stall note is part of the signature: it is the one thing on a
-    // running row that changes without the task set changing, and a row that
+    // The stall and kill notes are part of the signature: they change on a
+    // running row without the task set changing, rarely, and a row that
     // silently stopped updating is the bug this whole feature exists for.
+    // What a task is doing is not: it changes at every step of an agent, so
+    // it is written into its line in place (_patchBgActivity).
     const sig = tasks.map(t =>
       `${t.task_id || ''}:${t.status || ''}:${(t.command || '').length}`
-      + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.activity || ''}`
-      + `:${t.stop_with || ''}`
+      + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.stop_with || ''}`
     ).join('|');
-    if (sig === _lastBgSig) return;
+    if (sig === _lastBgSig) {
+      _patchBgActivity(tasks);
+      return;
+    }
     _lastBgSig = sig;
 
     let html = '';
@@ -273,19 +277,15 @@ const Panels = (() => {
         : '';
       const noteHtml = note
         ? `<span class="item-note">${_esc(note)}</span>` : '';
-      // What it is doing, in the CLI's words -- a background agent's steps
-      // are shown nowhere else -- kept beside a stall note: what a quiet task
-      // was last doing is the useful half of it.
-      const activityHtml = (isRunning && t.activity)
-        ? `<span class="item-activity" title="${_esc(t.activity)}">${_esc(t.activity)}</span>`
-        : '';
       // A process we identified is killed; anything else -- a background
-      // agent has no process of its own -- the CLI is asked to stop.
+      // agent has no process of its own -- the CLI is asked to stop.  Not
+      // offered again while a stop is under way.
       const killTitle = t.stop_with === 'process'
         ? "Kill this task's process tree"
         : 'Have Claude Code stop this task';
-      const killHtml = isRunning
+      const killHtml = (isRunning && t.kill_note !== 'stopping')
         ? `<button class="bg-kill-btn" data-bg-kill="${_esc(tid)}"
+                   data-bg-kill-name="${_esc(name)}"
                    title="${_esc(killTitle)}">\u2715</button>`
         : '';
 
@@ -293,17 +293,23 @@ const Panels = (() => {
                     title="${_esc(t.summary || t.task_type || '')}">
         <span class="item-icon">${icon}</span>
         <span class="item-name">${_esc(name)}</span>
-        ${activityHtml}
         ${noteHtml}
         <span class="item-time">${_esc(dur)}</span>
         ${killHtml}
         ${caret}
       </div>`;
+      // What it is doing, in the CLI's words, on a line of its own under the
+      // name: a background agent's steps are shown nowhere else, and what a
+      // quiet task was last doing is the useful half of its stall note.
+      if (isRunning) {
+        html += `<div class="panel-item-activity" data-bg-activity="${_esc(tid)}"></div>`;
+      }
       if (expandable) {
         html += `<div class="panel-item-detail${open ? ' open' : ''}" data-bg-detail="${_esc(tid)}"><pre>${_esc(cmd)}</pre></div>`;
       }
     }
     elBgBody.innerHTML = html;
+    _patchBgActivity(tasks);
 
     elBgBody.querySelectorAll('.bg-kill-btn[data-bg-kill]').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -311,6 +317,10 @@ const Panels = (() => {
         e.stopPropagation();
         const bid = btn.dataset.bgKill;
         if (!bid) return;
+        // Its result is lost with it, and the button is easy to hit unseen
+        // (it shows only on hover, and a tap is both).
+        if (!window.confirm(`Stop the background task "${btn.dataset.bgKillName || bid}"? `
+                            + 'Whatever it has not reported yet is lost.')) return;
         btn.disabled = true;
         fetch('/api/bg/kill', {
           method: 'POST',
@@ -340,6 +350,22 @@ const Panels = (() => {
         else _expandedBg.delete(bid);
       });
     });
+  }
+
+  /** Write each running task's activity into its line, where it differs:
+   * the line stays empty, and hidden, until the task says what it is doing. */
+  function _patchBgActivity(tasks) {
+    for (const t of tasks) {
+      if (t.status !== 'running') continue;
+      const tid = t.task_id || '';
+      const el = elBgBody.querySelector(
+        `.panel-item-activity[data-bg-activity="${window.CSS && CSS.escape ? CSS.escape(tid) : tid}"]`
+      );
+      if (!el) continue;
+      const text = t.activity || '';
+      _setText(el, text);
+      if (el.title !== text) el.title = text;
+    }
   }
 
   // ----- Pending prompt queue panel -----

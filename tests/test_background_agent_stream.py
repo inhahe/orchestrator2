@@ -40,15 +40,17 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from claude_agent_sdk import (  # noqa: E402
-    AssistantMessage, ResultMessage, TextBlock, ToolResultBlock, ToolUseBlock,
-    UserMessage,
+    AssistantMessage, TextBlock, ToolResultBlock, ToolUseBlock, UserMessage,
 )
 from claude_agent_sdk.types import (  # noqa: E402
-    SystemMessage, TaskNotificationMessage, TaskProgressMessage,
-    TaskStartedMessage,
+    TaskProgressMessage, TaskStartedMessage,
 )
 
 import sdk_bridge                                     # noqa: E402
+from cli_stream import (                              # noqa: E402
+    cli as _cli, init as _init, notified as _notified, output as _said,
+    result as _cli_result, send as _send, updated as _updated,
+)
 from config import parse_args                         # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config, state_to_panels_dict  # noqa: E402
@@ -57,6 +59,7 @@ SETTLE = 0.2
 QUIET = 0.3
 AGENT_TU = "toolu_agent"
 STEP_TU = "toolu_step"
+JOB_TU = "toolu_job"
 DRAWN = {"assistant_text", "tool_use", "tool_result", "thinking"}
 
 
@@ -65,6 +68,7 @@ def short_waits(monkeypatch):
     monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", SETTLE)
     monkeypatch.setattr(sdk_bridge, "INTERRUPT_QUIET_S", QUIET)
     monkeypatch.setattr(sdk_bridge, "BG_DONE_BELL_GRACE", 0.3)
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
 
 
 class FakeClient:
@@ -85,8 +89,11 @@ class FakeClient:
 
 
 def _bridge(cli: str | None = "idle", **client):
+    """A bridge between turns, the CLI's last word *cli*, with a fake client
+    (*client* its options) and a list broadcaster."""
     cfg = parse_args([])
     state = init_state_from_config(cfg)
+    state.bell_events = {"turn-done", "bg-done"}
     sent: list[dict] = []
 
     async def bcast(msg: dict) -> None:
@@ -101,14 +108,8 @@ def _bridge(cli: str | None = "idle", **client):
 
 # --- the CLI's messages, as measured ---------------------------------------
 
-def _cli(word: str) -> SystemMessage:
-    return SystemMessage(subtype="session_state_changed",
-                         data={"type": "system", "subtype": "session_state_changed",
-                               "state": word})
-
-
-def _init() -> SystemMessage:
-    return SystemMessage(subtype="init", data={"session_id": "sid-1"})
+def _result(subtype: str = "success"):
+    return _cli_result(subtype=subtype)
 
 
 def _launch(background: bool = True) -> AssistantMessage:
@@ -134,15 +135,6 @@ def _launched() -> UserMessage:
 def _agent_result(text: str = "Finished.") -> UserMessage:
     """A foreground agent's result, when it is done."""
     return UserMessage(content=[ToolResultBlock(AGENT_TU, text, None)])
-
-
-def _said(text: str = "launched") -> AssistantMessage:
-    return AssistantMessage(content=[TextBlock(text)], model="m")
-
-
-def _result(subtype: str = "success") -> ResultMessage:
-    return ResultMessage(subtype=subtype, duration_ms=1, duration_api_ms=1,
-                         is_error=False, num_turns=1, session_id="sid-1")
 
 
 def _agent_step() -> AssistantMessage:
@@ -175,27 +167,35 @@ def _progress(text: str) -> TaskProgressMessage:
 
 
 def _stopped(task_id: str = "a1") -> list:
+    """A task the CLI was asked to stop, as it says so."""
+    return [_updated(task_id, "killed"),
+            _notified(task_id, "stopped", summary="sleeper")]
+
+
+def _agent_job() -> list:
+    """The agent starts a background shell: its tool use, the task's start,
+    and the tool result that says where its output goes."""
     return [
-        SystemMessage(subtype="task_updated",
-                      data={"task_id": task_id, "patch": {"status": "killed"}}),
-        TaskNotificationMessage(
-            subtype="task_notification", data={}, task_id=task_id,
-            status="stopped", output_file="", summary="sleeper", uuid="u",
-            session_id="sid-1"),
+        AssistantMessage(content=[ToolUseBlock(
+            JOB_TU, "Bash", {"command": "python -m http.server 8731",
+                             "run_in_background": True})],
+            model="m", parent_tool_use_id=AGENT_TU),
+        TaskStartedMessage(
+            subtype="task_started", data={}, task_id="b9",
+            description="Serve the designer folder", uuid="u",
+            session_id="sid-1", tool_use_id=JOB_TU, task_type="local_bash"),
+        UserMessage(content=[ToolResultBlock(
+            JOB_TU, "Command running in background with ID: b9. Output is "
+                    "being written to: C:\\tmp\\tasks\\b9.output", None)],
+            parent_tool_use_id=AGENT_TU),
     ]
-
-
-async def _send(br, *msgs, gap: float = 0.005) -> None:
-    for m in msgs:
-        await br._route(m)
-        await asyncio.sleep(gap)
 
 
 async def _launch_turn(br) -> None:
     """A turn of the CLI's own that launches a background agent and ends,
     the CLI still running (waiting for the agent): as measured."""
     await _send(br, _cli("running"), _init(), _launch(), _started(),
-                _launched(), _said(), _result())
+                _launched(), _said("launched"), _result())
 
 
 def _drawn(sent: list[dict]) -> list[dict]:
@@ -334,9 +334,11 @@ def test_a_result_ends_every_tool_use_of_its_turn():
     br, state, _sent = _bridge()
 
     async def go():
+        # No "idle" after the result: the CLI is still waiting for something
+        # else (a background agent), so only the tool uses tell.
         await _send(br, _cli("running"), _init(), _launch(background=False),
                     _agent_says("working"), _result("error_during_execution"),
-                    _cli("idle"), _agent_interrupted())
+                    _agent_interrupted())
 
     asyncio.run(go())
     assert not state.busy
@@ -372,11 +374,33 @@ def test_a_cli_waiting_for_its_background_tasks_is_soon_taken_for_idle():
     assert asyncio.run(go()) == ("idle", True)
 
 
-def test_a_running_cli_with_no_background_task_still_gets_its_long_wait():
-    br, _state, _sent = _bridge()
+def test_a_running_cli_with_no_background_agent_still_gets_its_long_wait():
+    """A background shell does not keep the CLI in its run loop (2.1.280),
+    nor does a row the CLI forgot: a "running" then is unexplained, and the
+    long wait is all that holds a prompt back from the turn it may be."""
+    br, state, _sent = _bridge()
+    from tool_manager import register_bg_task
+    register_bg_task(state, "b1", "local_bash", "a dev server", tool_use_id="tu-b1")
 
     async def go():
         await _send(br, _cli("running"))
+        await asyncio.sleep(4 * SETTLE)
+        return br._cli_state
+
+    assert asyncio.run(go()) == "running"
+
+
+def test_a_cli_with_a_turn_open_is_not_taken_for_idle():
+    """Its init came into a turn of ours that was over: no ghost turn shows
+    it yet, but the CLI is running it."""
+    br, _state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await _send(br, _cli("running"))
+        br.turn_active.set()
+        await _send(br, _result(), _init())
+        br.turn_active.clear()
         await asyncio.sleep(4 * SETTLE)
         return br._cli_state
 
@@ -464,10 +488,12 @@ def test_ctrl_c_ends_a_ghost_turn_nothing_will_end():
 
 
 def test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result():
+    """Its init not seen (it shows only from its output), so only its
+    messages show it alive."""
     br, state, sent = _bridge("running")
 
     async def go():
-        await _send(br, _init(), _said("working"))
+        await _send(br, _said("working"))
         await br.interrupt()
         for _ in range(6):
             await asyncio.sleep(QUIET / 3)
@@ -485,15 +511,49 @@ def test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result():
     assert len(ends) == 1 and ends[0]["subtype"] == "error_during_execution"
 
 
-def test_the_watch_is_for_the_turn_it_was_started_on():
-    """The interrupted turn ended on its result, and the CLI started another
-    turn of its own, silent at first (seconds before its first output)."""
+def test_any_message_of_the_turn_shows_it_alive():
+    """A slow wind-down may send only system messages (a task's end, a
+    status): they count."""
     br, state, _sent = _bridge("running")
+
+    async def go():
+        await _send(br, _said("working"))
+        await br.interrupt()
+        for _ in range(6):
+            await asyncio.sleep(QUIET / 3)
+            await _send(br, _updated("b-other", "running"))
+        return state.busy
+
+    assert asyncio.run(go()), "closed while system messages of it were coming"
+
+
+def test_the_watch_leaves_a_turn_the_cli_still_has_open():
+    """Its init came, its result has not: the CLI is running it, and its
+    result will end it, however long the interrupt takes to act."""
+    br, state, sent = _bridge("running")
 
     async def go():
         await _send(br, _init(), _said("working"))
         await br.interrupt()
-        await _send(br, _result("error_during_execution"), _init())
+        await asyncio.sleep(QUIET * 2.5)
+        still = state.busy
+        await _send(br, _result("error_during_execution"), _cli("idle"))
+        return still
+
+    assert asyncio.run(go()), "closed a turn the CLI was still running"
+    ends = [m for m in sent if m.get("type") == "turn_end"]
+    assert [m["subtype"] for m in ends] == ["error_during_execution"]
+
+
+def test_the_watch_is_for_the_turn_it_was_started_on():
+    """The interrupted turn ended on its result, and the CLI started another
+    turn of its own, which shows here from its output."""
+    br, state, _sent = _bridge("running")
+
+    async def go():
+        await _send(br, _said("working"))
+        await br.interrupt()
+        await _send(br, _result("error_during_execution"), _said("another turn"))
         await asyncio.sleep(QUIET * 2)
         return state.busy
 
@@ -570,3 +630,277 @@ def test_a_cli_that_cannot_stop_it_is_said_so():
 
     assert asyncio.run(go()) is False
     assert "could not" in state.background_tasks["a1"]["kill_note"]
+
+
+def test_a_task_the_cli_reports_killed_has_ended():
+    """What it sends for a task it was asked to stop; the notification after
+    it is sometimes left out."""
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await _send(br, _updated("a1", "killed"))
+
+    asyncio.run(go())
+    assert "a1" not in state.background_tasks, "the row says running for good"
+
+
+# --------------------------------------------------------------------------
+# A background agent's own jobs
+# --------------------------------------------------------------------------
+
+def test_a_job_the_agent_starts_keeps_its_command_and_output_file():
+    """Without them its process cannot be found, so a hung one is never
+    called stalled and holds idle teardown, /model and the trim for good."""
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await _send(br, *_agent_job())
+
+    asyncio.run(go())
+    row = state.background_tasks["b9"]
+    assert row.get("command") == "python -m http.server 8731"
+    assert row.get("output_path") == "C:\\tmp\\tasks\\b9.output"
+
+
+def test_only_so_many_of_an_agents_tool_uses_are_kept(monkeypatch):
+    monkeypatch.setattr(sdk_bridge, "BG_AGENT_TOOL_USES_KEPT", 2)
+    br, _state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        for i in range(3):
+            await _send(br, AssistantMessage(
+                content=[ToolUseBlock(f"t{i}", "Read", {})], model="m",
+                parent_tool_use_id=AGENT_TU))
+
+    asyncio.run(go())
+    assert list(br._bg_agent_tool_uses) == ["t1", "t2"]
+
+
+def _bells(sent):
+    return [m["event"] for m in sent if m.get("type") == "bell"]
+
+
+def test_a_stopped_agent_rings_no_bell():
+    """Stopped, not dealt with: there is nothing for bg-done to announce."""
+    br, _state, sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await asyncio.sleep(4 * SETTLE)
+        await _send(br, *_stopped(), _cli("idle"))
+        await asyncio.sleep(0.6)
+
+    asyncio.run(go())
+    assert "bg-done" not in _bells(sent)
+
+
+def test_the_end_of_an_agents_own_job_rings_no_bell():
+    """Its end goes to the agent, which works on: nothing for the user yet."""
+    br, _state, sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await _send(br, *_agent_job())
+        await asyncio.sleep(4 * SETTLE)
+        await _send(br, _updated("b9"), _notified("b9"))
+        await asyncio.sleep(0.6)
+
+    asyncio.run(go())
+    assert "bg-done" not in _bells(sent)
+
+
+def test_the_end_of_a_task_of_the_sessions_still_rings():
+    br, state, sent = _bridge()
+    from tool_manager import register_bg_task
+    register_bg_task(state, "b1", "local_bash", "build", tool_use_id="tu-b1")
+
+    async def go():
+        await _send(br, _updated("b1"), _notified("b1"))
+        await asyncio.sleep(0.6)
+
+    asyncio.run(go())
+    assert "bg-done" in _bells(sent)
+
+
+# --------------------------------------------------------------------------
+# A turn of the CLI's that shows nothing yet
+# --------------------------------------------------------------------------
+
+async def _our_turn_then_the_clis(br):
+    """Idle taken for the CLI's while an agent works; a turn of ours, and the
+    CLI going straight on to a turn of its own (the agent's end), whose init
+    comes into our turn's queue."""
+    await _launch_turn(br)
+    await asyncio.sleep(4 * SETTLE)
+    br.turn_active.set()
+    await _send(br, _init(), _said("ours"), _result(), _init())
+    br.turn_active.clear()
+
+
+def test_a_prompt_waits_for_a_turn_whose_init_came_into_ours():
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _our_turn_then_the_clis(br)
+        state.queued_prompts.append("next")
+        waiter = asyncio.create_task(br._await_next_prompt())
+        await asyncio.sleep(4 * SETTLE)
+        early = waiter.done()
+        await _send(br, _said("about the agent"), _result())
+        return early, await asyncio.wait_for(waiter, 4 * SETTLE + 1)
+
+    early, prompt = asyncio.run(go())
+    assert not early, "sent into the turn the CLI had started"
+    assert prompt == "next"
+
+
+def test_the_end_of_such_a_turn_lets_the_prompt_go_even_if_it_showed_nothing():
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _our_turn_then_the_clis(br)
+        state.queued_prompts.append("next")
+        waiter = asyncio.create_task(br._await_next_prompt())
+        await asyncio.sleep(2 * SETTLE)
+        await _send(br, _result())
+        return await asyncio.wait_for(waiter, 4 * SETTLE + 1)
+
+    assert asyncio.run(go()) == "next"
+
+
+def test_a_turn_of_ours_waits_for_a_turn_whose_init_came_into_ours():
+    br, _state, _sent = _bridge()
+
+    async def go():
+        await _our_turn_then_the_clis(br)
+        waiter = asyncio.create_task(br._await_ghost_settled(timeout=5))
+        await asyncio.sleep(2 * SETTLE)
+        early = waiter.done()
+        await _send(br, _result())
+        await asyncio.wait_for(waiter, 1)
+        return early
+
+    assert not asyncio.run(go()), "our turn went into the CLI's"
+
+
+def test_the_clis_idle_ends_a_turn_of_its_that_sent_no_result():
+    br, state, _sent = _bridge("running")
+
+    async def go():
+        await _send(br, _init(), _cli("idle"))
+        state.queued_prompts.append("next")
+        return br._held_by_a_turn()
+
+    assert asyncio.run(go()) is False, "held for good by a turn that is over"
+
+
+def test_a_permission_prompt_does_not_end_the_inference():
+    """It comes in the middle of a run: the CLI is still in its run loop, and
+    its next turn still opens with an init alone."""
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await asyncio.sleep(4 * SETTLE)
+        await _send(br, _cli("requires_action"), _init())
+        return br._cli_idle_inferred, state.busy
+
+    assert asyncio.run(go()) == (True, True)
+
+
+# --------------------------------------------------------------------------
+# After the CLI's own "idle"
+# --------------------------------------------------------------------------
+
+def test_a_message_after_the_cli_said_idle_opens_no_turn(caplog):
+    """It belongs to no turn: the CLI runs nothing until it says "running".
+    A turn opened for it would read "working" with nothing to end it."""
+    br, state, sent = _bridge()
+
+    with caplog.at_level(logging.WARNING, logger="sdk_bridge"):
+        asyncio.run(_send(br, _said("a stray")))
+
+    assert not state.busy
+    assert not _drawn(sent)
+    assert "after the CLI said it was idle" in caplog.text
+
+
+def test_a_turn_of_ours_gets_its_own_output_whatever_the_cli_said_last():
+    """The rule is for messages between turns: a turn of ours reads its own
+    queue, and losing its output to a late or missing word would be worse."""
+    br, _state, _sent = _bridge()
+
+    async def go():
+        br.turn_active.set()
+        await _send(br, _said("our answer"))
+        return br.turn_msg_queue.qsize()
+
+    assert asyncio.run(go()) == 1
+
+
+def test_what_a_cli_command_hands_on_is_judged_as_it_arrived():
+    """A /rename met a turn of the model's: what came during the exchange is
+    handed to the ghost-turn path after the CLI has said more, and was part
+    of that turn, not after its "idle"."""
+    br, state, sent = _bridge()
+    br._pending_cli_command = "/rename X"
+    script = [_cli("running"), _init(), _said("a turn of the model's"),
+              _result(), _cli("idle")]
+
+    class Client:
+        async def query(self, text):
+            for m in script:
+                await br._route(m)
+
+    br.client = Client()
+    asyncio.run(br._run_pending_cli_command())
+
+    assert any(m.get("type") == "assistant_text"
+               and "a turn of the model's" in m.get("content", "") for m in sent), \
+        "the model's turn was dropped"
+
+
+def test_after_an_inferred_idle_a_message_still_opens_a_turn():
+    """The CLI is in its run loop: a turn whose init was missed shows here
+    from its output."""
+    br, state, _sent = _bridge()
+
+    async def go():
+        await _launch_turn(br)
+        await asyncio.sleep(4 * SETTLE)
+        await _send(br, _said("about the agent"))
+
+    asyncio.run(go())
+    assert state.busy
+
+
+# --------------------------------------------------------------------------
+# A foreground agent's words
+# --------------------------------------------------------------------------
+
+def test_a_foreground_agents_words_are_not_the_sessions_reply():
+    """They were added to the turn's reply, drawn as part of it, and read for
+    its errors: an agent's own failed call marked the session's turn an API
+    error."""
+    br, state, sent = _bridge()
+
+    class Client:
+        async def query(self, prompt):
+            for m in (_launch(background=False),
+                      _agent_says("API Error: 529 Overloaded"),
+                      _agent_result("done"), _said("All done."), _result()):
+                br.turn_msg_queue.put_nowait(m)
+
+        async def interrupt(self):  # pragma: no cover
+            pass
+
+    br.client = Client()
+    asyncio.run(br.run_turn("go"))
+
+    texts = [(m["content"], m["delta"]) for m in sent
+             if m.get("type") == "assistant_text"]
+    assert ("API Error: 529 Overloaded", False) in texts, texts
+    assert state.needs_user_attention is None, "the agent's failure was the session's"

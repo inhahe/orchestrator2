@@ -26,10 +26,13 @@ not have the agent's work (it is in the agent's own transcript). The same
 mechanism held every session "working" for as long as any background agent
 of its worked.
 
-Fixed by dropping a subagent's message whose parent tool use is not running,
-taking a CLI that waits silently for its background tasks for idle after
-`TURN_END_SETTLE_S` (its next `init` still a turn of its own), and closing an
-interrupted ghost turn that has gone quiet for `INTERRUPT_QUIET_S`. The
+Fixed by taking a subagent's message whose parent tool use is not running out
+of the session's stream (its tool uses still kept, for the jobs it starts),
+taking a CLI that waits silently for its background agents for idle after
+`TURN_END_SETTLE_S` (its next `init` still a turn of its own, and a turn of
+the CLI's held open from its `init` to its result), opening no turn for a
+message after the CLI's own "idle", and closing an interrupted ghost turn the
+CLI has no turn open for once it has gone quiet for `INTERRUPT_QUIET_S`. The
 agent's row in the background panel shows its current step and stops it
 (`stop_task`). The log now has every interrupt and every word the CLI says
 about its state, which the diagnosis had to infer from "queued prompt held"
@@ -46,19 +49,19 @@ does not send): no progress, no stall watch, no "bg wait", and none of the
 gates background work holds. Every MCP tool result was drawn empty in the
 live chat the same way. Fixed: text blocks given as dicts are read.
 
-## A foreground agent's steps show live but not after a reload, and its text joins the session's reply — OPEN (found 2026-12-15)
+## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 
 `run_turn` draws every message of a foreground agent (one the turn waits on)
-as the session's own: its tool calls as top-level tool cards, and its text
-appended to the turn's streaming reply (`current_streaming_text`), so the
-agent's words run into the session's answer -- and into the text the API-error
-check reads. History (`session.py`) renders only non-sidechain records, so
-after a reload none of it is there. Needs a decision: either draw a
-foreground agent's steps nested under its Agent tool card, live and from its
-transcript (`subagents/agent-*.jsonl`) in history; or draw only its result,
-as history does and as interactive Claude Code does. Either way its text must
-not join the session's reply. Background agents are no longer drawn at all
-(the entry above), which matches history.
+in the chat: its tool calls as top-level tool cards, like the session's own,
+and its words as blocks of their own. History (`session.py`) renders only
+non-sidechain records, so after a reload none of it is there. Needs a
+decision: either draw a foreground agent's steps nested under its Agent tool
+card, live and from its transcript (`subagents/agent-*.jsonl`) in history; or
+draw only its result, as history does and as interactive Claude Code does.
+Its words no longer join the session's streamed reply, nor the text the
+API-error and sign-in checks read (they did until 2026-12-15: an agent's own
+failed call marked the session's turn an API error). Background agents are no
+longer drawn at all (the first entry in this file), which matches history.
 
 ## Another machine on the `D:` share could not start: agent-comms was "missing" — FIXED (2026-11-15)
 

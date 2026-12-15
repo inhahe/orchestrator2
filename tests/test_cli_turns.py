@@ -32,10 +32,11 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock  # noqa: E402
-from claude_agent_sdk.types import SystemMessage, TaskNotificationMessage  # noqa: E402
-
 import sdk_bridge                                     # noqa: E402
+from cli_stream import (                              # noqa: E402
+    cli as _cli, init as _init, notified as _notified, output as _output,
+    result as _result, send as _send, updated as _updated,
+)
 from config import parse_args                         # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config              # noqa: E402
@@ -67,48 +68,7 @@ def _bridge(*tasks: str):
     return br, state, sent
 
 
-def _cli(word: str) -> SystemMessage:
-    return SystemMessage(subtype="session_state_changed",
-                         data={"type": "system", "subtype": "session_state_changed",
-                               "state": word})
-
-
-def _init() -> SystemMessage:
-    return SystemMessage(subtype="init", data={"session_id": "sid-1"})
-
-
-def _updated(task_id: str, status: str = "completed") -> SystemMessage:
-    return SystemMessage(subtype="task_updated",
-                         data={"task_id": task_id, "patch": {"status": status}})
-
-
-def _notified(task_id: str) -> TaskNotificationMessage:
-    return TaskNotificationMessage(
-        subtype="task_notification", data={}, task_id=task_id,
-        status="completed", output_file="", summary="done", uuid="u",
-        session_id="sid-1")
-
-
-def _output(text: str = "The build passed.") -> AssistantMessage:
-    return AssistantMessage(content=[TextBlock(text=text)], model="m")
-
-
-def _result(origin=None, subtype="success", reason=None) -> ResultMessage:
-    r = ResultMessage(subtype=subtype, duration_ms=1, duration_api_ms=1,
-                      is_error=False, num_turns=1, session_id="sid-1",
-                      origin=origin)
-    if reason:
-        r.terminal_reason = reason
-    return r
-
-
 TASK = {"kind": "task-notification"}
-
-
-async def _send(br, *msgs, gap=0.005):
-    for m in msgs:
-        await br._route(m)
-        await asyncio.sleep(gap)
 
 
 async def _task_ends(br, task_id):
@@ -576,6 +536,20 @@ def test_but_a_turn_the_cli_runs_is_not(quick_watch):
 
     async def go():
         await _send(br, _cli("running"), _init())
+        await asyncio.sleep(UNSEEN * 3)
+
+    asyncio.run(go())
+
+    assert state.busy and br._cli_state == "running"
+
+
+def test_nor_one_that_showed_before_its_init_was_seen(quick_watch):
+    """Its init missed -- gone into a turn of ours, say -- it shows from its
+    output: the ghost turn alone says it is a turn."""
+    br, state, sent = _bridge()
+
+    async def go():
+        await _send(br, _cli("running"), _output("working on it"))
         await asyncio.sleep(UNSEEN * 3)
 
     asyncio.run(go())

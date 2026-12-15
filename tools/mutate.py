@@ -2246,16 +2246,16 @@ GHOSTQUEUE_MUTATIONS = [
     ("a prompt is popped while a ghost turn streams -- the reported bug: "
      "echoed as You:, then the turn dies on the ghost turn's result",
      "        if not (self.state.busy or self.turn_active.is_set()\n"
-     "                or self._cli_state == \"running\"):\n"
+     "                or self._cli_working()):\n"
      "            return False\n",
      "        return False\n"),
 
     ("the guard asks turn_active, which a ghost turn never sets -- the exact "
      "confusion that caused the bug",
      "        if not (self.state.busy or self.turn_active.is_set()\n"
-     "                or self._cli_state == \"running\"):\n",
+     "                or self._cli_working()):\n",
      "        if not (self.turn_active.is_set()\n"
-     "                or self._cli_state == \"running\"):\n"),
+     "                or self._cli_working()):\n"),
 
     ("a poke during a ghost turn holds the worker for the settle, away from "
      "a quit or a /model",
@@ -2553,10 +2553,15 @@ BGSTALLTOOLS_MUTATIONS = [
     ("a tool result sent as text blocks reads as nothing: an agent's launch "
      "is not recognised and its row goes at once, and an MCP tool's result is "
      "drawn empty",
-     "                elif isinstance(c, dict):\n"
-     "                    if c.get(\"type\") == \"text\" and isinstance(c.get(\"text\"), str):\n"
-     "                        parts.append(c[\"text\"])\n",
+     "        elif isinstance(block, dict):\n"
+     "            if isinstance(block.get(\"text\"), str):\n"
+     "                parts.append(block[\"text\"])\n",
      ""),
+
+    ("a tool result's content is not read by the one reader history uses, "
+     "and its text blocks are lost again",
+     "        if isinstance(content, (str, list)):\n            text = content_text(content)\n",
+     "        if isinstance(content, str):\n            text = content\n"),
 
     ("an agent's launch result ends its live row, so a working background "
      "agent stops holding the session's gates",
@@ -2570,8 +2575,8 @@ BGSTALLTOOLS_MUTATIONS = [
     ("the path a result that came after task_started states is not "
      "recorded, so such a task is searched for, and blind under a root the hub "
      "cannot see",
-     '                bg["output_path"] = stated\n',
-     '                pass\n'),
+     '            bg["output_path"] = stated\n',
+     '            pass\n'),
 ]
 
 BGSTALLWIRE_MUTATIONS = [
@@ -3194,12 +3199,12 @@ SESSIONNAME_MUTATIONS = [
     ("a rename is sent into a turn the CLI has announced but not yet shown "
      "output for -- a background task's notification waking the model",
      "                or self.turn_active.is_set() or self._transport_dead\n"
-     '                or self._cli_state == "running"):\n',
+     '                or self._cli_working()):\n',
      "                or self.turn_active.is_set() or self._transport_dead):\n"),
 
     ("the CLI's own report that it started a turn is ignored",
-     "        was = self._cli_state\n        self._set_cli_state(value)\n",
-     "        was = self._cli_state\n"),
+     "        was_inferred = self._cli_idle_inferred\n        self._set_cli_state(value)\n",
+     "        was_inferred = self._cli_idle_inferred\n"),
 
     ("the CLI going idle does not wake a worker that deferred a rename, which "
      "then waits for the next prompt",
@@ -4041,9 +4046,9 @@ CLIQUEUE_HISTORY_MUTATIONS = [
 
     ("history shows the raw envelope rather than the peer's words",
      "            body = origin.get(\"body\")\n            if not isinstance(body, str) or not body.strip():\n"
-     "                body = _extract_text(msg.get(\"content\"))",
+     "                body = content_text(msg.get(\"content\"))",
      "            body = None\n            if not isinstance(body, str) or not body.strip():\n"
-     "                body = _extract_text(msg.get(\"content\"))"),
+     "                body = content_text(msg.get(\"content\"))"),
 
     ("a prompt passed to a running turn vanishes on reload -- the report",
      "            if isinstance(att, dict) and att.get(\"type\") == \"queued_command\" \\\n"
@@ -7932,8 +7937,9 @@ COMPACTION_BRIDGE_MUTATIONS = [
      "        if (state.busy or state.connecting\n"),
 
     ("a change cuts off a turn the CLI has begun by itself",
-     "                or self._cli_state == \"running\"\n",
-     ""),
+     "                or self._cli_working()\n"
+     "                or state.pending_compact_turn_end is not None\n",
+     "                or state.pending_compact_turn_end is not None\n"),
 
     ("a change cuts off what the CLI does after compacting",
      "                or state.pending_compact_turn_end is not None\n",
@@ -8387,7 +8393,7 @@ CLITURN_MUTATIONS = [
      "                pass\n"),
 
     ("any init between turns begins a turn, the CLI idle or not",
-     "                    and self._cli_state == \"running\"):\n"
+     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n"
      "                await self._begin_ghost_turn_if_needed(\n",
      "                    ):\n"
      "                await self._begin_ghost_turn_if_needed(\n"),
@@ -8406,7 +8412,7 @@ CLITURN_MUTATIONS = [
 
     ("a queued prompt goes to a CLI that says it is running",
      "        if not (self.state.busy or self.turn_active.is_set()\n"
-     "                or self._cli_state == \"running\"):\n",
+     "                or self._cli_working()):\n",
      "        if not (self.state.busy or self.turn_active.is_set()):\n"),
 
     ("a turn of ours starts while the CLI says it is running",
@@ -8420,15 +8426,15 @@ CLITURN_MUTATIONS = [
      ""),
 
     ("the CLI's word, noted, is not kept",
-     "        was = self._cli_state\n        self._set_cli_state(value)\n",
-     "        was = self._cli_state\n"),
+     "        was_inferred = self._cli_idle_inferred\n        self._set_cli_state(value)\n",
+     "        was_inferred = self._cli_idle_inferred\n"),
 
     ("a /model typed during one of the CLI's turns cuts it off",
      "        if not running and not await self._cli_free():\n",
      "        if False:\n"),
 
     ("the CLI's 'running' is not a turn to a reconnect",
-     "        return self.state.busy or self._cli_state == \"running\"\n",
+     "        return self.state.busy or self._cli_working()\n",
      "        return self.state.busy\n"),
 
     ("a recycle cuts off a turn the CLI went straight on to",
@@ -8453,20 +8459,21 @@ CLITURN_MUTATIONS = [
      ""),
 
     ("a 'running' no turn comes of holds everything for good",
-     "            elif time.monotonic() - unseen_since >= CLI_RUNNING_UNSEEN_S:\n",
-     "            elif False:\n"),
+     "                if time.monotonic() - unseen_since >= limit:\n",
+     "                if False:\n"),
 
     ("its watch is never started",
      "        if value == \"running\" and (self._cli_running_watch is None\n",
      "        if False and (self._cli_running_watch is None\n"),
 
     ("a turn the CLI runs, slow to show, is taken for idle",
-     "            if self.state.busy or self.turn_active.is_set() or self.state.connecting:\n",
-     "            if self.turn_active.is_set() or self.state.connecting:\n"),
+     "            if (self.state.busy or self.turn_active.is_set() or self.state.connecting\n",
+     "            if (self.turn_active.is_set() or self.state.connecting\n"),
 
     ("taken for idle, what waits for it is not woken",
-     "                self._set_cli_state(\"idle\")\n                await self._on_cli_idle()\n",
-     "                self._set_cli_state(\"idle\")\n"),
+     "                    self._set_cli_state(\"idle\", inferred=True)\n"
+     "                    await self._on_cli_idle()\n",
+     "                    self._set_cli_state(\"idle\", inferred=True)\n"),
 
     ("one typed just after a turn of ours waits for nothing it can see",
      "            try:\n"
@@ -8475,7 +8482,7 @@ CLITURN_MUTATIONS = [
      "                pass\n"),
 
     ("a deferred reconnect runs under a turn the CLI said it is running",
-     "                    or self.state.busy or self._cli_state == \"running\"\n",
+     "                    or self.state.busy or self._cli_working()\n",
      "                    or self.state.busy\n"),
 
     ("a deferred reconnect does not ask again after its announcement",
@@ -9735,7 +9742,7 @@ BGAGENT_MUTATIONS = [
      "the reported bug: 'working' for as long as it works, a prompt held, and "
      "after Ctrl+C a ghost turn nothing ends",
      "        if self._from_background_agent(msg):\n"
-     "            self._note_background_agent(msg)\n            return\n",
+     "            self._take_background_agent_message(msg)\n            return\n",
      ""),
 
     ("an agent's last words, which come as user messages after the CLI's "
@@ -9754,8 +9761,9 @@ BGAGENT_MUTATIONS = [
      "        return parent is not None and parent not in self._tool_uses_running\n",
      "        return parent is not None\n"),
 
-    ("nothing records which tool uses are running",
-     "        self._track_tool_uses(msg)\n        if self.turn_active.is_set():",
+    ("nothing keeps which tool uses run, nor whether a turn of the CLI's is "
+     "open",
+     "        self._track_stream(msg)\n        if self.turn_active.is_set():",
      "        if self.turn_active.is_set():"),
 
     ("a tool result does not end its tool use, so a foreground agent's last "
@@ -9765,23 +9773,66 @@ BGAGENT_MUTATIONS = [
 
     ("a result does not end its turn's tool uses, so an interrupted foreground "
      "agent's last words open a ghost turn",
-     "        elif isinstance(msg, ResultMessage):\n"
-     "            self._tool_uses_running.clear()\n",
+     "            self._tool_uses_running.clear()\n            self._set_cli_turn_open(False)\n",
+     "            self._set_cli_turn_open(False)\n"),
+
+    ("an init opens no turn of the CLI's: one whose init came into a turn of "
+     "ours that was over holds nothing, and a prompt goes into it",
+     "        elif isinstance(msg, SystemMessage) and msg.subtype == \"init\":\n"
+     "            self._set_cli_turn_open(True)\n",
      ""),
+
+    ("a result does not close the CLI's turn, and what waits holds for good",
+     "            self._tool_uses_running.clear()\n            self._set_cli_turn_open(False)\n",
+     "            self._tool_uses_running.clear()\n"),
+
+    ("the hold sites do not ask whether a turn of the CLI's is open",
+     "        return self._cli_state == \"running\" or self._cli_turn_open\n",
+     "        return self._cli_state == \"running\"\n"),
+
+    ("an open turn of the CLI's is not part of the quiet a turn of ours waits for",
+     "    def _set_cli_turn_open(self, is_open: bool) -> None:\n"
+     "        \"\"\"Keep whether a turn of the CLI's is open (_track_stream), with the\n"
+     "        event run_turn waits on.\"\"\"\n"
+     "        self._cli_turn_open = is_open\n        self._sync_cli_quiet()\n",
+     "    def _set_cli_turn_open(self, is_open: bool) -> None:\n"
+     "        \"\"\"Keep whether a turn of the CLI's is open (_track_stream), with the\n"
+     "        event run_turn waits on.\"\"\"\n"
+     "        self._cli_turn_open = is_open\n"),
+
+    ("the CLI's own 'idle' leaves a turn of its open",
+     "        if value == \"idle\":\n            # Nothing left to run: no turn of its is open either.\n"
+     "            self._set_cli_turn_open(False)\n",
+     ""),
+
+    ("a 'running' with a turn of the CLI's open, not yet shown, is taken for idle",
+     "            if (self.state.busy or self.turn_active.is_set() or self.state.connecting\n"
+     "                    or self._cli_turn_open):\n",
+     "            if (self.state.busy or self.turn_active.is_set() or self.state.connecting):\n"),
+
+    ("the end of a turn of the CLI's that showed nothing does not wake what "
+     "it held",
+     "            else:\n                # A turn of the CLI's that showed nothing here -- its init\n",
+     "            elif False:\n                # A turn of the CLI's that showed nothing here -- its init\n"),
 
     ("the log names a background agent at every message it sends",
      "        if parent in self._bg_agent_parents_logged:\n            return\n",
      ""),
 
-    ("a CLI waiting for its background tasks is taken for idle only after "
+    ("a CLI waiting for its background agents is taken for idle only after "
      "30 s, so a prompt sent as the agent starts waits that long",
-     "                limit = TURN_END_SETTLE_S if waiting else CLI_RUNNING_UNSEEN_S\n",
+     "                limit = TURN_END_SETTLE_S if agents else CLI_RUNNING_UNSEEN_S\n",
      "                limit = CLI_RUNNING_UNSEEN_S\n"),
 
-    ("a CLI saying 'running' with no background task is taken for idle as "
+    ("a CLI saying 'running' with no background agent is taken for idle as "
      "soon, on a path nobody measured",
-     "                limit = TURN_END_SETTLE_S if waiting else CLI_RUNNING_UNSEEN_S\n",
+     "                limit = TURN_END_SETTLE_S if agents else CLI_RUNNING_UNSEEN_S\n",
      "                limit = TURN_END_SETTLE_S\n"),
+
+    ("a background shell, or a forgotten row, counts as an agent the CLI "
+     "waits for",
+     "                             if t.get(\"task_type\") == \"local_agent\")\n",
+     "                             )\n"),
 
     ("an idle the hub inferred is not marked so, and the CLI's next init -- "
      "a turn of its own -- is missed",
@@ -9794,12 +9845,33 @@ BGAGENT_MUTATIONS = [
      "                    and self._cli_state == \"running\"):\n"),
 
     ("the CLI's own word does not end the inference",
-     "        self._cli_idle_inferred = inferred\n",
-     "        self._cli_idle_inferred = inferred or self._cli_idle_inferred\n"),
+     "        if value != \"requires_action\":\n            self._cli_idle_inferred = inferred\n",
+     "        if value != \"requires_action\":\n"
+     "            self._cli_idle_inferred = inferred or self._cli_idle_inferred\n"),
+
+    ("a permission prompt ends the inference, though the CLI is still in its "
+     "run loop",
+     "        if value != \"requires_action\":\n            self._cli_idle_inferred = inferred\n",
+     "        if True:\n            self._cli_idle_inferred = inferred\n"),
 
     ("the log does not have the CLI's words",
      "        if value != was or was_inferred:\n",
      "        if False:\n"),
+
+    ("a message after the CLI's own 'idle' opens a turn nothing will end",
+     "                and self._after_cli_idle(msg)):\n            return\n",
+     "                and False):\n            return\n"),
+
+    ("a message is judged by what the CLI has said by the time it is "
+     "handled, so what a turn's queue hands on is dropped",
+     "        if (not self.turn_active.is_set()\n"
+     "                and isinstance(msg, (AssistantMessage, UserMessage))\n",
+     "        if (isinstance(msg, (AssistantMessage, UserMessage))\n"),
+
+    ("an inferred idle is taken for the CLI's own, and a turn whose init was "
+     "missed is not shown",
+     "        if (self._cli_state != \"idle\" or self._cli_idle_inferred\n",
+     "        if (self._cli_state != \"idle\"\n"),
 
     ("Ctrl+C on a ghost turn nothing will end does nothing, however often "
      "it is pressed -- the seven presses",
@@ -9808,48 +9880,40 @@ BGAGENT_MUTATIONS = [
      "                self._ghost_interrupted = True\n"),
 
     ("an interrupted ghost turn is closed at once, before the CLI can answer",
-     "            if left <= 0:\n                break\n            await asyncio.sleep(left)\n",
+     "            if left <= 0 and not self._cli_turn_open:\n                break\n",
      "            break\n"),
 
-    ("the quiet is counted from the interrupt alone, so a turn still winding "
-     "down is cut off",
-     "            since = max(self._ghost_interrupted_at, self._ghost_stream_at)\n",
-     "            since = self._ghost_interrupted_at\n"),
+    ("an interrupted turn the CLI still has open is closed, and its late "
+     "result goes into the next turn",
+     "            if left <= 0 and not self._cli_turn_open:\n",
+     "            if left <= 0:\n"),
 
     ("a ghost turn's messages are not noted, so one still answering is cut off",
-     "        self._ghost_stream_at = time.monotonic()\n        if state.busy:\n"
-     "            return True\n",
-     "        if state.busy:\n            return True\n"),
+     "        self._ghost_quiet_since = time.monotonic()\n        if isinstance(msg, AssistantMessage):\n",
+     "        if isinstance(msg, AssistantMessage):\n"),
 
     ("a second Ctrl+C does not restart the quiet",
-     "        self._ghost_interrupted_at = time.monotonic()\n"
+     "        self._ghost_quiet_since = time.monotonic()\n"
      "        t = self._ghost_quiet_watch\n",
      "        t = self._ghost_quiet_watch\n"
      "        if t is None or t.done():\n"
-     "            self._ghost_interrupted_at = time.monotonic()\n"),
+     "            self._ghost_quiet_since = time.monotonic()\n"),
 
     ("the watch closes whatever ghost turn is open, the CLI's next one too",
-     "            if (self.stop_event.is_set() or self._ghost_gen != gen\n",
+     "            if (self.stop_event.is_set() or not self._ghost_interrupted\n",
      "            if (self.stop_event.is_set()\n"),
 
-    ("ghost turns are not counted, so the watch cannot tell the next one "
-     "from the one it watches",
-     "        self._ghost_gen += 1\n",
-     ""),
-
     ("the closed turn is not marked interrupted",
-     "        await self.broadcast({\n            \"type\": \"turn_end\",\n"
-     "            \"subtype\": \"interrupted\",\n",
-     "        await self.broadcast({\n            \"type\": \"turn_end\",\n"
-     "            \"subtype\": \"success\",\n"),
+     "                \"subtype\": \"interrupted\",\n"
+     "                \"duration\": fmt_duration(elapsed),\n",
+     "                \"subtype\": \"success\",\n"
+     "                \"duration\": fmt_duration(elapsed),\n"),
 
     ("the prompt waiting behind the closed turn is never sent",
-     "        await self._broadcast_status()\n        self._poke_after_ghost_turn()\n\n"
-     "    # ------------------------------------------------------------------\n"
-     "    # Message dispatcher\n",
-     "        await self._broadcast_status()\n\n"
-     "    # ------------------------------------------------------------------\n"
-     "    # Message dispatcher\n"),
+     "            # What waited for the turn's end goes, whatever the tabs heard.\n"
+     "            self._poke_after_ghost_turn()\n",
+     "            # What waited for the turn's end goes, whatever the tabs heard.\n"
+     "            pass\n"),
 
     ("an interrupt leaves no trace in the log",
      "        log.info(\"interrupt: %s (the CLI says %s; %d prompt(s) queued)\",\n",
@@ -9869,6 +9933,38 @@ BGAGENT_MUTATIONS = [
      "            await self._broadcast_panels()\n            return False\n",
      "            entry[\"kill_note\"] = \"the CLI could not stop it\"\n"
      "            await self._broadcast_panels()\n            return True\n"),
+
+    ("a task the CLI reports killed stays running",
+     "TASK_END_STATUSES = frozenset({\"completed\", \"failed\", \"stopped\", \"killed\",\n",
+     "TASK_END_STATUSES = frozenset({\"completed\", \"failed\", \"stopped\",\n"),
+
+    ("a job a background agent starts has no command: its process is never "
+     "found, and a hung one holds the session's gates for good",
+     "        return self._bg_agent_tool_uses.get(tuid)\n",
+     "        return None\n"),
+
+    ("a job a background agent starts has no output file stated",
+     "                        note_stated_output(state, block.tool_use_id,\n"
+     "                                           rec[\"result_text\"])\n",
+     ""),
+
+    ("a background agent's tool uses are kept without bound",
+     "            while len(self._bg_agent_tool_uses) > BG_AGENT_TOOL_USES_KEPT:\n",
+     "            while False:\n"),
+
+    ("a stopped task rings bg-done, for nothing dealt with",
+     "        if (in_bg_wait(state) and status in (\"completed\", \"failed\")\n",
+     "        if (in_bg_wait(state)\n"),
+
+    ("the end of a background agent's own job rings bg-done while the agent "
+     "works on",
+     "                and entry.get(\"tool_use_id\") not in self._bg_agent_tool_uses):\n",
+     "                ):\n"),
+
+    ("a foreground agent's words join the session's reply, and are read for "
+     "its errors",
+     "                            if from_agent:\n",
+     "                            if False:\n"),
 ]
 
 BGAGENT_STATE_MUTATIONS = [
@@ -9878,31 +9974,55 @@ BGAGENT_STATE_MUTATIONS = [
 ]
 
 BGPANEL_MUTATIONS = [
-    ("what a task is doing is not shown",
-     "      const activityHtml = (isRunning && t.activity)\n",
-     "      const activityHtml = (false && t.activity)\n"),
+    ("what a task is doing is not written into its line",
+     "      _setText(el, text);\n",
+     "      _setText(el, '');\n"),
 
-    ("a new step is not drawn, the row keeps the one before",
-     "      + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.activity || ''}`\n",
-     "      + `:${t.stall_note || ''}:${t.kill_note || ''}`\n"),
+    ("what a task is doing is written only when the panel is rebuilt",
+     "    if (sig === _lastBgSig) {\n      _patchBgActivity(tasks);\n      return;\n    }\n",
+     "    if (sig === _lastBgSig) return;\n"),
 
-    ("a quiet task's stall note hides what it was last doing",
-     "        ${activityHtml}\n        ${noteHtml}\n",
-     "        ${noteHtml || activityHtml}\n"),
+    ("every step of an agent rebuilds the panel, losing a selection in an "
+     "open command",
+     "      + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.stop_with || ''}`\n",
+     "      + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.stop_with || ''}`\n"
+     "      + `:${t.activity || ''}`\n"),
+
+    ("a task that has said nothing yet has no line to be filled",
+     "      if (isRunning) {\n"
+     "        html += `<div class=\"panel-item-activity\" data-bg-activity=\"${_esc(tid)}\"></div>`;\n"
+     "      }\n",
+     "      if (isRunning && t.activity) {\n"
+     "        html += `<div class=\"panel-item-activity\" data-bg-activity=\"${_esc(tid)}\"></div>`;\n"
+     "      }\n"),
+
+    ("what a task is doing shares the row with its name, and squeezes it out",
+     "        <span class=\"item-name\">${_esc(name)}</span>\n",
+     "        <span class=\"item-name\">${_esc(name)}</span>\n"
+     "        <div class=\"panel-item-activity\" data-bg-activity=\"${_esc(tid)}\"></div>\n"),
 
     ("only a task with an identified process can be stopped -- never a "
      "background agent",
-     "      const killHtml = isRunning\n",
+     "      const killHtml = (isRunning && t.kill_note !== 'stopping')\n",
      "      const killHtml = (isRunning && t.stop_with === 'process')\n"),
+
+    ("a task being stopped is offered a second stop",
+     "      const killHtml = (isRunning && t.kill_note !== 'stopping')\n",
+     "      const killHtml = isRunning\n"),
+
+    ("a task is stopped without asking",
+     "                            + 'Whatever it has not reported yet is lost.')) return;\n",
+     "                            + 'Whatever it has not reported yet is lost.')) {}\n"),
 
     ("the button does not say how it stops the task",
      "      const killTitle = t.stop_with === 'process'\n",
      "      const killTitle = true\n"),
 
     ("a task whose process is found later keeps the button it had",
-     "      + `:${t.stop_with || ''}`\n",
-     "      + ''\n"),
+     "      + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.stop_with || ''}`\n",
+     "      + `:${t.stall_note || ''}:${t.kill_note || ''}`\n"),
 ]
+
 
 
 TARGETS = {

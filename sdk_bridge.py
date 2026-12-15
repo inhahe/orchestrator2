@@ -18,7 +18,7 @@ import re
 import sys
 import time
 import traceback
-from collections import deque
+from collections import OrderedDict, deque
 from contextlib import nullcontext
 from pathlib import Path
 from typing import Any, Callable, Awaitable
@@ -197,6 +197,7 @@ from tool_manager import (
     complete_tool,
     format_tool_result_msg,
     format_tool_use_msg,
+    note_stated_output,
     register_bg_task,
     register_thinking,
     register_tool_use,
@@ -479,28 +480,40 @@ TURN_END_SETTLE_S = 1.5
 # another, with no "idle" between them, only an ``init`` at each start.
 #
 # So, between turns, "running" -- and an ``init`` while the CLI is running --
-# begins a ghost turn, and nothing is sent to the CLI while it says "running":
-# not a queued prompt (_held_by_a_turn), a turn (_await_ghost_settled), or a
-# reconnect (_reconnect_blocked).  Its "idle" lets them go
-# (_on_cli_idle).  The dispatcher notes it itself (_note_cli_state): an "idle"
-# that comes with a turn's result goes to that turn's queue, which stops being
-# read at the result.
+# begins a ghost turn, and nothing is sent to the CLI while it says "running",
+# or has a turn open (_cli_working): not a queued prompt (_held_by_a_turn), a
+# turn (_await_ghost_settled), or a reconnect (_reconnect_blocked).  Its
+# "idle" lets them go (_on_cli_idle).  The dispatcher notes it itself
+# (_note_cli_state): an "idle" that comes with a turn's result goes to that
+# turn's queue, which stops being read at the result.
+#
+# A turn of the CLI's is open from its ``init`` to its result, and the
+# dispatcher keeps that too, in the order the CLI sent them (_track_stream):
+# an ``init`` that comes straight after one of our results -- the CLI going on
+# to a turn of its own without a word -- reaches that turn's queue, which is
+# no longer read, and the turn shows here only at its first output, seconds
+# later.
 #
 # A "running" with no turn open -- ours, or one begun at the CLI's init -- is
-# the CLI waiting for its background tasks: it stays in its run loop, saying
+# the CLI waiting for its background agents: it stays in its run loop, saying
 # nothing, until the last of them has ended, and only then says "idle"
 # (measured against 2.1.321: a background agent working on after the turn
-# that launched it, and no "idle" until it was gone).  A turn it starts from
+# that launched it, and no "idle" until it was gone; a background shell does
+# not keep it, by the 2.1.280 measurements above).  A turn it starts from
 # there -- for a task's end, or a prompt it is sent -- opens with an ``init``
 # and no new "running".  So a "running" with no turn open for
-# TURN_END_SETTLE_S while background tasks run -- long past any init that
-# could be coming -- or for CLI_RUNNING_UNSEEN_S while none do (a path the
+# TURN_END_SETTLE_S while a background agent runs -- long past any init that
+# could be coming -- or for CLI_RUNNING_UNSEEN_S otherwise (a path the
 # measurements did not reach) is taken for "idle" (_cli_running_unseen): all
-# it holds back would otherwise wait for every background task, or for good.
-# Taken, not said: the CLI's next ``init`` still opens a turn of its own
-# (_cli_idle_inferred).
+# it holds back would otherwise wait for every agent, or for good.  Taken,
+# not said: the CLI's next ``init`` still opens a turn of its own
+# (_cli_idle_inferred), and only its own "idle" or "running" ends that.
+#
+# After its own "idle", though, the CLI runs nothing until it says "running"
+# again: an assistant or user message then belongs to no turn, and opens none
+# (_after_cli_idle) -- a turn nothing would end.
 CLI_RUNNING_UNSEEN_S = 30.0
-CLI_RUNNING_POLL_S = 1.0
+CLI_RUNNING_POLL_S = 0.5
 
 # --- A background agent's messages are its own -------------------------------
 #
@@ -515,21 +528,37 @@ CLI_RUNNING_POLL_S = 1.0
 # transcript).  Taken for a ghost turn, they would hold every prompt for as
 # long as the agent works and draw its work as the session's; and when an
 # interrupt stops the agent, its last words come after the CLI's "idle", so
-# the ghost turn they open has nothing to end it.  So the dispatcher drops a
-# message whose parent tool use is not running (_from_background_agent), and
-# the agent's row in the background panel says what it is doing (its
+# the ghost turn they open has nothing to end it.  So the dispatcher takes
+# a message whose parent tool use is not running out of the session's stream
+# (_from_background_agent): it is not drawn, and begins, joins and ends no
+# turn.  Its tool uses are still recorded (_take_background_agent_message),
+# for the background jobs the agent starts: their rows need the command and
+# output file the tool use states, or a hung one could never be found.  The
+# agent's row in the background panel says what it is doing (its
 # ``task_progress``).
 
 # --- An interrupted ghost turn that goes quiet is over -----------------------
 #
 # The CLI answers the interrupt of a turn it is running with that turn's
 # result, and run_turn stops waiting for one of ours after INTERRUPT_QUIET_S
-# with nothing arriving.  A ghost turn gets the same bound: still open that
-# long after the interrupt with nothing of it arriving, it is one the CLI is
-# not running, and no result is coming to end it (_close_ghost_turn_if_quiet):
-# the interrupt is the one thing the user can do about a turn that shows
-# "working" with nothing behind it.
+# with nothing arriving.  A ghost turn gets the same bound: once the CLI has
+# no turn open, and nothing has arrived for that long since the interrupt or
+# the turn's last message, no result is coming to end it
+# (_close_ghost_turn_if_quiet).  The interrupt is the one thing the user can
+# do about a turn that shows "working" with nothing behind it.
 INTERRUPT_QUIET_S = 5.0
+
+#: The statuses a ``task_updated`` patch ends a task with: the SDK's
+#: ``TERMINAL_TASK_STATUSES``, whose "killed" is what the CLI sends for a task
+#: it was asked to stop (``stop_task``, or an interrupt) -- the
+#: ``task_notification`` after it is sometimes left out -- and "cancelled".
+TASK_END_STATUSES = frozenset({"completed", "failed", "stopped", "killed",
+                               "cancelled"})
+
+#: How many of the background agents' tool uses are kept for the jobs they
+#: start (SDKBridge._bg_agent_tool_uses): a job's row is looked up when it
+#: starts, a few messages after its tool use.
+BG_AGENT_TOOL_USES_KEPT = 256
 
 # --- Recovering from a dead CLI subprocess ---------------------------------
 #
@@ -891,6 +920,25 @@ def _btw_text_blocks(msg: Any) -> list[str]:
     return out
 
 
+def _message_snippet(msg: Any, limit: int = 120) -> str:
+    """What an assistant or user message carries, briefly, for the log: its
+    text, or the names of its tool uses and the ids its tool results answer."""
+    content = getattr(msg, "content", None)
+    if isinstance(content, str):
+        return repr(content[:limit])
+    parts: list[str] = []
+    for block in content or []:
+        if isinstance(block, ToolUseBlock):
+            parts.append(f"tool use {block.name}")
+        elif isinstance(block, ToolResultBlock):
+            parts.append(f"result for {block.tool_use_id}")
+        elif isinstance(getattr(block, "text", None), str):
+            parts.append(repr(block.text[:limit]))
+        else:
+            parts.append(type(block).__name__)
+    return ", ".join(parts) or "empty"
+
+
 def _probe_bg_tasks_blocking(
     session_id: str, tasks: dict[str, tuple[str, str | None, bool]],
     cli_pid: int | None,
@@ -1040,19 +1088,25 @@ class SDKBridge:
         # the CLI is still in its run loop, so its next turn opens with an
         # init and no "running" (_cli_running_unseen).
         self._cli_idle_inferred = False
+        # A turn of the CLI's is open: its init has come and its result not
+        # (_track_stream).  Kept with _cli_quiet.
+        self._cli_turn_open = False
         # The tool uses of the session's turns -- and of the foreground agents
         # they wait on -- that have not had their result, in stream order
-        # (_route).  A subagent message whose parent is not among them is a
-        # background agent's (_from_background_agent).
+        # (_track_stream).  A subagent message whose parent is not among them
+        # is a background agent's (_from_background_agent).
         self._tool_uses_running: set[str] = set()
-        # The background agents' parent tool uses already named in the log.
+        # A background agent's tool uses, newest last, at most
+        # BG_AGENT_TOOL_USES_KEPT: their name, input and result, for the
+        # background jobs the agent starts (_bg_task_history).
+        self._bg_agent_tool_uses: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        # The parent tool uses whose subagent messages have been said in the
+        # log to be taken out of the stream (_take_background_agent_message).
         self._bg_agent_parents_logged: set[str] = set()
-        # Which ghost turn this is, counted at each begin; and when anything of
-        # the open one last arrived, and when the user last interrupted it --
-        # for _close_ghost_turn_if_quiet, which watches one ghost turn.
-        self._ghost_gen = 0
-        self._ghost_stream_at = 0.0
-        self._ghost_interrupted_at = 0.0
+        # When the open ghost turn last showed it was alive: the user's last
+        # interrupt of it, or the last message the dispatcher routed -- for
+        # _close_ghost_turn_if_quiet.
+        self._ghost_quiet_since = 0.0
         self._ghost_quiet_watch: asyncio.Task | None = None
         # The session a turn of ours last ran in (_note_worked_in).
         self._worked_in_sid: str | None = None
@@ -1472,7 +1526,7 @@ class SDKBridge:
             return
         state = self.state
         if (self._active_bg_tasks() or state.busy or state.connecting
-                or self._cli_state == "running"
+                or self._cli_working()
                 or state.pending_compact_turn_end is not None
                 or self.client is None or self._transport_dead):
             return
@@ -2000,8 +2054,10 @@ class SDKBridge:
         # a *failed* reconnect leaves the flag set and the next detection is
         # still recognised as a death rather than a first one.
         self._transport_dead = False
-        # A new process has said nothing about its state yet.
+        # A new process has said nothing about its state yet, and has no
+        # turn open.
         self._set_cli_state(None)
+        self._set_cli_turn_open(False)
 
         # Join the cross-account agent registry now that the session id is
         # known: a resumed session inherits its prior identity by that id,
@@ -3391,7 +3447,7 @@ class SDKBridge:
 
     def _cli_busy(self) -> bool:
         """A turn runs in the CLI: a ghost turn, or one it says "running" for."""
-        return self.state.busy or self._cli_state == "running"
+        return self.state.busy or self._cli_working()
 
     def _reconnect_blocked(self) -> bool:
         """Whether a deferred reconnect must wait still: background tasks run,
@@ -3399,7 +3455,7 @@ class SDKBridge:
         the CLI started (a ghost turn) ``state.busy`` or, before it shows,
         only the CLI's "running" -- or a connect."""
         return bool(self._active_bg_tasks() or self.turn_active.is_set()
-                    or self.state.busy or self._cli_state == "running"
+                    or self.state.busy or self._cli_working()
                     or self.state.connecting)
 
     async def _flush_deferred_reconnect(self) -> bool:
@@ -3479,9 +3535,9 @@ class SDKBridge:
         await self.disconnect()
         await self.connect(resume_id=sid, recovering=recovering)
 
-    def _abandon_ghost_turn(self, why: str) -> None:
+    def _abandon_ghost_turn(self, why: str) -> float:
         """Close a ghost turn without its result, *why* being the reason, in
-        words, for the log.
+        words, for the log.  Returns how long it ran, in seconds.
 
         What :meth:`_end_ghost_turn` does to the state, minus booking a turn
         that never finished.  The caller says so to the tabs: a reconnect with
@@ -3499,47 +3555,47 @@ class SDKBridge:
         self._interrupt_settled.set()
         self._turn_ended_at = time.monotonic()
         self._turn_for_task = False
+        return elapsed
 
     def _watch_interrupted_ghost_turn(self) -> None:
-        """Start :meth:`_close_ghost_turn_if_quiet` on the open ghost turn,
-        the user having just interrupted it -- unless it already watches that
-        turn, whose quiet then counts from this interrupt."""
-        self._ghost_interrupted_at = time.monotonic()
+        """Have :meth:`_close_ghost_turn_if_quiet` watch the open ghost turn,
+        the user having just interrupted it; a watch already running takes it
+        on, its quiet counting from this interrupt."""
+        self._ghost_quiet_since = time.monotonic()
         t = self._ghost_quiet_watch
-        if t is not None and not t.done() and getattr(t, "ghost_gen", None) == self._ghost_gen:
-            return
-        t = asyncio.create_task(self._close_ghost_turn_if_quiet(self._ghost_gen),
-                                name="ghost-quiet-watch")
-        t.ghost_gen = self._ghost_gen  # type: ignore[attr-defined]
-        self._ghost_quiet_watch = t
+        if t is None or t.done():
+            self._ghost_quiet_watch = asyncio.create_task(
+                self._close_ghost_turn_if_quiet(), name="ghost-quiet-watch")
 
-    async def _close_ghost_turn_if_quiet(self, gen: int) -> None:
-        """Close ghost turn *gen*, which the user interrupted, once nothing of
-        it has arrived for INTERRUPT_QUIET_S since the later of the interrupt
-        and its last message: a turn the CLI is not running, which no result
-        will end (see INTERRUPT_QUIET_S).  Returns as soon as that turn ends
-        some other way, or the bridge stops."""
+    async def _close_ghost_turn_if_quiet(self) -> None:
+        """Close the interrupted ghost turn once the CLI has no turn open and
+        nothing has shown it alive for INTERRUPT_QUIET_S (``_ghost_quiet_since``):
+        no result will end it (see INTERRUPT_QUIET_S).  Returns as soon as no
+        interrupted ghost turn is open -- it ended on its result, or the next
+        one, not interrupted, began -- or the bridge stops."""
         state = self.state
         while True:
-            if (self.stop_event.is_set() or self._ghost_gen != gen
+            if (self.stop_event.is_set() or not self._ghost_interrupted
                     or not state.busy or self.turn_active.is_set()):
                 return
-            since = max(self._ghost_interrupted_at, self._ghost_stream_at)
-            left = since + INTERRUPT_QUIET_S - time.monotonic()
-            if left <= 0:
+            left = self._ghost_quiet_since + INTERRUPT_QUIET_S - time.monotonic()
+            if left <= 0 and not self._cli_turn_open:
                 break
-            await asyncio.sleep(left)
-        started = state.turn_started_at
-        self._abandon_ghost_turn(
+            await asyncio.sleep(left if left > 0 else INTERRUPT_QUIET_S)
+        elapsed = self._abandon_ghost_turn(
             "interrupted, and nothing more of it came in %.0fs" % INTERRUPT_QUIET_S)
-        await self.broadcast({
-            "type": "turn_end",
-            "subtype": "interrupted",
-            "duration": fmt_duration(time.monotonic() - (started or time.monotonic())),
-            "turns": state.turns,
-        })
-        await self._broadcast_status()
-        self._poke_after_ghost_turn()
+        self._ghost_interrupted = False
+        try:
+            await self.broadcast({
+                "type": "turn_end",
+                "subtype": "interrupted",
+                "duration": fmt_duration(elapsed),
+                "turns": state.turns,
+            })
+            await self._broadcast_status()
+        finally:
+            # What waited for the turn's end goes, whatever the tabs heard.
+            self._poke_after_ghost_turn()
 
     # ------------------------------------------------------------------
     # Message dispatcher
@@ -3572,9 +3628,15 @@ class SDKBridge:
             self._note_context(msg)
         self._note_cli_state(msg)
         if self._from_background_agent(msg):
-            self._note_background_agent(msg)
+            self._take_background_agent_message(msg)
             return
-        self._track_tool_uses(msg)
+        # Judged as it arrives, not as it is handled: what a turn's queue
+        # hands on later came before what the CLI has said since.
+        if (not self.turn_active.is_set()
+                and isinstance(msg, (AssistantMessage, UserMessage))
+                and self._after_cli_idle(msg)):
+            return
+        self._track_stream(msg)
         if self.turn_active.is_set():
             await self.turn_msg_queue.put(msg)
         else:
@@ -3590,13 +3652,15 @@ class SDKBridge:
         parent = getattr(msg, "parent_tool_use_id", None)
         return parent is not None and parent not in self._tool_uses_running
 
-    def _track_tool_uses(self, msg: Any) -> None:
-        """Keep ``_tool_uses_running`` as of *msg*, a message of the session
-        or of a foreground agent: its tool uses start running, its tool
-        results end theirs, and a result ends the turn and every tool use in
-        it.  Here, in stream order, rather than where a turn renders them: a
-        turn reads its queue later, and a foreground agent's first message
-        could be judged before its parent was."""
+    def _track_stream(self, msg: Any) -> None:
+        """Keep, as of *msg* -- a message of the session or of a foreground
+        agent -- which tool uses are running and whether a turn of the CLI's
+        is open, and when the stream last showed a ghost turn alive.  A tool
+        use runs from its block to its result, and a turn from its ``init`` to
+        its result, which ends every tool use in it.  Here, in stream order,
+        rather than where a turn reads them: a turn reads its queue later, and
+        stops reading at its result."""
+        self._ghost_quiet_since = time.monotonic()
         if isinstance(msg, AssistantMessage):
             for block in msg.content:
                 if isinstance(block, ToolUseBlock):
@@ -3608,16 +3672,43 @@ class SDKBridge:
                         self._tool_uses_running.discard(block.tool_use_id)
         elif isinstance(msg, ResultMessage):
             self._tool_uses_running.clear()
+            self._set_cli_turn_open(False)
+        elif isinstance(msg, SystemMessage) and msg.subtype == "init":
+            self._set_cli_turn_open(True)
 
-    def _note_background_agent(self, msg: Any) -> None:
-        """Say in the log, once per agent, that a background agent is
-        streaming and its messages are not taken for a turn."""
+    def _take_background_agent_message(self, msg: Any) -> None:
+        """Take *msg*, a background agent's, out of the session's stream:
+        keep only its tool uses and their results (_bg_agent_tool_uses), for
+        the background jobs the agent starts, and say in the log, once per
+        agent, that its messages are kept out."""
+        state = self.state
+        if isinstance(msg, AssistantMessage):
+            for block in msg.content:
+                if isinstance(block, ToolUseBlock):
+                    self._bg_agent_tool_uses[block.id] = {
+                        "tool_use_id": block.id, "name": block.name,
+                        "input": block.input if isinstance(block.input, dict) else {},
+                        "result_text": None,
+                    }
+            while len(self._bg_agent_tool_uses) > BG_AGENT_TOOL_USES_KEPT:
+                self._bg_agent_tool_uses.popitem(last=False)
+        elif isinstance(msg.content, list):
+            for block in msg.content:
+                if isinstance(block, ToolResultBlock):
+                    rec = self._bg_agent_tool_uses.get(block.tool_use_id)
+                    if rec is not None:
+                        rec["result_text"] = summarize_tool_result(block)
+                        note_stated_output(state, block.tool_use_id,
+                                           rec["result_text"])
         parent = msg.parent_tool_use_id
         if parent in self._bg_agent_parents_logged:
             return
+        if len(self._bg_agent_parents_logged) >= BG_AGENT_TOOL_USES_KEPT:
+            self._bg_agent_parents_logged.clear()
         self._bg_agent_parents_logged.add(parent)
-        log.info("a background agent (under %s) is streaming: its messages "
-                 "are its own, not a turn of this session", parent)
+        log.info("taking the messages of a subagent whose tool use is over "
+                 "(under %s) out of the session's stream: a background "
+                 "agent's, or one that was stopped", parent)
 
     async def _message_dispatcher(self, *, gen: int) -> None:
         """Read SDK messages and route to turn queue or async handler.
@@ -3929,11 +4020,29 @@ class SDKBridge:
                 if isinstance(origin, dict) and origin.get("kind") == "task-notification":
                     self._turn_for_task = True
                 await self._end_ghost_turn(subtype, interrupted=interrupted)
+            else:
+                # A turn of the CLI's that showed nothing here -- its init
+                # came into a turn of ours that was over -- held what waits
+                # for the CLI (_cli_working), and its end is this result.
+                self._poke_after_ghost_turn()
             self._ghost_interrupted = False
 
         else:
             # RateLimitEvent (top-level message, NOT a SystemMessage).
             self._handle_unknown_message(msg)
+
+    def _after_cli_idle(self, msg: Any) -> bool:
+        """Whether *msg*, an assistant or user message arriving between turns
+        (asked by _route, in stream order), comes after the CLI's own "idle"
+        with no "running" since: it belongs to no turn -- the CLI runs nothing
+        until it says "running" -- and must not open one, which nothing would
+        end.  Says so in the log."""
+        if (self._cli_state != "idle" or self._cli_idle_inferred
+                or self.state.busy or self._cli_turn_open):
+            return False
+        log.warning("a %s after the CLI said it was idle, in no turn: not "
+                    "shown (%s)", type(msg).__name__, _message_snippet(msg))
+        return True
 
     # ------------------------------------------------------------------
     # Injected-prompt extraction
@@ -4932,10 +5041,8 @@ class SDKBridge:
         state = self.state
         if self.turn_active.is_set():
             return False
-        self._ghost_stream_at = time.monotonic()
         if state.busy:
             return True
-        self._ghost_gen += 1
         # This ghost turn IS the post-compact continuation that the deferred
         # turn_end was waiting for — it will book the turn and emit its own
         # turn_end, so drop the pending one to avoid a duplicate marker.
@@ -5123,34 +5230,58 @@ class SDKBridge:
         """Keep *value* as the CLI's last word on whether it is working --
         "running", "idle", "requires_action", or None for a CLI that has said
         nothing yet -- with the event run_turn waits on.  *inferred*: the hub
-        takes the CLI for idle without its saying so (_cli_running_unseen)."""
+        takes the CLI for idle without its saying so (_cli_running_unseen).
+        A "requires_action" comes in the middle of a run and leaves that
+        inference as it was."""
         self._cli_state = value
-        self._cli_idle_inferred = inferred
-        if value == "running":
+        if value != "requires_action":
+            self._cli_idle_inferred = inferred
+        self._sync_cli_quiet()
+
+    def _set_cli_turn_open(self, is_open: bool) -> None:
+        """Keep whether a turn of the CLI's is open (_track_stream), with the
+        event run_turn waits on."""
+        self._cli_turn_open = is_open
+        self._sync_cli_quiet()
+
+    def _sync_cli_quiet(self) -> None:
+        """Set ``_cli_quiet`` exactly when the CLI is doing nothing we know
+        of: neither saying "running" nor in a turn (_cli_working)."""
+        if self._cli_working():
             self._cli_quiet.clear()
         else:
             self._cli_quiet.set()
 
+    def _cli_working(self) -> bool:
+        """Whether the CLI is working by its own account: it says "running",
+        or a turn of its is open -- one whose init came, perhaps into a turn
+        of ours that was over, and whose result has not."""
+        return self._cli_state == "running" or self._cli_turn_open
+
     async def _cli_running_unseen(self) -> None:
         """Take the CLI's "running" for "idle" once no turn has been open for
-        a while of it: TURN_END_SETTLE_S while background tasks run, which it
-        waits for without a word, CLI_RUNNING_UNSEEN_S while none do (see
+        a while of it: TURN_END_SETTLE_S while a background agent runs, which
+        it waits for without a word, CLI_RUNNING_UNSEEN_S otherwise (see
         CLI_RUNNING_UNSEEN_S).  Ends when it says anything else, or the
         bridge stops; a CLI being replaced will say it afresh."""
         unseen_since: float | None = None
         while self._cli_state == "running" and not self.stop_event.is_set():
-            if self.state.busy or self.turn_active.is_set() or self.state.connecting:
+            if (self.state.busy or self.turn_active.is_set() or self.state.connecting
+                    or self._cli_turn_open):
                 unseen_since = None
             elif unseen_since is None:
                 unseen_since = time.monotonic()
             else:
-                waiting = bool(self.state.background_tasks)
-                limit = TURN_END_SETTLE_S if waiting else CLI_RUNNING_UNSEEN_S
+                # The raw registry, not the gates' filtered set: an agent is
+                # never STALLED, so the two agree on agents.
+                agents = sum(1 for t in self.state.background_tasks.values()
+                             if t.get("task_type") == "local_agent")
+                limit = TURN_END_SETTLE_S if agents else CLI_RUNNING_UNSEEN_S
                 if time.monotonic() - unseen_since >= limit:
-                    if waiting:
+                    if agents:
                         log.info("the CLI is waiting for its %d background "
-                                 "task(s), with no turn open: taken as idle",
-                                 len(self.state.background_tasks))
+                                 "agent(s), with no turn open: taken as idle",
+                                 agents)
                     else:
                         log.warning("the CLI has said it is running for %.0fs "
                                     "with no turn to show for it: taken as idle",
@@ -5158,7 +5289,7 @@ class SDKBridge:
                     self._set_cli_state("idle", inferred=True)
                     await self._on_cli_idle()
                     return
-            await asyncio.sleep(min(CLI_RUNNING_POLL_S, TURN_END_SETTLE_S / 2))
+            await asyncio.sleep(CLI_RUNNING_POLL_S)
 
     @staticmethod
     def _cli_word(msg: Any) -> str | None:
@@ -5188,9 +5319,12 @@ class SDKBridge:
         was = self._cli_state
         was_inferred = self._cli_idle_inferred
         self._set_cli_state(value)
+        if value == "idle":
+            # Nothing left to run: no turn of its is open either.
+            self._set_cli_turn_open(False)
         if value != was or was_inferred:
-            log.info("the CLI says %s (was %s)", value,
-                     "idle, inferred" if was_inferred else (was or "nothing"))
+            log.info("the CLI says %s (was %s%s)", value, was or "nothing",
+                     ", inferred" if was_inferred else "")
         if value == "idle" and was == "running" and self.turn_active.is_set():
             self._poke_after_ghost_turn()
         if value == "running" and (self._cli_running_watch is None
@@ -5290,8 +5424,9 @@ class SDKBridge:
         except Exception as exc:
             log.warning("deferred compact turn_end broadcast failed: %r", exc)
 
-    async def _await_interrupt_settled(self, timeout: float = 5.0) -> None:
-        """Hold a starting turn until an outstanding interrupt has wound down.
+    async def _await_interrupt_settled(self, timeout: float | None = None) -> None:
+        """Hold a starting turn until an outstanding interrupt has wound down,
+        for at most *timeout* seconds (INTERRUPT_QUIET_S by default).
 
         From a report: "i had a queued prompt and then ctrl+c'd the turn and
         then it sent the queued prompt (or at least showed it as coming from
@@ -5322,6 +5457,8 @@ class SDKBridge:
         """
         if self._interrupt_settled.is_set():
             return
+        if timeout is None:
+            timeout = INTERRUPT_QUIET_S
         log.info("run_turn: waiting for interrupt wind-down before starting")
         try:
             await asyncio.wait_for(self._interrupt_settled.wait(), timeout)
@@ -5379,6 +5516,7 @@ class SDKBridge:
             self._ghost_settled.set()
             if not self._cli_quiet.is_set():
                 self._set_cli_state(None)
+                self._set_cli_turn_open(False)
 
     async def flush_pending_turn_end(self) -> None:
         """Close out a deferred turn_end *before* echoing the next prompt.
@@ -5513,7 +5651,11 @@ class SDKBridge:
         # (bg-wait), not when the model spawned it mid-turn and kept working —
         # a routine mid-turn completion isn't alert-worthy.  "Parked" is judged
         # a few seconds from now rather than right here; see _arm_bg_done_bell.
-        if in_bg_wait(state):
+        # Nor for a task that was stopped -- stopped, not dealt with -- or one
+        # a background agent started, whose end goes to the agent, not to the
+        # session.
+        if (in_bg_wait(state) and status in ("completed", "failed")
+                and entry.get("tool_use_id") not in self._bg_agent_tool_uses):
             self._arm_bg_done_bell()
         # If no more bg tasks, update status immediately and queue a wakeup.
         if not self._active_bg_tasks():
@@ -5760,7 +5902,7 @@ class SDKBridge:
             task_id = d.get("task_id") or ""
             patch = d.get("patch") if isinstance(d.get("patch"), dict) else {}
             status = patch.get("status")
-            if status in ("completed", "failed", "stopped", "cancelled"):
+            if status in TASK_END_STATUSES:
                 summary = patch.get("summary")
                 output_file = patch.get("output_file") or d.get("output_file")
                 output = None
@@ -5905,9 +6047,10 @@ class SDKBridge:
         return (hist.get("input") or {}).get("command") if hist else None
 
     def _bg_task_history(self, entry: dict) -> dict | None:
-        """The tool-history record of the tool call that started a background
-        task (its input, and its ``result_text`` once it returned), or None
-        when it has none or has aged out of the bounded history."""
+        """The record of the tool call that started a background task (its
+        input, and its ``result_text`` once it returned): the session's tool
+        history, or a background agent's tool uses for a job the agent
+        started.  None when it has none or it has aged out of either."""
         tuid = entry.get("tool_use_id")
         if not tuid:
             return None
@@ -5916,7 +6059,7 @@ class SDKBridge:
         for h in reversed(self.state.tool_history):
             if h.get("tool_use_id") == tuid:
                 return h
-        return None
+        return self._bg_agent_tool_uses.get(tuid)
 
     def resolve_permission(self, allow: bool) -> None:
         """Called by the WS handler when the user responds to a permission prompt."""
@@ -6228,10 +6371,20 @@ class SDKBridge:
                     if model_id and not state.active_model:
                         state.active_model = model_id
 
+                    # A foreground agent's (the turn waits on it): its words
+                    # are not the session's reply, nor read for its errors.
+                    from_agent = getattr(msg, "parent_tool_use_id", None) is not None
                     for block in msg.content:
                         # Text
                         if isinstance(block, TextBlock):
                             text = block.text or ""
+                            if from_agent:
+                                await self.broadcast({
+                                    "type": "assistant_text",
+                                    "content": text,
+                                    "delta": False,
+                                })
+                                continue
                             current_streaming_text += text
                             await self.broadcast({
                                 "type": "assistant_text",
@@ -6841,7 +6994,7 @@ class SDKBridge:
         sets only ``state.busy``, or one it has said it is running and not yet
         shown.  Says so in the log when it is."""
         if not (self.state.busy or self.turn_active.is_set()
-                or self._cli_state == "running"):
+                or self._cli_working()):
             return False
         log.info("queued prompt held: a turn is under way (%d queued)",
                  len(self.state.queued_prompts))
@@ -6971,7 +7124,7 @@ class SDKBridge:
         state = self.state
         if (self.client is None or state.busy or state.connecting
                 or self.turn_active.is_set() or self._transport_dead
-                or self._cli_state == "running"):
+                or self._cli_working()):
             return
         self._pending_cli_command = None
         while not self.turn_msg_queue.empty():
