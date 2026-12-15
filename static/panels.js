@@ -242,7 +242,8 @@ const Panels = (() => {
     // silently stopped updating is the bug this whole feature exists for.
     const sig = tasks.map(t =>
       `${t.task_id || ''}:${t.status || ''}:${(t.command || '').length}`
-      + `:${t.stall_note || ''}:${t.kill_note || ''}`
+      + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.activity || ''}`
+      + `:${t.stop_with || ''}`
     ).join('|');
     if (sig === _lastBgSig) return;
     _lastBgSig = sig;
@@ -272,16 +273,27 @@ const Panels = (() => {
         : '';
       const noteHtml = note
         ? `<span class="item-note">${_esc(note)}</span>` : '';
-      // Only offer to kill what we can actually identify a process for.
-      const killHtml = (isRunning && t.killable)
+      // What it is doing, in the CLI's words -- a background agent's steps
+      // are shown nowhere else -- kept beside a stall note: what a quiet task
+      // was last doing is the useful half of it.
+      const activityHtml = (isRunning && t.activity)
+        ? `<span class="item-activity" title="${_esc(t.activity)}">${_esc(t.activity)}</span>`
+        : '';
+      // A process we identified is killed; anything else -- a background
+      // agent has no process of its own -- the CLI is asked to stop.
+      const killTitle = t.stop_with === 'process'
+        ? "Kill this task's process tree"
+        : 'Have Claude Code stop this task';
+      const killHtml = isRunning
         ? `<button class="bg-kill-btn" data-bg-kill="${_esc(tid)}"
-                   title="Kill this task's process tree">\u2715</button>`
+                   title="${_esc(killTitle)}">\u2715</button>`
         : '';
 
       html += `<div class="panel-item ${itemCls}" data-bg-id="${_esc(tid)}"
                     title="${_esc(t.summary || t.task_type || '')}">
         <span class="item-icon">${icon}</span>
         <span class="item-name">${_esc(name)}</span>
+        ${activityHtml}
         ${noteHtml}
         <span class="item-time">${_esc(dur)}</span>
         ${killHtml}

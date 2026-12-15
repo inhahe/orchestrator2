@@ -2587,9 +2587,10 @@ BGSTALLWIRE_MUTATIONS = [
      '            "stall_note": bg_stall.describe_stall(info, now=_mono),',
      '            "stall_note": None,'),
 
-    ("the kill button is offered for tasks with no process to kill",
-     '            "killable": bool(info.get("pid")),',
-     '            "killable": True,'),
+    ("a task with no process identified is to be killed by a pid it does "
+     "not have, so its button does nothing",
+     '            "stop_with": "process" if info.get("pid") else "cli",',
+     '            "stop_with": "process",'),
 ]
 
 
@@ -9729,6 +9730,127 @@ MCP_SIGNIN_MUTATIONS = [
 ]
 
 
+BGAGENT_MUTATIONS = [
+    ("a background agent's messages are taken for a turn of the session -- "
+     "the reported bug: 'working' for as long as it works, a prompt held, and "
+     "after Ctrl+C a ghost turn nothing ends",
+     "        if self._from_background_agent(msg):\n"
+     "            self._note_background_agent(msg)\n            return\n",
+     ""),
+
+    ("an agent's last words, which come as user messages after the CLI's "
+     "'idle', still open a ghost turn",
+     "        if not isinstance(msg, (AssistantMessage, UserMessage)):\n"
+     "            return False\n        parent = getattr(msg, \"parent_tool_use_id\", None)\n",
+     "        if not isinstance(msg, AssistantMessage):\n"
+     "            return False\n        parent = getattr(msg, \"parent_tool_use_id\", None)\n"),
+
+    ("a foreground agent is judged by what its turn has read, so its first "
+     "message, routed before the turn has seen its parent, is dropped",
+     "        return parent is not None and parent not in self._tool_uses_running\n",
+     "        return parent is not None and parent not in self.state.active_tools\n"),
+
+    ("every agent's messages are dropped, a foreground agent's too",
+     "        return parent is not None and parent not in self._tool_uses_running\n",
+     "        return parent is not None\n"),
+
+    ("nothing records which tool uses are running",
+     "        self._track_tool_uses(msg)\n        if self.turn_active.is_set():",
+     "        if self.turn_active.is_set():"),
+
+    ("a tool result does not end its tool use, so a foreground agent's last "
+     "words after its result still count as its turn's",
+     "                        self._tool_uses_running.discard(block.tool_use_id)\n",
+     "                        pass\n"),
+
+    ("a result does not end its turn's tool uses, so an interrupted foreground "
+     "agent's last words open a ghost turn",
+     "        elif isinstance(msg, ResultMessage):\n"
+     "            self._tool_uses_running.clear()\n",
+     ""),
+
+    ("the log names a background agent at every message it sends",
+     "        if parent in self._bg_agent_parents_logged:\n            return\n",
+     ""),
+
+    ("a CLI waiting for its background tasks is taken for idle only after "
+     "30 s, so a prompt sent as the agent starts waits that long",
+     "                limit = TURN_END_SETTLE_S if waiting else CLI_RUNNING_UNSEEN_S\n",
+     "                limit = CLI_RUNNING_UNSEEN_S\n"),
+
+    ("a CLI saying 'running' with no background task is taken for idle as "
+     "soon, on a path nobody measured",
+     "                limit = TURN_END_SETTLE_S if waiting else CLI_RUNNING_UNSEEN_S\n",
+     "                limit = TURN_END_SETTLE_S\n"),
+
+    ("an idle the hub inferred is not marked so, and the CLI's next init -- "
+     "a turn of its own -- is missed",
+     "                    self._set_cli_state(\"idle\", inferred=True)\n",
+     "                    self._set_cli_state(\"idle\")\n"),
+
+    ("an init after an inferred idle begins nothing: a prompt goes into the "
+     "turn the CLI starts for the agent's end",
+     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n",
+     "                    and self._cli_state == \"running\"):\n"),
+
+    ("the CLI's own word does not end the inference",
+     "        self._cli_idle_inferred = inferred\n",
+     "        self._cli_idle_inferred = inferred or self._cli_idle_inferred\n"),
+
+    ("the log does not have the CLI's words",
+     "        if value != was or was_inferred:\n",
+     "        if False:\n"),
+
+    ("what a background agent is doing is not kept, and it is shown nowhere",
+     "                if activity:\n                    entry[\"activity\"] = activity\n",
+     ""),
+
+    ("a task with no process identified cannot be stopped -- a background "
+     "agent never can",
+     "        if not pid:\n            return await self._stop_bg_task(task_id, entry)\n",
+     "        if not pid:\n            return False\n"),
+
+    ("a CLI that would not stop the task is reported as having stopped it",
+     "            entry[\"kill_note\"] = \"the CLI could not stop it\"\n"
+     "            await self._broadcast_panels()\n            return False\n",
+     "            entry[\"kill_note\"] = \"the CLI could not stop it\"\n"
+     "            await self._broadcast_panels()\n            return True\n"),
+]
+
+BGAGENT_STATE_MUTATIONS = [
+    ("a background task's activity never reaches the panel",
+     "            \"activity\": info.get(\"activity\"),\n",
+     "            \"activity\": None,\n"),
+]
+
+BGPANEL_MUTATIONS = [
+    ("what a task is doing is not shown",
+     "      const activityHtml = (isRunning && t.activity)\n",
+     "      const activityHtml = (false && t.activity)\n"),
+
+    ("a new step is not drawn, the row keeps the one before",
+     "      + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.activity || ''}`\n",
+     "      + `:${t.stall_note || ''}:${t.kill_note || ''}`\n"),
+
+    ("a quiet task's stall note hides what it was last doing",
+     "        ${activityHtml}\n        ${noteHtml}\n",
+     "        ${noteHtml || activityHtml}\n"),
+
+    ("only a task with an identified process can be stopped -- never a "
+     "background agent",
+     "      const killHtml = isRunning\n",
+     "      const killHtml = (isRunning && t.stop_with === 'process')\n"),
+
+    ("the button does not say how it stops the task",
+     "      const killTitle = t.stop_with === 'process'\n",
+     "      const killTitle = true\n"),
+
+    ("a task whose process is found later keeps the button it had",
+     "      + `:${t.stop_with || ''}`\n",
+     "      + ''\n"),
+]
+
+
 TARGETS = {
     "chat": ("static/chat.js", "tests/hidden_window.test.js",
              CHAT_MUTATIONS, "node"),
@@ -9929,6 +10051,12 @@ TARGETS = {
                    WAKEREVIVE_MUTATIONS, "pytest"),
     "bgstall-wire": ("state.py", "tests/test_bg_stall.py",
                      BGSTALLWIRE_MUTATIONS, "pytest"),
+    "bgagent": ("sdk_bridge.py", "tests/test_background_agent_stream.py",
+                BGAGENT_MUTATIONS, "pytest"),
+    "bgagent-state": ("state.py", "tests/test_background_agent_stream.py",
+                      BGAGENT_STATE_MUTATIONS, "pytest"),
+    "bgpanel": ("static/panels.js", "tests/bg_panel.test.js",
+                BGPANEL_MUTATIONS, "node"),
     "lostbg-session": ("session.py", "tests/test_lost_bg_tasks.py",
                        LOSTBG_SESSION_MUTATIONS, "pytest"),
     "backfill": ("static/chat.js", "tests/history_backfill.test.js",

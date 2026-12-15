@@ -1360,11 +1360,13 @@ Consequences for us:
   at a legitimately woken model would cancel work the user can see, and the
   next dequeued command would get a fresh controller anyway.
 
-What the SDK genuinely lacks is interactive mode's *additional* gestures: Esc
-pops queued commands, and `ctrl+x ctrl+k` (`handleKillAgents`) calls
-`clearCommandQueue()` and kills running agents. A deliberate "stop background
-tasks too" control would be the correct way to give the user that, rather than
-inferring it from an ordinary interrupt.
+Interactive mode has *additional* gestures: Esc pops queued commands, and
+`ctrl+x ctrl+k` (`handleKillAgents`) calls `clearCommandQueue()` and kills
+running agents. The deliberate way to stop background work here is the ✕ on
+its row in the background panel, which for a task with no process we know --
+a background agent -- asks the CLI to stop it (`stop_task`; "Background tasks
+that never end"). (Measured against 2.1.321: an interrupt while the session
+is idle and a background agent works stops that agent too.)
 
 **A completed background task must always be visible — `_announce_bg_completion()`.**
 The reason the wake-up above looks causeless is that the row explaining it can
@@ -1851,6 +1853,13 @@ dicts (`{"type": "text", "text": …}`), as it does an MCP tool's result;
 the launch went unrecognised and the row with it, at once, and every such
 result was drawn empty.
 
+A running row also says what the task is doing, in the CLI's words: its
+latest `task_progress` description (`activity`, e.g. "Running
+mcp__playwright__browser_close"), drawn beside any stall note -- what a quiet
+task was last doing is the useful half of the note. For a background agent
+this is all the session shows of its work (see "A background agent's
+messages are not a turn of the session").
+
 **What STALLED changes is holds, not rows.** Nine places let background work
 defer something. Eight are in the bridge — the CLI restart for a new
 compaction, a CLI recycle, a deferred reconnect (`/model`) and its flush, the
@@ -1866,17 +1875,25 @@ CPU must not count — it would pin the runtime until the hub died.
 The row itself stays, annotated with what was observed (`no output or CPU for
 20m`) rather than a verdict (`hung`) — the first is checkable by the reader,
 the second is a conclusion we cannot reach for a task that may be blocked on
-something about to arrive. Rows we can identify a process for get a kill button
-(`POST /api/bg/kill`), which verifies the recorded `create_time` before killing
-so a recycled pid can't be shot. **Nothing kills on a timer**: the panel reports
-and the person reading it decides.
+something about to arrive. Every running row has a ✕ (`POST /api/bg/kill`,
+`SDKBridge.kill_bg_task`), and the row's `stop_with` says how it stops the
+task. A row whose process was identified (`"process"`) has its process tree
+killed, after checking the recorded `create_time` so a recycled pid can't be
+shot. Any other (`"cli"`) -- a background agent has no process of its own --
+is stopped by the CLI: the SDK's `stop_task` control request, which ends an
+agent with its own jobs, and reports the end on the stream, which closes the
+row (the row reads "stopping" meanwhile, or "the CLI could not stop it").
+**Nothing kills on a timer**: the panel reports and the person reading it
+decides.
 
 The 2 s status ticker drives the probe, rate-limited to `BG_PROBE_INTERVAL_S`
 (15 s) and run in a thread — the Windows process-tree walk is not free, and it
 shares an event loop with token streaming.
 
-Tests: `tests/test_bg_stall.py`; mutation targets `bgstall`, `bgstall-probe`,
-`bgstall-tools`, `bgstall-wire`.
+Tests: `tests/test_bg_stall.py`, and for the row's activity and ✕
+`tests/test_background_agent_stream.py` and `tests/bg_panel.test.js`;
+mutation targets `bgstall`, `bgstall-probe`, `bgstall-tools`, `bgstall-wire`,
+`bgagent-state`, `bgpanel`.
 
 ### `/btw` — a forked side conversation
 
@@ -2135,11 +2152,22 @@ So:
   the task's turn.
 - **A "running" no turn comes of is taken for "idle".** Every turn opens with
   an `init` within milliseconds of its "running", or of the result before it.
-  "Running" with no turn open (no ghost turn, none of ours, no connect) for
-  `CLI_RUNNING_UNSEEN_S` (30 s) is a CLI that will not say "idle", on a path
-  the measurements did not reach. `_cli_running_unseen`, started by
-  `_note_cli_state` at each "running", logs a warning and runs `_on_cli_idle`:
-  everything held back would otherwise wait for good.
+  "Running" with no turn open (no ghost turn, none of ours, no connect) is the
+  CLI waiting for its background tasks: it stays in its run loop
+  (`waiting_for_agents` in its source), says nothing, and says "idle" only
+  when the last of them has ended (measured against 2.1.321 on 2026-12-15: a
+  background agent worked on after the turn that launched it, with no "idle"
+  until it was gone). So `_cli_running_unseen`, started by `_note_cli_state`
+  at each "running", takes it for "idle" once no turn has been open for
+  `TURN_END_SETTLE_S` while background tasks run -- long past any `init` that
+  could be coming -- and for `CLI_RUNNING_UNSEEN_S` (30 s, with a warning)
+  while none do, a path the measurements did not reach; then it runs
+  `_on_cli_idle`. Everything held back would otherwise wait for every
+  background task, or for good. **Taken, not said** (`_cli_idle_inferred`):
+  the CLI is still in its run loop, so a turn it starts from there -- for a
+  task's end -- opens with an `init` and no new "running", and that `init`
+  still begins a ghost turn. Only the CLI's own "idle" or "running" ends the
+  inference. The log says each word the CLI says (`the CLI says …`).
 - **Its "idle" lets them go.** `_on_cli_idle` wakes the worker for queued
   prompts, a deferred reconnect and a `/rename`.
 - **The word is noted as it arrives, whoever reads it.** `_route`, the
@@ -2168,6 +2196,57 @@ milliseconds between a prompt leaving and the CLI reading it.
 
 Tests: `tests/test_cli_turns.py`, whose message sequences are the measured
 ones, delivered through `_route`; mutation target `cliturn`.
+
+### A background agent's messages are not a turn of the session
+
+The CLI streams a subagent's messages on the session's own stream, each
+naming the tool use that started the agent (`parent_tool_use_id`). Measured
+against 2.1.321 on 2026-12-15 (a probe in a scratch directory): the turn that
+launches a background agent gets the Agent tool's result ("Async agent
+launched") at once and ends; the CLI then says nothing -- no "idle" -- while
+the agent works, and the agent's messages keep coming, naming that tool use.
+A foreground agent's tool use, by contrast, runs until the agent is done, and
+the turn that started it waits on it.
+
+Reported 2026-12-15 from two sessions. In "Unreal room 2" a background agent's
+`browser_evaluate` hung on an endless loop in its own test page for 30
+minutes, and the `browser_close` after it for 29 more. Its messages had been
+taken for a ghost turn of the session ("SDK streaming without active
+run_turn"), so for those 64 minutes the session read "working", its stuck
+call was drawn as the session's own, and the user's prompt sat in the queue
+("queued prompt held: a turn is under way"). In "Good Photons c" an agent the
+session had just launched did the same for 94 s. In both, Ctrl+C then stopped
+the agent; and the CLI, after saying "idle", sent the agent's last two
+messages -- a rejected tool result and `[Request interrupted by user for tool
+use]`, both naming the Agent tool use. Those opened a second ghost turn, which
+nothing would ever end: no result comes for an agent, and the CLI had said
+its last word. "Working" for good, the queue held for good, and seven more
+presses of Ctrl+C each said "Interrupting…" and nothing else. After a reload
+the page showed only the session's own history, which has none of the
+agent's work (the CLI keeps that in the agent's own transcript), so the text
+was the turn's closing report -- under a status still reading "working".
+The same mechanism made every background agent hold its session "working"
+until it finished: the session that ran this fix read so for as long as the
+fix's own agent worked.
+
+So **a subagent's message whose parent tool use is not running is dropped
+from the session's stream** (`_route` → `_from_background_agent`): it neither
+begins, joins nor ends a turn, and is not drawn. Which tool uses are running
+is kept by the dispatcher itself, in stream order (`_track_tool_uses`): a
+tool use starts at its block, ends at its result, and a turn's result ends
+every tool use in it -- an interrupted foreground agent's last words come
+after it. Keeping it where `run_turn` renders tool uses would not do: a turn
+reads its queue later than the dispatcher routes, so a foreground agent's
+first message could be judged before its parent had been seen. A background
+agent's message is logged once per agent ("a background agent (under …) is
+streaming").
+
+What the session shows of the agent instead is its row in the background
+panel, below. And with nothing holding the session, a prompt sent while the
+agent works goes to the session at once -- once the CLI is taken for idle
+(the "running" bullet above): the CLI, waiting for the agent, runs it as a
+turn of its own. Tests: `tests/test_background_agent_stream.py`, whose
+sequences are the probe's; mutation target `bgagent`.
 
 ### A launch's `--initial-prompt`
 

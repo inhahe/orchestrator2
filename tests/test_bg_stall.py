@@ -623,7 +623,7 @@ def test_the_row_stays_in_the_panel_and_carries_the_note():
     assert len(rows) == 1, "a stalled task must not vanish from the panel"
     assert rows[0]["stalled"] is True
     assert "no output, CPU or disk I/O" in (rows[0]["stall_note"] or "")
-    assert rows[0]["killable"] is True
+    assert rows[0]["stop_with"] == "process"
 
 
 def _probe_once(br):
@@ -811,14 +811,16 @@ def test_progress_does_not_keep_a_task_with_a_visible_process_alive():
     assert stall_state(entry, now=1200.0) == STALLED
 
 
-def test_a_task_with_no_identified_process_is_not_killable():
-    """The button only appears for something we can actually act on."""
+def test_a_task_with_no_identified_process_is_stopped_through_the_cli():
+    """A process we did not identify cannot be killed by pid; the CLI, which
+    started the task, can still stop it -- the only way to stop a background
+    agent, which has no process of its own."""
     import time as _time
     from state import state_to_panels_dict
     _br, st = _bridge_with(None)
     st.background_tasks["b1"] = _probed(at=_time.monotonic())
 
-    assert state_to_panels_dict(st)["background_tasks"][0]["killable"] is False
+    assert state_to_panels_dict(st)["background_tasks"][0]["stop_with"] == "cli"
 
 
 def test_the_bridge_gate_helper_drops_a_stalled_task():

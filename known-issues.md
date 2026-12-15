@@ -11,6 +11,31 @@ does not send): no progress, no stall watch, no "bg wait", and none of the
 gates background work holds. Every MCP tool result was drawn empty in the
 live chat the same way. Fixed: text blocks given as dicts are read.
 
+## A background agent's row vanished at its launch, and MCP results were drawn empty — FIXED (2026-12-15)
+
+`summarize_tool_result` read a tool result's content blocks only as objects
+with `.text`, but the SDK passes the CLI's blocks on as dicts. An Agent
+launch's result ("Async agent launched…") therefore read as "", so
+`complete_tool` took it for a finished agent and dropped the agent's row the
+moment it was launched (15f1646's fix was tested with a string, which the CLI
+does not send): no progress, no stall watch, no "bg wait", and none of the
+gates background work holds. Every MCP tool result was drawn empty in the
+live chat the same way. Fixed: text blocks given as dicts are read.
+
+## A foreground agent's steps show live but not after a reload, and its text joins the session's reply — OPEN (found 2026-12-15)
+
+`run_turn` draws every message of a foreground agent (one the turn waits on)
+as the session's own: its tool calls as top-level tool cards, and its text
+appended to the turn's streaming reply (`current_streaming_text`), so the
+agent's words run into the session's answer -- and into the text the API-error
+check reads. History (`session.py`) renders only non-sidechain records, so
+after a reload none of it is there. Needs a decision: either draw a
+foreground agent's steps nested under its Agent tool card, live and from its
+transcript (`subagents/agent-*.jsonl`) in history; or draw only its result,
+as history does and as interactive Claude Code does. Either way its text must
+not join the session's reply. Background agents are no longer drawn at all
+(the entry above), which matches history.
+
 ## Another machine on the `D:` share could not start: agent-comms was "missing" — FIXED (2026-11-15)
 
 Logoplex3 reaches this tree through a `D:` mapped to `\\Logoplex4\D`, and so

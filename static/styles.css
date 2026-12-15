@@ -271,6 +271,18 @@ html, body {
   flex-shrink: 0;
   white-space: nowrap;
 }
+/* What a background task is doing (a background agent's current step).  It
+   gives way to the name, and is cut short rather than widening the panel. */
+.panel-item .item-activity {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .panel-item.stalled .item-icon { opacity: 0.45; }
 .panel-item.stalled .item-name { color: var(--text-muted); }
 /* /btw — a side exchange answered in a fork of the conversation.

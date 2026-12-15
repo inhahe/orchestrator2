@@ -1187,8 +1187,12 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
             "command": info.get("command"),
             "stalled": bg_stall.stall_state(info, now=_mono) == bg_stall.STALLED,
             "stall_note": bg_stall.describe_stall(info, now=_mono),
-            "killable": bool(info.get("pid")),
+            # How its ✕ stops it: killing the process tree we identified, or
+            # asking the CLI (SDKBridge.kill_bg_task).
+            "stop_with": "process" if info.get("pid") else "cli",
             "kill_note": info.get("kill_note"),
+            # What it is doing, in the CLI's words (its task_progress).
+            "activity": info.get("activity"),
         })
 
     # Completed tools still in grace period
