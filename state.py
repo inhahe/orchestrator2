@@ -805,7 +805,6 @@ class State:
         default_factory=lambda: deque(maxlen=200)
     )
     next_tool_seq: int = 1
-    current_turn_tool_seqs: list[int] = field(default_factory=list)
 
     # Background task history
     current_turn_bg: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -826,12 +825,6 @@ class State:
     # agent makes is shown in the chat word for word.  /verbatim-agent-reports
     # changes it.
     verbatim_agent_reports: bool = SESSION_OPTIONS["verbatim_agent_reports"]
-
-    # Thinking history (ring buffer)
-    thinking_history: deque[dict[str, Any]] = field(
-        default_factory=lambda: deque(maxlen=200)
-    )
-    next_thinking_seq: int = 1
 
     # TodoWrite plan
     current_todos: list[dict[str, Any]] = field(default_factory=list)

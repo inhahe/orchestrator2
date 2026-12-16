@@ -1,15 +1,18 @@
 # Known issues / tech debt — orchestrator2
 
-## `tool_manager`'s `/show` and summary helpers are called by nothing — OPEN (found 2026-12-16)
+## `tool_manager`'s `/show` and summary helpers are called by nothing — FIXED (2026-12-16)
 
 `get_tool_detail` (the old TUI's `/show t<seq>|b<seq>|k<seq>`) with its
 helpers (`_parse_show_tokens`, `_get_recent_each_type`, `_bg_entry_index`,
 `_tool_detail`, `_bg_detail`, `_thinking_detail`), and `get_active_tools_summary`,
 `get_tasks_summary`, `get_bg_tasks_summary` and `get_todos`, are called from
 nowhere: orchestrator2 has no `/show` or `/bg` command. Found when a review
-asked what bounding `State.current_turn_bg` did to `/show b<seq>`. The fix
-is to delete them, unless `/show` is meant to come back; left for that
-decision.
+asked what bounding `State.current_turn_bg` did to `/show b<seq>`. Fixed:
+deleted, and with them what only they read -- `State.thinking_history`
+(up to 200 thinking blocks, kept for `/show k<seq>`) with
+`register_thinking` and `next_thinking_seq`, whose number went out in each
+`thinking` message and was read by no page, and `State.current_turn_tool_seqs`
+(for `/tasks`). No test or mutation target named any of them.
 
 ## Every background task a session ran was kept until `/clear` — FIXED (2026-12-16)
 

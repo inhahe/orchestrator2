@@ -126,7 +126,7 @@ Three layers, deliberately separated:
 | `commands.py` | `classify(line)` → `(kind, payload)`, immediate-command dispatch, completions |
 | `plan_usage.py` | `/usage`: fetches the account's plan limits from the usage endpoint (§6f), or says why a session billed to an API key has none (§6g) |
 | `session.py` | Session discovery, JSONL parsing, `render_session_history`, titles, trim, export |
-| `tool_manager.py` | Tool-use / tool-result / thinking rendering helpers, registries; what a finished background task's row shows of its output; what a background agent says, kept for its row |
+| `tool_manager.py` | Tool-use / tool-result rendering helpers, registries; what a finished background task's row shows of its output; what a background agent says, kept for its row |
 | `theme.py` | CSS-variable theme system, `load_theme()` |
 | `auth.py` | Claude sign-in through the `claude auth` CLI: status, `/login`'s subscription or Console flow, and what its watcher compares to see it finish (§6g). The LAN-vs-external classification and the external password are in `server.py` (§9) |
 | `proc_guard.py` | Job object tying `claude.exe` children to the server's lifetime; duplicate-session detection |

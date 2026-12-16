@@ -206,7 +206,6 @@ from tool_manager import (
     note_stated_output,
     read_task_output,
     register_bg_task,
-    register_thinking,
     register_tool_use,
     summarize_tool_result,
 )
@@ -4001,17 +4000,13 @@ class SDKBridge:
                     # See the matching branch in run_turn(): newer models
                     # return encrypted reasoning (signature, empty text).
                     if thinking_text.strip():
-                        seq = register_thinking(state, thinking_text)
                         await self.broadcast({
                             "type": "thinking",
-                            "seq": seq,
                             "content": thinking_text,
                         })
                     elif signature:
-                        seq = register_thinking(state, "", encrypted=True)
                         await self.broadcast({
                             "type": "thinking",
-                            "seq": seq,
                             "content": "",
                             "encrypted": True,
                         })
@@ -6541,7 +6536,6 @@ class SDKBridge:
             state.cli_status = None
             state.cli_status_started_at = None
             state.compact_during_last_turn = False
-            state.current_turn_tool_seqs = []
 
             # Route SDK messages to turn_msg_queue.
             self.turn_active.set()
@@ -6697,17 +6691,13 @@ class SDKBridge:
                             # surface the block so the user can still see that
                             # the model reasoned, just without the text.
                             if thinking_text.strip():
-                                seq = register_thinking(state, thinking_text)
                                 await self.broadcast({
                                     "type": "thinking",
-                                    "seq": seq,
                                     "content": thinking_text,
                                 })
                             elif signature:
-                                seq = register_thinking(state, "", encrypted=True)
                                 await self.broadcast({
                                     "type": "thinking",
-                                    "seq": seq,
                                     "content": "",
                                     "encrypted": True,
                                 })
@@ -8329,10 +8319,7 @@ class SDKBridge:
         state.background_tasks.clear()
         state.tool_history.clear()
         state.next_tool_seq = 1
-        state.thinking_history.clear()
-        state.next_thinking_seq = 1
         state.current_todos = []
-        state.current_turn_tool_seqs = []
         state.current_turn_bg.clear()
         state.bg_agent_texts.clear()
         state.next_bg_seq = 1
