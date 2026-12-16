@@ -93,10 +93,12 @@ const Panels = (() => {
   }
 
   /** How long a finished row ran (its ``duration``, seconds), as the page
-   *  writes times; nothing for a running row, whose ``started_at`` is the
-   *  hub's monotonic clock and means nothing here. */
+   *  writes times; nothing for one that took under a second, which would
+   *  read as a stopped clock, nor for a running row, whose ``started_at`` is
+   *  the hub's monotonic clock and means nothing here. */
   function _ranFor(t) {
-    return typeof t.duration === 'number' ? Util.formatDuration(t.duration) : '';
+    return typeof t.duration === 'number' && t.duration >= 1
+      ? Util.formatDuration(t.duration) : '';
   }
 
   // ----- Tools panel -----
@@ -790,9 +792,10 @@ const Panels = (() => {
 
   // ----- Helpers -----
 
+  // Any value: one that is not a string must not take the panels down.
   function _esc(s) {
     if (!s) return '';
-    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
             .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 

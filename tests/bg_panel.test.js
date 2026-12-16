@@ -218,6 +218,24 @@ test('a finished row says how long it ran, and the panels after it are drawn', (
          'the plan after a finished row is not drawn');
 });
 
+test('a tool done in under a second shows no time, rather than 0:00:00', () => {
+  const p = makePage().show([], [], {
+    completed_tools: [{ tool_use_id: 't1', name: 'Read', duration: 0.3 }] });
+  const tool = p.win.document.querySelector('#panel-tools-body .panel-item[data-tool-id="t1"]');
+  assert(tool.querySelector('.item-time').textContent === '',
+         tool.querySelector('.item-time').textContent);
+});
+
+test('a field that is not text is drawn, not thrown on', () => {
+  const p = makePage().show([], [{ task_id: 'c1', name: 1234, status: 'completed',
+                                   duration: 5 }], {
+    todos: [{ content: 'ship it', status: 'pending' }] });
+  assert(p.row('c1').querySelector('.item-name').textContent === '1234',
+         'the row is not drawn');
+  assert(/ship it/.test(p.win.document.getElementById('panel-todos-body').textContent),
+         'the plan after it is not drawn');
+});
+
 test('a finished task has neither a button nor a step', () => {
   const p = makePage().show([], [{ ...AGENT, status: 'completed', duration: 12.0 }]);
   const row = p.row('a1');

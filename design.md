@@ -1940,7 +1940,8 @@ does), is read from the one its start stated, bounded as "What a
 finished background task's row shows" says. An ended task is drawn as it
 ended, in the panel (✓, ✗, or ◼ for a stop, "killed" included, with how long
 it ran: the hub sends seconds, which `panels.js _ranFor` writes as the page's
-clock) and in the chat ("Background task stopped").
+clock, and nothing under a second, which would read as a stopped clock) and
+in the chat ("Background task stopped").
 
 **What STALLED changes is holds, not rows.** Nine places let background work
 defer something. Eight are in the bridge — the CLI restart for a new
