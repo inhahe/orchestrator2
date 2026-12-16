@@ -110,14 +110,16 @@ def test_an_agent_that_ends_again_is_kept_as_ending_last(monkeypatch):
     """One that ended to wait on a job of its own starts again under the same
     id: its second end is the newest, though it started first."""
     import tool_manager
-    monkeypatch.setattr(tool_manager, "BG_TASKS_ENDED_KEPT", 2)
+    monkeypatch.setattr(tool_manager, "BG_TASKS_ENDED_KEPT", 3)
     state = State()
     register_bg_task(state, "agent", "local_agent", "a")
     complete_bg_task(state, "agent", "completed")
-    for i in range(2):
+    register_bg_task(state, "t0", "local_bash", "x")
+    complete_bg_task(state, "t0", "completed")
+    register_bg_task(state, "agent", "local_agent", "a")     # its job is done
+    for i in (1, 2):
         register_bg_task(state, f"t{i}", "local_bash", "x")
         complete_bg_task(state, f"t{i}", "completed")
-    register_bg_task(state, "agent", "local_agent", "a")
     complete_bg_task(state, "agent", "completed")
 
     assert "agent" in state.current_turn_bg
