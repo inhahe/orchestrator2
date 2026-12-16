@@ -96,6 +96,9 @@ class SessionRuntime:
         # (the session was still working when it fired) re-arms with the same
         # grace instead of silently dropping to the much shorter desktop one.
         self.idle_mobile: bool = False
+        # Its account as server._refresh_account_limits keys it, worked out
+        # once: a runtime's account never changes.
+        self.account_key: str | None = None
         # Idle passes in a row that found it connecting; bounded by
         # server.IDLE_CONNECTING_DEFERS.
         self.idle_connecting_defers: int = 0

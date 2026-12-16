@@ -141,6 +141,7 @@ from state import (
     in_bg_wait,
     restores_saved_cost,
     ring_bell,
+    shown_account_limit,
     state_to_panels_dict,
     state_to_status_dict,
     take_cost,
@@ -4633,13 +4634,15 @@ class SDKBridge:
         self._note_limit_over()
         st = self.state
         # Its own word, newer than any limit another session on the
-        # account reported (state.shown_account_limit).
+        # account reported (state.shown_account_limit), on the model that
+        # answered: an answer on Sonnet says nothing of the Opus limit.
+        shown = shown_account_limit(st) is not None
         st.rate_limit_seen_at = time.time()
-        if st.rate_limit_status is None:
-            st.rate_limit_status = "allowed"
-            return st.account_limit is not None
+        st.rate_limit_seen_model = getattr(msg, "model", None)
+        hidden = shown and shown_account_limit(st) is None
         if st.rate_limit_status != "rejected":
-            return False
+            st.rate_limit_status = "allowed"
+            return hidden
         st.rate_limit_status = "allowed"
         st.rate_limit_resets_at = None
         st.rate_limit_hit_at = None

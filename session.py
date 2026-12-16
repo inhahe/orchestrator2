@@ -1487,7 +1487,12 @@ def note_copy(new_id: str, src_id: str, src_account: str | None,
     if stints:
         _save_session_record("arrived", new_id, {"stints": stints}, dest_account)
     else:
-        _session_record_file("arrived", new_id, dest_account).unlink(missing_ok=True)
+        # Kept, a record must never break the copy (_save_session_record).
+        try:
+            _session_record_file("arrived", new_id, dest_account).unlink(missing_ok=True)
+        except OSError:
+            log.warning("could not remove the account record left for %s",
+                        new_id[:8], exc_info=True)
 
 
 def account_stints(session_id: str | None,

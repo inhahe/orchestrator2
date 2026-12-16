@@ -4753,28 +4753,40 @@ about how it does so matter:
 
   What the copy shows instead is what the hub knows of its own account.
   The hub keeps the usage limits it has seen its sessions stopped by, per
-  account (`account.account_key`) and window (`server._account_limits`):
-  each session's own rejection, the one that holds longest per window. An
-  entry outlives the session that reported it -- the idle teardown closes
-  exactly such a session, one stopped by a limit with no tab -- and goes
-  when its reset passes, when a session it would stop has said since it was
-  hit that it is not stopped (its CLI's report, or its model answering:
-  `rate_limit_seen_at`), or when a `/login` puts another login in the config
-  dir. A weekly Opus or Sonnet limit stops only sessions on that model, and
-  none whose model is not known (`limit_resume.stops_model`). Each session
-  gets the entry that would stop it, the one that holds longest, as
-  `account_limit`: display only, separate from its own rate-limit fields, so
-  nothing that acts on a limit (resumes, hints, the bell) ever reads it. The
-  status bar shows it, with its windows' use, while the session's own word is
-  older (`state.shown_account_limit`): its own rejection outranks it, and so
-  does anything its CLI or model said after the limit was hit -- the model
-  answering sets the session's own status to "allowed". It ranks below
-  everything the session itself is doing ("working", "connecting", an error
-  of its own). `_refresh_account_limits` runs once per status tick, viewers or
-  not, since the session list shows each session's state, and as a runtime is
-  made, so the first status a tab is sent has it. Not for or from a session
-  billed to an API key, which no plan's limit stops. With nothing held for
-  its account, the copy reads idle until its CLI says otherwise.
+  account (`account.account_key`, worked out once per runtime) and window
+  (`server._account_limits`): each session's own rejection, dated by the
+  last time a session said it is stopped by it (`at`: its rejection's start
+  or its CLI's later report, or when it was first seen if neither is known),
+  the latest per window, its windows' use following that session. An entry
+  outlives the session that reported it -- the idle teardown closes exactly
+  such a session, one stopped by a limit with no tab -- and goes when its
+  reset passes, when a session it would stop says later than `at` that it is
+  not stopped (`rate_limit_seen_at`: its CLI's report, or its model
+  answering), or when a `/login` puts another login in the config dir (after
+  the siblings' resets, or a tick between them records the old login's limit
+  again). An entry ended that way is remembered as over
+  (`_account_limits_over`), so a holder whose older rejection nothing
+  re-tests does not bring it back once the session that said so has closed.
+  A weekly Opus or Sonnet limit stops only sessions on that model
+  (`state.stops_model`): it is shown to a session whose model is not known
+  (a copy on a hub run without `--model` may well be on Opus), but ended only
+  by an answer from that model (`rate_limit_seen_model`; the CLI's word names
+  none). Answers given on an API key say nothing of the plan, so a session
+  coming off a key starts with no word. Each session gets the entry that
+  would stop it, the one that holds longest, as `account_limit`: display
+  only, separate from its own rate-limit fields, so nothing that acts on a
+  limit (resumes, hints, the bell) ever reads it. The status bar shows it,
+  with its windows' use, while the session's own word is older
+  (`state.shown_account_limit`): its own rejection ranks above it, and
+  anything its CLI or model said after `at` hides it -- the model answering
+  sets the session's own status to "allowed", and refreshes the bar when
+  that hides it. It ranks below everything the session itself is doing
+  ("working", "connecting", an error of its own). `_refresh_account_limits`
+  runs once per status tick, viewers or not, since the session list shows
+  each session's state, and as a runtime is made (never the reason one does
+  not open), so the first status a tab is sent has it. Not for or from a
+  session billed to an API key, which no plan's limit stops. With nothing
+  held for its account, the copy reads idle until its CLI says otherwise.
 
 Stopping first has a cost: a failure *after* the stop (the copy cannot be
 written, or its runtime will not start) would otherwise leave nothing running.
@@ -4794,11 +4806,13 @@ Pinned by `tests/test_move_stops_original.py` (28). It drives the real
 faking only the SDK side. Mutation targets: `movestop` (`server.py` × 19) and
 `movestop-wakeup` (`wakeup_store.py` × 1). Stop-before-copy is an ordering, not
 a line a string swap can move, so a test pins it rather than a mutant. The old
-account's limit staying behind: `tests/test_move_account_limit.py` (36), and
+account's limit staying behind: `tests/test_move_account_limit.py` (51), and
 `movelimit-module`, `-session`, `-bridge`, `-server`, `-state` and `-tui`
-(39 mutants). Not mutated: the session picker's two calls of `note_copy`,
-in flows no test drives; and the record step's `is_rate_limited`, whose
-reset check the entry's expiry repeats.
+(56 mutants). Not mutated: the session picker's two calls of `note_copy`,
+in flows no test drives; the record step's `is_rate_limited`, whose reset
+check the entry's expiry repeats; and where a `/login` forgets the old
+login's limits, an ordering a test pins (a tick during the siblings'
+broadcasts).
 
 #### The original afterwards: kept and marked, or deleted
 

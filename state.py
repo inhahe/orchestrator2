@@ -305,6 +305,8 @@ def apply_api_key_source(state: State, source: Any, config_dir: str | None, *,
         state.is_subscription = False
         state.subscription_plan = None
     elif had_key:
+        # Nor do the key's -- its answers say nothing of the plan's limits.
+        reset_rate_limit(state)
         state.is_subscription = detect_subscription()
         state.subscription_plan = (detect_subscription_plan(config_dir)
                                    if state.is_subscription else None)
@@ -405,6 +407,7 @@ def apply_rate_limit_info(state: State, info: Any) -> None:
         state.rate_limit_utils[rl_type] = float(util)
     if isinstance(status, str):
         state.rate_limit_seen_at = time.time()
+        state.rate_limit_seen_model = None      # the CLI's word names none
         if status == "rejected" and state.rate_limit_status != "rejected":
             state.rate_limit_reset_bell_fired = False
             state.rate_limit_hit_at = time.time()
@@ -448,24 +451,46 @@ def reset_rate_limit(state: State) -> bool:
     state.rate_limit_hit_at = None
     state.rate_limit_reset_bell_fired = False
     state.rate_limit_utils.clear()
+    # Its word was about what it ran on before: another login, or a key.
+    state.rate_limit_seen_at = None
+    state.rate_limit_seen_model = None
     # Until the hub looks again, which after a /login finds nothing of the
     # old login's (server._propagate_login_to_siblings).
     state.account_limit = None
     return changed
 
 
+#: The windows that hold one model family only, and that family as it appears
+#: in a model's name.
+_MODEL_WINDOWS = {"seven_day_opus": "opus", "seven_day_sonnet": "sonnet"}
+
+
+def stops_model(kind: str | None, model: str | None, *, unknown: bool) -> bool:
+    """Whether a usage limit of *kind* (a ``rateLimitType``) stops a session
+    on *model* (its name): the weekly Opus or Sonnet limit stops only that
+    family.  *unknown* is the answer for a model not known -- True to show
+    such a limit to a session that may be on it, False not to take an answer
+    from it as the limit's end."""
+    family = _MODEL_WINDOWS.get(kind or "")
+    if family is None:
+        return True
+    return family in model.lower() if model else unknown
+
+
 def shown_account_limit(state: State, now_ts: int | None = None) -> dict | None:
     """The usage limit of *state*'s account to show for it, or None: the one
     another session on the account holds (``account_limit``), while it is in
-    force, unless the session's own word is newer -- anything its CLI or
-    model said since that limit was hit.  Its own rejection ranks above it
-    on the status bar (``busy_state``)."""
+    force, unless the session's own word is newer than the last report of it
+    (``at``) -- anything its CLI said, or its model answering, if that model
+    is one the limit would stop.  Its own rejection ranks above it on the
+    status bar (``busy_state``)."""
     acct = state.account_limit
     now = int(time.time()) if now_ts is None else now_ts
     if not acct or acct["resets_at"] <= now:
         return None
     seen = state.rate_limit_seen_at
-    if seen is not None and seen >= (acct.get("hit_at") or 0):
+    if seen is not None and seen >= acct["at"] and stops_model(
+            acct["kind"], state.rate_limit_seen_model, unknown=False):
         return None
     return acct
 
@@ -873,9 +898,12 @@ class State:
     # its model last answered (epoch): its own word, against which another
     # session's report of the account is weighed (shown_account_limit).
     rate_limit_seen_at: float | None = None
+    # The model that answered then; None for the CLI's word, which names none.
+    rate_limit_seen_model: str | None = None
     # The usage limit another session on this session's account holds
-    # (server._refresh_account_limits): {"resets_at", "kind", "hit_at",
-    # "utils"}, or None.  Shown, never acted on: it did not stop this session.
+    # (server._refresh_account_limits): {"resets_at", "kind", "at" -- when a
+    # session last said it is stopped by it -- and "utils"}, or None.  Shown,
+    # never acted on: it did not stop this session.
     account_limit: dict | None = None
 
     # --resume-after-limit, for this session: /resume-after-limit changes it.

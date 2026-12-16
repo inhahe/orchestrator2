@@ -36,12 +36,18 @@ def default_dir() -> Path:
     return Path.home() / ".claude"
 
 
-def _same_path(a: Path, b: Path) -> bool:
+def _path_key(path: Path) -> str:
+    """*path* as it compares: resolved where it can be, case-folded where
+    the file system folds case."""
     try:
-        a, b = a.resolve(), b.resolve()
+        path = path.resolve()
     except OSError:
-        a, b = a.absolute(), b.absolute()
-    return os.path.normcase(str(a)) == os.path.normcase(str(b))
+        path = path.absolute()
+    return os.path.normcase(str(path))
+
+
+def _same_path(a: Path, b: Path) -> bool:
+    return _path_key(a) == _path_key(b)
 
 
 def normalize(config_dir: str | None) -> str | None:
@@ -66,12 +72,7 @@ def account_key(config_dir: str | None) -> str:
     """Account *config_dir* (None: the hub's) as a key: equal for two exactly
     when ``same_account`` says they are one, so a lookup costs one resolve
     rather than one per comparison."""
-    path = account_dir(config_dir)
-    try:
-        path = path.resolve()
-    except OSError:
-        path = path.absolute()
-    return os.path.normcase(str(path))
+    return _path_key(account_dir(config_dir))
 
 
 def adopt_from_environment(given: str | None = None) -> str | None:

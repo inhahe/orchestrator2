@@ -109,6 +109,7 @@ from state import (
     init_state_from_config,
     is_rate_limited,
     reset_rate_limit,
+    stops_model,
     state_to_panels_dict,
     state_to_status_dict,
 )
@@ -1250,7 +1251,6 @@ async def _propagate_login_to_siblings(
     limits the hub saw sessions on this config dir stopped by were the
     previous login's, so they go too.
     """
-    _account_limits.pop(account_key(cfg_dir), None)
     for other in list(runtimes.values()):
         if other is origin or other.state is None or other.config is None:
             continue
@@ -1267,28 +1267,36 @@ async def _propagate_login_to_siblings(
             })
         except Exception as exc:
             log.warning("sibling login-propagate broadcast failed: %r", exc)
+    # After every sibling's reset: a tick during the broadcasts above would
+    # have recorded the old login's limit again from one not yet reset.
+    _account_limits.pop(account_key(cfg_dir), None)
 
 
 #: The usage limits the hub has seen its sessions stopped by, per account
 #: (``account_key``) and window (``rateLimitType``): ``{"resets_at", "kind",
-#: "hit_at", "utils"}``.  Kept after the session that reported one closes --
-#: the idle teardown closes exactly those, a session stopped by a limit with
-#: no tab -- until the limit resets, or a session it would stop says
-#: otherwise, later than it was hit.
+#: "at", "utils"}``, ``at`` being when a session last said it is stopped by
+#: it.  Kept after the session that reported one closes -- the idle teardown
+#: closes exactly those, a session stopped by a limit with no tab -- until the
+#: limit resets, or a session it would stop says later that it is not.
 _account_limits: dict[str, dict[str, dict[str, Any]]] = {}
+#: Per account and window: when a session that window would stop last said it
+#: is not stopped (``_account_limits`` dropped an entry for it).  A holder
+#: whose rejection is older -- nothing re-tests a stopped session -- does not
+#: bring the limit back once the session that said so has closed.
+_account_limits_over: dict[str, dict[str, float]] = {}
 
 
 def _refresh_account_limits() -> None:
     """Bring ``_account_limits`` up to date from the live sessions, and set
     each session's ``account_limit``: the limit its account holds that would
-    stop it (``limit_resume.stops_model``), the one that holds longest.  The
-    status bar shows it while the session's own word is older
-    (``state.shown_account_limit``): a fresh CLI says nothing until its first
-    request, so without this a session opened on a stopped account -- the
-    copy ``/move`` makes is one -- reads "idle" until it is sent a prompt.
-    Shown only, never acted on.  Not for or from a session billed to an API
-    key, which no plan's limit stops.  Once per status tick, and as a runtime
-    is made."""
+    stop it (``state.stops_model``; a model not known may be stopped), the
+    one that holds longest.  The status bar shows it while the session's own
+    word is older (``state.shown_account_limit``): a fresh CLI says nothing
+    until its first request, so without this a session opened on a stopped
+    account -- the copy ``/move`` makes is one -- reads "idle" until it is
+    sent a prompt.  Shown only, never acted on.  Not for or from a session
+    billed to an API key, which no plan's limit stops.  Once per status
+    tick, and as a runtime is made."""
     now = time.time()
     live = []
     for rt in list(runtimes.values()):
@@ -1298,38 +1306,47 @@ def _refresh_account_limits() -> None:
         if billed_to_api_key(st):
             st.account_limit = None
             continue
-        live.append((st, account_key(getattr(cfg, "config_dir", None))))
-    # What the sessions hold of their own.
+        if rt.account_key is None:              # a runtime's account is fixed
+            rt.account_key = account_key(getattr(cfg, "config_dir", None))
+        live.append((st, rt.account_key))
+    # What the sessions hold of their own, unless shown over since.
     for st, key in live:
         if not is_rate_limited(st, int(now)):
             continue
         kinds = _account_limits.setdefault(key, {})
         kind = st.rate_limit_type or ""
+        at = max(st.rate_limit_hit_at or 0, st.rate_limit_seen_at or 0) or now
+        if at <= _account_limits_over.get(key, {}).get(kind, 0):
+            continue
         held = kinds.get(kind)
-        if held is None or st.rate_limit_resets_at > held["resets_at"]:
+        if held is None or (st.rate_limit_resets_at, at) >= (held["resets_at"], held["at"]):
             kinds[kind] = {"resets_at": st.rate_limit_resets_at,
-                           "kind": st.rate_limit_type, "hit_at": st.rate_limit_hit_at,
+                           "kind": st.rate_limit_type, "at": at,
                            "utils": dict(st.rate_limit_utils)}
-    # What is over: reset, or answered since by a session it would stop.
+    # What is over: reset, or a session it would stop has said since that it
+    # is not -- on a model it stops, so an answer on Sonnet does not end the
+    # weekly Opus limit.
     for key, kinds in list(_account_limits.items()):
         for kind, held in list(kinds.items()):
-            if held["resets_at"] <= now or any(
-                    k == key and st.rate_limit_status not in (None, "rejected")
-                    and (st.rate_limit_seen_at or 0) > (held["hit_at"] or 0)
-                    and limit_resume.stops_model(held["kind"], _model_of(st))
-                    for st, k in live):
+            if held["resets_at"] <= now:
+                del kinds[kind]
+                continue
+            over = max((st.rate_limit_seen_at for st, k in live
+                        if k == key and st.rate_limit_status not in (None, "rejected")
+                        and (st.rate_limit_seen_at or 0) > held["at"]
+                        and stops_model(held["kind"], st.rate_limit_seen_model,
+                                        unknown=False)), default=None)
+            if over is not None:
+                seen = _account_limits_over.setdefault(key, {})
+                seen[kind] = max(seen.get(kind, 0), over)
                 del kinds[kind]
         if not kinds:
             del _account_limits[key]
     for st, key in live:
+        model = st.model or st.active_model
         stopping = [held for held in _account_limits.get(key, {}).values()
-                    if limit_resume.stops_model(held["kind"], _model_of(st))]
+                    if stops_model(held["kind"], model, unknown=True)]
         st.account_limit = max(stopping, key=lambda h: h["resets_at"], default=None)
-
-
-def _model_of(st: State) -> str | None:
-    """The model a session runs, as far as is known."""
-    return st.model or st.active_model
 
 
 # How long /login's browser sign-in may take, and how often to look.
@@ -2388,8 +2405,12 @@ async def _create_runtime(
             name=f"title-{rt.rid}",
         )
 
-    # So the first status a tab is sent shows its account's limit.
-    _refresh_account_limits()
+    # So the first status a tab is sent shows its account's limit.  Never
+    # the reason a session does not open.
+    try:
+        _refresh_account_limits()
+    except Exception:
+        log.exception("account limits refresh error")
     await br.start()
     log.info("runtime %s started (cwd=%s, resume=%s, %s)",
              rt.rid, resolved_cwd, seed_id,

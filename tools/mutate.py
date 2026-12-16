@@ -7470,8 +7470,8 @@ APIKEY_STATE_MUTATIONS = [
      "            pass\n        state.is_subscription = False"),
 
     ("a key that goes away leaves the session without its plan",
-     "    elif had_key:\n        state.is_subscription = detect_subscription()",
-     "    elif False:\n        state.is_subscription = detect_subscription()"),
+     "    elif had_key:\n        # Nor do the key's",
+     "    elif False:\n        # Nor do the key's"),
 
     ("the plan comes back from the hub's account, not the session's",
      "detect_subscription_plan(config_dir)\n",
@@ -10412,8 +10412,10 @@ ENCODE_SERVER_MUTATIONS = [
 # word is newer -- shown only, never acted on.
 # tests/test_move_account_limit.py, and tests/test_move_stops_original.py for
 # what _do_move records.  Not mutated: copy_session_tui's two calls of
-# note_copy, in flows no test drives (they need textual's pilot); and the
-# record step's is_rate_limited, whose reset check the expiry repeats.
+# note_copy, in flows no test drives (they need textual's pilot); the record
+# step's is_rate_limited, whose reset check the expiry repeats; and where a
+# /login forgets the old login's limits (after the siblings' resets), an
+# ordering a string swap cannot move, pinned by a test instead.
 MOVELIMIT_MODULE_MUTATIONS = [
     ("a limit reported in another account is taken for this account's",
      "            if another_accounts(at):\n                continue\n"
@@ -10423,14 +10425,6 @@ MOVELIMIT_MODULE_MUTATIONS = [
     ("a /compact into another account's limit is taken for this one's",
      "            if text is not None and not another_accounts(at):",
      "            if text is not None:"),
-
-    ("a model's weekly limit stops every model",
-     "    return family is None or family in (model or \"\").lower()",
-     "    return True"),
-
-    ("a model's weekly limit stops a model nobody named",
-     "    return family is None or family in (model or \"\").lower()",
-     "    return family is None or family in (model or \"opus sonnet\").lower()"),
 ]
 
 MOVELIMIT_SESSION_MUTATIONS = [
@@ -10447,9 +10441,12 @@ MOVELIMIT_SESSION_MUTATIONS = [
      "                       \"until\": 0.0 if at is None else at})"),
 
     ("a copy over a moved session keeps that session's record",
-     "    else:\n"
-     "        _session_record_file(\"arrived\", new_id, dest_account).unlink(missing_ok=True)\n",
-     ""),
+     "            _session_record_file(\"arrived\", new_id, dest_account).unlink(missing_ok=True)\n",
+     "            pass\n"),
+
+    ("a record that cannot be removed breaks the copy",
+     "        except OSError:\n            log.warning(\"could not remove the account record left for %s\",",
+     "        except ValueError:\n            log.warning(\"could not remove the account record left for %s\","),
 
     ("a session never in another account is said to have been",
      "    if all(same_account(s[\"account\"], config_dir) for s in stints):\n"
@@ -10479,18 +10476,25 @@ MOVELIMIT_BRIDGE_MUTATIONS = [
      "            if False:\n"),
 
     ("the model answering is not the session's own word",
-     "        st.rate_limit_seen_at = time.time()\n        if st.rate_limit_status is None:",
-     "        if st.rate_limit_status is None:"),
+     "        st.rate_limit_seen_at = time.time()\n"
+     "        st.rate_limit_seen_model = getattr(msg, \"model\", None)\n",
+     "        st.rate_limit_seen_model = getattr(msg, \"model\", None)\n"),
 
-    ("a session that never spoke has no word of its own after an answer",
-     "        if st.rate_limit_status is None:\n"
-     "            st.rate_limit_status = \"allowed\"\n"
-     "            return st.account_limit is not None\n",
+    ("the model that answered is not recorded",
+     "        st.rate_limit_seen_model = getattr(msg, \"model\", None)\n",
      ""),
 
+    ("a session that never spoke has no word of its own after an answer",
+     "            st.rate_limit_status = \"allowed\"\n            return hidden\n",
+     "            return hidden\n"),
+
     ("the bar keeps the account's limit up after an answer",
-     "            return st.account_limit is not None\n",
+     "            return hidden\n",
      "            return False\n"),
+
+    ("an answer that hides nothing refreshes the bar",
+     "        hidden = shown and shown_account_limit(st) is None\n",
+     "        hidden = True\n"),
 ]
 
 MOVELIMIT_SERVER_MUTATIONS = [
@@ -10499,53 +10503,91 @@ MOVELIMIT_SERVER_MUTATIONS = [
      "    pass"),
 
     ("a new session is not shown its account's limit",
-     "    _refresh_account_limits()\n    await br.start()",
+     "    try:\n        _refresh_account_limits()\n    except Exception:\n"
+     "        log.exception(\"account limits refresh error\")\n    await br.start()",
      "    await br.start()"),
+
+    ("a failed look stops a session opening",
+     "    try:\n        _refresh_account_limits()\n    except Exception:\n"
+     "        log.exception(\"account limits refresh error\")\n    await br.start()",
+     "    _refresh_account_limits()\n    await br.start()"),
 
     ("the ticker never brings it up to date",
      "        try:\n            _refresh_account_limits()\n        except Exception:\n",
      "        try:\n            pass\n        except Exception:\n"),
 
     ("every account's limits are one account's",
-     "        live.append((st, account_key(getattr(cfg, \"config_dir\", None))))",
-     "        live.append((st, \"\"))"),
+     "            rt.account_key = account_key(getattr(cfg, \"config_dir\", None))",
+     "            rt.account_key = \"\""),
+
+    ("a runtime's account is worked out on every tick",
+     "        if rt.account_key is None:              # a runtime's account is fixed",
+     "        if True:              # a runtime's account is fixed"),
 
     ("a session billed to an API key is shown, and gives, the plan's limit",
      "        if billed_to_api_key(st):\n            st.account_limit = None\n            continue\n",
      ""),
 
+    ("a report is dated by its rejection's start, not its latest word",
+     "        at = max(st.rate_limit_hit_at or 0, st.rate_limit_seen_at or 0) or now",
+     "        at = st.rate_limit_hit_at or now"),
+
+    ("a report of no known time is dated at the epoch",
+     "        at = max(st.rate_limit_hit_at or 0, st.rate_limit_seen_at or 0) or now",
+     "        at = max(st.rate_limit_hit_at or 0, st.rate_limit_seen_at or 0) or 0"),
+
+    ("a stale holder brings back a limit shown to be over",
+     "        if at <= _account_limits_over.get(key, {}).get(kind, 0):\n            continue\n",
+     ""),
+
     ("of two limits of one window, the one that ends first is kept",
-     "        if held is None or st.rate_limit_resets_at > held[\"resets_at\"]:",
-     "        if held is None or st.rate_limit_resets_at < held[\"resets_at\"]:"),
+     "        if held is None or (st.rate_limit_resets_at, at) >= (held[\"resets_at\"], held[\"at\"]):",
+     "        if held is None or (st.rate_limit_resets_at, at) <= (held[\"resets_at\"], held[\"at\"]):"),
+
+    ("its figures are taken once",
+     "        if held is None or (st.rate_limit_resets_at, at) >= (held[\"resets_at\"], held[\"at\"]):",
+     "        if held is None or (st.rate_limit_resets_at, at) > (held[\"resets_at\"], held[\"at\"]):"),
 
     ("a limit that has reset is kept",
-     "            if held[\"resets_at\"] <= now or any(",
-     "            if False or any("),
+     "            if held[\"resets_at\"] <= now:\n                del kinds[kind]\n                continue\n",
+     ""),
 
     ("another account's answer ends this account's limit",
-     "                    k == key and st.rate_limit_status not in (None, \"rejected\")",
-     "                    st.rate_limit_status not in (None, \"rejected\")"),
+     "                        if k == key and st.rate_limit_status not in (None, \"rejected\")",
+     "                        if st.rate_limit_status not in (None, \"rejected\")"),
 
-    ("the holder's own later rejection ends its limit",
-     "                    k == key and st.rate_limit_status not in (None, \"rejected\")",
-     "                    k == key and st.rate_limit_status is not None"),
+    ("a session stopped by another window ends this one",
+     "                        if k == key and st.rate_limit_status not in (None, \"rejected\")",
+     "                        if k == key and st.rate_limit_status is not None"),
 
     ("an answer from before the limit ends it",
-     "                    and (st.rate_limit_seen_at or 0) > (held[\"hit_at\"] or 0)",
-     "                    and True"),
+     "                        and (st.rate_limit_seen_at or 0) > held[\"at\"]",
+     "                        and True"),
 
     ("an answer on another model ends a model's limit",
-     "                    and limit_resume.stops_model(held[\"kind\"], _model_of(st))\n"
-     "                    for st, k in live):",
-     "\n                    for st, k in live):"),
+     "                        and stops_model(held[\"kind\"], st.rate_limit_seen_model,\n"
+     "                                        unknown=False)), default=None)",
+     "                        ), default=None)"),
+
+    ("an answer from a model nobody named ends a model's limit",
+     "                                        unknown=False)), default=None)",
+     "                                        unknown=True)), default=None)"),
+
+    ("it is not remembered as over",
+     "                seen[kind] = max(seen.get(kind, 0), over)\n",
+     ""),
 
     ("an account with none left is kept",
      "        if not kinds:\n            del _account_limits[key]\n",
      ""),
 
     ("a model's weekly limit is shown on another model",
-     "                    if limit_resume.stops_model(held[\"kind\"], _model_of(st))]",
+     "                    if stops_model(held[\"kind\"], model, unknown=True)]",
      "                    ]"),
+
+    ("a model nobody named is not shown a model's limit",
+     "                    if stops_model(held[\"kind\"], model, unknown=True)]",
+     "                    if stops_model(held[\"kind\"], model, unknown=False)]"),
 
     ("the limit that ends first is shown",
      "        st.account_limit = max(stopping, key=lambda h: h[\"resets_at\"], default=None)",
@@ -10558,20 +10600,52 @@ MOVELIMIT_SERVER_MUTATIONS = [
 
 MOVELIMIT_STATE_MUTATIONS = [
     ("its CLI's report is not its own word",
-     "        state.rate_limit_seen_at = time.time()\n        if status == \"rejected\"",
-     "        if status == \"rejected\""),
+     "        state.rate_limit_seen_at = time.time()\n"
+     "        state.rate_limit_seen_model = None      # the CLI's word names none\n",
+     "        state.rate_limit_seen_model = None      # the CLI's word names none\n"),
+
+    ("the CLI's word keeps the model of an answer before it",
+     "        state.rate_limit_seen_model = None      # the CLI's word names none\n",
+     ""),
+
+    ("a login or a key keeps the word said before it",
+     "    state.rate_limit_seen_at = None\n    state.rate_limit_seen_model = None\n",
+     ""),
+
+    ("a key's answers are taken as the plan's after it",
+     "        reset_rate_limit(state)\n        state.is_subscription = detect_subscription()",
+     "        state.is_subscription = detect_subscription()"),
 
     ("a login keeps the account's limit shown until the next tick",
      "    state.account_limit = None\n    return changed\n",
      "    return changed\n"),
+
+    ("a model's weekly limit stops every model",
+     "    return family in model.lower() if model else unknown",
+     "    return True"),
+
+    ("a model nobody named is never taken as stopped",
+     "    return family in model.lower() if model else unknown",
+     "    return family in model.lower() if model else False"),
+
+    ("a model nobody named is always taken as stopped",
+     "    return family in model.lower() if model else unknown",
+     "    return family in model.lower() if model else True"),
 
     ("an account's limit past its reset is shown",
      "    if not acct or acct[\"resets_at\"] <= now:\n        return None\n    seen",
      "    if not acct:\n        return None\n    seen"),
 
     ("the session's own newer word does not outrank it",
-     "    if seen is not None and seen >= (acct.get(\"hit_at\") or 0):\n        return None\n",
+     "    if seen is not None and seen >= acct[\"at\"] and stops_model(\n"
+     "            acct[\"kind\"], state.rate_limit_seen_model, unknown=False):\n"
+     "        return None\n",
      ""),
+
+    ("its word on another model outranks a model's limit",
+     "    if seen is not None and seen >= acct[\"at\"] and stops_model(\n"
+     "            acct[\"kind\"], state.rate_limit_seen_model, unknown=False):",
+     "    if seen is not None and seen >= acct[\"at\"]:"),
 
     ("the account's limit is never on the bar",
      "    elif (acct := shown_account_limit(state, now_ts)) is not None:",
