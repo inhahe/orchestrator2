@@ -54,8 +54,8 @@ _COALESCE_TYPES: frozenset[str] = frozenset({
 
 # A message this large is said in the log, with its type.  Each copy of it is
 # serialised and then compressed (permessage-deflate) on the event loop, once
-# per tab, and parsed on the tab's main thread: 60 MB cost the loop 1.2 s per
-# tab and each tab 0.8 s.  The size of a reconnecting tab's replay buffer
+# per tab, at some 50 MB/s, and parsed on the tab's main thread before what
+# follows it.  The size of a reconnecting tab's replay buffer
 # (session_runtime.REPLAY_MAX_BYTES), which a message this large empties.
 LARGE_MESSAGE_BYTES = 4 * 1024 * 1024
 

@@ -99,6 +99,33 @@ def test_a_loop_that_is_not_running_is_not_reported(caplog):
     assert not dogs[0].thread.is_alive()
 
 
+def test_a_loop_run_again_after_a_stop_is_not_reported(caplog):
+    """Its silence while stopped is no stall: the first look after it runs
+    again -- here while its first callback keeps the overdue beat waiting --
+    must not count it."""
+    caplog.set_level(logging.WARNING, logger="orchestrator2.watchdog")
+    loop = asyncio.new_event_loop()
+    dogs = []
+
+    async def start():
+        dog = loop_watchdog.LoopWatchdog(loop, beat=BEAT, stall=STALL)
+        dog.start()
+        dogs.append(dog)
+
+    async def busy_start():
+        time.sleep(BEAT * 2)
+        await asyncio.sleep(BEAT * 3)
+
+    try:
+        loop.run_until_complete(start())
+        time.sleep(STALL * 2)
+        loop.run_until_complete(busy_start())
+    finally:
+        dogs[0].stop()
+        loop.close()
+    assert _said(caplog) == []
+
+
 class _WS:
     def __init__(self) -> None:
         self.sent: list[str] = []

@@ -411,7 +411,8 @@ def complete_bg_task(
 # can be any size: a shell task's whole stdout, and for a background agent its
 # whole transcript, screenshots and all, which grows each time the agent is
 # resumed.  Every viewing tab is sent the row, and the hub compresses each copy
-# on its event loop.
+# on its event loop.  (Of an agent's reply, which is text already, as many
+# characters.)
 TASK_OUTPUT_SHOWN_BYTES = 64 * 1024
 # How far from the end of an agent's transcript its last reply is looked for.
 # The reply is normally its last record, but a tool result just before it can
@@ -419,50 +420,74 @@ TASK_OUTPUT_SHOWN_BYTES = 64 * 1024
 AGENT_REPLY_SCAN_BYTES = 8 * 1024 * 1024
 
 
-def read_task_output(path: str | os.PathLike[str] | None) -> str | None:
-    """What a finished background task's row shows of its output file.
+def read_task_output(path: str | os.PathLike[str] | None, *,
+                     transcript: bool | None = None,
+                     ) -> tuple[str | None, str | None]:
+    """What a finished background task's row shows of its output file:
+    ``(text, note)``.
 
-    *path* is the file the CLI wrote the task's output to.  For a background
-    agent that file is the agent's transcript, so the row shows the agent's
-    last reply, as the CLI reports it to the model.  For any other task it
-    shows the file's last ``TASK_OUTPUT_SHOWN_BYTES``, first saying how much
-    is left out and where the whole is.  None when there is no file, or an
-    agent's transcript has no reply in its last ``AGENT_REPLY_SCAN_BYTES``:
-    its raw records are never shown.
+    *path* is the file the CLI wrote the task's output to.  *transcript*:
+    whether it is a background agent's transcript, as the task's type says;
+    None when the type is not known (a task this hub never saw start), and
+    then the file's first record says.  Of a transcript, *text* is the
+    agent's last reply, as the CLI reports it to the model; its records are
+    never shown.  Of any other file, it is the end, from a whole line, at most
+    ``TASK_OUTPUT_SHOWN_BYTES``.  *note* says what is left out and which file
+    has all of it, or is None when nothing is.  ``(None, None)`` when there is
+    no file, or no reply in a transcript's last ``AGENT_REPLY_SCAN_BYTES``.
 
     Blocking (it reads the file): run it in a thread.
     """
     if not path:
-        return None
+        return None, None
     try:
         with open(path, "rb") as f:
-            transcript = _is_transcript(f.read(4096))
+            if transcript is None:
+                transcript = _is_transcript(f.read(4096))
             size = f.seek(0, os.SEEK_END)
             want = AGENT_REPLY_SCAN_BYTES if transcript else TASK_OUTPUT_SHOWN_BYTES
             f.seek(max(0, size - want))
             tail = f.read(want)
     except OSError:
-        return None
+        return None, None
+    where = os.fspath(path)
     if transcript:
         reply = _last_reply(tail)
         if reply is None or len(reply) <= TASK_OUTPUT_SHOWN_BYTES:
-            return reply
-        return (reply[:TASK_OUTPUT_SHOWN_BYTES]
-                + f"\n[… {len(reply) - TASK_OUTPUT_SHOWN_BYTES:,} more characters"
-                f" in {os.fspath(path)}]")
+            return reply, None
+        more = len(reply) - TASK_OUTPUT_SHOWN_BYTES
+        return (reply[:TASK_OUTPUT_SHOWN_BYTES],
+                f"The last {more:,} characters of this reply are not shown; "
+                f"they are in {where}.")
     left_out = size - len(tail)
     if left_out > 0:
-        # From the first whole line, rather than mid-line or mid-character.
-        cut = tail.find(b"\n") + 1
-        if 0 < cut < len(tail):
-            tail, left_out = tail[cut:], left_out + cut
+        cut = _first_whole_line(tail)
+        tail, left_out = tail[cut:], left_out + cut
     # Line ends read as text mode reads them, "\r\n" and a lone "\r" as "\n".
     text = tail.decode("utf-8", errors="replace")
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     if left_out <= 0:
-        return text
-    return (f"[{left_out:,} bytes of earlier output not shown; all of it is in "
-            f"{os.fspath(path)}]\n" + text)
+        return text, None
+    return text, (f"The first {left_out:,} bytes are not shown; all of the "
+                  f"output is in {where}.")
+
+
+def _first_whole_line(tail: bytes) -> int:
+    """Where the first whole line of *tail*, a file's end read from wherever
+    it fell, starts: past its first line break ("\\n", "\\r\\n" or "\\r",
+    progress output's), or where there is none but at the end, past any
+    UTF-8 continuation bytes the read began among."""
+    breaks = [i for i in (tail.find(b"\n"), tail.find(b"\r")) if i >= 0]
+    if breaks:
+        cut = min(breaks) + 1
+        if tail[cut - 1:cut + 1] == b"\r\n":
+            cut += 1
+        if cut < len(tail):
+            return cut
+    cut = 0
+    while cut < min(3, len(tail)) and 0x80 <= tail[cut] < 0xC0:
+        cut += 1
+    return cut
 
 
 def _is_transcript(head: bytes) -> bool:
@@ -475,17 +500,19 @@ def _last_reply(tail: bytes) -> str | None:
     """The text of the last assistant message in *tail*, the end of a
     transcript, or None.  A message's blocks can be records of their own
     (thinking, then text), so the text of every record of that message is
-    joined; its first record may lie before *tail*, which then keeps what
-    is in it."""
+    joined, up to the user record or the other message before it; its first
+    record may lie before *tail*, which then keeps what is in it."""
     found = False
     msg_id: Any = None
     texts: list[str] = []
     for raw in reversed(tail.split(b"\n")):
         msg = _assistant_message(raw)
-        if msg is None or (found and msg.get("id") != msg_id):
-            if found:
-                break           # the reply's records end here
-            continue
+        if msg is None:
+            if found and b'"type":"user"' in raw:
+                break           # the turn before the reply
+            continue            # a tool result before any words, or a record of the CLI's
+        if found and msg.get("id") != msg_id:
+            break               # the message before the reply
         content = msg.get("content")
         blocks = content if isinstance(content, list) else [content]
         said = [b.get("text") if isinstance(b, dict) else b for b in blocks]

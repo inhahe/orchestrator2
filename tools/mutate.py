@@ -10195,6 +10195,10 @@ BGPANEL_MUTATIONS = [
 ]
 
 BGCHAT_MUTATIONS = [
+    ("an output cut short does not say so, nor where the rest is",
+     "      const note = msg.output_note\n",
+     "      const note = false\n"),
+
     ("a task the CLI reports killed is drawn as completed",
      "    const isStopped = msg.status === 'stopped' || msg.status === 'killed'\n",
      "    const isStopped = msg.status === 'stopped'\n"),
@@ -10210,30 +10214,42 @@ BGCHAT_MUTATIONS = [
 
 
 BGOUTPUT_MUTATIONS = [
-    ("a background agent's transcript is shown as output, its end cut off "
-     "JSON, and not its reply",
-     "            transcript = _is_transcript(f.read(4096))\n",
-     "            transcript = False\n"),
+    ("a transcript of a task of no known type is shown as output, its end "
+     "cut off JSON, and not its reply",
+     "                transcript = _is_transcript(f.read(4096))\n",
+     "                transcript = False\n"),
 
     ("a shell task's output is read and sent whole, however large",
      "            want = AGENT_REPLY_SCAN_BYTES if transcript else TASK_OUTPUT_SHOWN_BYTES\n",
      "            want = size\n"),
 
     ("a cut output does not say that it is cut, or where the rest is",
-     "    if left_out <= 0:\n        return text\n",
-     "    if True:\n        return text\n"),
+     "    if left_out <= 0:\n        return text, None\n",
+     "    if True:\n        return text, None\n"),
 
     ("a cut output starts mid-line",
-     "            tail, left_out = tail[cut:], left_out + cut\n",
-     "            pass\n"),
+     "        tail, left_out = tail[cut:], left_out + cut\n",
+     "        pass\n"),
+
+    ("progress output, redrawn with a lone CR, is cut mid-line",
+     "    breaks = [i for i in (tail.find(b\"\\n\"), tail.find(b\"\\r\")) if i >= 0]\n",
+     "    breaks = [i for i in (tail.find(b\"\\n\"),) if i >= 0]\n"),
+
+    ("an output cut with no line break starts mid-character",
+     "    while cut < min(3, len(tail)) and 0x80 <= tail[cut] < 0xC0:\n",
+     "    while False:\n"),
 
     ("an output's line ends are not read as text mode reads them",
      "    text = text.replace(\"\\r\\n\", \"\\n\").replace(\"\\r\", \"\\n\")\n",
      ""),
 
     ("the agent's earlier messages are joined to its reply",
-     "        if msg is None or (found and msg.get(\"id\") != msg_id):\n",
-     "        if msg is None:\n"),
+     "        if found and msg.get(\"id\") != msg_id:\n",
+     "        if False:\n"),
+
+    ("a record of the CLI's among the reply's cuts the reply short",
+     "            if found and b'\"type\":\"user\"' in raw:\n",
+     "            if found:\n"),
 
     ("an agent stopped after a tool call shows no reply",
      "                continue        # a tool call after its last words\n",
@@ -10247,8 +10263,28 @@ BGOUTPUT_MUTATIONS = [
 
 BGOUTPUT_BRIDGE_MUTATIONS = [
     ("a finished task's output file is read on the event loop",
-     "        output = (await asyncio.to_thread(read_task_output, output_file)\n",
-     "        output = (read_task_output(output_file)\n"),
+     "                output, output_note = await asyncio.to_thread(\n"
+     "                    read_task_output, path, transcript=agent)\n",
+     "                output, output_note = read_task_output(path, transcript=agent)\n"),
+
+    ("a shell task's output that looks like a transcript is taken for one",
+     "        agent = \"agent\" in (entry.get(\"task_type\") or \"\") if entry else None\n",
+     "        agent = None\n"),
+
+    ("an output file that cannot be read loses the completion, booked already",
+     "            except Exception:\n"
+     "                log.warning(\"bg task %s: could not read its output file %s\",\n",
+     "            except OSError:\n"
+     "                log.warning(\"bg task %s: could not read its output file %s\",\n"),
+
+    ("a named output file that is gone leaves the row without output, though "
+     "the file the task's start stated is there",
+     "            if output is not None:\n                break\n",
+     "            break\n"),
+
+    ("a task never seen to start is drawn twice, its file read twice",
+     "        if entry is None and (known or task_id in self._unknown_tasks_ended):\n",
+     "        if entry is None and known:\n"),
 ]
 
 
@@ -10272,6 +10308,11 @@ LOOPWATCH_MUTATIONS = [
     ("a loop between runs is reported stuck",
      "            if not self.loop.is_running():\n",
      "            if False:\n"),
+
+    ("a loop run again after a stop is reported stuck for the time it was "
+     "stopped",
+     "                self._last = time.monotonic()\n                self._stall_from = None\n",
+     "                pass\n"),
 
     ("the thread outlives its loop",
      "            if self.loop.is_closed():\n                return\n",

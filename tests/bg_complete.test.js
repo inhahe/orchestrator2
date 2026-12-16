@@ -41,11 +41,14 @@ function makePage() {
   win.eval(CHAT_JS + '\n;window.Chat = Chat;');
   win.Chat.init();
   return {
-    end(status) {
-      win.Chat.handleMessage({ type: 'bg_complete', task_id: `t-${status}`,
-                               name: 'sleeper', status });
+    /** The row drawn for *msg*, a bg_complete as the hub sends it. */
+    row(msg) {
+      win.Chat.handleMessage({ type: 'bg_complete', ...msg });
       for (let g = 0; pending.length && g < 200; g++) pending.shift()();
-      const el = win.document.querySelector(`[data-bg-task-id="t-${status}"]`);
+      return win.document.querySelector(`[data-bg-task-id="${msg.task_id}"]`);
+    },
+    end(status) {
+      const el = this.row({ task_id: `t-${status}`, name: 'sleeper', status });
       return {
         label: el.querySelector('.tool-name').textContent,
         icon: el.querySelector('.tool-status-icon'),
@@ -73,6 +76,22 @@ test('a failed task says so', () => {
   const r = makePage().end('failed');
   assert(r.label === 'Background task failed', r.label);
   assert(r.icon.classList.contains('error'));
+});
+
+// The hub sends a long output's end only, and says so in output_note
+// (tool_manager.read_task_output) -- beside the output, not in it, where it
+// would also be the row's one-line header.
+test('an output cut short says so above it, and its header is the output', () => {
+  const el = makePage().row({
+    task_id: 'b1', name: 'dev server', status: 'killed',
+    output: 'GET / 200\nGET /x 404\n',
+    output_note: 'The first 1,934,211 bytes are not shown; all of the output is in C:\\t\\b1.output.',
+  });
+  const note = el.querySelector('.tool-detail .detail-field');
+  assert(note && /1,934,211 bytes are not shown/.test(note.textContent), 'no note');
+  assert(note.nextElementSibling.tagName === 'PRE', 'the note is not above the output');
+  const header = el.querySelector('.tool-summary').textContent;
+  assert(/GET \/ 200/.test(header) && !/not shown/.test(header), header);
 });
 
 console.log(`\n${ran - failures}/${ran} passed`);

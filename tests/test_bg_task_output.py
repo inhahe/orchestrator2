@@ -123,6 +123,26 @@ def test_the_file_its_start_stated_is_read_the_same_way(tmp_path):
     assert [m["output"] for m in _completions(sent)] == [REPLY]
 
 
+def test_a_named_file_that_is_gone_falls_back_to_the_stated_one(tmp_path):
+    path = _agent_transcript(tmp_path)
+    br, state, sent = _bridge()
+    register_bg_task(state, "a1", "local_agent", "Banner upscale")
+    state.background_tasks["a1"]["output_path"] = path
+
+    asyncio.run(br._route(SystemMessage(subtype="task_updated", data={
+        "task_id": "a1", "patch": {"status": "completed"},
+        "output_file": str(tmp_path / "gone.output")})))
+
+    assert [m["output"] for m in _completions(sent)] == [REPLY]
+
+
+def _notified(task_id: str, path, summary: str = "finished"):
+    return TaskNotificationMessage(
+        subtype="task_notification", data={}, task_id=task_id,
+        status="completed", output_file=str(path), summary=summary, uuid="u",
+        session_id="s")
+
+
 def test_the_file_is_read_off_the_event_loop_and_only_once(tmp_path, monkeypatch):
     """The completion comes twice, as a task_updated patch and then as a
     task_notification.  The second is a duplicate, and reading its file (as
@@ -130,9 +150,9 @@ def test_the_file_is_read_off_the_event_loop_and_only_once(tmp_path, monkeypatch
     path = _agent_transcript(tmp_path)
     reads: list[bool] = []
 
-    def spy(p):
+    def spy(p, **kw):
         reads.append(threading.current_thread() is threading.main_thread())
-        return read_task_output(p)
+        return read_task_output(p, **kw)
 
     monkeypatch.setattr(sdk_bridge, "read_task_output", spy)
     br, state, sent = _bridge()
@@ -142,14 +162,56 @@ def test_the_file_is_read_off_the_event_loop_and_only_once(tmp_path, monkeypatch
         await br._route(SystemMessage(subtype="task_updated", data={
             "task_id": "a1", "patch": {"status": "completed"},
             "output_file": path}))
-        await br._route(TaskNotificationMessage(
-            subtype="task_notification", data={}, task_id="a1",
-            status="completed", output_file=path, summary="finished", uuid="u",
-            session_id="s"))
+        await br._route(_notified("a1", path))
 
     asyncio.run(go())
     assert len(_completions(sent)) == 1
     assert reads == [False], "read on the event loop, or read for the duplicate"
+
+
+def test_a_task_never_seen_to_start_is_shown_once(tmp_path):
+    """Its completion comes twice too.  Nothing recorded it, so the second
+    was drawn as a second row, its file read again."""
+    path = _agent_transcript(tmp_path)
+    br, _state, sent = _bridge()
+
+    async def go():
+        await br._route(SystemMessage(subtype="task_updated", data={
+            "task_id": "a9", "patch": {"status": "completed"},
+            "output_file": path}))
+        await br._route(_notified("a9", path))
+
+    asyncio.run(go())
+    assert [m["output"] for m in _completions(sent)] == [REPLY]
+
+
+def test_an_output_that_cannot_be_read_costs_only_the_output(tmp_path, monkeypatch):
+    """The completion is booked before the file is read: a read that fails
+    must not lose the row, nor the wakeup of a session waiting on it."""
+    def broken(p, **kw):
+        raise ValueError("embedded null character in path")
+
+    monkeypatch.setattr(sdk_bridge, "read_task_output", broken)
+    br, state, sent = _bridge()
+    register_bg_task(state, "b1", "local_bash", "build")
+
+    asyncio.run(br._route(_notified("b1", tmp_path / "b1.output")))
+
+    assert [m["output"] for m in _completions(sent)] == [None]
+    assert br.event_queue.get_nowait() == ("wakeup", "bg-all-done")
+
+
+def test_a_shell_task_that_prints_a_transcript_shows_what_it_printed(tmp_path):
+    """Its type says what its file is: `cat agent.jsonl` is not an agent."""
+    path = _transcript(tmp_path, [
+        _rec("assistant", [{"type": "text", "text": "From the file."}], "m1")])
+    br, state, sent = _bridge()
+    register_bg_task(state, "b1", "local_bash", "cat agent.jsonl")
+
+    asyncio.run(br._route(_notified("b1", path)))
+
+    out = _completions(sent)[0]["output"]
+    assert out.startswith('{"parentUuid"') and "From the file." in out
 
 
 def test_a_shell_tasks_long_output_is_cut_to_its_end(tmp_path):
@@ -159,17 +221,15 @@ def test_a_shell_tasks_long_output_is_cut_to_its_end(tmp_path):
     br, state, sent = _bridge()
     register_bg_task(state, "b1", "local_bash", "build")
 
-    asyncio.run(br._route(TaskNotificationMessage(
-        subtype="task_notification", data={}, task_id="b1",
-        status="completed", output_file=str(path), summary="exit 0", uuid="u",
-        session_id="s")))
+    asyncio.run(br._route(_notified("b1", path, "exit 0")))
 
-    out = _completions(sent)[0]["output"]
-    assert len(out) < TASK_OUTPUT_SHOWN_BYTES + 400
+    done = _completions(sent)[0]
+    out = done["output"]
+    assert len(out) <= TASK_OUTPUT_SHOWN_BYTES
     assert out.endswith("step 199999: ok\n")
-    first, rest = out.split("\n", 1)
-    assert "earlier output not shown" in first and str(path) in first
-    assert rest.startswith("step "), "starts mid-line"
+    assert out.startswith("step "), "starts mid-line"
+    assert "bytes are not shown" in done["output_note"]
+    assert str(path) in done["output_note"]
 
 
 # --------------------------------------------------------------------------
@@ -179,20 +239,40 @@ def test_a_shell_tasks_long_output_is_cut_to_its_end(tmp_path):
 def test_a_cut_output_starts_at_a_whole_line(tmp_path):
     path = tmp_path / "p.output"
     path.write_bytes(b"=" * (TASK_OUTPUT_SHOWN_BYTES + 5000) + b"\n100%\ndone\n")
-    head, rest = read_task_output(str(path)).split("\n", 1)
-    assert rest == "100%\ndone\n"
-    assert head.startswith(f"[{TASK_OUTPUT_SHOWN_BYTES + 5001:,} bytes of earlier")
+    text, note = read_task_output(str(path))
+    assert text == "100%\ndone\n"
+    assert note.startswith(f"The first {TASK_OUTPUT_SHOWN_BYTES + 5001:,} bytes")
+
+
+def test_progress_output_is_cut_at_its_carriage_returns(tmp_path):
+    """pip, curl and ffmpeg redraw one line with "\\r": no "\\n" to cut at."""
+    path = tmp_path / "p.output"
+    path.write_bytes(b"".join(b"\r%5d%%" % i for i in range(20_000)) + b"\rdone\n")
+    text, _note = read_task_output(str(path))
+    first = text.split("\n", 1)[0]
+    assert len(first) == 6 and first.strip().rstrip("%").isdigit(), repr(first)
+    assert text.endswith("\ndone\n")
+
+
+def test_an_output_cut_with_no_line_break_starts_at_a_whole_character(tmp_path):
+    path = tmp_path / "p.output"
+    # Two bytes a character: with one byte after them, the last 64 KB start
+    # in the middle of one.
+    for last in (b"", b"!"):
+        path.write_bytes("é".encode() * TASK_OUTPUT_SHOWN_BYTES + last)
+        text, _note = read_task_output(str(path))
+        assert set(text.rstrip("!")) == {"é"}, repr(text[:3])
 
 
 def test_a_short_output_is_shown_whole(tmp_path):
     path = tmp_path / "b.output"
     path.write_bytes("ok ✓\r\nsecond line\n50%\r100%\n".encode())
-    assert read_task_output(str(path)) == "ok ✓\nsecond line\n50%\n100%\n"
+    assert read_task_output(str(path)) == ("ok ✓\nsecond line\n50%\n100%\n", None)
 
 
 def test_no_file_is_nothing_to_show(tmp_path):
-    assert read_task_output(None) is None
-    assert read_task_output(str(tmp_path / "missing.output")) is None
+    assert read_task_output(None) == (None, None)
+    assert read_task_output(str(tmp_path / "missing.output")) == (None, None)
 
 
 def test_the_reply_is_the_last_message_with_words(tmp_path):
@@ -206,7 +286,17 @@ def test_the_reply_is_the_last_message_with_words(tmp_path):
         _rec("assistant", [{"type": "tool_use", "id": "t2", "name": "Bash",
                             "input": {"command": "ls"}}], "m2"),
     ])
-    assert read_task_output(path) == "First half.\n\nSecond half."
+    assert read_task_output(path) == ("First half.\n\nSecond half.", None)
+
+
+def test_a_record_of_the_clis_inside_the_reply_does_not_cut_it(tmp_path):
+    path = _transcript(tmp_path, [
+        _rec("user", "Go."),
+        _rec("assistant", [{"type": "text", "text": "First half."}], "m2"),
+        {"type": "progress", "isSidechain": True, "data": {"step": 3}},
+        _rec("assistant", [{"type": "text", "text": "Second half."}], "m2"),
+    ])
+    assert read_task_output(path) == ("First half.\n\nSecond half.", None)
 
 
 def test_the_message_before_the_reply_is_not_part_of_it(tmp_path):
@@ -214,21 +304,20 @@ def test_the_message_before_the_reply_is_not_part_of_it(tmp_path):
         _rec("assistant", [{"type": "text", "text": "Earlier."}], "m1"),
         _rec("assistant", [{"type": "text", "text": "The reply."}], "m2"),
     ])
-    assert read_task_output(path) == "The reply."
+    assert read_task_output(path) == ("The reply.", None)
 
 
 def test_a_transcript_with_no_reply_shows_nothing_of_itself(tmp_path):
     path = _transcript(tmp_path, [_rec("user", "Go."), _screenshot(0.1)])
-    assert read_task_output(path) is None
+    assert read_task_output(path) == (None, None)
 
 
 def test_a_very_long_reply_is_cut(tmp_path):
     long = "word " * 40_000
     path = _transcript(tmp_path, [_rec("assistant", [{"type": "text", "text": long}], "m")])
-    out = read_task_output(path)
-    assert out.startswith("word word")
-    assert len(out) < TASK_OUTPUT_SHOWN_BYTES + 400
-    assert out.rstrip().endswith(f"in {path}]")
+    text, note = read_task_output(path)
+    assert text.startswith("word word") and len(text) == TASK_OUTPUT_SHOWN_BYTES
+    assert note.endswith(f"they are in {path}.")
 
 
 def test_json_that_is_not_a_transcript_is_shown_as_output(tmp_path):
@@ -236,4 +325,4 @@ def test_json_that_is_not_a_transcript_is_shown_as_output(tmp_path):
     text = '{"type": "assistant", "message": {"content": "no"}}\n'
     path = tmp_path / "j.output"
     path.write_text(text, encoding="utf-8", newline="")
-    assert read_task_output(str(path)) == text
+    assert read_task_output(str(path)) == (text, None)

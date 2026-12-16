@@ -920,8 +920,11 @@ py-spy from outside:
   loop notes the time every 0.25 s, and a daemon thread checks it. A loop
   silent for 1 s is logged once per stall, with the loop thread's stack as
   it is then (`sys._current_frames`), and again with the stall's length once
-  the loop answers. A loop that is not running is not stuck; a closed one
-  ends the thread.
+  the loop answers. A loop that is not running is not stuck, and its silence
+  starts again when it runs; a closed one ends the thread. The thread needs
+  the GIL to look, so a stall inside one C call that holds it is seen as the
+  call returns, with its caller's stack. It is stopped last at shutdown,
+  which is when the hub's slowest awaits run.
 
 Tests: `tests/test_loop_watchdog.py`; mutation targets `loopwatch`, `bigmsg`.
 
@@ -1429,19 +1432,29 @@ handlers used to read the whole file on the event loop and send all of it in
 transcript was 60 MB, and every one of its completions stopped the hub's loop
 for 4.8 s and each tab's main thread for 0.8 s (§5). Now:
 
-- A file that begins like a transcript (a JSON record carrying `isSidechain`)
-  shows the agent's last reply: the text of its last assistant message with
-  any, looked for in the last 8 MB (`AGENT_REPLY_SCAN_BYTES`), the text of
-  every record of that message joined. It is what the CLI hands the model as
-  the agent's result, and the only part of the transcript a person wants
-  here. No reply there, and the row shows no output: raw records never.
-- Any other file shows its last 64 KB (`TASK_OUTPUT_SHOWN_BYTES`) from the
-  first whole line, under a line saying how many bytes are left out and the
-  file that has them all. A reply longer than that is cut at its end, saying
-  so.
+- A background agent's file (task type `local_agent`; for a task never seen
+  to start, a file whose first record carries `isSidechain`) shows the
+  agent's last reply: the text of its last assistant message with any,
+  looked for in the last 8 MB (`AGENT_REPLY_SCAN_BYTES`), the text of every
+  record of that message joined, up to the user record before it. It is
+  what the CLI hands the model as the agent's result, and the only part of
+  the transcript a person wants here. No reply there, and the row shows no
+  output: raw records never. A shell task's file is output whatever it
+  holds (`cat agent.jsonl`).
+- Any other file shows its last 64 KB (`TASK_OUTPUT_SHOWN_BYTES`) from its
+  first whole line (a line break is also progress output's lone CR) or, with
+  none, its first whole character. A reply longer than that is cut at its end.
+- What is left out, and the file that has all of it, is said in
+  `output_note`, beside the output rather than in it, where `chat.js` would
+  also take it for the row's one-line header.
+- The file the ending message names is read, else, or if it cannot be, the
+  one the task's start stated. A read that fails costs only the output: the
+  completion is booked before it, and its row, bell and wakeup still come.
+- A task never seen to start is shown once, though its end too comes twice
+  (`_unknown_tasks_ended`); it used to be drawn twice.
 
-Tests: `tests/test_bg_task_output.py`; mutation targets `bgoutput`,
-`bgoutput-bridge`.
+Tests: `tests/test_bg_task_output.py`, `tests/bg_complete.test.js`; mutation
+targets `bgoutput`, `bgoutput-bridge`, `bgchat`.
 
 **The server no longer announces an interrupt it can't vouch for.** The other
 half of *"it says it's interrupted but then it keeps working"* was literal:

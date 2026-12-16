@@ -1295,7 +1295,10 @@ const Chat = (() => {
                      <div class="detail-field">${_esc(summary)}</div>`;
     }
     if (hasOutput) {
-      detailHtml += `<div class="detail-label">Output</div>
+      // What of it is left out, and where all of it is (read_task_output).
+      const note = msg.output_note
+        ? `<div class="detail-field">${_esc(msg.output_note)}</div>` : '';
+      detailHtml += `<div class="detail-label">Output</div>${note}
                      <pre>${_esc(output)}</pre>`;
     }
     // Header one-liner: prefer the summary, else a snippet of the output.

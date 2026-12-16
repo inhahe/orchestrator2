@@ -1,5 +1,16 @@
 # Known issues / tech debt — orchestrator2
 
+## A background task never seen to start was drawn twice when it ended — FIXED (2026-12-16)
+
+Found by the review of the hang fix below. A task's end comes twice, as a
+`task_updated` patch and as a `task_notification`; the second is a duplicate
+because `complete_bg_task` recorded the first. For a task the bridge never saw
+start (one that outlived a `--resume`) nothing recorded it, so each message
+drew its own "Background task completed" row, and read its output file again.
+`_announce_bg_completion` now keeps the last 64 such ids
+(`_unknown_tasks_ended`); `tests/test_bg_task_output.py`, mutation target
+`bgoutput-bridge`.
+
 ## A tab kept every tool block it ever drew alive — FIXED (2026-12-16)
 
 Found reading `chat.js` while measuring the hang below. `_toolBlocks`, which

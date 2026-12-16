@@ -8,6 +8,9 @@ A heartbeat callback on the loop notes the time every ``beat`` seconds; a
 daemon thread checks it.  When the loop has been silent for ``stall``
 seconds, the thread logs the loop thread's stack as it is at that moment,
 once per stall, and how long the stall lasted once the loop answers again.
+The thread needs the GIL to look, so a stall inside one C call that holds
+it (``json.dumps`` of a huge message) is seen only as the call returns, and
+the stack is then its caller's.
 """
 
 from __future__ import annotations
@@ -66,7 +69,11 @@ class LoopWatchdog:
             if self.loop.is_closed():
                 return
             if not self.loop.is_running():
-                continue        # stopped, not blocked: no beats are due
+                # Stopped, not blocked: no beats are due, and its silence
+                # starts again when it runs again.
+                self._last = time.monotonic()
+                self._stall_from = None
+                continue
             last = self._last
             silent = time.monotonic() - last
             if silent < self.stall:

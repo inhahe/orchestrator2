@@ -1121,6 +1121,9 @@ class SDKBridge:
         # The parent tool uses whose subagent messages have been said in the
         # log to be taken out of the stream (_take_background_agent_message).
         self._bg_agent_parents_logged: set[str] = set()
+        # Tasks never seen to start whose completion has been shown: theirs
+        # comes twice too, and nothing else records it (_announce_bg_completion).
+        self._unknown_tasks_ended: deque[str] = deque(maxlen=64)
         # When the open ghost turn last showed it was alive: the user's last
         # interrupt of it, or the last message the dispatcher routed -- for
         # _close_ghost_turn_if_quiet.
@@ -5745,13 +5748,14 @@ class SDKBridge:
             # One fewer task to report if this process dies now.
             self._save_bg_tasks()
 
-        if entry is None and known:
+        if entry is None and (known or task_id in self._unknown_tasks_ended):
             log.info(
                 "bg task %s: duplicate %s completion ignored (via %s)",
                 task_id[:12] or "?", status, source,
             )
             return
         if entry is None:
+            self._unknown_tasks_ended.append(task_id)
             log.warning(
                 "bg task %s: %s completion for a task this bridge never saw "
                 "start (via %s) — rendering from the notification alone",
@@ -5767,12 +5771,23 @@ class SDKBridge:
         # The command kept on the row when the task started: the tool use it
         # came from may have aged out since.
         cmd = (entry.get("command") or self._bg_task_command(entry)) if entry else None
-        # What the task wrote; from the file its start stated when the
-        # message that ended it names none: a "killed" patch never does, and
-        # the notification after it, which would, is a duplicate.
-        output_file = output_file or (entry or {}).get("output_path")
-        output = (await asyncio.to_thread(read_task_output, output_file)
-                  if output_file else None)
+        # What the task wrote: from the file the message that ended it names,
+        # else the one its start stated -- a "killed" patch names none, and
+        # the notification after it, which would, is a duplicate.  Whether
+        # it is an agent's transcript is the task's type's to say, when known.
+        # Nothing read here may cost the completion, which is booked already.
+        output = output_note = None
+        agent = "agent" in (entry.get("task_type") or "") if entry else None
+        paths = [p for p in (output_file, (entry or {}).get("output_path")) if p]
+        for path in dict.fromkeys(paths):       # each once, in that order
+            try:
+                output, output_note = await asyncio.to_thread(
+                    read_task_output, path, transcript=agent)
+            except Exception:
+                log.warning("bg task %s: could not read its output file %s",
+                            task_id[:12] or "?", path, exc_info=True)
+            if output is not None:
+                break
         # Send the model's summary and the task's actual stdout as *separate*
         # fields so the UI can show command, summary AND output.  Drop a
         # "summary" that's just the command repeated.
@@ -5785,6 +5800,7 @@ class SDKBridge:
             "status": status,
             "summary": model_summary,
             "output": output,
+            "output_note": output_note,
             "command": cmd,
         })
 

@@ -2027,7 +2027,6 @@ async def lifespan(app: FastAPI):
     yield
 
     # --- Shutdown ---
-    _loop_watchdog.stop()
     await _broadcast_shutdown("Server shutting down.")
     if bridge:
         # The hub is exiting, not this session closing: its loop is restored
@@ -2053,6 +2052,8 @@ async def lifespan(app: FastAPI):
         for _t in _mdone:
             if not _t.cancelled() and _t.exception() is not None:
                 log.debug("model-cache loop exited with %r", _t.exception())
+    # Last, so that a shutdown that stalls says where.
+    _loop_watchdog.stop()
 
 
 async def _deferred_bridge_startup(*, start: bool) -> None:
