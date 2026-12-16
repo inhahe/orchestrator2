@@ -133,6 +133,7 @@ from state import (
     apply_rate_limit_info,
     call_context_tokens,
     session_compaction,
+    session_settings,
     carry_cost,
     cli_bills_key,
     detect_account_info,
@@ -1194,6 +1195,11 @@ class SDKBridge:
         # The CLI died in the middle of a turn (_note_transport_death), so the
         # reconnect that replaces it finishes that turn (reconnect).
         self._turn_cut_short: bool = False
+        # The model the API refused a turn of this session's for, while the
+        # worker has yet to let go of it (_note_model_refused), and whether
+        # the reconnect that does runs that turn again.
+        self._refused_model: str | None = None
+        self._rerun_refused_turn: bool = False
         # What the first detector saw kill it (_note_transport_death), which is
         # what the user is told -- the turn's own failure only says that the
         # stream stopped.
@@ -1716,8 +1722,11 @@ class SDKBridge:
         # A resumed session whose CLI finishes a cut-off turn starts streaming
         # with no prompt from us; arm the notice that explains that.  Only
         # then: with the turn left waiting, the first stream after an open has
-        # some other author (a peer's message, say).
-        self._unprompted_resume_pending = bool(kwargs.get("resume")) and finish
+        # some other author (a peer's message, say).  Nor for a turn the API
+        # refused for its model, which the warning that let go of the model
+        # said is run again (_let_go_of_refused_model): it was not cut off.
+        self._unprompted_resume_pending = (bool(kwargs.get("resume")) and finish
+                                           and not self._rerun_refused_turn)
 
         # A Claude Code binary other than the one the SDK bundles.
         #
@@ -3573,8 +3582,11 @@ class SDKBridge:
         # stuck one is being reconnected.  /model, /effort, a recycle wait for
         # a quiet moment, so nothing is running; and a turn left waiting when
         # the session was opened must not be finished by a model switch.
-        recovering = (self._turn_cut_short or self.turn_active.is_set()
-                      or bool(self.state.busy))
+        # And a turn the API refused for the model it was asked for, the
+        # model now let go of (_let_go_of_refused_model): the CLI skips its
+        # error when it looks for a cut-off turn, so it runs the turn again.
+        recovering = (self._turn_cut_short or self._rerun_refused_turn
+                      or self.turn_active.is_set() or bool(self.state.busy))
         self._turn_cut_short = False
         self._last_reconnect_recovered = recovering
         # A turn the old CLI had started by itself ends with it: its result
@@ -3585,7 +3597,11 @@ class SDKBridge:
         if self.state.busy and not self.turn_active.is_set():
             self._abandon_ghost_turn("its CLI is being replaced")
         await self.disconnect()
-        await self.connect(resume_id=sid, recovering=recovering)
+        try:
+            await self.connect(resume_id=sid, recovering=recovering)
+        finally:
+            # Read while the options are made (_make_options), on every try.
+            self._rerun_refused_turn = False
 
     def _abandon_ghost_turn(self, why: str) -> float:
         """Close a ghost turn without its result, *why* being the reason, in
@@ -3690,6 +3706,7 @@ class SDKBridge:
             self._take_background_agent_message(msg)
             await self._show_background_agent_text(msg)
             return
+        self._note_model(msg)
         # A turn of ours owns what comes until its result; after it, a
         # message is between turns, though the turn may still hold the stream.
         ours = self.turn_active.is_set() and self._after_result is None
@@ -4676,6 +4693,66 @@ class SDKBridge:
         st.rate_limit_reset_bell_fired = False
         return True
 
+    #: The ``error`` of the message the CLI ends a turn with when the API
+    #: refused the model the turn asked for: one it does not know, or one
+    #: the account may not use (HTTP 404).  Measured against 2.1.321: "There's
+    #: an issue with the selected model (<model>). It may not exist or you may
+    #: not have access to it.", the result's ``api_error_status`` 404, and no
+    #: retry -- every turn after it is refused the same way.
+    _MODEL_REFUSED = "model_not_found"
+
+    def _note_model(self, msg: Any) -> None:
+        """Note what *msg* says of the session's model, if it is the
+        session's own message, not an agent's (whose model is the agent's,
+        and whose refusals are in its tool result): the model that answered
+        (``State.active_model``), or that the API refused a turn for the
+        model the session asks for.  That one the worker lets go of
+        (``("model-refused", <model>)``, _let_go_of_refused_model); asked
+        once, until it has."""
+        if (not isinstance(msg, AssistantMessage)
+                or getattr(msg, "parent_tool_use_id", None) is not None):
+            return
+        if not self._is_synthetic(msg):
+            if getattr(msg, "model", None):
+                self.state.active_model = msg.model
+            return
+        model = self.state.model
+        if (getattr(msg, "error", None) != self._MODEL_REFUSED or not model
+                or self._refused_model == model):
+            return
+        self._refused_model = model
+        log.warning("the API refused a turn for the model %s", model)
+        self.event_queue.put_nowait(("model-refused", model))
+
+    async def _let_go_of_refused_model(self, model: str) -> bool:
+        """Stop asking for *model*, which the API refused a turn for
+        (_note_model), and say so: the session goes on on its account's
+        default model -- the one Claude Code picks for the account, which it
+        can use -- and the reconnect that applies it runs the refused turn
+        again (``_rerun_refused_turn``).  The way a ``/move`` into an account
+        without the session's model, or a mistyped ``/model``, does not
+        leave every turn refused.  False, doing nothing, when the session
+        asks for another model by now (a ``/model`` since).  The caller
+        reconnects on True."""
+        self._refused_model = None
+        st = self.state
+        if st.model != model:
+            return False
+        st.model = None
+        # The model that answers next says which one that is.
+        st.active_model = None
+        self._rerun_refused_turn = True
+        await self.broadcast({
+            "type": "system_msg", "subtype": "warning",
+            "data": {"message": (
+                f"This session's account cannot use the model {model}: the "
+                f"API answered that it does not exist or that the account has "
+                f"no access to it. The session now runs on the account's "
+                f"default model, and the refused turn is run again (if "
+                f"nothing starts, send it again). /model picks another.")},
+        })
+        return True
+
     def _stopped_by_limit(self) -> dict | None:
         """The usage limit that has this session stopped, from the State:
         ``{"resets_at", "kind", "hit_at"}``, or None when none has, or
@@ -4832,13 +4909,7 @@ class SDKBridge:
         limit_resume.save(
             cfg.cwd, st.session_id, due_at=due, resets_at=reset,
             config_dir=getattr(cfg, "config_dir", None),
-            settings={"model": st.model or getattr(cfg, "model", None),
-                      # None is "auto", which must be said: unsaid, the
-                      # reopened session would take the hub's.
-                      "effort": st.effort or "auto",
-                      "cli_path": getattr(cfg, "cli_path", None),
-                      # The set /bell made, not the launch's.
-                      "bell_on": " ".join(sorted(st.bell_events)) or "none"},
+            settings=session_settings(st, cfg),
             session_options={name: getattr(st, name) for name in SESSION_OPTIONS},
             attempts=self._limit_attempts)
 
@@ -6618,9 +6689,6 @@ class SDKBridge:
                     # own limit message is not content: see the helper.
                     if self._note_assistant_message(msg):
                         await self._broadcast_status()
-                    model_id = getattr(msg, "model", None)
-                    if model_id and not state.active_model:
-                        state.active_model = model_id
 
                     # A foreground agent's (the turn waits on it): its words
                     # are not the session's reply, nor read for its errors.
@@ -7879,13 +7947,17 @@ class SDKBridge:
                     "data": {"message": f"effort → {payload}"},
                 })
             elif kind == "model":
-                state.model = payload
+                state.model = None if payload == "auto" else payload
                 reconnect_needed = True
                 reconnect_reason = f"model → {payload}"
                 await self.broadcast({
                     "type": "system_msg", "subtype": "info",
                     "data": {"message": f"model → {payload}"},
                 })
+            elif kind == "model-refused":
+                if await self._let_go_of_refused_model(payload):
+                    reconnect_needed = True
+                    reconnect_reason = "model → auto"
             elif kind == "thinking":
                 if payload == "on":
                     state.thinking_enabled = True
@@ -8096,10 +8168,14 @@ class SDKBridge:
         """
         state = self.state
         if kind == "model":
-            state.model = payload
+            state.model = None if payload == "auto" else payload
             await self.broadcast({"type": "system_msg", "subtype": "info",
                                   "data": {"message": f"model → {payload}"}})
             await self._reconnect_or_defer(f"model → {payload}")
+            return True
+        if kind == "model-refused":
+            if await self._let_go_of_refused_model(payload):
+                await self._reconnect_or_defer("model → auto")
             return True
         if kind == "effort":
             state.effort = None if payload == "auto" else payload

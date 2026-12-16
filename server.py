@@ -110,6 +110,7 @@ from state import (
     init_state_from_config,
     is_rate_limited,
     reset_rate_limit,
+    session_settings,
     set_session_option,
     stops_model,
     state_to_panels_dict,
@@ -4558,8 +4559,9 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
         # when the session is already live.  Reconnect the bridge so the
         # new options are picked up by the SDK immediately.
         need_reconnect = False
-        if model and existing.state is not None and existing.state.model != model:
-            existing.state.model = model
+        new_model = None if model == "auto" else model
+        if model and existing.state is not None and existing.state.model != new_model:
+            existing.state.model = new_model
             need_reconnect = True
         if effort and existing.state is not None:
             new_effort = None if effort == "auto" else effort
@@ -6084,7 +6086,8 @@ async def _do_move(ws: WebSocket, msg: dict[str, Any]) -> None:
                 compact_at=carry["compact_at"],
                 auto_compact=carry["auto_compact"],
                 resume_after_limit=carry["resume_after_limit"],
-                session_options=carry["session_options"])
+                session_options=carry["session_options"],
+                **carry["settings"])
         except Exception:
             log.exception("move: could not reopen the original session")
             await send_to(ws, {"type": "move_error", "message": (
@@ -6184,7 +6187,8 @@ async def _do_move(ws: WebSocket, msg: dict[str, Any]) -> None:
             resume_interrupted_turn=True, api_key=carry["api_key"],
             compact_at=carry["compact_at"], auto_compact=carry["auto_compact"],
             resume_after_limit=carry["resume_after_limit"],
-            session_options=carry["session_options"])
+            session_options=carry["session_options"],
+            **carry["settings"])
     except Exception as exc:
         log.exception("move: failed to start runtime for copied session")
         # Nobody has seen the copy, and left there it would be a second
@@ -6479,6 +6483,11 @@ def _move_carry(rt: SessionRuntime, cwd: str, sid: str) -> dict[str, Any]:
         # And its own options (SESSION_OPTIONS), as it had them.
         "session_options": {name: bool(getattr(st, name, default))
                             for name, default in SESSION_OPTIONS.items()},
+        # And runs on the model, effort, Claude Code binary and bell set it
+        # ran with -- what /model, /effort and /bell made them, not the
+        # hub's.  A model the copy's account cannot use is let go of on the
+        # first turn it refuses (SDKBridge._let_go_of_refused_model).
+        "settings": session_settings(st, rt.config),
     }
 
 

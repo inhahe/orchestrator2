@@ -331,6 +331,61 @@ def test_the_name_and_labels_come_along(move):
     assert kw["agent_name"] == "Lane-A" and kw["agent_labels"] == {"lane": "a"}
 
 
+def _switched(move):
+    """The original as /model, /effort and /bell left it, on a Claude Code
+    binary its launch gave it: none of them the hub's."""
+    import dataclasses
+    st = move["state"]
+    st.model, st.effort = "claude-fable-5", "xhigh"
+    st.bell_events = {"turn-done"}
+    move["orig"].config = dataclasses.replace(move["orig"].config,
+                                              cli_path="C:/cc/claude.exe")
+
+
+def _settings(kw):
+    return {k: kw.get(k) for k in ("model", "effort", "cli_path", "bell_on")}
+
+
+SWITCHED = {"model": "claude-fable-5", "effort": "xhigh",
+            "cli_path": "C:/cc/claude.exe", "bell_on": "turn-done"}
+
+
+def test_the_model_and_effort_come_along(move):
+    """Logged 2026-12-16: a session switched with /model or /effort went on
+    in its copy on the hub's defaults.  The binary goes with the model --
+    one the bundled CLI refuses is what a session's own binary is for --
+    and the bell set /bell made goes too."""
+    _switched(move)
+
+    move["run"]()
+
+    kw = next(kw for kw in move["created"] if kw["resume"] != SID)
+    assert _settings(kw) == SWITCHED
+
+
+def test_none_comes_along_as_none(move):
+    """A session on the CLI's own default model and effort: the copy does
+    not take the hub's instead."""
+    st = move["state"]
+    st.model = st.effort = None
+    st.bell_events = set()
+
+    move["run"]()
+
+    kw = next(kw for kw in move["created"] if kw["resume"] != SID)
+    assert (kw["model"], kw["effort"], kw["bell_on"]) == ("auto", "auto", "none")
+
+
+def test_an_original_put_back_after_a_failed_move_keeps_them(move):
+    _switched(move)
+    move["fail"]["copy_runtime"] = True
+
+    move["run"]()
+
+    kw = next(kw for kw in move["created"] if kw["resume"] == SID)
+    assert _settings(kw) == SWITCHED
+
+
 KEY = "sk-ant-api03-not-a-real-key"
 
 

@@ -3595,9 +3595,9 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        self._ghost_interrupted = False\n",
      ""),
 
-    ("a reopened session rings the launch's bell, not the one /bell set",
-     '                      "bell_on": " ".join(sorted(st.bell_events)) or "none"},',
-     '                      "bell_on": getattr(cfg, "bell_on", None)},'),
+    ("the record keeps none of what the session runs on",
+     "            settings=session_settings(st, cfg),\n",
+     "            settings={},\n"),
 ]
 
 LIMITRESUME_SERVER_MUTATIONS = [
@@ -11003,8 +11003,8 @@ BGTEXTS_SERVER_MUTATIONS = [
 
     ("/move's copy is opened without them",
      "            resume_after_limit=carry[\"resume_after_limit\"],\n"
-     "            session_options=carry[\"session_options\"])\n",
-     "            resume_after_limit=carry[\"resume_after_limit\"])\n"),
+     "            session_options=carry[\"session_options\"],\n",
+     "            resume_after_limit=carry[\"resume_after_limit\"],\n"),
 ]
 
 BGTEXTS_PANEL_MUTATIONS = [
@@ -11323,6 +11323,154 @@ BGTEXTS_STATUSJS_MUTATIONS = [
      "    if (!status.bg_agent_messages) {\n"),
 ]
 
+
+# What a session runs with, carried to a runtime opened from it: the copy
+# /move makes, the original a failed move reopens, the limit reopen's record.
+SETTINGS_STATE_MUTATIONS = [
+    ("a session with no model of its own hands on none, and the runtime "
+     "opened from it takes the hub's",
+     "    return {\"model\": state.model or \"auto\",\n",
+     "    return {\"model\": state.model,\n"),
+
+    ("a session with no effort of its own hands on none",
+     "            \"effort\": state.effort or \"auto\",\n",
+     "            \"effort\": state.effort,\n"),
+
+    ("the session's own Claude Code binary stays behind",
+     "            \"cli_path\": getattr(config, \"cli_path\", None),\n",
+     "            \"cli_path\": None,\n"),
+
+    ("a reopened session rings the launch's bell, not the one /bell set",
+     "            \"bell_on\": \" \".join(sorted(state.bell_events)) or \"none\"}\n",
+     "            \"bell_on\": getattr(config, \"bell_on\", None)}\n"),
+
+    ("a session with no bell hands on nothing, and rings the hub's",
+     "            \"bell_on\": \" \".join(sorted(state.bell_events)) or \"none\"}\n",
+     "            \"bell_on\": \" \".join(sorted(state.bell_events))}\n"),
+
+    ("--model auto is sent to the CLI as a model id",
+     "        model=None if config.model in (None, \"auto\") else config.model,\n",
+     "        model=config.model,\n"),
+]
+
+SETTINGS_SERVER_MUTATIONS = [
+    ("/move reads none of what the session runs on",
+     "        \"settings\": session_settings(st, rt.config),\n",
+     "        \"settings\": {},\n"),
+
+    ("/move's copy runs on the hub's model, effort, binary and bell",
+     "            session_options=carry[\"session_options\"],\n"
+     "            **carry[\"settings\"])\n",
+     "            session_options=carry[\"session_options\"])\n"),
+
+    ("the original put back after a failed move runs on the hub's",
+     "                session_options=carry[\"session_options\"],\n"
+     "                **carry[\"settings\"])\n",
+     "                session_options=carry[\"session_options\"])\n"),
+
+    ("a launch of --model auto at an open session pins \"auto\"",
+     "        new_model = None if model == \"auto\" else model\n",
+     "        new_model = model\n"),
+]
+
+# A model the session's account cannot use is let go of, and the turn the
+# API refused run again on the account's default.
+MODELREFUSED_MUTATIONS = [
+    ("a refused model is never noticed",
+     "            return\n        self._note_model(msg)\n",
+     "            return\n"),
+
+    ("an agent's refusal lets go of the session's model",
+     "        if (not isinstance(msg, AssistantMessage)\n"
+     "                or getattr(msg, \"parent_tool_use_id\", None) is not None):\n"
+     "            return\n"
+     "        if not self._is_synthetic(msg):\n",
+     "        if not isinstance(msg, AssistantMessage):\n"
+     "            return\n"
+     "        if not self._is_synthetic(msg):\n"),
+
+    ("any error of the CLI's lets go of the model",
+     "        if (getattr(msg, \"error\", None) != self._MODEL_REFUSED or not model\n",
+     "        if (not model\n"),
+
+    ("the worker is asked again for every refused turn",
+     "                or self._refused_model == model):\n",
+     "                or False):\n"),
+
+    ("the refused model is let go of though another was chosen since",
+     "        if st.model != model:\n            return False\n        st.model = None\n",
+     "        st.model = None\n"),
+
+    ("the session goes on asking for the refused model",
+     "        st.model = None\n"
+     "        # The model that answers next says which one that is.\n",
+     "        # The model that answers next says which one that is.\n"),
+
+    ("the status bar goes on naming the refused model",
+     "        st.active_model = None\n        self._rerun_refused_turn = True\n",
+     "        self._rerun_refused_turn = True\n"),
+
+    ("the refused turn is not run again",
+     "        st.active_model = None\n        self._rerun_refused_turn = True\n",
+     "        st.active_model = None\n"),
+
+    ("the reconnect does not run it again",
+     "        recovering = (self._turn_cut_short or self._rerun_refused_turn\n",
+     "        recovering = (self._turn_cut_short\n"),
+
+    ("every later reconnect runs it again",
+     "            self._rerun_refused_turn = False\n",
+     "            pass\n"),
+
+    ("the rerun is announced as a turn cut off when the session was closed",
+     "                                           and not self._rerun_refused_turn)\n",
+     "                                           and True)\n"),
+
+    ("the tab is not told which model was refused",
+     "                f\"This session's account cannot use the model {model}: the \"\n",
+     "                f\"This session's account cannot use the model: the \"\n"),
+
+    ("a refusal at the end of a turn of ours is ignored",
+     "            elif kind == \"model-refused\":\n"
+     "                if await self._let_go_of_refused_model(payload):\n",
+     "            elif kind == \"model-refused\":\n"
+     "                if False:\n"),
+
+    ("a refusal while the session is idle is ignored",
+     "        if kind == \"model-refused\":\n"
+     "            if await self._let_go_of_refused_model(payload):\n",
+     "        if kind == \"model-refused\":\n"
+     "            if False:\n"),
+
+    ("letting go reconnects at once, orphaning running background tasks",
+     "                await self._reconnect_or_defer(\"model → auto\")\n",
+     "                await self.reconnect()\n"),
+
+    ("the CLI's own message is taken for the model that answered",
+     "        if not self._is_synthetic(msg):\n"
+     "            if getattr(msg, \"model\", None):\n",
+     "        if True:\n"
+     "            if getattr(msg, \"model\", None):\n"),
+
+    ("only the first model that answered is noted",
+     "            if getattr(msg, \"model\", None):\n"
+     "                self.state.active_model = msg.model\n",
+     "            if getattr(msg, \"model\", None) and not self.state.active_model:\n"
+     "                self.state.active_model = msg.model\n"),
+
+    ("/model auto is sent to the CLI as a model id",
+     "            state.model = None if payload == \"auto\" else payload\n"
+     "            await self.broadcast(",
+     "            state.model = payload\n"
+     "            await self.broadcast("),
+
+    ("/model auto typed during a turn is sent to the CLI as a model id",
+     "                state.model = None if payload == \"auto\" else payload\n"
+     "                reconnect_needed = True\n",
+     "                state.model = payload\n"
+     "                reconnect_needed = True\n"),
+
+]
 
 TARGETS = {
     "chat": ("static/chat.js", "tests/hidden_window.test.js",
@@ -11854,6 +12002,15 @@ TARGETS = {
                        ACCTENV_SERVER_MUTATIONS, "pytest"),
     "mcp-signin": ("server.py", "tests/test_mcp_signin.py",
                    MCP_SIGNIN_MUTATIONS, "pytest"),
+    "settings-state": ("state.py",
+                       "tests/test_session_settings.py tests/test_move_stops_original.py "
+                       "tests/test_resume_after_limit.py",
+                       SETTINGS_STATE_MUTATIONS, "pytest"),
+    "settings-server": ("server.py",
+                        "tests/test_move_stops_original.py tests/test_session_settings.py",
+                        SETTINGS_SERVER_MUTATIONS, "pytest"),
+    "modelrefused": ("sdk_bridge.py", "tests/test_model_refused.py",
+                     MODELREFUSED_MUTATIONS, "pytest"),
 }
 
 

@@ -1489,6 +1489,23 @@ def test_the_record_keeps_the_attempts_and_the_bell(tmp_path, monkeypatch):
     assert rec["bell_on"] == "none", "the launch's set, not the one /bell made"
 
 
+def test_the_record_keeps_no_model_as_none(tmp_path, monkeypatch):
+    """A session on the CLI's default model -- its own /model auto, or a
+    model let go of when the API refused it -- in a hub run with --model:
+    reopened, it must not take the hub's (state.session_settings)."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit",
+                        "--model", "claude-opus-5-5")
+    st.model = None
+
+    async def go():
+        br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
+        await br._arm_limit_resume(br._stopped_by_limit())
+        _stop_timers(br)
+
+    asyncio.run(go())
+    assert limit_resume.load(str(tmp_path), SID)["model"] == "auto"
+
+
 def test_the_record_keeps_the_sessions_own_options(tmp_path, monkeypatch):
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     st.verbatim_agent_reports = True             # /verbatim-agent-reports on

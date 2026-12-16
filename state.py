@@ -933,12 +933,14 @@ class State:
 
 def init_state_from_config(config: Config) -> State:
     """Create a fresh State populated from parsed Config."""
+    # "auto" is no override, said: what a session that had none hands on,
+    # so that the one it opens does not take the hub's (session_settings).
     initial_effort = None if config.effort in (None, "auto") else config.effort
     config_dir = getattr(config, "config_dir", None)
     sub = detect_subscription()
     state = State(
         effort=initial_effort,
-        model=config.model,
+        model=None if config.model in (None, "auto") else config.model,
         is_subscription=sub,
         subscription_plan=detect_subscription_plan(config_dir) if sub else None,
         account=detect_account_info(config_dir),
@@ -965,6 +967,25 @@ def init_state_from_config(config: Config) -> State:
         # first turn.  Its CLI's init confirms or corrects it.
         apply_api_key_source(state, OWN_KEY_SOURCE, config_dir)
     return state
+
+
+def session_settings(state: State, config: Config) -> dict[str, str | None]:
+    """What the session of *state* and *config* runs with that its own
+    commands can change after it opens -- so that a runtime opened from it
+    runs as it did, and not on the hub's ``--model``, ``--effort``,
+    ``--cli-path`` and ``--bell``: the copy ``/move`` makes, the original a
+    failed move reopens, and a session the hub reopens when its usage limit
+    resets (``limit_resume.SETTINGS``, the same keys).
+
+    By ``_create_runtime``'s argument names: ``model`` and ``effort`` --
+    ``"auto"`` for none, which must be said, as unsaid the hub's would be
+    taken; ``cli_path``, the Claude Code binary, or None for the bundled one
+    (a session has the hub's unless its launch gave one); and ``bell_on``,
+    the set ``/bell`` made, ``"none"`` for none."""
+    return {"model": state.model or "auto",
+            "effort": state.effort or "auto",
+            "cli_path": getattr(config, "cli_path", None),
+            "bell_on": " ".join(sorted(state.bell_events)) or "none"}
 
 
 def set_session_option(state: State, name: str, on: bool) -> None:

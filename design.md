@@ -1091,6 +1091,40 @@ level, which a warning from the CLI started before it does not undo. Through
 `tests/test_effort_levels.py`; mutation targets `effort-config`, `effort-cmd`,
 `effort-bridge`, `effort-server`.
 
+**`auto` is no model, as it is no effort.** `--model auto`, `/model auto` and
+a launch's `--model auto` at an open session leave the session on the model
+Claude Code picks for its account (`State.model` None); sent to the CLI as a
+model id, `auto` would only be refused. It is also how a session with no model
+of its own says so to a runtime opened from it (`state.session_settings`,
+below): unsaid, that runtime would take the hub's `--model`.
+`State.active_model`, what the status bar and `/model` show for a session with
+no model of its own, is the model of the session's latest reply -- not the
+CLI's own messages (`<synthetic>`), not an agent's (`SDKBridge._note_model`).
+
+**A model the account cannot use is let go of.** The CLI starts with any
+`--model` (its `init` names it); the API refuses the first turn's request, HTTP
+404, and the CLI ends the turn with a message of its own, `error=
+"model_not_found"`: "There's an issue with the selected model (<id>). It may not
+exist or you may not have access to it." It does not retry, and every turn
+after it is refused the same way (measured against 2.1.321 on 2026-12-16, with
+a model id no account has). That is what a `/move` into an account whose plan
+lacks the session's model would come to, and a mistyped `/model`. So
+`_note_model` (in `_route`, for the session's own messages only: an agent's
+refusal is in its tool result) asks the worker once, `("model-refused",
+<model>)`, and `_let_go_of_refused_model` -- unless a `/model` has changed it
+since -- unpins the model, warns the tab which model was refused, and
+reconnects as `/model` does (waiting for background tasks to drain). The
+reconnect is a recovery (`_rerun_refused_turn`, §6e): the CLI skips its own
+error message when it looks for a cut-off turn, so it runs the refused turn
+again on the account's default -- measured, a session resumed so on another
+model answered the prompt the API had refused. The resumed-turn notice is not
+given: the warning said it. The runtime's Config is left alone, unlike a
+refused effort's: a model is refused per account, and the hub's `--model`
+(which `/cwd` and `/resume` rebuild the primary from, and new sessions start
+from) may suit other accounts; a session given it on an account without it is
+let go of the same way, one refused turn later. Tests:
+`tests/test_model_refused.py`; mutation target `modelrefused`.
+
 **`run_turn`'s `try` opens *before* the session is marked working.** Everything
 that claims the session — `state.busy = True`, `state.turn_started_at`,
 `turn_active.set()`, the `turn_start` broadcast — and the `client.query()` that
@@ -1764,6 +1798,9 @@ So `_make_options(resume_id, recovering=)` sets it to `"1"` only for:
   session was opened is not finished by a model switch;
 - a **`/move`** (`_create_runtime(resume_interrupted_turn=True)`), which cut
   the turn itself, and the original reopened when a move fails;
+- the reconnect that **lets go of a model the API refused**
+  (`_rerun_refused_turn`, §6 "A model the account cannot use"): the turn was
+  refused, not run, and is run again on the account's default;
 - an open under **`--resume-interrupted-turn`**, the old behaviour, for a hub
   or for one launch (it is in the hand-over, `_hub_launch_kwargs`).
 
@@ -3434,8 +3471,10 @@ about 30 ms each.
 **Closed while waiting.** The schedule is mirrored to
 `<hub account>/orchestrator2/limit-resumes/<cwd>__<sid>.json` (`cwd`,
 `session_id`, `config_dir`, `due_at`, `resets_at`, `reopens`, `attempts`, and
-the model, effort, Claude Code binary and bell set it runs with -- the bell set
-`/bell` made, not the launch's -- and its own options, `session_options`
+the model, effort, Claude Code binary and bell set it runs with
+(`state.session_settings`, as `/move` carries them: `auto` for no model or
+effort of its own; the bell set `/bell` made, not the launch's) -- and its own
+options, `session_options`
 (`config.SESSION_OPTIONS`, as it has them). The attempts go with it so a session closed
 between retries, once a backoff outlasts the idle timeout, goes on counting
 when it is reopened instead of retrying for ever. It shares its store
@@ -4867,6 +4906,16 @@ about how it does so matter:
     the original's registration left with it.
   - *Whether it resumes after a usage limit* (`--resume-after-limit`): the
     setting, not a schedule.
+  - *What it runs on*: its model, effort, Claude Code binary and bell set, as
+    `/model`, `/effort`, `/bell` and its launch left them, not the hub's
+    (`state.session_settings`, which the limit record keeps too; `auto` for
+    no model or effort of its own, or the copy would take the hub's). Logged
+    2026-12-16: a session switched with `/model` went on in its copy on the
+    hub's `--model`. The binary goes with the model, a session's own binary
+    being for a model the bundled one refuses. A model the copy's account
+    cannot use is let go of on the first turn the API refuses (§6, "A model
+    the account cannot use is let go of"), and that turn run again.
+    The original reopened after a failed move gets the same.
 
 * **The old account's usage limit stays behind.** Reported 2026-12-16: after
   moving a session stopped by its account's weekly limit into another account,

@@ -1,0 +1,110 @@
+"""What a session runs with, carried to a runtime opened from it.
+
+``/model``, ``/effort`` and ``/bell`` change a session's model, effort and
+bell set after it opens, and a launch can give it a Claude Code binary of its
+own.  A runtime opened *from* that session -- the copy ``/move`` makes, the
+original a failed move reopens, the session the hub reopens when its usage
+limit resets -- must run on those, not on the hub's ``--model``, ``--effort``,
+``--cli-path`` and ``--bell``.  Logged 2026-12-16 (known-issues.md): a session
+switched with ``/model`` or ``/effort`` went on in its ``/move`` copy on the
+hub's defaults.  ``state.session_settings`` says what they are, for the move
+and the limit record alike; the move's own tests are in
+test_move_stops_original.py.
+
+"None" has to be said: a session on the CLI's own default model or effort hands
+on ``"auto"``, which opens the runtime with none, where saying nothing would
+have it take the hub's.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import limit_resume                                   # noqa: E402
+import server                                         # noqa: E402
+from config import parse_args                         # noqa: E402
+from state import init_state_from_config, session_settings  # noqa: E402
+
+
+def _state(*argv: str):
+    cfg = parse_args(list(argv))
+    return init_state_from_config(cfg), cfg
+
+
+def test_what_the_sessions_own_commands_made_them():
+    st, cfg = _state("--model", "claude-opus-5-5", "--effort", "high",
+                     "--cli-path", "C:/cc/claude.exe")
+    st.model, st.effort = "claude-fable-5", "xhigh"       # /model, /effort
+    st.bell_events = {"turn-done", "interrupt"}           # /bell
+
+    got = session_settings(st, cfg)
+    assert got["model"] == "claude-fable-5" and got["effort"] == "xhigh"
+    assert got["cli_path"].endswith("claude.exe")
+    assert got["bell_on"] == "interrupt turn-done"
+
+
+def test_none_is_said():
+    """Unsaid, the runtime opened from it would take the hub's."""
+    st, cfg = _state("--model", "claude-opus-5-5", "--effort", "high")
+    st.model = st.effort = None
+    st.bell_events = set()
+
+    got = session_settings(st, cfg)
+    assert (got["model"], got["effort"], got["bell_on"]) == ("auto", "auto", "none")
+    assert got["cli_path"] is None
+
+
+def test_the_limit_record_keeps_the_same():
+    """One list of what a session runs with, for the move and the reopen."""
+    st, cfg = _state()
+    assert tuple(session_settings(st, cfg)) == limit_resume.SETTINGS
+
+
+@pytest.mark.parametrize("given", [None, "auto"])
+def test_auto_is_no_model_and_no_effort(given):
+    argv = [] if given is None else ["--model", given, "--effort", given]
+    st, _cfg = _state(*argv)
+    assert st.model is None and st.effort is None
+
+
+def test_a_runtime_opened_with_auto_takes_none_of_the_hubs(monkeypatch, tmp_path):
+    """The hub runs on --model and --effort of its own; a session that ran
+    on neither opens on neither."""
+    monkeypatch.setattr(server, "config", parse_args(
+        ["--model", "claude-opus-5-5", "--effort", "high"]))
+    seen = {}
+
+    def stop(cfg):
+        seen["cfg"] = cfg
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(server, "init_state_from_config", stop)
+    with pytest.raises(RuntimeError):
+        asyncio.run(server._create_runtime(
+            cwd=str(tmp_path), no_continue=True, model="auto", effort="auto",
+            bell_on="none"))
+    st = init_state_from_config(seen["cfg"])
+    assert st.model is None and st.effort is None and st.bell_events == set()
+
+
+def test_a_launch_of_auto_at_an_open_session_unpins_it(monkeypatch):
+    """``--model auto`` handed to a hub whose session is open already."""
+    import types
+    st, cfg = _state()
+    st.session_id, st.model = "sid-live", "claude-fable-5"
+    br = types.SimpleNamespace(event_queue=asyncio.Queue(), config=cfg)
+    rt = types.SimpleNamespace(rid="R1", state=st, config=cfg, bridge=br)
+    monkeypatch.setattr(server, "runtimes", {"R1": rt})
+    monkeypatch.setattr(server, "config", parse_args([]))
+
+    asyncio.run(server.api_session_launch(
+        {"cwd": "C:/w", "resume": "sid-live", "model": "auto"}))
+
+    assert st.model is None
+    assert br.event_queue.get_nowait() == ("connect", "")

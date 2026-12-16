@@ -45,7 +45,7 @@ wording is read too, so the row has the file from the agent's start.
 `tests/test_bg_task_output.py` (the measured sequence, through the bridge),
 `tests/test_bg_stall.py`; mutation target `bgstall`.
 
-## `/move` does not take the session's model or effort to the copy — OPEN (found 2026-12-16)
+## `/move` does not take the session's model or effort to the copy — FIXED (2026-12-16)
 
 `_move_carry` (server.py) reads the queue, wakeup, background tasks, name,
 labels, API key, compaction and `--resume-after-limit` off the original, and
@@ -53,9 +53,21 @@ labels, API key, compaction and `--resume-after-limit` off the original, and
 `state.effort`, and nothing keeps them per session. So a session switched
 with `/model` or `/effort` and then moved goes on in the copy on the hub's
 `--model`/`--effort` (or the CLI's default), without saying so. Found while
-checking which model a moved copy is shown the weekly Opus limit for. The fix
-is to carry both (`_create_runtime(model=, effort=)` already takes them),
-unless moving is meant to reset them; left open for that decision.
+checking which model a moved copy is shown the weekly Opus limit for. The
+user confirmed the copy should keep them. Fixed: `/move` carries what the
+limit reopen already kept -- model, effort, Claude Code binary (which goes
+with the model) and bell set -- from one place, `state.session_settings`, to
+the copy and to the original a failed move reopens; "auto" says a session has
+no model or effort of its own, so the copy does not take the hub's. A model
+the destination account cannot use is let go of on the first turn the API
+refuses, with a warning in the tab, and the turn run again on the account's
+default (`SDKBridge._let_go_of_refused_model`). The other paths that open a
+session from another were checked: the limit reopen keeps them (its record);
+reconnects keep the State; `/resume`, `/cwd` and the session-picker TUI's
+copy open a session of its own, on the hub's settings, as a session reopened
+from the list or after a restart does (a hub restart keeps none of a
+session's State). `tests/test_session_settings.py`,
+`tests/test_move_stops_original.py`, `tests/test_model_refused.py`.
 
 ## A test of when a limit stopped the session could not fail — FIXED (2026-12-16)
 
