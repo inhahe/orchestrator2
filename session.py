@@ -535,7 +535,7 @@ AGENT_REPORT_SHOWN_CHARS = 64 * 1024
 #: in a notification's ``<summary>`` ("finished", "is waiting on its own
 #: background work", "failed: ...", "was stopped by user", ...).
 _AGENT_SUMMARY = re.compile(
-    r'Agent "(.*?)" (?:finished|completed|failed|was |is |stopped|has )', re.S)
+    r'Agent "(.*?)" (finished|completed|failed|was |is |stopped|has )', re.S)
 
 
 def agent_report(name: str | None, status: str | None, interim: bool,
@@ -554,34 +554,50 @@ def agent_report(name: str | None, status: str | None, interim: bool,
             "text": text[:AGENT_REPORT_SHOWN_CHARS], "cut": cut}
 
 
-def agent_report_from_record(rec: dict) -> dict | None:
-    """The report in *rec*, a transcript record, as :func:`agent_report`
-    draws it: when *rec* is the notification of a background agent's stop
-    (``origin.kind`` "task-notification", with a ``<result>``), else None.
+def agent_report_from_text(text: str) -> dict | None:
+    """The report in *text*, a ``<task-notification>`` as the CLI hands it
+    to the model, as :func:`agent_report` draws it -- when it is a background
+    agent's, whose summary names it (``Agent "..." finished``), or carries a
+    ``<result>`` -- else None: a shell task's, say.
 
     The CLI writes the result XML-escaped (2.1.321), so it is unescaped back
-    to what the agent said; the summary names the agent and says whether it
-    is waiting on work of its own ("is waiting on its own background work")."""
-    origin = rec.get("origin")
-    if rec.get("type") != "user" or not isinstance(origin, dict) \
-            or origin.get("kind") != "task-notification":
+    to what the agent said; an agent stopped before it said anything has
+    none, and its report is drawn empty, as it is live.  It is interim when
+    the summary says the agent "is waiting on" work of its own, after its
+    description, or the note says the result "may be interim"."""
+    if not text.startswith("<task-notification>"):
         return None
-    text = _record_text(rec.get("message"))
     start = text.find("\n<result>")
     end = text.rfind("</result>")
-    if not text.startswith("<task-notification>") or start < 0 or end < start:
-        return None
-    result = html.unescape(text[start + len("\n<result>"):end])
+    has_result = 0 <= start < end
 
     def tag(name: str) -> str:
-        m = re.search(rf"<{name}>(.*?)</{name}>", text[:start], re.S)
+        head = text[:start] if has_result else text
+        m = re.search(rf"<{name}>(.*?)</{name}>", head, re.S)
         return html.unescape(m.group(1)) if m else ""
 
     summary = tag("summary")
     named = _AGENT_SUMMARY.match(summary)
+    if named is None and not has_result:
+        return None
+    result = html.unescape(text[start + len("\n<result>"):end]) if has_result else ""
+    interim = ((named is not None
+                and summary[named.start(2):].startswith("is waiting on"))
+               or "interim" in tag("note"))
     return agent_report(named.group(1) if named else None, tag("status") or None,
-                        "is waiting on" in summary or "interim" in tag("note"),
-                        result, task_id=tag("task-id") or None)
+                        interim, result, task_id=tag("task-id") or None)
+
+
+def agent_report_from_record(rec: dict) -> dict | None:
+    """The report in *rec*, a transcript record, when it is the CLI's
+    notification of a background agent's stop (``origin.kind``
+    "task-notification"; :func:`agent_report_from_text`), else None -- told
+    by its provenance, not its text, which the user could have pasted."""
+    origin = rec.get("origin")
+    if rec.get("type") != "user" or not isinstance(origin, dict) \
+            or origin.get("kind") != "task-notification":
+        return None
+    return agent_report_from_text(_record_text(rec.get("message")))
 
 
 def cut_off_turn(jsonl: Path, *,
@@ -3023,6 +3039,20 @@ def render_session_history(
                 "is_history": True,
             })
             rendered += 1
+            continue
+
+        # --- A background agent's report the CLI handed a running turn ---
+        # Recorded as the prompt above is (--verbatim-agent-reports).
+        att = rec.get("attachment") if t == "attachment" else None
+        if agent_reports and isinstance(att, dict) \
+                and att.get("type") == "queued_command" \
+                and att.get("commandMode") == "task-notification" \
+                and isinstance(att.get("prompt"), str) \
+                and att.get("source_uuid") not in user_uuids:
+            report = agent_report_from_text(att["prompt"].strip())
+            if report is not None:
+                messages.append({**report, "is_history": True})
+                rendered += 1
             continue
 
         # --- A prompt the user sent while a turn was running ---

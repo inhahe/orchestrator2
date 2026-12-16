@@ -373,6 +373,57 @@ def test_a_report_in_history_is_cut_too(tmp_path, monkeypatch):
     assert rep["text"] == "0123456789" and rep["cut"] == 3
 
 
+def test_a_description_that_says_waiting_is_not_taken_for_interim(tmp_path):
+    """Review: "is waiting on" was looked for in the whole summary, the
+    agent's own description included."""
+    msgs = _history(tmp_path, [_record(
+        "a1", 'Agent "Check what is waiting on the queue" finished', "Nothing is.",
+        note=FINAL_NOTE)])
+
+    [rep] = [m for m in msgs if m["type"] == "agent_report"]
+    assert rep["name"] == "Check what is waiting on the queue"
+    assert rep["interim"] is False
+
+
+def test_an_agent_stopped_before_it_said_anything_is_drawn_again(tmp_path):
+    """Review: live, its report reads that it said nothing; with no
+    <result>, history drew nothing at all."""
+    msgs = _history(tmp_path, [_record("a1", 'Agent "x" was stopped by user', None,
+                                       status="killed")])
+
+    [rep] = [m for m in msgs if m["type"] == "agent_report"]
+    assert (rep["name"], rep["status"], rep["text"]) == ("x", "stopped", "")
+
+
+def test_a_report_the_cli_handed_a_running_turn_is_drawn_again(tmp_path):
+    """The CLI can hand a notification to a turn that is running, between
+    its tool calls, and records it as a queued_command attachment
+    (commandMode "task-notification", as its source has it; not measured),
+    as it does a prompt the user sent then."""
+    note = _record("a1", 'Agent "mid-turn agent" finished', "Done meanwhile.")
+    msgs = _history(tmp_path, [
+        {"type": "attachment", "timestamp": "2026-12-16T16:51:32.056Z",
+         "attachment": {"type": "queued_command", "commandMode": "task-notification",
+                        "prompt": note["message"]["content"],
+                        "origin": {"kind": "task-notification"}}},
+        _reply(),
+    ])
+
+    [rep] = [m for m in msgs if m["type"] == "agent_report"]
+    assert (rep["name"], rep["text"]) == ("mid-turn agent", "Done meanwhile.")
+
+
+def test_off_a_report_handed_to_a_running_turn_is_not_drawn(tmp_path):
+    note = _record("a1", 'Agent "mid-turn agent" finished', "Done meanwhile.")
+    msgs = _history(tmp_path, [
+        {"type": "attachment", "attachment": {
+            "type": "queued_command", "commandMode": "task-notification",
+            "prompt": note["message"]["content"]}}], on=False)
+
+    assert not [m for m in msgs if m["type"] == "agent_report"]
+    assert "Done meanwhile" not in json.dumps(msgs)
+
+
 def test_only_the_clis_own_record_is_read_as_a_report():
     """By its provenance, not its text: a prompt the user pasted a
     notification into is the user's."""

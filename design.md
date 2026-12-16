@@ -2534,7 +2534,15 @@ So the live block comes from the notification (an agent's by its row's task
 type, or, for one never seen to start, by its Agent tool use in the tool
 history), and the history's from the record (`session.agent_report_from_record`,
 unescaped: `render_session_history(..., agent_reports=...)`, from the session's
-option when the history is drawn), the two built by one `session.agent_report`
+option when the history is drawn). History reads it as the model got it
+(`agent_report_from_text`): an agent's by the summary naming it, interim by
+the words after its description ("is waiting on …") or the note -- not by the
+description, which may say anything -- and one stopped before it said
+anything, with no `<result>`, drawn empty as it is live. A notification the
+CLI handed a turn that was running is recorded as a `queued_command`
+attachment (`commandMode` "task-notification", from the CLI's source, not
+measured), as a prompt sent then is, and drawn from there. The two are built
+by one `session.agent_report`
 and drawn by one `chat.js _addAgentReport`, rendered as the session's replies
 are and kept out of any group of activity. A notification the CLI carried to
 the next prompt without a turn of its own (`queueTranscriptOnly`) is drawn as

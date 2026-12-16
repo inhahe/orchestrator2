@@ -11120,12 +11120,28 @@ BGENDED_MUTATIONS = [
 # A background agent's report, word for word (--verbatim-agent-reports).
 REPORTS_MUTATIONS = [
     ("history shows the report XML-escaped, as the CLI wrote it",
-     "    result = html.unescape(text[start + len(\"\\n<result>\"):end])\n",
-     "    result = text[start + len(\"\\n<result>\"):end]\n"),
+     "    result = html.unescape(text[start + len(\"\\n<result>\"):end]) if has_result else \"\"\n",
+     "    result = text[start + len(\"\\n<result>\"):end] if has_result else \"\"\n"),
 
     ("a shell task's notification is drawn as a report",
-     "    if not text.startswith(\"<task-notification>\") or start < 0 or end < start:\n",
-     "    if not text.startswith(\"<task-notification>\"):\n"),
+     "    if named is None and not has_result:\n        return None\n",
+     ""),
+
+    ("an agent stopped before it said anything is not drawn again",
+     "    if named is None and not has_result:\n",
+     "    if not has_result:\n"),
+
+    ("history reads interim from the agent's own description too",
+     "                and summary[named.start(2):].startswith(\"is waiting on\"))\n",
+     "                and \"is waiting on\" in summary)\n"),
+
+    ("history drops a report the CLI handed a running turn",
+     "                and att.get(\"commandMode\") == \"task-notification\" \\\n",
+     "                and att.get(\"commandMode\") == \"never\" \\\n"),
+
+    ("history draws a report handed to a running turn with the option off",
+     "        if agent_reports and isinstance(att, dict) \\\n",
+     "        if isinstance(att, dict) \\\n"),
 
     ("a record is read as a report by its text, whoever wrote it",
      "    if rec.get(\"type\") != \"user\" or not isinstance(origin, dict) \\\n"
@@ -11133,12 +11149,12 @@ REPORTS_MUTATIONS = [
      ""),
 
     ("a name with quotes in it is cut at the first",
-     "    r'Agent \"(.*?)\" (?:finished|completed|failed|was |is |stopped|has )', re.S)\n",
-     "    r'Agent \"(.*?)\"', re.S)\n"),
+     "    r'Agent \"(.*?)\" (finished|completed|failed|was |is |stopped|has )', re.S)\n",
+     "    r'Agent \"(.*?)\"()', re.S)\n"),
 
     ("an interim report in history is not marked so",
-     "                        \"is waiting on\" in summary or \"interim\" in tag(\"note\"),\n",
-     "                        False,\n"),
+     "               or \"interim\" in tag(\"note\"))\n",
+     "               and False)\n"),
 
     ("a killed agent is not said to have stopped",
      "            \"status\": \"stopped\" if status in (\"killed\", \"cancelled\") else status,\n",
