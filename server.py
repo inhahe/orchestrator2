@@ -654,6 +654,7 @@ _picker_mode: bool = False
 # ``lobby_clients`` holds tabs sitting at the lobby, not attached to any
 # session.
 from session_runtime import LIVE_STATE_KEYS, SessionRuntime  # noqa: E402
+import loop_watchdog  # noqa: E402
 import proc_guard  # noqa: E402
 import ws_channel  # noqa: E402
 
@@ -1404,6 +1405,8 @@ def _move_dirs_payload(limit: int = 40) -> list[dict[str, Any]]:
 # Background tasks for periodic updates.
 _ticker_task: asyncio.Task | None = None
 _model_task: asyncio.Task | None = None
+# Logs a stall of the event loop, with its stack (loop_watchdog).
+_loop_watchdog: loop_watchdog.LoopWatchdog | None = None
 
 
 def _model_list_key() -> str | None:
@@ -1937,7 +1940,7 @@ def _seed_primary_session(cfg: Config) -> tuple[Config, str | None, str | None]:
 async def lifespan(app: FastAPI):
     """Start background tasks on startup, clean up on shutdown."""
     global config, state, theme, _ticker_task, _model_task, _picker_mode
-    global _default_runtime
+    global _default_runtime, _loop_watchdog
 
     # --- Startup ---
     # This runs *before* uvicorn begins accepting connections, so keep it
@@ -1952,6 +1955,8 @@ async def lifespan(app: FastAPI):
     # does this — the --detach parent must not, or it would take its own
     # replacement down with it when it exits.)
     proc_guard.install_process_reaper()
+    _loop_watchdog = loop_watchdog.LoopWatchdog(asyncio.get_running_loop())
+    _loop_watchdog.start()
 
     if config is None:
         config = parse_args()
@@ -2022,6 +2027,7 @@ async def lifespan(app: FastAPI):
     yield
 
     # --- Shutdown ---
+    _loop_watchdog.stop()
     await _broadcast_shutdown("Server shutting down.")
     if bridge:
         # The hub is exiting, not this session closing: its loop is restored

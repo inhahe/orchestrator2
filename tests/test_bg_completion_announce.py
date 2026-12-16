@@ -47,18 +47,26 @@ def _completions(sent: list[dict]) -> list[dict]:
 
 
 def _announce(br, task_id, *, status="completed", summary=None,
-              output=None, source="task_notification"):
+              output_file=None, source="task_notification"):
     asyncio.run(br._announce_bg_completion(
         task_id=task_id, status=status, summary=summary,
-        output=output, source=source,
+        output_file=output_file, source=source,
     ))
 
 
-def test_a_registered_task_reports_with_its_name():
+def _output(tmp_path, text: str) -> str:
+    """An output file holding *text*, as the CLI writes one."""
+    path = tmp_path / "t.output"
+    path.write_text(text, encoding="utf-8", newline="")
+    return str(path)
+
+
+def test_a_registered_task_reports_with_its_name(tmp_path):
     br, state, sent = _bridge()
     register_bg_task(state, "t1", "local_bash", "Find light area usage in scenes")
 
-    _announce(br, "t1", summary="completed (exit code 0)", output="3 hits")
+    _announce(br, "t1", summary="completed (exit code 0)",
+              output_file=_output(tmp_path, "3 hits"))
 
     done = _completions(sent)
     assert len(done) == 1
@@ -67,7 +75,7 @@ def test_a_registered_task_reports_with_its_name():
     assert done[0]["output"] == "3 hits"
 
 
-def test_a_task_we_never_saw_start_is_still_reported():
+def test_a_task_we_never_saw_start_is_still_reported(tmp_path):
     """The bug: a bg task surviving a --continue/--resume completes, and the
     UI said nothing at all — so the model resuming looked causeless."""
     br, _state, sent = _bridge()
@@ -75,7 +83,7 @@ def test_a_task_we_never_saw_start_is_still_reported():
     _announce(br, "bgl8jatjt",
               summary='Background command "Find light area usage" completed '
                       '(exit code 0)',
-              output="exit 0")
+              output_file=_output(tmp_path, "exit 0"))
 
     done = _completions(sent)
     assert len(done) == 1, \
@@ -122,11 +130,12 @@ def test_a_duplicate_completion_stays_silent():
     assert len(_completions(sent)) == 1, "duplicate completion rendered twice"
 
 
-def test_a_failure_is_reported_with_its_status():
+def test_a_failure_is_reported_with_its_status(tmp_path):
     br, state, sent = _bridge()
     register_bg_task(state, "t1", "local_bash", "x")
 
-    _announce(br, "t1", status="failed", output="boom")
+    _announce(br, "t1", status="failed", output_file=_output(tmp_path, "boom"))
 
     done = _completions(sent)
     assert len(done) == 1 and done[0]["status"] == "failed"
+    assert done[0]["output"] == "boom"

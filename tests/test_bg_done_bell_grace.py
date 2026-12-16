@@ -253,7 +253,7 @@ def test_the_completion_path_defers_rather_than_ringing_inline(monkeypatch):
         st = br.state
         st.background_tasks["t1"] = {"seq": 1, "name": "Boot test", "status": "running"}
         await br._announce_bg_completion(
-            task_id="t1", status="completed", summary=None, output=None,
+            task_id="t1", status="completed", summary=None, output_file=None,
             source="task_updated")
         assert br._bg_done_bell_task is not None
         assert _bells(sent) == []

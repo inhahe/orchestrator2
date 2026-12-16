@@ -1,5 +1,33 @@
 # Known issues / tech debt — orchestrator2
 
+## Each finished background agent froze the hub for seconds — FIXED (2026-12-16)
+
+Reported in "Unreal room 2": "the webpage keeps hanging for a few seconds at a
+time". Measured with a probe polling `/api/ready` every 100 ms and py-spy dumps
+taken during the stall: at 07:09:11, when the session's background agent
+finished, the hub's event loop stopped answering for 4.8 s, every dump in
+`websockets ... permessage_deflate.encode` under `ws_channel.ClientChannel._run`.
+Two instrumented tabs on the session each received one 60.5 MB `bg_complete`
+message and spent 0.8 s of main thread on it (receive, `JSON.parse`, then
+`_addBgComplete`'s regex passes and `innerHTML`). No other stall in 25
+minutes of probing, and a long-lived tab with 1,840 messages (41k elements)
+lays out in 12 ms: neither the DOM nor the history replay was the cause.
+
+The message was the agent's output file, which for a background agent is its
+whole transcript: 60 MB, 125 lines of base64 screenshots, growing each time
+the agent was resumed (ten completions since 05:57). Both completion handlers
+read the whole file on the event loop (the duplicate one too) and sent it to
+every tab on the session, where the hub serialised and compressed it once per
+tab (~1.2 s each); a message that size also empties the session's 4 MB
+replay buffer, so a tab that reconnected after it reloaded its whole history.
+
+Fixed in `tool_manager.read_task_output`, read in a thread and only for the
+first completion: an agent's row shows its last reply; any other task's
+shows its last 64 KB, saying what is left out (design.md, "What a finished
+background task's row shows"). The next stall says itself in the log:
+`loop_watchdog` logs a loop silent for 1 s with its stack, and `ws_channel`
+logs a message over 4 MB with its type (design.md §5).
+
 ## A /rename that meets a turn of the model's can have its hand-off overtaken — OPEN (found 2026-12-15)
 
 `_run_pending_cli_command` (sdk_bridge.py), on meeting a non-synthetic

@@ -52,6 +52,13 @@ _COALESCE_TYPES: frozenset[str] = frozenset({
     "session_list",
 })
 
+# A message this large is said in the log, with its type.  Each copy of it is
+# serialised and then compressed (permessage-deflate) on the event loop, once
+# per tab, and parsed on the tab's main thread: 60 MB cost the loop 1.2 s per
+# tab and each tab 0.8 s.  The size of a reconnecting tab's replay buffer
+# (session_runtime.REPLAY_MAX_BYTES), which a message this large empties.
+LARGE_MESSAGE_BYTES = 4 * 1024 * 1024
+
 
 class ClientChannel:
     """Outbound queue + writer task for a single WebSocket."""
@@ -92,7 +99,13 @@ class ClientChannel:
                     continue
                 msg = self._queue.popleft()
                 try:
-                    await self.ws.send_text(json.dumps(msg, default=str))
+                    data = json.dumps(msg, default=str)
+                    if len(data) > LARGE_MESSAGE_BYTES:
+                        log.warning("sending a tab a %.1f MB %s message: the "
+                                    "event loop compresses it, and the tab "
+                                    "parses it, before anything else",
+                                    len(data) / 1e6, msg.get("type"))
+                    await self.ws.send_text(data)
                 except Exception:
                     # Client is gone / socket broken.  Stop; the receive loop's
                     # teardown will unregister us.

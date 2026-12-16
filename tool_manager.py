@@ -6,6 +6,8 @@ State, and produces the structured dicts that the WebSocket broadcasts.
 
 from __future__ import annotations
 
+import json
+import os
 import time
 from typing import Any
 
@@ -403,6 +405,113 @@ def complete_bg_task(
         }
 
     return entry
+
+
+# What a finished background task's row shows of its output file.  The file
+# can be any size: a shell task's whole stdout, and for a background agent its
+# whole transcript, screenshots and all, which grows each time the agent is
+# resumed.  Every viewing tab is sent the row, and the hub compresses each copy
+# on its event loop.
+TASK_OUTPUT_SHOWN_BYTES = 64 * 1024
+# How far from the end of an agent's transcript its last reply is looked for.
+# The reply is normally its last record, but a tool result just before it can
+# hold screenshots of a few MB each.
+AGENT_REPLY_SCAN_BYTES = 8 * 1024 * 1024
+
+
+def read_task_output(path: str | os.PathLike[str] | None) -> str | None:
+    """What a finished background task's row shows of its output file.
+
+    *path* is the file the CLI wrote the task's output to.  For a background
+    agent that file is the agent's transcript, so the row shows the agent's
+    last reply, as the CLI reports it to the model.  For any other task it
+    shows the file's last ``TASK_OUTPUT_SHOWN_BYTES``, first saying how much
+    is left out and where the whole is.  None when there is no file, or an
+    agent's transcript has no reply in its last ``AGENT_REPLY_SCAN_BYTES``:
+    its raw records are never shown.
+
+    Blocking (it reads the file): run it in a thread.
+    """
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            transcript = _is_transcript(f.read(4096))
+            size = f.seek(0, os.SEEK_END)
+            want = AGENT_REPLY_SCAN_BYTES if transcript else TASK_OUTPUT_SHOWN_BYTES
+            f.seek(max(0, size - want))
+            tail = f.read(want)
+    except OSError:
+        return None
+    if transcript:
+        reply = _last_reply(tail)
+        if reply is None or len(reply) <= TASK_OUTPUT_SHOWN_BYTES:
+            return reply
+        return (reply[:TASK_OUTPUT_SHOWN_BYTES]
+                + f"\n[… {len(reply) - TASK_OUTPUT_SHOWN_BYTES:,} more characters"
+                f" in {os.fspath(path)}]")
+    left_out = size - len(tail)
+    if left_out > 0:
+        # From the first whole line, rather than mid-line or mid-character.
+        cut = tail.find(b"\n") + 1
+        if 0 < cut < len(tail):
+            tail, left_out = tail[cut:], left_out + cut
+    # Line ends read as text mode reads them, "\r\n" and a lone "\r" as "\n".
+    text = tail.decode("utf-8", errors="replace")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    if left_out <= 0:
+        return text
+    return (f"[{left_out:,} bytes of earlier output not shown; all of it is in "
+            f"{os.fspath(path)}]\n" + text)
+
+
+def _is_transcript(head: bytes) -> bool:
+    """Whether *head*, a file's first bytes, begins a Claude Code transcript:
+    one JSON record per line, each carrying ``isSidechain``."""
+    return head.startswith(b"{") and b'"isSidechain":' in head.split(b"\n", 1)[0]
+
+
+def _last_reply(tail: bytes) -> str | None:
+    """The text of the last assistant message in *tail*, the end of a
+    transcript, or None.  A message's blocks can be records of their own
+    (thinking, then text), so the text of every record of that message is
+    joined; its first record may lie before *tail*, which then keeps what
+    is in it."""
+    found = False
+    msg_id: Any = None
+    texts: list[str] = []
+    for raw in reversed(tail.split(b"\n")):
+        msg = _assistant_message(raw)
+        if msg is None or (found and msg.get("id") != msg_id):
+            if found:
+                break           # the reply's records end here
+            continue
+        content = msg.get("content")
+        blocks = content if isinstance(content, list) else [content]
+        said = [b.get("text") if isinstance(b, dict) else b for b in blocks]
+        said = [t.strip() for t in said if isinstance(t, str) and t.strip()]
+        if not found:
+            if not said:
+                continue        # a tool call after its last words
+            found, msg_id = True, msg.get("id")
+        texts[:0] = said
+    return "\n\n".join(texts) if found else None
+
+
+def _assistant_message(raw: bytes) -> dict[str, Any] | None:
+    """The message of *raw*, a transcript line, when it is the assistant's."""
+    # Looked for before parsing: most lines are tool results, some of them
+    # megabytes of screenshot.
+    if b'"assistant"' not in raw:
+        return None
+    try:
+        rec = json.loads(raw)
+    except ValueError:
+        return None             # the tail's first line, cut short
+    if not isinstance(rec, dict) or rec.get("type") != "assistant":
+        return None
+    msg = rec.get("message")
+    return msg if isinstance(msg, dict) else None
 
 
 # ---------------------------------------------------------------------------

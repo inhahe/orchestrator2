@@ -10009,8 +10009,8 @@ BGAGENT_MUTATIONS = [
 
     ("a killed task's output is lost with the notification that is dropped "
      "as a duplicate",
-     "        if output is None and entry and entry.get(\"output_path\"):\n",
-     "        if False:\n"),
+     "        output_file = output_file or (entry or {}).get(\"output_path\")\n",
+     ""),
 
     ("a job a background agent starts has no command: its process is never "
      "found, and a hung one holds the session's gates for good",
@@ -10199,10 +10199,99 @@ BGCHAT_MUTATIONS = [
 ]
 
 
+BGOUTPUT_MUTATIONS = [
+    ("a background agent's transcript is shown as output, its end cut off "
+     "JSON, and not its reply",
+     "            transcript = _is_transcript(f.read(4096))\n",
+     "            transcript = False\n"),
+
+    ("a shell task's output is read and sent whole, however large",
+     "            want = AGENT_REPLY_SCAN_BYTES if transcript else TASK_OUTPUT_SHOWN_BYTES\n",
+     "            want = size\n"),
+
+    ("a cut output does not say that it is cut, or where the rest is",
+     "    if left_out <= 0:\n        return text\n",
+     "    if True:\n        return text\n"),
+
+    ("a cut output starts mid-line",
+     "            tail, left_out = tail[cut:], left_out + cut\n",
+     "            pass\n"),
+
+    ("an output's line ends are not read as text mode reads them",
+     "    text = text.replace(\"\\r\\n\", \"\\n\").replace(\"\\r\", \"\\n\")\n",
+     ""),
+
+    ("the agent's earlier messages are joined to its reply",
+     "        if msg is None or (found and msg.get(\"id\") != msg_id):\n",
+     "        if msg is None:\n"),
+
+    ("an agent stopped after a tool call shows no reply",
+     "                continue        # a tool call after its last words\n",
+     "                return None\n"),
+
+    ("an agent's reply is sent whole, however long",
+     "        if reply is None or len(reply) <= TASK_OUTPUT_SHOWN_BYTES:\n",
+     "        if True:\n"),
+]
+
+
+BGOUTPUT_BRIDGE_MUTATIONS = [
+    ("a finished task's output file is read on the event loop",
+     "        output = (await asyncio.to_thread(read_task_output, output_file)\n",
+     "        output = (read_task_output(output_file)\n"),
+]
+
+
+LOOPWATCH_MUTATIONS = [
+    ("a stall is reported without where the loop is",
+     "        return \"\".join(traceback.format_stack(frame)[-STACK_FRAMES:]).rstrip()\n",
+     "        return \"\"\n"),
+
+    ("the end of a stall is never said, nor how long it was",
+     "                if self._stall_from is not None:\n",
+     "                if False:\n"),
+
+    ("one stall is reported again at every look",
+     "            if self._stall_from is None:\n",
+     "            if True:\n"),
+
+    ("the heartbeat beats once, and a loop that answers is reported stuck",
+     "            self._handle = self.loop.call_later(self.beat, self._beat)\n",
+     "            pass\n"),
+
+    ("a loop between runs is reported stuck",
+     "            if not self.loop.is_running():\n",
+     "            if False:\n"),
+
+    ("the thread outlives its loop",
+     "            if self.loop.is_closed():\n                return\n",
+     "            if False:\n                return\n"),
+]
+
+
+BIGMSG_MUTATIONS = [
+    ("a message large enough to stall the loop goes unsaid",
+     "                    if len(data) > LARGE_MESSAGE_BYTES:\n",
+     "                    if False:\n"),
+
+    ("every message is said to be large",
+     "                    if len(data) > LARGE_MESSAGE_BYTES:\n",
+     "                    if True:\n"),
+]
+
+
 
 TARGETS = {
     "chat": ("static/chat.js", "tests/hidden_window.test.js",
              CHAT_MUTATIONS, "node"),
+    "bgoutput": ("tool_manager.py", "tests/test_bg_task_output.py",
+                 BGOUTPUT_MUTATIONS, "pytest"),
+    "bgoutput-bridge": ("sdk_bridge.py", "tests/test_bg_task_output.py",
+                        BGOUTPUT_BRIDGE_MUTATIONS, "pytest"),
+    "loopwatch": ("loop_watchdog.py", "tests/test_loop_watchdog.py",
+                  LOOPWATCH_MUTATIONS, "pytest"),
+    "bigmsg": ("ws_channel.py", "tests/test_loop_watchdog.py",
+               BIGMSG_MUTATIONS, "pytest"),
     "movecmd": ("static/commands.js", "tests/reconnect_on_show.test.js",
                 MOVECMD_MUTATIONS, "node"),
     "panelstoggle": ("static/status.js", "tests/reconnect_on_show.test.js",

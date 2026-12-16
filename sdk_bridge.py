@@ -198,6 +198,7 @@ from tool_manager import (
     format_tool_result_msg,
     format_tool_use_msg,
     note_stated_output,
+    read_task_output,
     register_bg_task,
     register_thinking,
     register_tool_use,
@@ -930,14 +931,6 @@ def _btw_text_blocks(msg: Any) -> list[str]:
         if isinstance(text, str) and text.strip():
             out.append(text)
     return out
-
-
-def _read_text_or_none(path: str) -> str | None:
-    """The text of the file at *path*, or None when it cannot be read."""
-    try:
-        return Path(path).read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
 
 
 def _message_snippet(msg: Any, limit: int = 120) -> str:
@@ -5714,9 +5707,16 @@ class SDKBridge:
 
     async def _announce_bg_completion(
         self, *, task_id: str, status: str, summary: str | None,
-        output: str | None, source: str,
+        output_file: str | None, source: str,
     ) -> None:
         """Render a background task's completion — and say so in the log.
+
+        *output_file* is the file the message that ended the task names as
+        its output, or None.  What the row shows of it is read only for the
+        first completion, after the duplicate check, in a thread, and bounded
+        (``read_task_output``): the file can be tens of MB -- a background
+        agent's is its whole transcript -- and every tab on the session is
+        sent the row, serialised and compressed on the event loop.
 
         Both callers (``task_notification`` and ``task_updated``) used to be
         ``if entry: ...`` with no ``else``, so a completion for a task this
@@ -5767,11 +5767,12 @@ class SDKBridge:
         # The command kept on the row when the task started: the tool use it
         # came from may have aged out since.
         cmd = (entry.get("command") or self._bg_task_command(entry)) if entry else None
-        # What the task wrote, from the file its start stated, when the
-        # message that ended it carries none: a "killed" patch never does, and
+        # What the task wrote; from the file its start stated when the
+        # message that ended it names none: a "killed" patch never does, and
         # the notification after it, which would, is a duplicate.
-        if output is None and entry and entry.get("output_path"):
-            output = await asyncio.to_thread(_read_text_or_none, entry["output_path"])
+        output_file = output_file or (entry or {}).get("output_path")
+        output = (await asyncio.to_thread(read_task_output, output_file)
+                  if output_file else None)
         # Send the model's summary and the task's actual stdout as *separate*
         # fields so the UI can show command, summary AND output.  Drop a
         # "summary" that's just the command repeated.
@@ -5924,20 +5925,12 @@ class SDKBridge:
 
         elif subtype == "task_notification":
             # Background task completion.
-            task_id = getattr(msg, "task_id", None) or ""
-            status = getattr(msg, "status", None) or "completed"
-            summary = getattr(msg, "summary", None)
-            # The SDK stores actual task output in a file.
-            output_file = getattr(msg, "output_file", None)
-            output = None
-            if output_file:
-                try:
-                    output = Path(output_file).read_text(encoding="utf-8", errors="replace")
-                except Exception:
-                    pass
             await self._announce_bg_completion(
-                task_id=task_id, status=status, summary=summary,
-                output=output, source="task_notification",
+                task_id=getattr(msg, "task_id", None) or "",
+                status=getattr(msg, "status", None) or "completed",
+                summary=getattr(msg, "summary", None),
+                output_file=getattr(msg, "output_file", None),
+                source="task_notification",
             )
 
         elif subtype == "task_started":
@@ -6053,19 +6046,11 @@ class SDKBridge:
             patch = d.get("patch") if isinstance(d.get("patch"), dict) else {}
             status = patch.get("status")
             if status in TASK_END_STATUSES:
-                summary = patch.get("summary")
-                output_file = patch.get("output_file") or d.get("output_file")
-                output = None
-                if output_file:
-                    try:
-                        output = Path(output_file).read_text(
-                            encoding="utf-8", errors="replace",
-                        )
-                    except Exception:
-                        pass
                 await self._announce_bg_completion(
-                    task_id=task_id, status=status, summary=summary,
-                    output=output, source="task_updated",
+                    task_id=task_id, status=status,
+                    summary=patch.get("summary"),
+                    output_file=patch.get("output_file") or d.get("output_file"),
+                    source="task_updated",
                 )
 
         # Rate limit info (may be on any system message).

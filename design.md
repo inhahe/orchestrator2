@@ -115,7 +115,8 @@ Three layers, deliberately separated:
 |---|---|
 | `server.py` | Starlette app, routes, WebSocket endpoint, startup/shutdown lifespan, hub registry (`runtimes`), lobby protocol, `_send_initial_state`, restart/shutdown, session picker |
 | `session_runtime.py` | `SessionRuntime` — one live session: `rid`, `config`, `state`, `bridge`, `clients`, `meta()` for the lobby, `broadcast()`, idle timer |
-| `ws_channel.py` | Per-socket outbound queue + writer task; snapshot coalescing |
+| `ws_channel.py` | Per-socket outbound queue + writer task; snapshot coalescing; logs a message over `LARGE_MESSAGE_BYTES` |
+| `loop_watchdog.py` | Logs a stall of the event loop of a second or more, with the loop thread's stack (§5). Stdlib only |
 | `sdk_bridge.py` | `SDKBridge`: SDK connection, `worker_loop`, `_message_dispatcher`, turn management, the wakeup loop, the resume after a usage limit (§6h) |
 | `limit_resume.py` | `--resume-after-limit` without the bridge (§6h): what stopped a session, read from its transcript; its last prompt; the resume prompt; and the on-disk schedule the hub reopens sessions from |
 | `record_store.py` | `RecordStore`: one small JSON record per session, kept across hub restarts, read back only into its own slot, moved when the session's id changes. Under `wakeup_store` and `limit_resume` |
@@ -900,6 +901,30 @@ Shutdown calls `ws_channel.drain_all(timeout)` so the goodbye actually lands.
 Wi-Fi applying TCP backpressure would stall the whole event loop, which is what
 made `/help` and `/cls` appear to hang for minutes mid-turn.
 
+**What a message costs grows with its size, once per tab, on the event loop.**
+The writer serialises each message for its own socket, and uvicorn's
+websockets then compresses it (permessage-deflate, which browsers negotiate)
+synchronously, on the loop: about 1 s per tab for 60 MB. The tab then parses
+it on its main thread before anything else it was sent. So nothing broadcast
+may be unbounded. Reported 2026-12-16 ("the webpage keeps hanging for a few
+seconds at a time"): every completion of a background agent sent its whole
+transcript (§6, "What a finished background task's row shows"), and the loop
+stopped for 4.8 s with four tabs on the session, each tab for 0.8 s more.
+
+Two diagnostics make the next such stall a log line rather than a probe and
+py-spy from outside:
+
+- `ws_channel` logs a message over `LARGE_MESSAGE_BYTES` (4 MB, the size of
+  a session's replay buffer, which one such message empties) with its type.
+- `loop_watchdog.LoopWatchdog`, started by the lifespan: a callback on the
+  loop notes the time every 0.25 s, and a daemon thread checks it. A loop
+  silent for 1 s is logged once per stall, with the loop thread's stack as
+  it is then (`sys._current_frames`), and again with the stall's length once
+  the loop answers. A loop that is not running is not stuck; a closed one
+  ends the thread.
+
+Tests: `tests/test_loop_watchdog.py`; mutation targets `loopwatch`, `bigmsg`.
+
 ---
 
 ## 6. Turn flow (`sdk_bridge.py`)
@@ -1393,6 +1418,31 @@ nobody was tracking. `task_started`, `task_notification` and `task_updated` now
 all log, so a completion with no matching start line identifies this case
 directly.
 
+**What a finished background task's row shows of its output file —
+`tool_manager.read_task_output`.** The two messages that end a task name its
+output file, and the helper reads it only for the first of them, after the
+duplicate check, in a thread. What it reads is bounded, because the file is
+not: a shell task's is its whole stdout, and a background agent's is its whole
+transcript, screenshots and all, growing each time the agent is resumed. Both
+handlers used to read the whole file on the event loop and send all of it in
+`output`; in the session that reported "the webpage keeps hanging", the agent's
+transcript was 60 MB, and every one of its completions stopped the hub's loop
+for 4.8 s and each tab's main thread for 0.8 s (§5). Now:
+
+- A file that begins like a transcript (a JSON record carrying `isSidechain`)
+  shows the agent's last reply: the text of its last assistant message with
+  any, looked for in the last 8 MB (`AGENT_REPLY_SCAN_BYTES`), the text of
+  every record of that message joined. It is what the CLI hands the model as
+  the agent's result, and the only part of the transcript a person wants
+  here. No reply there, and the row shows no output: raw records never.
+- Any other file shows its last 64 KB (`TASK_OUTPUT_SHOWN_BYTES`) from the
+  first whole line, under a line saying how many bytes are left out and the
+  file that has them all. A reply longer than that is cut at its end, saying
+  so.
+
+Tests: `tests/test_bg_task_output.py`; mutation targets `bgoutput`,
+`bgoutput-bridge`.
+
 **The server no longer announces an interrupt it can't vouch for.** The other
 half of *"it says it's interrupted but then it keeps working"* was literal:
 `server.py` broadcast `"Turn interrupted."` the instant Ctrl-C arrived, before
@@ -1872,8 +1922,9 @@ turn of the session"). A task ends at whichever comes first of its
 (`TASK_END_STATUSES`, the SDK's terminal ones: "killed" is what the CLI
 sends for a task it was asked to stop, and the notification after it is
 sometimes left out). The later of the two is a duplicate, so what a task
-wrote, when the message that ended it carries none (a patch never does), is
-read from the output file its start stated. An ended task is drawn as it
+wrote, when the message that ended it names no output file (a patch never
+does), is read from the one its start stated, bounded as "What a
+finished background task's row shows" says. An ended task is drawn as it
 ended, in the panel (✓, ✗, or ◼ for a stop, "killed" included) and in the
 chat ("Background task stopped").
 
