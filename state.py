@@ -982,12 +982,18 @@ def session_settings(state: State, config: Config) -> dict[str, str | None]:
     taken; ``cli_path``, the Claude Code binary, or None for the bundled one
     (a session has the hub's unless its launch gave one); ``bell_on``, the
     set ``/bell`` made, ``"none"`` for none; and ``thinking``, ``"on"`` or
-    ``"off"`` as ``/thinking`` left it."""
-    return {"model": state.model or "auto",
-            "effort": state.effort or "auto",
+    ``"off"`` as ``/thinking`` left it.  Read defensively, as ``/move`` reads
+    the rest: what a state does not have is None, the hub's."""
+    missing = object()
+    model = getattr(state, "model", missing)
+    effort = getattr(state, "effort", missing)
+    bells = getattr(state, "bell_events", missing)
+    thinking = getattr(state, "thinking_enabled", missing)
+    return {"model": None if model is missing else model or "auto",
+            "effort": None if effort is missing else effort or "auto",
             "cli_path": getattr(config, "cli_path", None),
-            "bell_on": " ".join(sorted(state.bell_events)) or "none",
-            "thinking": "on" if state.thinking_enabled else "off"}
+            "bell_on": None if bells is missing else " ".join(sorted(bells)) or "none",
+            "thinking": None if thinking is missing else "on" if thinking else "off"}
 
 
 def set_session_option(state: State, name: str, on: bool) -> None:

@@ -11348,20 +11348,24 @@ SETTINGS_STATE_MUTATIONS = [
      "            \"cli_path\": None,\n"),
 
     ("a reopened session rings the launch's bell, not the one /bell set",
-     "            \"bell_on\": \" \".join(sorted(state.bell_events)) or \"none\",\n",
+     "            \"bell_on\": None if bells is missing else \" \".join(sorted(bells)) or \"none\",\n",
      "            \"bell_on\": getattr(config, \"bell_on\", None),\n"),
 
     ("a session with no bell hands on nothing, and rings the hub's",
-     "            \"bell_on\": \" \".join(sorted(state.bell_events)) or \"none\",\n",
-     "            \"bell_on\": \" \".join(sorted(state.bell_events)),\n"),
+     "            \"bell_on\": None if bells is missing else \" \".join(sorted(bells)) or \"none\",\n",
+     "            \"bell_on\": None if bells is missing else \" \".join(sorted(bells)),\n"),
+
+    ("/thinking off is left behind",
+     "            \"thinking\": None if thinking is missing else \"on\" if thinking else \"off\"}\n",
+     "            \"thinking\": None}\n"),
+
+    ("a state without one of them fails the move",
+     "    model = getattr(state, \"model\", missing)\n",
+     "    model = state.model\n"),
 
     ("--model auto is sent to the CLI as a model id",
      "        model=None if config.model in (None, \"auto\") else config.model,\n",
      "        model=config.model,\n"),
-
-    ("/thinking off is left behind",
-     "            \"thinking\": \"on\" if state.thinking_enabled else \"off\"}\n",
-     "            \"thinking\": None}\n"),
 ]
 
 SETTINGS_SERVER_MUTATIONS = [

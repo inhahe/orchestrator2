@@ -63,6 +63,15 @@ def test_none_is_said():
     assert got["thinking"] == "on"
 
 
+
+def test_a_state_without_them_hands_on_the_hubs():
+    """Read defensively, as /move reads the rest: a runtime missing one
+    moves without it, rather than the move failing."""
+    import types
+    got = session_settings(types.SimpleNamespace(), types.SimpleNamespace())
+    assert got == {"model": None, "effort": None, "cli_path": None,
+                   "bell_on": None, "thinking": None}
+
 def test_the_limit_record_keeps_the_same():
     """One list of what a session runs with, for the move and the reopen."""
     st, cfg = _state()
