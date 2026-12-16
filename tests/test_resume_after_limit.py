@@ -1343,11 +1343,13 @@ def test_a_due_session_is_reopened_as_it_ran(tmp_path, monkeypatch):
     """Review: it was reopened on the hub's model, effort and CLI."""
     limit_resume.save(str(tmp_path), SID, due_at=NOW - 5, resets_at=NOW - 65,
                       settings={"model": "claude-opus-5-5", "effort": "max",
-                                "cli_path": "C:/claude-new.exe", "bell_on": "none"})
+                                "cli_path": "C:/claude-new.exe", "bell_on": "none",
+                                "thinking": "off"})
     opened = _reopen(monkeypatch, limit_resume.load(str(tmp_path), SID))
     assert opened == [{"cwd": str(tmp_path), "resume": SID, "config_dir": None,
                        "model": "claude-opus-5-5", "effort": "max",
                        "cli_path": "C:/claude-new.exe", "bell_on": "none",
+                       "thinking": "off",
                        "resume_after_limit": True, "session_options": {}}]
     assert limit_resume.load(str(tmp_path), SID)["reopens"] == 1
 
@@ -1496,6 +1498,7 @@ def test_the_record_keeps_no_model_as_none(tmp_path, monkeypatch):
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit",
                         "--model", "claude-opus-5-5")
     st.model = None
+    st.thinking_enabled = False                  # /thinking off
 
     async def go():
         br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
@@ -1503,7 +1506,8 @@ def test_the_record_keeps_no_model_as_none(tmp_path, monkeypatch):
         _stop_timers(br)
 
     asyncio.run(go())
-    assert limit_resume.load(str(tmp_path), SID)["model"] == "auto"
+    rec = limit_resume.load(str(tmp_path), SID)
+    assert rec["model"] == "auto" and rec["thinking"] == "off"
 
 
 def test_the_record_keeps_the_sessions_own_options(tmp_path, monkeypatch):

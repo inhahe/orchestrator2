@@ -973,19 +973,21 @@ def session_settings(state: State, config: Config) -> dict[str, str | None]:
     """What the session of *state* and *config* runs with that its own
     commands can change after it opens -- so that a runtime opened from it
     runs as it did, and not on the hub's ``--model``, ``--effort``,
-    ``--cli-path`` and ``--bell``: the copy ``/move`` makes, the original a
-    failed move reopens, and a session the hub reopens when its usage limit
-    resets (``limit_resume.SETTINGS``, the same keys).
+    ``--cli-path``, ``--bell`` and ``--no-thinking``: the copy ``/move``
+    makes, the original a failed move reopens, and a session the hub reopens
+    when its usage limit resets (``limit_resume.SETTINGS``, the same keys).
 
     By ``_create_runtime``'s argument names: ``model`` and ``effort`` --
     ``"auto"`` for none, which must be said, as unsaid the hub's would be
     taken; ``cli_path``, the Claude Code binary, or None for the bundled one
-    (a session has the hub's unless its launch gave one); and ``bell_on``,
-    the set ``/bell`` made, ``"none"`` for none."""
+    (a session has the hub's unless its launch gave one); ``bell_on``, the
+    set ``/bell`` made, ``"none"`` for none; and ``thinking``, ``"on"`` or
+    ``"off"`` as ``/thinking`` left it."""
     return {"model": state.model or "auto",
             "effort": state.effort or "auto",
             "cli_path": getattr(config, "cli_path", None),
-            "bell_on": " ".join(sorted(state.bell_events)) or "none"}
+            "bell_on": " ".join(sorted(state.bell_events)) or "none",
+            "thinking": "on" if state.thinking_enabled else "off"}
 
 
 def set_session_option(state: State, name: str, on: bool) -> None:

@@ -3615,9 +3615,8 @@ LIMITRESUME_SERVER_MUTATIONS = [
      "            if len(headless) >= LIMIT_REOPEN_MAX_OPEN:",
      "            if False:"),
 
-    ("a reopened session runs on the hub's model, effort and CLI",
-     '                model=now_rec.get("model"), effort=now_rec.get("effort"),\n'
-     '                cli_path=now_rec.get("cli_path"), bell_on=now_rec.get("bell_on"),\n',
+    ("a reopened session runs on the hub's model, effort, CLI, bell and thinking",
+     "                **{name: now_rec.get(name) for name in limit_resume.SETTINGS},\n",
      ""),
 
     ("a session that never connects is never closed",
@@ -11349,16 +11348,20 @@ SETTINGS_STATE_MUTATIONS = [
      "            \"cli_path\": None,\n"),
 
     ("a reopened session rings the launch's bell, not the one /bell set",
-     "            \"bell_on\": \" \".join(sorted(state.bell_events)) or \"none\"}\n",
-     "            \"bell_on\": getattr(config, \"bell_on\", None)}\n"),
+     "            \"bell_on\": \" \".join(sorted(state.bell_events)) or \"none\",\n",
+     "            \"bell_on\": getattr(config, \"bell_on\", None),\n"),
 
     ("a session with no bell hands on nothing, and rings the hub's",
-     "            \"bell_on\": \" \".join(sorted(state.bell_events)) or \"none\"}\n",
-     "            \"bell_on\": \" \".join(sorted(state.bell_events))}\n"),
+     "            \"bell_on\": \" \".join(sorted(state.bell_events)) or \"none\",\n",
+     "            \"bell_on\": \" \".join(sorted(state.bell_events)),\n"),
 
     ("--model auto is sent to the CLI as a model id",
      "        model=None if config.model in (None, \"auto\") else config.model,\n",
      "        model=config.model,\n"),
+
+    ("/thinking off is left behind",
+     "            \"thinking\": \"on\" if state.thinking_enabled else \"off\"}\n",
+     "            \"thinking\": None}\n"),
 ]
 
 SETTINGS_SERVER_MUTATIONS = [
@@ -11379,6 +11382,15 @@ SETTINGS_SERVER_MUTATIONS = [
     ("a launch of --model auto at an open session pins \"auto\"",
      "        new_model = None if model == \"auto\" else model\n",
      "        new_model = model\n"),
+
+    ("a runtime opened from a session thinks as the hub does",
+     "    if thinking in (\"on\", \"off\"):\n"
+     "        overrides[\"no_thinking\"] = thinking == \"off\"\n",
+     ""),
+
+    ("any word for thinking but \"off\" turns it on",
+     "    if thinking in (\"on\", \"off\"):\n",
+     "    if thinking:\n"),
 ]
 
 # A model the session's account cannot use is let go of, and the turn the

@@ -338,16 +338,19 @@ def _switched(move):
     st = move["state"]
     st.model, st.effort = "claude-fable-5", "xhigh"
     st.bell_events = {"turn-done"}
+    st.thinking_enabled = False                           # /thinking off
     move["orig"].config = dataclasses.replace(move["orig"].config,
                                               cli_path="C:/cc/claude.exe")
 
 
 def _settings(kw):
-    return {k: kw.get(k) for k in ("model", "effort", "cli_path", "bell_on")}
+    return {k: kw.get(k) for k in ("model", "effort", "cli_path", "bell_on",
+                                   "thinking")}
 
 
 SWITCHED = {"model": "claude-fable-5", "effort": "xhigh",
-            "cli_path": "C:/cc/claude.exe", "bell_on": "turn-done"}
+            "cli_path": "C:/cc/claude.exe", "bell_on": "turn-done",
+            "thinking": "off"}
 
 
 def test_the_model_and_effort_come_along(move):

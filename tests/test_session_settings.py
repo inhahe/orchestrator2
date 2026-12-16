@@ -42,9 +42,11 @@ def test_what_the_sessions_own_commands_made_them():
                      "--cli-path", "C:/cc/claude.exe")
     st.model, st.effort = "claude-fable-5", "xhigh"       # /model, /effort
     st.bell_events = {"turn-done", "interrupt"}           # /bell
+    st.thinking_enabled = False                           # /thinking off
 
     got = session_settings(st, cfg)
     assert got["model"] == "claude-fable-5" and got["effort"] == "xhigh"
+    assert got["thinking"] == "off"
     assert got["cli_path"].endswith("claude.exe")
     assert got["bell_on"] == "interrupt turn-done"
 
@@ -58,6 +60,7 @@ def test_none_is_said():
     got = session_settings(st, cfg)
     assert (got["model"], got["effort"], got["bell_on"]) == ("auto", "auto", "none")
     assert got["cli_path"] is None
+    assert got["thinking"] == "on"
 
 
 def test_the_limit_record_keeps_the_same():
@@ -88,9 +91,30 @@ def test_a_runtime_opened_with_auto_takes_none_of_the_hubs(monkeypatch, tmp_path
     with pytest.raises(RuntimeError):
         asyncio.run(server._create_runtime(
             cwd=str(tmp_path), no_continue=True, model="auto", effort="auto",
-            bell_on="none"))
+            bell_on="none", thinking="off"))
     st = init_state_from_config(seen["cfg"])
     assert st.model is None and st.effort is None and st.bell_events == set()
+    assert st.thinking_enabled is False
+
+
+@pytest.mark.parametrize("hub, given, on", [
+    ([], "off", False), (["--no-thinking"], "on", True),
+    (["--no-thinking"], None, False), (["--no-thinking"], "sideways", False)])
+def test_thinking_as_given_else_the_hubs(monkeypatch, tmp_path, hub, given, on):
+    """/thinking off went missing in a moved copy and in a reopen after a
+    usage limit, which kept the model, effort, binary and bell beside it."""
+    monkeypatch.setattr(server, "config", parse_args(hub))
+    seen = {}
+
+    def stop(cfg):
+        seen["cfg"] = cfg
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(server, "init_state_from_config", stop)
+    with pytest.raises(RuntimeError):
+        asyncio.run(server._create_runtime(cwd=str(tmp_path), no_continue=True,
+                                           thinking=given))
+    assert init_state_from_config(seen["cfg"]).thinking_enabled is on
 
 
 def test_a_launch_of_auto_at_an_open_session_unpins_it(monkeypatch):

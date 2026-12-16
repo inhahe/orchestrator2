@@ -3473,7 +3473,7 @@ about 30 ms each.
 **Closed while waiting.** The schedule is mirrored to
 `<hub account>/orchestrator2/limit-resumes/<cwd>__<sid>.json` (`cwd`,
 `session_id`, `config_dir`, `due_at`, `resets_at`, `reopens`, `attempts`, and
-the model, effort, Claude Code binary and bell set it runs with
+the model, effort, Claude Code binary, bell set and thinking it runs with
 (`state.session_settings`, as `/move` carries them: `auto` for no model or
 effort of its own; the bell set `/bell` made, not the launch's) -- and its own
 options, `session_options`
@@ -4908,8 +4908,9 @@ about how it does so matter:
     the original's registration left with it.
   - *Whether it resumes after a usage limit* (`--resume-after-limit`): the
     setting, not a schedule.
-  - *What it runs on*: its model, effort, Claude Code binary and bell set, as
-    `/model`, `/effort`, `/bell` and its launch left them, not the hub's
+  - *What it runs on*: its model, effort, Claude Code binary, bell set and
+    extended thinking, as `/model`, `/effort`, `/bell`, `/thinking` and its
+    launch left them, not the hub's
     (`state.session_settings`, which the limit record keeps too; `auto` for
     no model or effort of its own, or the copy would take the hub's). Logged
     2026-12-16: a session switched with `/model` went on in its copy on the

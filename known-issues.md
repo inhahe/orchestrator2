@@ -1,5 +1,19 @@
 # Known issues / tech debt — orchestrator2
 
+## `/thinking off` was lost by `/move` and by the reopen after a usage limit — FIXED (2026-12-16)
+
+Both carry what a session runs with to the runtime they open -- its model,
+effort, Claude Code binary and bell set (`state.session_settings`, the limit
+record's `SETTINGS`) -- but not `State.thinking_enabled`, which `/thinking`
+changes: a session with thinking turned off went on with it on in its copy,
+or when the hub reopened it after its limit reset, as the hub's
+`--no-thinking` had it. Found while carrying the model and effort for
+`/move`. Fixed: `thinking` ("on"/"off") is one of the settings, and
+`_create_runtime(thinking=)` sets `no_thinking` from it (anything else keeps
+the hub's). `tests/test_session_settings.py`, `tests/test_move_stops_original.py`,
+`tests/test_resume_after_limit.py`; mutation targets `settings-state`,
+`settings-server`, `limitresume-server`.
+
 ## `tool_manager`'s `/show` and summary helpers are called by nothing — FIXED (2026-12-16)
 
 `get_tool_detail` (the old TUI's `/show t<seq>|b<seq>|k<seq>`) with its

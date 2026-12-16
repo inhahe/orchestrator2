@@ -539,8 +539,9 @@ _store = RecordStore(lambda: _state_dir(), _valid)
 
 #: The per-session settings a record keeps, so a session the hub reopens runs
 #: as it did -- on the model, effort and Claude Code binary it had, ringing
-#: the bell it rang -- and not on the hub's.
-SETTINGS = ("model", "effort", "cli_path", "bell_on")
+#: the bell it rang, thinking or not -- and not on the hub's
+#: (``state.session_settings``, whose keys these are).
+SETTINGS = ("model", "effort", "cli_path", "bell_on", "thinking")
 
 
 def save(cwd: str, session_id: str | None, *, due_at: float, resets_at: float,

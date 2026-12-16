@@ -2231,6 +2231,7 @@ async def _create_runtime(
     effort: str | None = None,
     config_dir: str | None = None,
     bell_on: str | None = None,
+    thinking: str | None = None,
     session_note: str | None = None,
     cli_path: str | None = None,
     agent_name: str | None = None,
@@ -2252,6 +2253,8 @@ async def _create_runtime(
     * ``bell_on`` — ``--bell`` spec from the launcher; without it the session
       silently inherits the *hub process's* bell set, which is wrong whenever
       the hub was started before (or with different flags than) this launch.
+    * ``thinking`` — ``"on"`` or ``"off"``: extended thinking, as a session
+      it is opened from had it (``/thinking``).  None keeps the hub's.
     * ``config_dir`` — ``CLAUDE_CONFIG_DIR`` override for cross-account sessions.
     * ``agent_name`` / ``agent_labels`` — this session's explicit name and
       labels (``--agent-name`` / ``--agent-label`` from the launch that asked
@@ -2325,6 +2328,8 @@ async def _create_runtime(
         overrides["config_dir"] = config_dir
     if bell_on:
         overrides["bell_on"] = bell_on
+    if thinking in ("on", "off"):
+        overrides["no_thinking"] = thinking == "off"
     # A launch's one-shot inputs are set every time, never inherited.
     # ``config`` is the *hub's*, and the hub's --initial-prompt and
     # --session-note were for the one session the hub's own launch opened.
@@ -2739,8 +2744,7 @@ async def _reopen_for_limit(rec: dict, delay: float) -> None:
             rt = await _create_runtime(
                 cwd=now_rec["cwd"], resume=sid,
                 config_dir=now_rec.get("config_dir") or None,
-                model=now_rec.get("model"), effort=now_rec.get("effort"),
-                cli_path=now_rec.get("cli_path"), bell_on=now_rec.get("bell_on"),
+                **{name: now_rec.get(name) for name in limit_resume.SETTINGS},
                 resume_after_limit=True,
                 session_options=_session_options(now_rec.get("session_options")))
             _limit_reopened.add(rt.rid)
