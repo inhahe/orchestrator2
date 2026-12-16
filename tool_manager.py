@@ -357,18 +357,20 @@ def register_bg_task(
     return seq
 
 
-# Ended tasks kept in State.current_turn_bg, which tells a task's end from
-# the duplicate that follows it a moment later: the newest this many.  It
-# kept every task a session ever ran, until /clear.
+# Tasks no longer running kept in State.current_turn_bg, which tells a
+# task's end from the duplicate that follows it a moment later: the newest
+# this many.
 BG_TASKS_ENDED_KEPT = 256
 
 
 def _forget_old_ends(state: State) -> None:
-    """Drop from ``state.current_turn_bg`` the ended tasks beyond the
-    ``BG_TASKS_ENDED_KEPT`` that ended last, the earliest ended first; a
-    running one is never dropped."""
-    ended = [tid for tid, e in state.current_turn_bg.items()
-             if e.get("ended_at") is not None]
+    """Drop from ``state.current_turn_bg`` the tasks no longer running beyond
+    the ``BG_TASKS_ENDED_KEPT`` that ended last, the earliest first.  A task
+    is running while it is in ``state.background_tasks``: one taken out of it
+    without an end -- every task a reconnect orphans, a launch's leftovers --
+    has no ``ended_at``, and is no longer running all the same."""
+    ended = [tid for tid in state.current_turn_bg
+             if tid not in state.background_tasks]
     for tid in ended[:max(0, len(ended) - BG_TASKS_ENDED_KEPT)]:
         del state.current_turn_bg[tid]
 

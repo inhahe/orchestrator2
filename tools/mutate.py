@@ -11107,9 +11107,15 @@ BGENDED_MUTATIONS = [
      "    state.current_turn_bg[task_id] = entry\n"),
 
     ("a running task is dropped with the ended ones",
+     "    ended = [tid for tid in state.current_turn_bg\n"
+     "             if tid not in state.background_tasks]\n",
+     "    ended = list(state.current_turn_bg)\n"),
+
+    ("a task a reconnect orphaned is taken for running and kept for good",
+     "    ended = [tid for tid in state.current_turn_bg\n"
+     "             if tid not in state.background_tasks]\n",
      "    ended = [tid for tid, e in state.current_turn_bg.items()\n"
-     "             if e.get(\"ended_at\") is not None]\n",
-     "    ended = [tid for tid, e in state.current_turn_bg.items()]\n"),
+     "             if e.get(\"ended_at\") is not None]\n"),
 
     ("an agent that ends again keeps its first place, and is dropped first",
      "    state.current_turn_bg.pop(task_id, None)\n"

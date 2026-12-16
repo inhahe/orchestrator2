@@ -106,6 +106,23 @@ def test_ended_tasks_are_not_kept_for_good(monkeypatch):
     assert complete_bg_task(state, "t4", "completed") is None, "a duplicate counted"
 
 
+def test_tasks_a_reconnect_orphaned_are_not_kept_for_good(monkeypatch):
+    """Review: a reconnect takes its tasks out of the registry with no end,
+    so they were taken for running and kept whatever the bound."""
+    import tool_manager
+    monkeypatch.setattr(tool_manager, "BG_TASKS_ENDED_KEPT", 2)
+    state = State()
+    for tid in ("lost1", "lost2"):
+        register_bg_task(state, tid, "local_bash", "x")
+    state.background_tasks.clear()             # _orphan_bg_tasks
+    register_bg_task(state, "running", "local_bash", "server")
+    for i in range(2):
+        register_bg_task(state, f"t{i}", "local_bash", "x")
+        complete_bg_task(state, f"t{i}", "completed")
+
+    assert list(state.current_turn_bg) == ["running", "t0", "t1"]
+
+
 def test_an_agent_that_ends_again_is_kept_as_ending_last(monkeypatch):
     """One that ended to wait on a job of its own starts again under the same
     id: its second end is the newest, though it started first."""
