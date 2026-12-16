@@ -1,5 +1,17 @@
 # Known issues / tech debt — orchestrator2
 
+## `/move` does not take the session's model or effort to the copy — OPEN (found 2026-12-16)
+
+`_move_carry` (server.py) reads the queue, wakeup, background tasks, name,
+labels, API key, compaction and `--resume-after-limit` off the original, and
+`_do_move` passes them to `_create_runtime` -- but not `state.model` or
+`state.effort`, and nothing keeps them per session. So a session switched
+with `/model` or `/effort` and then moved goes on in the copy on the hub's
+`--model`/`--effort` (or the CLI's default), without saying so. Found while
+checking which model a moved copy is shown the weekly Opus limit for. The fix
+is to carry both (`_create_runtime(model=, effort=)` already takes them),
+unless moving is meant to reset them; left open for that decision.
+
 ## A test of when a limit stopped the session could not fail — FIXED (2026-12-16)
 
 `test_resume_after_limit.py` checked that `limit_stop_in`'s `hit_at` is the
