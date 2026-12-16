@@ -1,5 +1,14 @@
 # Known issues / tech debt — orchestrator2
 
+## A tab kept every tool block it ever drew alive — FIXED (2026-12-16)
+
+Found reading `chat.js` while measuring the hang below. `_toolBlocks`, which
+pairs a tool result with its tool's block, was emptied only by `clear()`, so a
+long-lived tab kept every tool block it had drawn, and the result text in it,
+after the trimmer had removed it from the page: `max_dom_messages` bounded
+the DOM but not the memory. Fixed: the trim lets go of what it removes
+(`_forgetToolBlocks`); `tests/hidden_window.test.js`, mutation target `chat`.
+
 ## A finished tool or background task broke the side panels — FIXED (2026-12-16)
 
 Seen in the console of a tab on "Unreal room 2" while measuring the hang

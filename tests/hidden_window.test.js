@@ -264,6 +264,23 @@ test('a visible window trims on a frame, as before', () => {
     `visible trimming regressed (${p.children} nodes)`);
 });
 
+test('a trimmed tool is let go: a result that still comes is drawn on its own', () => {
+  // chat.js kept every tool block it drew, to pair results with, so one
+  // trimmed away stayed alive, its result's text with it, for as long as the
+  // tab was open -- and a late result went to it, out of sight.
+  const p = makePage({ hidden: true });
+  p.Chat.setMaxDomMessages(100);
+  p.Chat.handleMessage({ type: 'tool_use', tool_use_id: 'old', name: 'Bash',
+                         status: 'running', input: { command: 'make' } });
+  p.send(300);
+  assert(!p.el.querySelector('[data-tool-use-id="old"]'), 'the tool was not trimmed');
+  p.Chat.handleMessage({ type: 'tool_result', tool_use_id: 'old', name: 'Bash',
+                         content: 'done', size_hint: '1 line', status: 'complete' });
+  const last = p.el.lastElementChild;
+  assert(last.classList.contains('msg-tool') && /Bash/.test(last.textContent),
+    `the result went to the trimmed block: the last row is ${JSON.stringify(last.textContent)}`);
+});
+
 test('trimming keeps the newest messages, not the oldest', () => {
   const p = makePage({ hidden: true });
   p.Chat.setMaxDomMessages(100);

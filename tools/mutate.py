@@ -295,6 +295,11 @@ CHATMODAL_MUTATIONS = [
 ]
 
 CHAT_MUTATIONS = [
+    ("a trimmed tool block is kept alive to pair results with, its output "
+     "with it, for as long as the tab is open",
+     "    for (let i = 0; i < remove; i++) _forgetToolBlocks(elMessages.children[i]);\n",
+     ""),
+
     ("_onNextFrame always schedules a frame (the original bug)",
      "if (_hidden()) { fn(); return null; }",
      ""),

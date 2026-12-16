@@ -658,6 +658,7 @@ const Chat = (() => {
     const n = elMessages.children.length;
     if (n <= _maxDomChildren) return;
     const remove = Math.min(n - _maxDomChildren + _TRIM_BATCH, n - 1);
+    for (let i = 0; i < remove; i++) _forgetToolBlocks(elMessages.children[i]);
     // One range deletion, not `remove` separate removeChild calls.  Under the
     // old bug this list could reach tens of thousands of nodes, and removing
     // them one at a time is what turns the catch-up into a visible freeze.
@@ -668,6 +669,17 @@ const Chat = (() => {
     // Removing what is above the view lowers scrollTop by as much: the browser
     // keeps what is on screen in place.  That is not the user scrolling away.
     if (_autoScroll) _followedTop = elMessages.scrollTop;
+  }
+
+  // Let go of the tool blocks in *node*, which is being trimmed away.  Kept in
+  // _toolBlocks, each would stay alive, its result's text with it, for as long
+  // as the tab is open; a result that still comes for one is drawn on its own.
+  function _forgetToolBlocks(node) {
+    const blocks = [...node.querySelectorAll('.msg-tool[data-tool-use-id]')];
+    if (node.matches('.msg-tool[data-tool-use-id]')) blocks.push(node);
+    for (const el of blocks) {
+      if (_toolBlocks.get(el.dataset.toolUseId) === el) _toolBlocks.delete(el.dataset.toolUseId);
+    }
   }
 
   function _maybeTrimOldMessages() {

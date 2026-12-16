@@ -4072,6 +4072,12 @@ The rule, and how `chat.js` holds it:
   case where responsiveness is worth anything.
 - **The trim removes with one `Range.deleteContents()`**, not `remove`
   successive `removeChild` calls.
+- **What the trim removes is let go.** `_toolBlocks` (tool use id → block,
+  to pair a result with its tool) used to keep every block ever drawn, so a
+  trimmed one stayed alive, its result's text with it, for as long as the tab
+  was open: the cap bounded the DOM but not the memory. `_forgetToolBlocks`
+  drops the removed ones; a result that still comes for one is drawn on its
+  own, as for any tool the tab never saw.
 - **`_scheduleStreamRender` deliberately stays a bare rAF** and must not be
   "fixed" to match. It re-renders the *entire* accumulated `_streamingText`, so
   the one frame that runs on becoming visible produces fully caught-up text,
