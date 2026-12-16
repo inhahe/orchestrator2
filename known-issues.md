@@ -1,5 +1,20 @@
 # Known issues / tech debt — orchestrator2
 
+## Every broadcast was encoded once per tab, and once more for the replay — FIXED (2026-12-16)
+
+Seen while measuring the 60 MB `bg_complete` hang below: each tab's writer
+(`ws_channel.ClientChannel._run`) serialised its own copy of every message,
+and `SessionRuntime._record` serialised one more only to measure it for the
+replay buffer; the status ticker serialised each snapshot once more (sorted)
+for its change check. Five encodings of every message on a session with four
+tabs, all on the event loop. Fixed: a message is queued as a
+`ws_channel.Outgoing`, which makes its text once; every tab, the replay's
+measure, a resumed tab and the ticker's check use that text (design.md §5).
+Compression cannot be shared: each socket's deflate keeps its own window
+(context takeover), and websockets takes no frame compressed already.
+`tests/test_broadcast_encoding.py`; mutation targets `encode-channel`,
+`encode-runtime`, `encode-server`.
+
 ## A background task never seen to start was drawn twice when it ended — FIXED (2026-12-16)
 
 Found by the review of the hang fix below. A task's end comes twice, as a

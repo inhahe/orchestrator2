@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import collections
 import itertools
-import json
 import time
 import uuid
 from typing import Any
@@ -111,7 +110,8 @@ class SessionRuntime:
         # The numbered stream a reconnecting tab resumes from (see top).
         self.epoch = uuid.uuid4().hex[:12]
         self.seq = 0
-        self._replay: collections.deque[tuple[int, dict[str, Any], int]] = \
+        # (seq, message): a resumed tab is sent the text the others were.
+        self._replay: collections.deque[tuple[int, ws_channel.Outgoing]] = \
             collections.deque()
         self._replay_bytes = 0
 
@@ -129,12 +129,14 @@ class SessionRuntime:
 
     # -- messaging --------------------------------------------------------
 
-    async def broadcast(self, msg: dict[str, Any], *, exclude: Any = None) -> None:
+    async def broadcast(self, msg: dict[str, Any] | ws_channel.Outgoing, *,
+                        exclude: Any = None) -> None:
         """Enqueue *msg* for every WebSocket attached to this session.
 
         Non-blocking: each socket has its own outbound writer task (see
         ``ws_channel``), so a slow viewer never stalls the turn loop or the
-        other viewers.
+        other viewers.  Every viewer is sent one encoding of it
+        (``ws_channel.Outgoing``), the one the replay keeps.
 
         *exclude* skips one socket — for the case where that client has already
         rendered the message itself (the optimistic echo of a prompt it just
@@ -143,15 +145,15 @@ class SessionRuntime:
         whole send left every *other* tab without the prompt while still
         showing them the reply to it.
         """
+        out = ws_channel.outgoing(msg)
         # Numbered and kept even with nobody watching: a tab whose socket has
         # dropped is exactly who needs it.
         seq: int | None = None
-        if msg.get("type") not in NOT_REPLAYED:
-            msg = self._record(msg)
-            seq = msg["seq"]
+        if out.type not in NOT_REPLAYED:
+            out = self._record(out.msg)
+            seq = out.msg["seq"]
         if not self.clients:
             return
-        data: str | None = None
         for ws in list(self.clients):
             if exclude is not None and ws is exclude:
                 # It drew this itself, but its place in the stream still moves
@@ -159,30 +161,28 @@ class SessionRuntime:
                 if seq is not None:
                     ws_channel.send(ws, {"type": "seq", "seq": seq})
                 continue
-            if ws_channel.send(ws, msg):
+            if ws_channel.send(ws, out):
                 continue
             # No channel (socket not registered yet) — direct fallback.
-            if data is None:
-                data = json.dumps(msg, default=str)
             try:
-                await ws.send_text(data)
+                await ws.send_text(out.text)
             except Exception:
                 self.clients.discard(ws)
 
-    def _record(self, msg: dict[str, Any]) -> dict[str, Any]:
-        """Number *msg* and keep it for a reconnecting tab."""
+    def _record(self, msg: dict[str, Any]) -> ws_channel.Outgoing:
+        """Number *msg* and keep it for a reconnecting tab.  Encoded here, to
+        be measured, and that encoding is what every tab is sent."""
         self.seq += 1
-        msg = {**msg, "seq": self.seq}
-        size = len(json.dumps(msg, default=str))
-        self._replay.append((self.seq, msg, size))
-        self._replay_bytes += size
+        out = ws_channel.Outgoing({**msg, "seq": self.seq})
+        self._replay.append((self.seq, out))
+        self._replay_bytes += len(out.text)
         while self._replay and (self._replay_bytes > REPLAY_MAX_BYTES
                                 or len(self._replay) > REPLAY_MAX_MESSAGES):
-            _seq, _msg, dropped = self._replay.popleft()
-            self._replay_bytes -= dropped
-        return msg
+            _seq, dropped = self._replay.popleft()
+            self._replay_bytes -= len(dropped.text)
+        return out
 
-    def replay_since(self, epoch: Any, seq: Any) -> list[dict[str, Any]] | None:
+    def replay_since(self, epoch: Any, seq: Any) -> list[ws_channel.Outgoing] | None:
         """What a tab that last saw *seq* of this stream has missed.
 
         None when it cannot resume and needs the full history: another
@@ -198,7 +198,7 @@ class SessionRuntime:
         oldest = self._replay[0][0] if self._replay else self.seq + 1
         if seq + 1 < oldest:
             return None
-        return [m for s, m, _size in self._replay if s > seq]
+        return [out for s, out in self._replay if s > seq]
 
     # -- lobby / listing --------------------------------------------------
 

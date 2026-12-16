@@ -115,7 +115,7 @@ Three layers, deliberately separated:
 |---|---|
 | `server.py` | Starlette app, routes, WebSocket endpoint, startup/shutdown lifespan, hub registry (`runtimes`), lobby protocol, `_send_initial_state`, restart/shutdown, session picker |
 | `session_runtime.py` | `SessionRuntime` — one live session: `rid`, `config`, `state`, `bridge`, `clients`, `meta()` for the lobby, `broadcast()`, idle timer |
-| `ws_channel.py` | Per-socket outbound queue + writer task; snapshot coalescing; logs a message over `LARGE_MESSAGE_BYTES` |
+| `ws_channel.py` | Per-socket outbound queue + writer task; snapshot coalescing; `Outgoing`, a message encoded once for every tab; logs a message over `LARGE_MESSAGE_BYTES` |
 | `loop_watchdog.py` | Logs a stall of the event loop of a second or more, with the loop thread's stack (§5). Stdlib only |
 | `sdk_bridge.py` | `SDKBridge`: SDK connection, `worker_loop`, `_message_dispatcher`, turn management, the wakeup loop, the resume after a usage limit (§6h) |
 | `limit_resume.py` | `--resume-after-limit` without the bridge (§6h): what stopped a session, read from its transcript; its last prompt; the resume prompt; and the on-disk schedule the hub reopens sessions from |
@@ -901,12 +901,31 @@ Shutdown calls `ws_channel.drain_all(timeout)` so the goodbye actually lands.
 Wi-Fi applying TCP backpressure would stall the whole event loop, which is what
 made `/help` and `/cls` appear to hang for minutes mid-turn.
 
-**What a message costs grows with its size, once per tab, on the event loop.**
-The writer serialises each message for its own socket, and uvicorn's
-websockets then compresses it (permessage-deflate, which browsers negotiate)
-synchronously, on the loop: about 1 s per tab for 60 MB. The tab then parses
-it on its main thread before anything else it was sent. So nothing broadcast
-may be unbounded. Reported 2026-12-16 ("the webpage keeps hanging for a few
+**A message is encoded once, however many tabs it goes to.** Every send path
+(`rt.broadcast`, the hub-wide `broadcast`, `lobby_broadcast`, `send_to`)
+queues a `ws_channel.Outgoing`, which makes the message's JSON text the first
+time it is asked for and keeps it. `rt.broadcast` hands one `Outgoing` to every
+viewer's channel, so the first writer to reach it encodes it and the others
+send that string; the replay buffer's measure (`_record`) is that same
+encoding, and a tab that resumes is sent what the replay kept, not a fresh
+encoding. The status ticker's change check (`last_status_sig`) is the text the
+tabs are sent too. Until 2026-12-16 each tab's writer serialised its own copy,
+and `_record` one more only to measure it: five encodings of every message on a
+session with four tabs. A snapshot superseded in every queue before a writer
+reached it is never encoded. An `Outgoing`'s message must not change once it
+is handed over (nothing does; the text may already be made). Per-tab
+differences stay separate messages: the `{type: "seq"}` sent instead of an
+echo to the tab that drew it, `attached`, and each tab's history.
+
+**What a message costs grows with its size, on the event loop.** uvicorn's
+websockets compresses each message for each socket (permessage-deflate, which
+browsers negotiate) synchronously, on the loop: about 1 s per tab for 60 MB.
+That part cannot be shared: each socket's compressor keeps the window of what
+it sent before (context takeover, the default of websockets'
+`ServerPerMessageDeflateFactory`), so the same text compresses to different
+bytes on each socket, and websockets has no way to be handed a frame
+compressed already. The tab then parses it on its main thread before anything
+else it was sent. So nothing broadcast may be unbounded. Reported 2026-12-16 ("the webpage keeps hanging for a few
 seconds at a time"): every completion of a background agent sent its whole
 transcript (§6, "What a finished background task's row shows"), and the loop
 stopped for 4.8 s with four tabs on the session, each tab for 0.8 s more.
@@ -915,7 +934,8 @@ Two diagnostics make the next such stall a log line rather than a probe and
 py-spy from outside:
 
 - `ws_channel` logs a message over `LARGE_MESSAGE_BYTES` (4 MB, the size of
-  a session's replay buffer, which one such message empties) with its type.
+  a session's replay buffer, which one such message empties) with its type,
+  once, when it is encoded.
 - `loop_watchdog.LoopWatchdog`, started by the lifespan: a callback on the
   loop notes the time every 0.25 s, and a daemon thread checks it. A loop
   silent for 1 s is logged once per stall, with the loop thread's stack as
@@ -926,7 +946,10 @@ py-spy from outside:
   call returns, with its caller's stack. It is stopped last at shutdown,
   which is when the hub's slowest awaits run.
 
-Tests: `tests/test_loop_watchdog.py`; mutation targets `loopwatch`, `bigmsg`.
+Tests: `tests/test_loop_watchdog.py`, `tests/test_broadcast_encoding.py`
+(each send path encodes a message once for three tabs, counted at
+`json.dumps`); mutation targets `loopwatch`, `bigmsg`, `encode-channel`,
+`encode-runtime`, `encode-server`.
 
 ---
 

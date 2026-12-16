@@ -1194,26 +1194,24 @@ async def _lift_halt_from_lobby(ws: WebSocket, raw_id: Any) -> None:
         log.exception("could not lift halt %s", hid)
         await _lobby_error(ws, f"Couldn't lift halt {hid}: {exc}")
     # One payload for every lobby and for the tab that clicked, which need
-    # not be one of them: building it scans the disk.
-    payload = await _session_list_payload()
+    # not be one of them: building it scans the disk.  Encoded once, too.
+    payload = ws_channel.Outgoing(await _session_list_payload())
     await lobby_broadcast(payload)
     if ws not in _lobby_targets():
         await send_to(ws, payload)
 
 
-async def lobby_broadcast(msg: dict[str, Any]) -> None:
+async def lobby_broadcast(msg: dict[str, Any] | ws_channel.Outgoing) -> None:
     """Send *msg* to every lobby tab and every tab watching the lobby overlay."""
     targets = _lobby_targets()
     if not targets:
         return
-    data: str | None = None
+    out = ws_channel.outgoing(msg)          # one encoding for every tab
     for ws in list(targets):
-        if ws_channel.send(ws, msg):
+        if ws_channel.send(ws, out):
             continue
-        if data is None:
-            data = json.dumps(msg, default=str)
         try:
-            await ws.send_text(data)
+            await ws.send_text(out.text)
         except Exception:
             lobby_clients.discard(ws)
             _lobby_watchers.discard(ws)
@@ -1533,7 +1531,7 @@ _pending_resume_id: str | None = None
 # Broadcaster — sends a dict to all connected clients
 # ---------------------------------------------------------------------------
 
-async def broadcast(msg: dict[str, Any]) -> None:
+async def broadcast(msg: dict[str, Any] | ws_channel.Outgoing) -> None:
     """Enqueue *msg* for **every** connected tab, across all runtimes.
 
     Server-wide only (e.g. ``server_shutdown``).  Per-session updates must go
@@ -1549,12 +1547,13 @@ async def broadcast(msg: dict[str, Any]) -> None:
     # Snapshot to avoid mutation during iteration.
     async with _ws_lock:
         clients = list(_ws_clients)
+    out = ws_channel.outgoing(msg)          # one encoding for every tab
     for ws in clients:
-        if not ws_channel.send(ws, msg):
+        if not ws_channel.send(ws, out):
             # No channel yet (socket mid-handshake) — fall back to a direct
             # send so nothing is silently dropped.
             try:
-                await ws.send_text(json.dumps(msg, default=str))
+                await ws.send_text(out.text)
             except Exception:
                 pass
 
@@ -1593,20 +1592,21 @@ async def _broadcast_shutdown(reason: str) -> None:
     await ws_channel.drain_all(1.0)
 
 
-async def send_to(ws: WebSocket, msg: dict[str, Any]) -> None:
+async def send_to(ws: WebSocket,
+                  msg: dict[str, Any] | ws_channel.Outgoing) -> None:
     """Enqueue *msg* for a single WebSocket client (non-blocking)."""
     if ws_channel.send(ws, msg):
         return
     # No channel registered (e.g. an unusual pre-accept send) — send directly.
+    out = ws_channel.outgoing(msg)
     try:
-        await ws.send_text(json.dumps(msg, default=str))
+        await ws.send_text(out.text)
     except Exception:
         # Log if this was a history payload — those failures are hard to
         # diagnose because the client just sees a blank screen.
-        if msg.get("type") == "history":
+        if out.type == "history":
             log.warning("failed to send history message (%d items) to client",
-                        len(msg.get("messages", [])), exc_info=True)
-        pass
+                        len(out.msg.get("messages", [])), exc_info=True)
 
 
 # Where a prompt ended up.  The sending tab arms a watchdog when it sends a
@@ -1736,17 +1736,20 @@ async def _tick_runtime(rt: SessionRuntime) -> bool:
         except Exception:
             log.debug("CLI name refresh failed", exc_info=True)
 
-    msg = {
+    # The signature is the text the tabs would be sent, so the snapshot is
+    # encoded once whether or not it goes out (a snapshot is not numbered:
+    # rt.broadcast sends this very text).
+    out = ws_channel.Outgoing({
         "type": "status_update",
         "status": state_to_status_dict(st, cfg),
         "panels": _enrich_panels(state_to_panels_dict(st)),
-    }
-    sig = json.dumps(msg, default=str, sort_keys=True)
+    })
+    sig = out.text
     sent = False
     if sig != rt.last_status_sig or (now - rt.last_status_sent) >= _STATUS_HEARTBEAT_SECONDS:
         rt.last_status_sig = sig
         rt.last_status_sent = now
-        await rt.broadcast(msg)
+        await rt.broadcast(out)
         sent = True
 
     # Keep every live session visible from every account (addendum §1).  This
@@ -5170,7 +5173,8 @@ async def _attach_ws(ws: WebSocket, rt: SessionRuntime) -> None:
     await _push_session_list()   # viewer counts changed
 
 
-def _missed_since(ws: WebSocket, rt: SessionRuntime) -> list[dict[str, Any]] | None:
+def _missed_since(ws: WebSocket,
+                  rt: SessionRuntime) -> list[ws_channel.Outgoing] | None:
     """What a reconnecting tab missed of *rt*'s stream, from its ``?resume=``
     (``<epoch>.<seq>``) -- or None when it has to be sent the full history."""
     try:
@@ -5184,12 +5188,13 @@ def _missed_since(ws: WebSocket, rt: SessionRuntime) -> list[dict[str, Any]] | N
 
 
 async def _resume_ws(ws: WebSocket, rt: SessionRuntime,
-                     missed: list[dict[str, Any]]) -> None:
+                     missed: list[ws_channel.Outgoing]) -> None:
     """Reattach a tab whose socket dropped, sending only what it missed.
 
     No ``clear_screen`` and no history: it still shows everything up to the
     drop.  Fresh snapshots, because state moved on meanwhile, then the missed
-    messages in order.  Everything from here to the last enqueue is
+    messages in order, as the text the replay kept.  Everything from here to
+    the last enqueue is
     synchronous -- ``ws_channel.send`` does not await -- so no broadcast can
     land between the replay and the live stream after it, and none is lost or
     doubled: the tab joins ``rt.clients`` at the same instant as the replay's

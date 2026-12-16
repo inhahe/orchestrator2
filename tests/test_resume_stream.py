@@ -45,8 +45,13 @@ def _say(rt, *texts):
     asyncio.run(go())
 
 
+def _msgs(msgs):
+    """*msgs* as dicts: what the replay keeps is the encoded message."""
+    return [m.msg if isinstance(m, ws_channel.Outgoing) else m for m in msgs]
+
+
 def _texts(msgs):
-    return [m["content"] for m in msgs if m.get("type") == "assistant_text"]
+    return [m["content"] for m in _msgs(msgs) if m.get("type") == "assistant_text"]
 
 
 class _Q:
@@ -79,7 +84,7 @@ def test_what_a_session_says_is_numbered_in_order():
 
     kept = rt.replay_since(rt.epoch, 0)
     assert rt.seq == 3
-    assert [m["seq"] for m in kept] == [1, 2, 3]
+    assert [m["seq"] for m in _msgs(kept)] == [1, 2, 3]
     assert _texts(kept) == ["a", "b", "c"]
 
 

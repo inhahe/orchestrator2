@@ -3811,17 +3811,17 @@ ASLEEP_APP_MUTATIONS = [
 # nothing); document.wasDiscarded, which jsdom does not implement.
 RESUME_RUNTIME_MUTATIONS = [
     ("nothing is numbered or kept, so every reconnect reloads",
-     "        if msg.get(\"type\") not in NOT_REPLAYED:\n            msg = self._record(msg)",
-     "        if False:\n            msg = self._record(msg)"),
+     "        if out.type not in NOT_REPLAYED:\n            out = self._record(out.msg)",
+     "        if False:\n            out = self._record(out.msg)"),
 
     ("a bell is replayed, ringing late",
      "                          \"session_list\", \"bell\"})",
      "                          \"session_list\"})"),
 
     ("what is said with nobody watching is not kept -- the tab that dropped",
-     "        seq: int | None = None\n        if msg.get(\"type\") not in NOT_REPLAYED:",
+     "        seq: int | None = None\n        if out.type not in NOT_REPLAYED:",
      "        if not self.clients:\n            return\n"
-     "        seq: int | None = None\n        if msg.get(\"type\") not in NOT_REPLAYED:"),
+     "        seq: int | None = None\n        if out.type not in NOT_REPLAYED:"),
 
     ("the tab that sent a prompt loses its place, and is sent it again",
      "                if seq is not None:\n"
@@ -3841,7 +3841,7 @@ RESUME_RUNTIME_MUTATIONS = [
      "                                or False):"),
 
     ("a dropped message's size is still counted, so everything goes",
-     "            self._replay_bytes -= dropped\n",
+     "            self._replay_bytes -= len(dropped.text)\n",
      ""),
 
     ("another runtime's stream is resumed -- a hub restart",
@@ -10330,12 +10330,59 @@ LOOPWATCH_MUTATIONS = [
 
 BIGMSG_MUTATIONS = [
     ("a message large enough to stall the loop goes unsaid",
-     "                    if len(data) > LARGE_MESSAGE_BYTES:\n",
-     "                    if False:\n"),
+     "            if len(self._text) > LARGE_MESSAGE_BYTES:\n",
+     "            if False:\n"),
 
     ("every message is said to be large",
-     "                    if len(data) > LARGE_MESSAGE_BYTES:\n",
-     "                    if True:\n"),
+     "            if len(self._text) > LARGE_MESSAGE_BYTES:\n",
+     "            if True:\n"),
+]
+
+
+# A message sent to several tabs is encoded once, and every tab -- a tab that
+# resumes from the replay too -- is sent that text.  tests/test_broadcast_encoding.py.
+ENCODE_CHANNEL_MUTATIONS = [
+    ("every use of the message encodes it again: once per tab",
+     "        if self._text is None:\n            self._text = json.dumps(self.msg, default=str)",
+     "        if True:\n            self._text = json.dumps(self.msg, default=str)"),
+
+    ("a channel wraps a message it is handed anew, losing its text",
+     "    return msg if isinstance(msg, Outgoing) else Outgoing(msg)",
+     "    return Outgoing(msg.msg if isinstance(msg, Outgoing) else msg)"),
+]
+
+ENCODE_RUNTIME_MUTATIONS = [
+    ("the replay measures a message with an encoding of its own",
+     "        self._replay_bytes += len(out.text)\n",
+     "        self._replay_bytes += len(ws_channel.Outgoing(out.msg).text)\n"),
+
+    ("each tab is handed the bare message, and encodes it itself",
+     "            if ws_channel.send(ws, out):\n                continue\n"
+     "            # No channel (socket not registered yet)",
+     "            if ws_channel.send(ws, out.msg):\n                continue\n"
+     "            # No channel (socket not registered yet)"),
+
+    ("a resumed tab is sent what it missed encoded again",
+     "        return [out for s, out in self._replay if s > seq]",
+     "        return [out.msg for s, out in self._replay if s > seq]"),
+]
+
+ENCODE_SERVER_MUTATIONS = [
+    ("each lobby tab encodes the session list itself",
+     "    for ws in list(targets):\n        if ws_channel.send(ws, out):",
+     "    for ws in list(targets):\n        if ws_channel.send(ws, out.msg):"),
+
+    ("each tab encodes a hub-wide message itself",
+     "    for ws in clients:\n        if not ws_channel.send(ws, out):",
+     "    for ws in clients:\n        if not ws_channel.send(ws, out.msg):"),
+
+    ("the ticker's change check is an encoding of its own",
+     "    sig = out.text\n",
+     "    sig = json.dumps(out.msg, default=str, sort_keys=True)\n"),
+
+    ("the ticker hands its tabs the bare snapshot, to encode again",
+     "        await rt.broadcast(out)\n        sent = True",
+     "        await rt.broadcast(out.msg)\n        sent = True"),
 ]
 
 
@@ -10349,8 +10396,15 @@ TARGETS = {
                         BGOUTPUT_BRIDGE_MUTATIONS, "pytest"),
     "loopwatch": ("loop_watchdog.py", "tests/test_loop_watchdog.py",
                   LOOPWATCH_MUTATIONS, "pytest"),
-    "bigmsg": ("ws_channel.py", "tests/test_loop_watchdog.py",
+    "bigmsg": ("ws_channel.py",
+               "tests/test_loop_watchdog.py tests/test_broadcast_encoding.py",
                BIGMSG_MUTATIONS, "pytest"),
+    "encode-channel": ("ws_channel.py", "tests/test_broadcast_encoding.py",
+                       ENCODE_CHANNEL_MUTATIONS, "pytest"),
+    "encode-runtime": ("session_runtime.py", "tests/test_broadcast_encoding.py",
+                       ENCODE_RUNTIME_MUTATIONS, "pytest"),
+    "encode-server": ("server.py", "tests/test_broadcast_encoding.py",
+                      ENCODE_SERVER_MUTATIONS, "pytest"),
     "movecmd": ("static/commands.js", "tests/reconnect_on_show.test.js",
                 MOVECMD_MUTATIONS, "node"),
     "panelstoggle": ("static/status.js", "tests/reconnect_on_show.test.js",

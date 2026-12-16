@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT))
 
 import agent_comms as ac  # noqa: E402
 import server  # noqa: E402
+import ws_channel  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
 
 DAY = 86400.0
@@ -378,7 +379,8 @@ def test_lift_from_the_lobby_lifts_that_halt_and_no_other(monkeypatch):
     handled, built, broadcast = _lift(monkeypatch, ws, gone)
     assert handled is True, "not consumed: it would reach the chat"
     assert [h.id for h in ac.halts_in_force()] == [keep]
-    assert broadcast == built, "the other lobbies were not shown the change"
+    assert [ws_channel.outgoing(m).msg for m in broadcast] == built, (
+        "the other lobbies were not shown the change")
     assert built[0] in ws.sent, "the tab that clicked was not shown the change"
     assert len(built) == 1, "built the session list twice"
 

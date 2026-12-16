@@ -29,6 +29,8 @@ The channel fixes both problems:
   ordered content (chat text, tool output, ``clear_screen``, ``history``, the
   ``/help`` modal, bells, …) is never dropped or reordered — it flows out as
   fast as the client can take it, right behind at most one pending snapshot.
+* **One encoding per message** — a message is queued as an :class:`Outgoing`,
+  which makes its JSON text once, however many tabs it goes to.
 """
 
 from __future__ import annotations
@@ -52,12 +54,56 @@ _COALESCE_TYPES: frozenset[str] = frozenset({
     "session_list",
 })
 
-# A message this large is said in the log, with its type.  Each copy of it is
-# serialised and then compressed (permessage-deflate) on the event loop, once
-# per tab, at some 50 MB/s, and parsed on the tab's main thread before what
-# follows it.  The size of a reconnecting tab's replay buffer
-# (session_runtime.REPLAY_MAX_BYTES), which a message this large empties.
+# A message this large is said in the log, with its type.  It is compressed
+# (permessage-deflate) on the event loop once per tab, at some 50 MB/s, and
+# parsed on each tab's main thread before what follows it.  The size of a
+# reconnecting tab's replay buffer (session_runtime.REPLAY_MAX_BYTES), which a
+# message this large empties.
 LARGE_MESSAGE_BYTES = 4 * 1024 * 1024
+
+
+class Outgoing:
+    """A message on its way to the tabs, with its JSON text, made once.
+
+    A broadcast goes to every tab on its session, and each tab's writer used to
+    serialise its own copy, the replay buffer one more only to measure it.  The
+    text is now made on first use -- by the replay's measure, or by the first
+    writer to reach the message -- and every tab is sent that same string.  A
+    snapshot superseded in every queue before a writer reached it is never
+    encoded.
+
+    *msg* is not to be changed once handed over: its text may be made already.
+    Compression cannot be shared the same way: each socket's deflate keeps the
+    window of what it sent before (context takeover), so the same text
+    compresses to different bytes on each.
+    """
+
+    __slots__ = ("msg", "_text")
+
+    def __init__(self, msg: dict[str, Any]) -> None:
+        self.msg = msg
+        self._text: str | None = None
+
+    @property
+    def type(self) -> Any:
+        """The message's ``type``."""
+        return self.msg.get("type")
+
+    @property
+    def text(self) -> str:
+        """The message as JSON, made the first time it is asked for."""
+        if self._text is None:
+            self._text = json.dumps(self.msg, default=str)
+            if len(self._text) > LARGE_MESSAGE_BYTES:
+                log.warning("a %.1f MB %s message for the tabs: the event loop "
+                            "compresses it for each, and each parses it before "
+                            "anything else", len(self._text) / 1e6, self.type)
+        return self._text
+
+
+def outgoing(msg: dict[str, Any] | Outgoing) -> Outgoing:
+    """*msg* as an :class:`Outgoing`: itself when it is one already."""
+    return msg if isinstance(msg, Outgoing) else Outgoing(msg)
 
 
 class ClientChannel:
@@ -65,27 +111,29 @@ class ClientChannel:
 
     def __init__(self, ws: Any) -> None:
         self.ws = ws
-        self._queue: collections.deque[dict[str, Any]] = collections.deque()
+        self._queue: collections.deque[Outgoing] = collections.deque()
         self._wake = asyncio.Event()
         self._closed = False
         self.task: asyncio.Task[None] = asyncio.create_task(self._run())
 
-    def send(self, msg: dict[str, Any]) -> None:
-        """Enqueue *msg* for delivery (non-blocking).
+    def send(self, msg: dict[str, Any] | Outgoing) -> None:
+        """Enqueue *msg* for delivery (non-blocking).  An :class:`Outgoing`
+        shared with other channels is sent as the text it already has.
 
         Coalescing: if *msg* is a snapshot type and one of the same type is
         already waiting, replace it in place rather than appending a duplicate.
         """
         if self._closed:
             return
-        mtype = msg.get("type")
+        out = outgoing(msg)
+        mtype = out.type
         if mtype in _COALESCE_TYPES:
             for i, pending in enumerate(self._queue):
-                if pending.get("type") == mtype:
-                    self._queue[i] = msg
+                if pending.type == mtype:
+                    self._queue[i] = out
                     self._wake.set()
                     return
-        self._queue.append(msg)
+        self._queue.append(out)
         self._wake.set()
 
     async def _run(self) -> None:
@@ -97,15 +145,9 @@ class ClientChannel:
                     self._wake.clear()
                     await self._wake.wait()
                     continue
-                msg = self._queue.popleft()
+                out = self._queue.popleft()
                 try:
-                    data = json.dumps(msg, default=str)
-                    if len(data) > LARGE_MESSAGE_BYTES:
-                        log.warning("sending a tab a %.1f MB %s message: the "
-                                    "event loop compresses it, and the tab "
-                                    "parses it, before anything else",
-                                    len(data) / 1e6, msg.get("type"))
-                    await self.ws.send_text(data)
+                    await self.ws.send_text(out.text)
                 except Exception:
                     # Client is gone / socket broken.  Stop; the receive loop's
                     # teardown will unregister us.
@@ -151,7 +193,7 @@ def unregister(ws: Any) -> None:
         ch.close()
 
 
-def send(ws: Any, msg: dict[str, Any]) -> bool:
+def send(ws: Any, msg: dict[str, Any] | Outgoing) -> bool:
     """Enqueue *msg* on *ws*'s channel.  Returns False if there's no channel."""
     ch = _channels.get(ws)
     if ch is None:

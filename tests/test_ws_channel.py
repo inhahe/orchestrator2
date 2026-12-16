@@ -55,12 +55,12 @@ def test_snapshot_messages_coalesce_while_queued():
             ch.send({"type": "status_update", "n": 3})
             ch.send({"type": "panel_update", "n": 2})
 
-            queued_types = [m.get("type") for m in ch._queue]
+            queued_types = [m.type for m in ch._queue]
             assert queued_types.count("status_update") == 1
             assert queued_types.count("panel_update") == 1
             assert queued_types.count("assistant_text") == 1
             latest_status = next(
-                m for m in ch._queue if m["type"] == "status_update")
+                m.msg for m in ch._queue if m.type == "status_update")
             assert latest_status["n"] == 3  # newest snapshot content wins
 
             ws.unblock()
