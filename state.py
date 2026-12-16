@@ -996,6 +996,17 @@ def session_settings(state: State, config: Config) -> dict[str, str | None]:
             "thinking": None if thinking is missing else "on" if thinking else "off"}
 
 
+def bg_row_kept(state: State, info: dict[str, Any]) -> bool:
+    """Whether the finished background-panel row *info* (an entry of
+    ``state.completed_panel_bg``, or any dict with its ``tool_use_id``) is
+    kept past its grace period, until the user dismisses it: it is a
+    background agent's, and what the agent said is kept for the row
+    (--bg-agent-messages).  Rows that said nothing go after their grace, as
+    every finished row did."""
+    rec = state.bg_agent_texts.get(info.get("tool_use_id") or "")
+    return bool(rec and rec["items"])
+
+
 def set_session_option(state: State, name: str, on: bool) -> None:
     """Turn the session option *name* (``config.SESSION_OPTIONS``) *on* or
     off for *state*'s session.  --bg-agent-messages turned off drops what
@@ -1339,12 +1350,12 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
     for tid in expired:
         state.completed_panel_tools.pop(tid, None)
 
-    # Completed bg tasks still in grace period
+    # Completed bg tasks still in grace period, or kept for what they said
     completed_bg_list = []
     expired_bg = []
     for task_id, info in state.completed_panel_bg.items():
-        grace_end = info.get("grace_end", 0)
-        if now > grace_end:
+        kept = bg_row_kept(state, info)
+        if now > info.get("grace_end", 0) and not kept:
             expired_bg.append(task_id)
             continue
         completed_bg_list.append({
@@ -1357,6 +1368,10 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
             # What a background agent said stays in its row once it ends:
             # its texts are kept under the tool use that started it.
             "tool_use_id": info.get("tool_use_id"),
+            # ...and the row with them, until the user dismisses it.  A page
+            # offers to dismiss only a row that says so: a hub older than it
+            # keeps no row, and has nothing to dismiss one with.
+            "kept": kept,
         })
     for tid in expired_bg:
         state.completed_panel_bg.pop(tid, None)

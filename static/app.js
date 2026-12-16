@@ -932,6 +932,11 @@ const App = (() => {
       Panels.agentText(msg);
       return;
     }
+    // A finished agent's row the user dismissed, here or in another tab.
+    if (type === 'bg_agent_dismissed') {
+      Panels.agentDismissed(msg);
+      return;
+    }
 
     // Queue update (pending prompts changed).
     if (type === 'queue_update') {

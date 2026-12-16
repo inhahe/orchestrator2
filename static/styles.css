@@ -379,6 +379,24 @@ html, body {
 .panel-item.stalled .bg-kill-btn { opacity: 1; }
 .bg-kill-btn:hover { color: var(--danger, #e06c75); border-color: var(--danger, #e06c75); }
 .bg-kill-btn:disabled { opacity: 0.4; cursor: default; }
+/* A finished agent's row kept for what it said: there until dismissed, so
+   the way to dismiss it is always in sight, quietly. */
+.bg-dismiss-btn {
+  font-size: 10px;
+  line-height: 1;
+  padding: 2px 4px;
+  margin-left: 2px;
+  flex-shrink: 0;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0.6;
+}
+.panel-item:hover .bg-dismiss-btn { opacity: 1; }
+.bg-dismiss-btn:hover { color: var(--text); border-color: var(--text-dim); }
+.bg-dismiss-btn:disabled { opacity: 0.4; cursor: default; }
 
 .panel-item.running  .item-icon { color: var(--icon-running); }
 .panel-item.complete .item-icon { color: var(--icon-complete); }

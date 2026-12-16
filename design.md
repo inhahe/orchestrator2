@@ -2480,8 +2480,14 @@ The hub keeps a copy for a tab that attaches later (`State.bg_agent_texts`,
 when it attaches (§5: nothing broadcast may be unbounded): a text is cut at
 `BG_AGENT_TEXT_MAX_CHARS` (16,000, `cut` saying how many characters went); an
 agent keeps its newest `BG_AGENT_TEXTS_KEPT` (200) within `BG_AGENT_TEXT_BYTES`
-(64 KB of UTF-8), always its newest; and the `BG_AGENTS_WITH_TEXTS` (8) agents
-heard from last are kept. Each text is numbered (`n`) across the session's
+(64 KB of UTF-8), always its newest; and `BG_AGENTS_WITH_TEXTS` (16) agents
+are kept at most, so a tab that attaches is sent a megabyte at the most. Past
+that, the one whose loss shows least goes (`tool_manager._loss`), and of those
+the one heard from longest ago: an agent shown in no row; then one that has
+only made tool calls since its row came (its next text undercounts them);
+then the finished row kept for what its agent said (below), which goes with
+it -- every tab is told (`bg_agent_dismissed`) and the chat says so; a running
+agent's last. Each text is numbered (`n`) across the session's
 agents (`State.bg_agent_text_seq`), never twice -- not when an agent's record
 is dropped and made again, nor after the option is turned off and on, either
 of which, numbered per agent from 0, had a tab take the new texts for ones it
@@ -2494,7 +2500,33 @@ under the same task id and tool use when the job is done. Only an agent with
 a task of its own, running or ended, is kept: a foreground agent that a
 background agent runs comes as a background agent's too (no turn of the
 session's tracks its tool use) and has no row unless the CLI reported it a
-task, and would only push out agents that have one. `/clear` drops the copy.
+task, and would only push out agents that have one. `/clear` drops the copy,
+and tells the tabs to drop theirs (an empty `bg_agent_texts`).
+
+**A finished agent that said something keeps its row until it is
+dismissed.** A finished row goes at the end of its grace period, `panel_grace`
+(10 s) from when it was first shown -- at once, for a task that ran longer --
+and what an agent said went with it, its report among it. Now a finished
+agent's row whose texts are kept stays (`state.bg_row_kept`, read where
+finished rows expire: `state_to_panels_dict` and the status ticker), marked
+`kept` in the panels, until the user dismisses it with its ✕ (`POST
+/api/bg/dismiss`, `SDKBridge.dismiss_bg_row`, `tool_manager.dismiss_bg_row`),
+which drops its texts too. Rows that said nothing keep the grace. Dismissal is
+the session's, not the tab's: the hub's state, so every tab drops the row
+(`bg_agent_dismissed`, then the panels at once), a tab that attaches or
+reloads never sees it, and a tab that resumes is replayed the dismissal -- a
+row kept per tab would come back on every reload, and two tabs would disagree.
+Where rows meet the bounds above: a kept row's texts go only when every other
+agent kept has a row of its own, and then the row goes with them, said. A
+text that comes after its agent's end puts its row back
+(`show_ended_agent_row`); an agent that starts again under its old task id
+loses its finished row, running again (`register_bg_task`). A reconnect,
+which orphans running tasks and clears finished rows, leaves the kept ones;
+`/clear` clears them; `/bg-agent-messages off`, which drops the texts, lets
+them go with their grace; a hub restart keeps none of a session's State, and
+these go with it. A page offers the ✕ only on a row the hub says it keeps: a
+page newer than its hub sees no `kept`, and its hub has no route to dismiss
+with.
 
 **Never with the panels.** The status ticker serialises the panels every two
 seconds (`state_to_panels_dict`), an agent's row among them; the texts are
@@ -2503,15 +2535,19 @@ sent them once, `bg_agent_texts` after the `status_update` (§4, "Tab
 attach"), empty when there are none, so that a tab that showed another
 session drops that one's; then each new text, numbered in the session's
 stream, so a tab that resumes is replayed what it missed. A finished row
-carries its `tool_use_id` too, so its texts stay in it while it is shown.
+carries its `tool_use_id` too, so its texts stay in it while it is shown, and
+whether it is `kept` -- a flag, never the texts.
 
 `panels.js` writes a new text into its row in place (`_patchAgentText`): the
 latest under the row (`.panel-item-said`, cut to three lines by CSS), and
 appended to the list of all of them when that is open (`.agent-log`, drawn
 only when opened). The line under the row stands in for the list: it is
 `hidden` while the list is open, whose last item it is -- reported 2026-12-16,
-the latest showed twice -- and kept up to date meanwhile, for when it closes. Only an agent's first text rebuilds the panel, to give its
-row the line and the list. `app.js` routes both messages to `Panels`, past the
+the latest showed twice -- and kept up to date meanwhile, for when it closes.
+Only an agent's first text rebuilds the panel, to give its row the line and
+the list. A kept row's ✕ (`.bg-dismiss-btn`) is always in sight, quietly; the
+tab keeps what `AGENTS_KEPT` (32) agents said, twice the hub's, and drops an
+agent's on `bg_agent_dismissed` (`Panels.agentDismissed`). `app.js` routes both messages to `Panels`, past the
 chat (whose history hold would keep them back), and drops this tab's copy when
 it attaches anywhere but where it resumes; `status.js` drops it when the
 status says the option is off. A page newer than its hub hears neither message
@@ -2532,10 +2568,13 @@ does not keep them, as it keeps none of a session's State.
 `/bg-agent-messages off` drops the hub's copy and, through the status
 update, every tab's.
 
-Tests: `tests/test_bg_agent_texts.py`, `tests/bg_panel.test.js`,
-`tests/bg_agent_texts.test.js` (the whole page); mutation targets `bgtexts`,
-`bgtexts-bridge`, `bgtexts-state`, `bgtexts-config`, `bgtexts-cmd`,
-`bgtexts-server`, `bgtexts-panel`, `bgtexts-page`, `bgtexts-statusjs`.
+Tests: `tests/test_bg_agent_texts.py`, `tests/test_bg_agent_rows_kept.py`,
+`tests/bg_panel.test.js`, `tests/bg_agent_texts.test.js` (the whole page);
+mutation targets `bgtexts`, `bgtexts-bridge`, `bgtexts-state`,
+`bgtexts-config`, `bgtexts-cmd`, `bgtexts-server`, `bgtexts-panel`,
+`bgtexts-page`, `bgtexts-statusjs`, and for the kept rows `bgkept`,
+`bgkept-state`, `bgkept-server`, `bgkept-bridge`, `bgkept-panel`,
+`bgkept-page`.
 
 #### A background agent's report, word for word (`--verbatim-agent-reports`)
 

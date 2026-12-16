@@ -144,6 +144,7 @@ from state import (
     restores_saved_cost,
     ring_bell,
     shown_account_limit,
+    bg_row_kept,
     state_to_panels_dict,
     state_to_status_dict,
     take_cost,
@@ -196,10 +197,12 @@ from session import (
     project_dir_for_cwd,
     written_elsewhere,
 )
+import tool_manager
 from tool_manager import (
     ASK_DENIAL,
     complete_bg_task,
     complete_tool,
+    dismiss_bg_row,
     format_tool_result_msg,
     format_tool_use_msg,
     keep_agent_text,
@@ -208,6 +211,7 @@ from tool_manager import (
     read_task_output,
     register_bg_task,
     register_tool_use,
+    show_ended_agent_row,
     summarize_tool_result,
 )
 
@@ -3415,7 +3419,12 @@ class SDKBridge:
         if not labels:
             return 0
         self.state.background_tasks.clear()
-        self.state.completed_panel_bg.clear()
+        # Finished rows are gone with them -- but for those kept for what
+        # their agents said, which the user has yet to dismiss: those agents
+        # had ended, and the new CLI changes nothing about them.
+        for task_id, row in list(self.state.completed_panel_bg.items()):
+            if not bg_row_kept(self.state, row):
+                del self.state.completed_panel_bg[task_id]
         # Reported here and now, so the on-disk record must not report the same
         # loss again at the next resume.
         self._save_bg_tasks()
@@ -3849,12 +3858,47 @@ class SDKBridge:
                    for tasks in (state.background_tasks, state.current_turn_bg)
                    for t in tasks.values()):
             return
+        dismissed: list[dict[str, Any]] = []
         for block in msg.content:
             if isinstance(block, ToolUseBlock):
-                note_agent_tool_use(state, agent)
+                note_agent_tool_use(state, agent, dismissed)
             elif isinstance(block, TextBlock) and block.text.strip():
-                said = keep_agent_text(state, agent, block.text.strip())
+                said = keep_agent_text(state, agent, block.text.strip(), dismissed)
+                # Its finished row, if this came after its end: kept for it.
+                show_ended_agent_row(state, agent)
                 await self.broadcast({"type": "bg_agent_text", **said})
+        n = tool_manager.BG_AGENTS_WITH_TEXTS
+        for row in dismissed:
+            name = row["name"] or "a background agent"
+            await self._tell_dismissed(row, (
+                f"The finished background agent “{name}” was taken off the "
+                f"panel, with what it said: the panel keeps what at most {n} "
+                f"agent{'' if n == 1 else 's'} said, and another needed the "
+                f"room."))
+
+    async def dismiss_bg_row(self, task_id: str) -> bool:
+        """Take the finished row of task *task_id* off every tab's
+        background panel, with what its agent said: the user dismissed it
+        (``POST /api/bg/dismiss``).  False when it has no finished row."""
+        agent = dismiss_bg_row(self.state, task_id)
+        if agent is None:
+            return False
+        await self._tell_dismissed({"task_id": task_id, "agent": agent})
+        return True
+
+    async def _tell_dismissed(self, row: dict[str, Any],
+                              note: str | None = None) -> None:
+        """Tell the tabs the finished row *row* (``task_id``, ``agent``) is
+        off the panel, and what its agent said gone with it -- a page drops
+        its copy, which outlives a row -- and say *note* in the chat, if
+        given.  The panels are sent at once: the ticker's would come a tick
+        late."""
+        await self.broadcast({"type": "bg_agent_dismissed",
+                              "task_id": row["task_id"], "agent": row["agent"]})
+        if note:
+            await self.broadcast({"type": "system_msg", "subtype": "info",
+                                  "data": {"message": note}})
+        await self._broadcast_panels()
 
     async def _message_dispatcher(self, *, gen: int) -> None:
         """Read SDK messages and route to turn queue or async handler.
@@ -8397,6 +8441,7 @@ class SDKBridge:
         state.next_tool_seq = 1
         state.current_todos = []
         state.current_turn_bg.clear()
+        state.completed_panel_bg.clear()
         state.bg_agent_texts.clear()
         state.next_bg_seq = 1
         self._initial_resume_id = None
@@ -8407,6 +8452,9 @@ class SDKBridge:
             "type": "system_msg", "subtype": "cleared",
             "data": {"message": "Session cleared — fresh context."},
         })
+        # What the old conversation's agents said goes from the tabs too:
+        # theirs outlives the rows, which the panels just took away.
+        await self.broadcast({"type": "bg_agent_texts", "agents": {}})
 
     # ------------------------------------------------------------------
     # Control methods

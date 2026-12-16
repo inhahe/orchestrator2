@@ -105,6 +105,7 @@ from state import (
     State,
     addressable_name,
     apply_api_key_source,
+    bg_row_kept,
     billed_to_api_key,
     detect_account_info,
     init_state_from_config,
@@ -1814,7 +1815,7 @@ async def _tick_runtime(rt: SessionRuntime) -> bool:
     for k in expired:
         st.completed_panel_tools.pop(k, None)
     expired_bg = [k for k, v in st.completed_panel_bg.items()
-                  if v.get("grace_end", 0) < now]
+                  if v.get("grace_end", 0) < now and not bg_row_kept(st, v)]
     for k in expired_bg:
         st.completed_panel_bg.pop(k, None)
 
@@ -5096,6 +5097,23 @@ async def api_bg_kill(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": "no such task"}
     ok = await br.kill_bg_task(task_id)
     return {"ok": ok}
+
+
+@_route("post", "/api/bg/dismiss")
+async def api_bg_dismiss(body: dict[str, Any]) -> dict[str, Any]:
+    """Take a finished background agent's row off the panel, with what the
+    agent said: kept for the user until they dismiss it.  For the session,
+    not the tab: every tab on it drops the row, and a tab that attaches
+    later never sees it (SDKBridge.dismiss_bg_row)."""
+    rt, st, br = _resolve_queue_rt(body)
+    if st is None or br is None:
+        return {"ok": False, "error": "not ready"}
+    task_id = (body.get("task_id") or "").strip()
+    if not task_id:
+        return {"ok": False, "error": "task_id required"}
+    if not await br.dismiss_bg_row(task_id):
+        return {"ok": False, "error": "no such finished task"}
+    return {"ok": True}
 
 
 @_route("post", "/api/queue/editing")

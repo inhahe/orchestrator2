@@ -238,11 +238,13 @@ const Panels = (() => {
   // one it has.  Never
   // in the panels snapshot, which comes every few seconds.  An agent's texts
   // outlive its row: one that waits on a job of its own ends, and starts
-  // again under the same tool use when the job is done.
+  // again under the same tool use when the job is done.  A finished row the
+  // hub keeps for them (``kept``) goes when the user dismisses it, in every
+  // tab (bg_agent_dismissed), and its texts with it.
   const _agentTexts = new Map();
   // Agents whose texts are kept, the agent heard from last kept longest:
   // the hub keeps half as many, so this only bounds a tab left open for days.
-  const AGENTS_KEPT = 16;
+  const AGENTS_KEPT = 32;
 
   /** Take the hub's whole copy, *agents*: on attaching, or {} to drop all. */
   function agentTexts(agents) {
@@ -279,6 +281,17 @@ const Panels = (() => {
     while (rec.items.length > 1 && rec.items[0].n < first) { rec.items.shift(); gone++; }
     if (typeof msg.dropped === 'number') rec.dropped = msg.dropped;
     _patchAgentText(key, rec, gone);
+  }
+
+  /** A finished row is off the panel, and what its agent said with it:
+   *  *msg* (a bg_agent_dismissed) names its task and its agent's tool use.
+   *  The panels that follow it drop the row; it goes from here at once. */
+  function agentDismissed(msg) {
+    if (!msg) return;
+    if (msg.agent) _agentTexts.delete(msg.agent);
+    _lastBgTasks = _lastBgTasks.filter(t => (t.task_id || '') !== msg.task_id);
+    _lastBgSig = null;
+    _renderBg(_lastBgTasks);
   }
 
   /** The row drawn for the agent that tool use *key* started, or null. */
@@ -383,6 +396,7 @@ const Panels = (() => {
     const sig = tasks.map(t =>
       `${t.task_id || ''}:${t.status || ''}:${(t.command || '').length}`
       + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.stop_with || ''}`
+      + `:${t.kept ? 1 : 0}`
     ).join('|');
     if (sig === _lastBgSig) {
       _patchBgActivity(tasks);
@@ -431,6 +445,12 @@ const Panels = (() => {
                    data-bg-kill-name="${_esc(name)}"
                    title="${_esc(killTitle)}">\u2715</button>`
         : '';
+      // A finished agent's row the hub keeps for what it said, until the
+      // user is done with it: for the session, so every tab drops it.
+      const dismissHtml = (!isRunning && t.kept)
+        ? `<button class="bg-dismiss-btn" data-bg-dismiss="${_esc(tid)}"
+                   title="Dismiss: take this finished agent and what it said off the panel, in every tab">\u2715</button>`
+        : '';
 
       html += `<div class="panel-item ${itemCls}" data-bg-id="${_esc(tid)}"
                     title="${_esc(t.summary || t.task_type || '')}">
@@ -439,6 +459,7 @@ const Panels = (() => {
         ${noteHtml}
         <span class="item-time">${_esc(dur)}</span>
         ${killHtml}
+        ${dismissHtml}
         ${caret}
       </div>`;
       // What it is doing, in the CLI's words, on a line of its own under the
@@ -490,6 +511,27 @@ const Panels = (() => {
           body: JSON.stringify({task_id: bid, rid: _rid()}),
         }).catch(err => {
           console.error('bg kill error:', err);
+          btn.disabled = false;
+        });
+      });
+    });
+
+    elBgBody.querySelectorAll('.bg-dismiss-btn[data-bg-dismiss]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        // The row itself opens what the agent said; dismissing is not that.
+        e.stopPropagation();
+        const bid = btn.dataset.bgDismiss;
+        if (!bid) return;
+        btn.disabled = true;
+        // The hub's answer is the row going, from every tab on the session.
+        fetch('/api/bg/dismiss', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({task_id: bid, rid: _rid()}),
+        }).then(r => r.json()).then(res => {
+          if (!res || !res.ok) btn.disabled = false;
+        }).catch(err => {
+          console.error('bg dismiss error:', err);
           btn.disabled = false;
         });
       });
@@ -973,5 +1015,6 @@ const Panels = (() => {
     });
   }
 
-  return { init, update, updateQueue, setBusy, agentTexts, agentText };
+  return { init, update, updateQueue, setBusy, agentTexts, agentText,
+           agentDismissed };
 })();

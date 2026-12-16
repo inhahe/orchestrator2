@@ -428,8 +428,7 @@ RECONNECT_MUTATIONS = [
 
     ("the registry is left populated, so bg-wait parks on a wakeup that can "
      "never come",
-     "        self.state.background_tasks.clear()\n"
-     "        self.state.completed_panel_bg.clear()\n",
+     "        self.state.background_tasks.clear()\n",
      ""),
 
     ("a nameless task warns about nothing",
@@ -10828,9 +10827,12 @@ BGTEXTS_MUTATIONS = [
      ""),
 
     ("every agent ever heard from is kept",
-     "    while len(texts) > BG_AGENTS_WITH_TEXTS:\n"
-     "        del texts[next(iter(texts))]\n",
-     ""),
+     "    while len(texts) >= BG_AGENTS_WITH_TEXTS:\n",
+     "    while False:\n"),
+
+    ("one agent more than the bound is kept",
+     "    while len(texts) >= BG_AGENTS_WITH_TEXTS:\n",
+     "    while len(texts) > BG_AGENTS_WITH_TEXTS:\n"),
 
     ("an agent heard from again is dropped first",
      "    rec = texts.pop(agent, None)\n",
@@ -10855,7 +10857,7 @@ BGTEXTS_BRIDGE_MUTATIONS = [
      "        if not isinstance(msg, AssistantMessage):\n"),
 
     ("its tool calls are not counted",
-     "                note_agent_tool_use(state, agent)\n",
+     "                note_agent_tool_use(state, agent, dismissed)\n",
      "                pass\n"),
 
     ("an agent with no task of its own is kept, and pushes out those with one",
@@ -11334,14 +11336,13 @@ BGTEXTS_STATUSJS_MUTATIONS = [
 # What a session runs with, carried to a runtime opened from it: the copy
 # /move makes, the original a failed move reopens, the limit reopen's record.
 SETTINGS_STATE_MUTATIONS = [
-    ("a session with no model of its own hands on none, and the runtime "
-     "opened from it takes the hub's",
-     "    return {\"model\": state.model or \"auto\",\n",
-     "    return {\"model\": state.model,\n"),
+    ("a session with no model of its own hands on none, and the runtime opened from it takes the hub's",
+     "    return {\"model\": None if model is missing else model or \"auto\",\n",
+     "    return {\"model\": None if model is missing else model,\n"),
 
     ("a session with no effort of its own hands on none",
-     "            \"effort\": state.effort or \"auto\",\n",
-     "            \"effort\": state.effort,\n"),
+     "            \"effort\": None if effort is missing else effort or \"auto\",\n",
+     "            \"effort\": None if effort is missing else effort,\n"),
 
     ("the session's own Claude Code binary stays behind",
      "            \"cli_path\": getattr(config, \"cli_path\", None),\n",
@@ -11494,6 +11495,201 @@ MODELREFUSED_MUTATIONS = [
      "                state.model = payload\n"
      "                reconnect_needed = True\n"),
 
+]
+
+# A finished background agent that said something keeps its row until the
+# user dismisses it; the agents kept are bounded by the rows they are shown in.
+BGKEPT_MUTATIONS = [
+    ("a finished agent's row goes with its grace, said or not",
+     "            or bg_row_kept(state, entry)):\n",
+     "            or False):\n"),
+
+    ("an agent that starts again has its finished row as well",
+     "    state.completed_panel_bg.pop(task_id, None)\n\n    return seq\n",
+     "\n    return seq\n"),
+
+    ("a finished row's grace runs from its end, not from when it was shown",
+     "        \"grace_end\": (entry.get(\"first_shown_at\") or ended) + state.panel_grace,\n",
+     "        \"grace_end\": ended + state.panel_grace,\n"),
+
+    ("a text after its agent's end leaves its row gone",
+     "        if entry.get(\"tool_use_id\") == agent and entry.get(\"ended_at\") is not None:\n"
+     "            _show_finished(state, task_id, entry)\n",
+     "        if entry.get(\"tool_use_id\") == agent and entry.get(\"ended_at\") is not None:\n"
+     "            pass\n"),
+
+    ("a running agent's text shows it finished",
+     "        if entry.get(\"tool_use_id\") == agent and entry.get(\"ended_at\") is not None:\n",
+     "        if entry.get(\"tool_use_id\") == agent:\n"),
+
+    ("a dismissal keeps what the agent said",
+     "    if agent:\n        state.bg_agent_texts.pop(agent, None)\n",
+     ""),
+
+    ("a task with no finished row is dismissed all the same",
+     "    if entry is None:\n        return None\n    agent = entry.get(\"tool_use_id\") or \"\"\n",
+     "    if entry is None:\n        return \"\"\n    agent = entry.get(\"tool_use_id\") or \"\"\n"),
+
+    ("a running agent is ranked with a kept row",
+     "        return 2\n    if any(",
+     "        return 1\n    if any("),
+
+    ("a kept row is ranked with no row",
+     "        return 1\n    return 0\n",
+     "        return 0\n    return 0\n"),
+
+    ("what no row shows costs as much as tool calls",
+     "    if not rank:\n        return 0\n",
+     ""),
+
+    ("tool calls alone cost as much as what a row shows",
+     "    if not state.bg_agent_texts[agent][\"items\"]:\n        return 1\n",
+     ""),
+
+    ("the agent heard from last goes first",
+     "        gone = min(texts, key=lambda a: (_loss(state, a), order[a]))\n",
+     "        gone = min(texts, key=lambda a: (_loss(state, a), -order[a]))\n"),
+
+    ("a kept row stays on the panel when what it said goes",
+     "            if said and row.get(\"tool_use_id\") == gone:\n",
+     "            if False:\n"),
+
+    ("a row in its grace goes when its count of tool calls does",
+     "            if said and row.get(\"tool_use_id\") == gone:\n",
+     "            if row.get(\"tool_use_id\") == gone:\n"),
+
+    ("the caller is not told which kept row went",
+     "                if dismissed is not None:\n                    dismissed.append(",
+     "                if False:\n                    dismissed.append("),
+]
+
+BGKEPT_STATE_MUTATIONS = [
+    ("every finished row is kept, said or not",
+     "    return bool(rec and rec[\"items\"])\n",
+     "    return True\n"),
+
+    ("a row whose agent only made tool calls is kept",
+     "    return bool(rec and rec[\"items\"])\n",
+     "    return bool(rec)\n"),
+
+    ("a kept row goes with its grace",
+     "        if now > info.get(\"grace_end\", 0) and not kept:\n",
+     "        if now > info.get(\"grace_end\", 0):\n"),
+
+    ("the page is not told which rows are kept",
+     "            \"kept\": kept,\n",
+     ""),
+]
+
+BGKEPT_SERVER_MUTATIONS = [
+    ("the status ticker drops a kept row with its grace",
+     "                  if v.get(\"grace_end\", 0) < now and not bg_row_kept(st, v)]\n",
+     "                  if v.get(\"grace_end\", 0) < now]\n"),
+
+    ("a tab's dismissal is never made",
+     "    if not await br.dismiss_bg_row(task_id):\n",
+     "    if False:\n"),
+
+    ("a dismissal the hub could not make is reported made",
+     "        return {\"ok\": False, \"error\": \"no such finished task\"}\n",
+     "        return {\"ok\": True}\n"),
+
+    ("a dismissal that names no task is passed on",
+     "        return {\"ok\": False, \"error\": \"task_id required\"}\n"
+     "    if not await br.dismiss_bg_row(task_id):\n",
+     "        pass\n"
+     "    if not await br.dismiss_bg_row(task_id):\n"),
+]
+
+BGKEPT_BRIDGE_MUTATIONS = [
+    ("a text after its agent's end leaves its row gone",
+     "                show_ended_agent_row(state, agent)\n",
+     ""),
+
+    ("a kept row that went to make room goes unsaid",
+     "        for row in dismissed:\n",
+     "        for row in []:\n"),
+
+    ("the tabs are not told a row was dismissed",
+     "        await self.broadcast({\"type\": \"bg_agent_dismissed\",\n",
+     "        await self.broadcast({\"type\": \"bg_agent_gone\",\n"),
+
+    ("the note says nothing",
+     "        if note:\n            await self.broadcast(",
+     "        if False:\n            await self.broadcast("),
+
+    ("the panels come a tick after a dismissal",
+     "                                  \"data\": {\"message\": note}})\n"
+     "        await self._broadcast_panels()\n",
+     "                                  \"data\": {\"message\": note}})\n"),
+
+    ("a dismissal from a tab takes nothing off the panel",
+     "        agent = dismiss_bg_row(self.state, task_id)\n",
+     "        agent = \"\"\n"),
+
+    ("a reconnect drops the kept rows",
+     "            if not bg_row_kept(self.state, row):\n"
+     "                del self.state.completed_panel_bg[task_id]\n",
+     "            del self.state.completed_panel_bg[task_id]\n"),
+
+    ("a reconnect keeps the finished rows that said nothing",
+     "            if not bg_row_kept(self.state, row):\n"
+     "                del self.state.completed_panel_bg[task_id]\n",
+     "            if False:\n"
+     "                del self.state.completed_panel_bg[task_id]\n"),
+
+    ("/clear keeps the old conversation's finished rows",
+     "        state.completed_panel_bg.clear()\n        state.bg_agent_texts.clear()\n",
+     "        state.bg_agent_texts.clear()\n"),
+
+    ("/clear leaves the tabs what the old agents said",
+     "        await self.broadcast({\"type\": \"bg_agent_texts\", \"agents\": {}})\n",
+     ""),
+]
+
+BGKEPT_PANEL_MUTATIONS = [
+    ("a kept row cannot be dismissed",
+     "      const dismissHtml = (!isRunning && t.kept)\n",
+     "      const dismissHtml = false\n"),
+
+    ("every finished row offers a dismissal",
+     "      const dismissHtml = (!isRunning && t.kept)\n",
+     "      const dismissHtml = (!isRunning)\n"),
+
+    ("a row the hub comes to keep is not drawn again",
+     "      + `:${t.kept ? 1 : 0}`\n",
+     ""),
+
+    ("dismissing opens the row too",
+     "        // The row itself opens what the agent said; dismissing is not that.\n"
+     "        e.stopPropagation();\n",
+     ""),
+
+    ("a dismissal can be sent twice",
+     "        btn.disabled = true;\n        // The hub's answer",
+     "        // The hub's answer"),
+
+    ("the hub is not asked",
+     "        fetch('/api/bg/dismiss', {\n",
+     "        fetch('/api/bg/nothing', {\n"),
+
+    ("a dismissal the hub refused cannot be tried again",
+     "          if (!res || !res.ok) btn.disabled = false;\n",
+     ""),
+
+    ("a dismissed row stays until the next panels",
+     "    _lastBgTasks = _lastBgTasks.filter(t => (t.task_id || '') !== msg.task_id);\n",
+     ""),
+
+    ("a dismissed agent's texts stay in the tab",
+     "    if (msg.agent) _agentTexts.delete(msg.agent);\n",
+     ""),
+]
+
+BGKEPT_PAGE_MUTATIONS = [
+    ("a row dismissed in another tab stays in this one",
+     "    if (type === 'bg_agent_dismissed') {\n      Panels.agentDismissed(msg);\n      return;\n    }\n",
+     ""),
 ]
 
 TARGETS = {
@@ -12035,6 +12231,19 @@ TARGETS = {
                         SETTINGS_SERVER_MUTATIONS, "pytest"),
     "modelrefused": ("sdk_bridge.py", "tests/test_model_refused.py",
                      MODELREFUSED_MUTATIONS, "pytest"),
+    "bgkept": ("tool_manager.py",
+               "tests/test_bg_agent_rows_kept.py tests/test_bg_agent_texts.py",
+               BGKEPT_MUTATIONS, "pytest"),
+    "bgkept-state": ("state.py", "tests/test_bg_agent_rows_kept.py",
+                     BGKEPT_STATE_MUTATIONS, "pytest"),
+    "bgkept-server": ("server.py", "tests/test_bg_agent_rows_kept.py",
+                      BGKEPT_SERVER_MUTATIONS, "pytest"),
+    "bgkept-bridge": ("sdk_bridge.py", "tests/test_bg_agent_rows_kept.py",
+                      BGKEPT_BRIDGE_MUTATIONS, "pytest"),
+    "bgkept-panel": ("static/panels.js", "tests/bg_panel.test.js",
+                     BGKEPT_PANEL_MUTATIONS, "node"),
+    "bgkept-page": ("static/app.js", "tests/bg_agent_texts.test.js",
+                    BGKEPT_PAGE_MUTATIONS, "node"),
 }
 
 

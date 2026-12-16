@@ -317,14 +317,25 @@ def test_only_the_agents_heard_from_last_are_kept(monkeypatch):
     assert list(st.bg_agent_texts) == ["a", "c"]
 
 
+def test_an_agent_kept_already_takes_no_room(monkeypatch):
+    """Heard from again with the bound reached, it pushes out nobody."""
+    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 3)
+    st = State()
+    for agent in "abc":
+        keep_agent_text(st, agent, "x")
+    keep_agent_text(st, "b", "again")
+
+    assert list(st.bg_agent_texts) == ["a", "c", "b"]
+
+
 def test_an_agent_dropped_and_heard_from_again_goes_on_numbering():
     """Review: its texts were numbered from 0 again, and a tab that still
     had its old ones took the new ones for texts it had, and dropped them."""
     import tool_manager as tm
     st = State()
     old = [keep_agent_text(st, "a", f"old {i}")["n"] for i in range(3)]
-    for other in "bcdefghij"[:tm.BG_AGENTS_WITH_TEXTS]:
-        keep_agent_text(st, other, "x")
+    for i in range(tm.BG_AGENTS_WITH_TEXTS):
+        keep_agent_text(st, f"other{i}", "x")
     assert "a" not in st.bg_agent_texts
     new = keep_agent_text(st, "a", "Found the bug")
 

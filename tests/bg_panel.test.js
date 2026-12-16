@@ -462,6 +462,58 @@ test('dropped, they go from every row', () => {
   assert(!p.row('a1').classList.contains('expandable'), 'still opens');
 });
 
+// --- A finished agent's row, kept for what it said, until dismissed ----------
+//
+// The hub keeps a finished agent's row that said something (`kept`) until the
+// user dismisses it, for the session: the ✕ asks the hub, which tells every
+// tab (bg_agent_dismissed) and sends the panels without it.  A hub older than
+// this page keeps no row and sends no `kept`: nothing to dismiss.
+
+const KEPT = { ...SAYING, status: 'completed', duration: 300, kept: true };
+
+function dismissBtn(p, id) {
+  return p.win.document.querySelector(`.bg-dismiss-btn[data-bg-dismiss="${id}"]`);
+}
+
+test('a finished row kept for what its agent said can be dismissed', () => {
+  const p = makePage().show([], [KEPT]);
+  p.Panels.agentText(text(0, 'Done.'));
+  const btn = dismissBtn(p, 'a1');
+  assert(btn, 'no way to dismiss it');
+  btn.click();
+  assert(p.posts.length === 1 && p.posts[0].url === '/api/bg/dismiss', JSON.stringify(p.posts));
+  assert(p.posts[0].body.task_id === 'a1' && p.posts[0].body.rid === 's7',
+         JSON.stringify(p.posts[0].body));
+  assert(btn.disabled, 'it can be sent twice');
+  assert(!p.row('a1').classList.contains('expanded'), 'the click opened the row too');
+  assert(p.asked.length === 0, 'asked first: nothing running is lost');
+});
+
+test('a row the hub does not keep has no way to dismiss it', () => {
+  // Its grace, or a hub older than this page: no `kept`.
+  const p = makePage().show([], [{ ...SAYING, status: 'completed', duration: 3 }]);
+  p.Panels.agentText(text(0, 'Done.'));
+  assert(!dismissBtn(p, 'a1'), 'a dismiss for a row the hub does not keep');
+  p.show([SAYING]);
+  assert(!dismissBtn(p, 'a1'), 'a running row offers a dismiss');
+});
+
+test('a row the hub comes to keep gets the way to dismiss it', () => {
+  const p = makePage().show([], [{ ...KEPT, kept: false }]);
+  p.show([], [KEPT]);
+  assert(dismissBtn(p, 'a1'), 'drawn once, without it');
+});
+
+test('dismissed, the row goes, and what its agent said', () => {
+  const p = makePage().show([SHELL], [KEPT]);
+  p.Panels.agentText(text(0, 'Done.'));
+  p.Panels.agentDismissed({ type: 'bg_agent_dismissed', task_id: 'a1', agent: AGENT_TU });
+  assert(!p.row('a1'), 'the row is still shown');
+  assert(p.row('b1'), 'another row went with it');
+  p.show([SAYING]);                        // the same agent, should it come back
+  assert(!said(p, 'a1'), 'what it said came back with it');
+});
+
 test('a shell task\'s command and nothing else is in its detail', () => {
   const p = makePage().show([SHELL]);
   p.row('b1').click();
@@ -470,5 +522,32 @@ test('a shell task\'s command and nothing else is in its detail', () => {
   assert(!detail.querySelector('.agent-log'), 'a shell has a list of texts');
 });
 
-console.log(`\n${ran - failures}/${ran} passed`);
-process.exit(failures ? 1 : 0);
+// Run after the rest: these wait for the hub's answer.
+async function testAsync(name, fn) {
+  ran++;
+  try {
+    await fn();
+    console.log(`  ok    ${name}`);
+  } catch (e) {
+    failures++;
+    console.log(`  FAIL  ${name}\n        ${e && e.message}`);
+  }
+}
+
+(async () => {
+  await testAsync('a dismissal the hub refuses can be tried again', async () => {
+    const p = makePage().show([], [KEPT]);
+    p.Panels.agentText(text(0, 'Done.'));
+    p.win.fetch = (url, opts) => {
+      p.posts.push({ url, body: JSON.parse(opts.body) });
+      return Promise.resolve({ json: () => Promise.resolve({ ok: false }) });
+    };
+    const btn = dismissBtn(p, 'a1');
+    btn.click();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert(!btn.disabled, 'left disabled, with the row still there');
+  });
+
+  console.log(`\n${ran - failures}/${ran} passed`);
+  process.exit(failures ? 1 : 0);
+})();

@@ -12,7 +12,7 @@ import time
 from typing import Any
 
 from bg_stall import stated_output_path
-from state import State, humanize_size
+from state import State, bg_row_kept, humanize_size
 
 # How the Agent tool's result begins when it launched the agent into the
 # background and returned at once, rather than running it to its end.
@@ -349,6 +349,10 @@ def register_bg_task(
     }
     state.background_tasks[task_id] = entry
     state.current_turn_bg[task_id] = dict(entry)
+    # Running again -- an agent that ended to wait on a job of its own starts
+    # again under its old id -- so no longer a finished row, kept or not:
+    # one row for it, the running one.
+    state.completed_panel_bg.pop(task_id, None)
 
     return seq
 
@@ -411,18 +415,52 @@ def complete_bg_task(
     state.current_turn_bg[task_id] = entry
     _forget_old_ends(state)
 
-    if (
-        entry.get("first_shown_at") is not None
-        and state.panel_grace > 0
-    ):
-        grace_end = entry["first_shown_at"] + state.panel_grace
-        state.completed_panel_bg[task_id] = {
-            **entry,
-            "grace_end": grace_end,
-            "duration": now - entry["started_at"],
-        }
+    # Shown finished for the rest of its grace -- or, a background agent
+    # that said something, until the user dismisses it (bg_row_kept).
+    if ((entry.get("first_shown_at") is not None and state.panel_grace > 0)
+            or bg_row_kept(state, entry)):
+        _show_finished(state, task_id, entry)
 
     return entry
+
+
+def _show_finished(state: State, task_id: str, entry: dict[str, Any]) -> None:
+    """Put the ended task *entry* in the background panel as a finished row,
+    there until the end of its grace period -- ``panel_grace`` from when it
+    was first shown, which a task that ran longer than that has passed --
+    unless it is kept for what its agent said (``bg_row_kept``)."""
+    ended = entry.get("ended_at") or time.monotonic()
+    state.completed_panel_bg[task_id] = {
+        **entry,
+        "grace_end": (entry.get("first_shown_at") or ended) + state.panel_grace,
+        "duration": ended - entry["started_at"],
+    }
+
+
+def show_ended_agent_row(state: State, agent: str) -> None:
+    """Show the finished row of the background agent that tool use *agent*
+    started, if it has ended -- called when it has just said something, so
+    the row is kept for that until the user dismisses it: a text that came
+    after the agent's end finds its row gone with its grace, or never put
+    there."""
+    for task_id, entry in state.current_turn_bg.items():
+        if entry.get("tool_use_id") == agent and entry.get("ended_at") is not None:
+            _show_finished(state, task_id, entry)
+
+
+def dismiss_bg_row(state: State, task_id: str) -> str | None:
+    """Take the finished row of task *task_id* off the background panel, on
+    the user's say-so, and with it what its agent said: kept for the row, and
+    for nothing once it is gone.  Returns the agent's tool use ("" for a task
+    that was no agent), or None, doing nothing, when *task_id* has no
+    finished row -- a running task is stopped, not dismissed."""
+    entry = state.completed_panel_bg.pop(task_id, None)
+    if entry is None:
+        return None
+    agent = entry.get("tool_use_id") or ""
+    if agent:
+        state.bg_agent_texts.pop(agent, None)
+    return agent
 
 
 # What a finished background task's row shows of its output file.  The file
@@ -567,36 +605,84 @@ def _assistant_message(raw: bytes) -> dict[str, Any] | None:
 # one message per new text while it watches, so all of it is bounded.  One
 # message is cut beyond BG_AGENT_TEXT_MAX_CHARS; an agent keeps its newest
 # BG_AGENT_TEXTS_KEPT messages within BG_AGENT_TEXT_BYTES of UTF-8 text; and
-# the BG_AGENTS_WITH_TEXTS agents heard from last are kept, the rest dropped.
+# BG_AGENTS_WITH_TEXTS agents are kept, at most -- what a tab is sent when it
+# attaches is a megabyte at the most.  Beyond that, the one whose loss shows
+# least goes (_agent_rank): a finished agent's row, kept for what it said,
+# only when every other has a row of its own.
 BG_AGENT_TEXT_MAX_CHARS = 16_000
 BG_AGENT_TEXTS_KEPT = 200
 BG_AGENT_TEXT_BYTES = 64 * 1024
-BG_AGENTS_WITH_TEXTS = 8
+BG_AGENTS_WITH_TEXTS = 16
 
 
-def _agent_record(texts: dict[str, dict[str, Any]], agent: str) -> dict[str, Any]:
+def _agent_rank(state: State, agent: str) -> int:
+    """Where what the background agent that tool use *agent* started said is
+    shown, as a rank: 0, in no row (its task's row has gone); 1, in its
+    finished row, kept for it until the user dismisses it; 2, in its running
+    row."""
+    if any(t.get("tool_use_id") == agent for t in state.background_tasks.values()):
+        return 2
+    if any(t.get("tool_use_id") == agent for t in state.completed_panel_bg.values()):
+        return 1
+    return 0
+
+
+def _loss(state: State, agent: str) -> int:
+    """What dropping what *agent* said would cost, as a rank: 0, nothing
+    shown (no row has it); 1, the count of its tool calls since it last
+    spoke, which its next text would then undercount (it has said nothing
+    since its row came); 2, its finished row, kept for what it said, which
+    goes with it; 3, what its running row shows."""
+    rank = _agent_rank(state, agent)
+    if not rank:
+        return 0
+    if not state.bg_agent_texts[agent]["items"]:
+        return 1
+    return rank + 1
+
+
+def _agent_record(state: State, agent: str,
+                  dismissed: list[dict[str, Any]] | None) -> dict[str, Any]:
     """The record of what *agent* said, made if there is none, and moved to
-    the end of *texts*, the agents heard from last -- the first agents in it
-    beyond ``BG_AGENTS_WITH_TEXTS`` are dropped."""
+    the end of ``state.bg_agent_texts``, the agents heard from last.  Beyond
+    ``BG_AGENTS_WITH_TEXTS`` others go, the one whose loss shows least
+    first (``_loss``), and of those the one heard from longest ago.  A
+    finished row kept for what its agent said goes with it, onto
+    *dismissed* (``task_id``, ``agent``, ``name``), for the caller to tell
+    the tabs."""
+    texts = state.bg_agent_texts
     rec = texts.pop(agent, None)
     if rec is None:
         # tools: its tool calls since its last text; bytes: the UTF-8 size of
         # the texts in items; dropped: how many of its texts went to keep it
         # within bounds.
         rec = {"items": [], "tools": 0, "bytes": 0, "dropped": 0}
+    while len(texts) >= BG_AGENTS_WITH_TEXTS:
+        order = {a: i for i, a in enumerate(texts)}
+        gone = min(texts, key=lambda a: (_loss(state, a), order[a]))
+        said = bool(texts.pop(gone)["items"])
+        # Its finished row was kept for what it said: dismissed with it.  One
+        # still in its grace period (it has said nothing) is left to it.
+        for task_id, row in list(state.completed_panel_bg.items()):
+            if said and row.get("tool_use_id") == gone:
+                del state.completed_panel_bg[task_id]
+                if dismissed is not None:
+                    dismissed.append({"task_id": task_id, "agent": gone,
+                                      "name": row.get("name") or ""})
     texts[agent] = rec
-    while len(texts) > BG_AGENTS_WITH_TEXTS:
-        del texts[next(iter(texts))]
     return rec
 
 
-def note_agent_tool_use(state: State, agent: str) -> None:
+def note_agent_tool_use(state: State, agent: str,
+                        dismissed: list[dict[str, Any]] | None = None) -> None:
     """Count a tool call of the background agent *agent* (the tool use that
-    started it): its next text says how many came before it."""
-    _agent_record(state.bg_agent_texts, agent)["tools"] += 1
+    started it): its next text says how many came before it.  *dismissed*:
+    see ``_agent_record``."""
+    _agent_record(state, agent, dismissed)["tools"] += 1
 
 
-def keep_agent_text(state: State, agent: str, text: str) -> dict[str, Any]:
+def keep_agent_text(state: State, agent: str, text: str,
+                    dismissed: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Keep *text*, said by the background agent that tool use *agent*
     started, in ``state.bg_agent_texts``, and return what the tabs are sent
     of it: the agent; the text's number ``n``, which orders all the texts of
@@ -607,8 +693,9 @@ def keep_agent_text(state: State, agent: str, text: str) -> dict[str, Any]:
     ``tools``, the tool calls the agent made since its text before; and
     ``first``, the number of the oldest of its texts still kept, and
     ``dropped``, how many of its texts went to keep it within bounds -- a
-    tab drops those too."""
-    rec = _agent_record(state.bg_agent_texts, agent)
+    tab drops those too.  *dismissed* gets the finished rows that went to
+    make room for it (``_agent_record``)."""
+    rec = _agent_record(state, agent, dismissed)
     state.bg_agent_text_seq += 1
     cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)
     item = {"n": state.bg_agent_text_seq, "text": text[:BG_AGENT_TEXT_MAX_CHARS],

@@ -130,5 +130,18 @@ test('attaching to another session drops what this one\'s agents said', (p) => {
   assert(!p.said('a1'), 'the other session\'s agent text is still shown');
 });
 
+test('a finished row dismissed in another tab goes from this one', (p) => {
+  const kept = { ...ROW, status: 'completed', duration: 300, kept: true };
+  p.hear(attached('s1')).hear({ type: 'status_update', status: { busy: false },
+                                panels: { background_tasks: [], completed_bg: [kept] } });
+  p.hear(text(0, 'Done.'));
+  assert(p.said('a1'), 'the kept row shows nothing');
+  p.hear({ type: 'bg_agent_dismissed', task_id: 'a1', agent: AGENT_TU });
+  assert(!p.win.document.querySelector('#panel-bg-body .panel-item[data-bg-id="a1"]'),
+         'still shown');
+  assert(!/Done\./.test(p.win.document.getElementById('messages').textContent),
+         'drawn in the chat');
+});
+
 console.log(`\n${ran - failures}/${ran} passed`);
 process.exit(failures ? 1 : 0);
