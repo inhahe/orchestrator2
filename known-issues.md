@@ -91,13 +91,21 @@ handed-off messages in that list and flush it, so later messages queue
 behind them. Left open only because this batch's review budget ran out
 (the account was at 94% of its week).
 
-## `tools/mutate.py` crashes on a mutation name the console cannot print — OPEN (found 2026-12-15)
+## `tools/mutate.py` crashes on a mutation name the console cannot print — FIXED (2026-12-16)
 
 `sweep` prints each mutation's name to stdout, which on this machine is
-cp1252; a name with "✕" or "✓" raised `UnicodeEncodeError` halfway through a
-sweep and lost its summary. The names in the tool are kept ASCII now. The
-fix is one line at the start of `main`:
-`sys.stdout.reconfigure(errors="backslashreplace")`.
+cp1252 when it is a pipe or a file; a name with "✕" or "✓" raised
+`UnicodeEncodeError` halfway through a sweep and lost its summary. The
+suggested `errors="backslashreplace"` would only have printed the name as
+escapes. Fixed: run as a program (`cli`), the tool writes stdout and stderr as
+UTF-8, which encodes every name. Its other output path had the mirror fault: a
+failing baseline's output, which a Python suite writes to its pipe in cp1252,
+was decoded as UTF-8, so an em dash came out as U+FFFD; it is now decoded as
+UTF-8 and, failing that, in the locale's encoding (`_decoded`). The lossy
+`_print_safely` went with it. Its file reads and writes were already bytes
+with explicit UTF-8. `tests/test_mutate_tool.py` (the tool run as a process
+with stdout a cp1252 pipe; a cp1252 baseline failure); mutation target
+`mutate-tool`.
 
 ## What the CLI sent just after a turn's result was lost — FIXED (2026-12-15)
 

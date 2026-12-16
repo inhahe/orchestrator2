@@ -5972,12 +5972,20 @@ Now a run copies the project and works there:
   not compile or parse, or a mutant node cannot check (node missing, or
   failing for reasons of its own), is run unchecked, the output says so, and
   the run goes on.
+- **Its output is UTF-8:** run as a program (`cli`), it writes stdout and
+  stderr as UTF-8 whatever they are. Windows gives a pipe or a file cp1252,
+  where a mutation name with "✕" raised `UnicodeEncodeError` mid-sweep and the
+  summary was lost (2026-12-15). A failing baseline's output is read as UTF-8
+  (node; a Python suite told so), else in the locale's encoding, which is what
+  a Python suite writes its pipe in (`_decoded`). The suites themselves run
+  with the environment they were given: forcing their stdio to UTF-8 would
+  change what a test that reads a subprocess's output sees.
 
 The suite does not depend on which drive it runs from. One test did (it
 expected `D:` in a path Windows resolves against the *current* drive), and was
-fixed so that it could run from the copy. `tests/test_mutate_tool.py` (29)
+fixed so that it could run from the copy. `tests/test_mutate_tool.py` (31)
 drives the tool against small throwaway projects. Its mutation target,
-`mutate-tool` (30), sweeps the tool itself.
+`mutate-tool` (33), sweeps the tool itself.
 
 ---
 

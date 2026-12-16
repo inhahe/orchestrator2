@@ -565,3 +565,61 @@ def test_a_baseline_that_fails_says_why(mutate, tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "BASELINE FAILS" in out
     assert "test_limit" in out, "nothing said which test failed"
+
+
+# --- what it prints -------------------------------------------------------------
+
+# Neither is in cp1252, what Windows gives a pipe or a file.
+NAME = "\u2715 add subtracts \u2713"
+
+DRIVER = (
+    "import importlib.util, sys\n"
+    "from pathlib import Path\n"
+    "spec = importlib.util.spec_from_file_location('mut', sys.argv[1])\n"
+    "mod = importlib.util.module_from_spec(spec)\n"
+    "spec.loader.exec_module(mod)\n"
+    "mod.ROOT = Path(sys.argv[2])\n"
+    "mod.TARGETS = {'calc': ('calc.py', 'tests/test_calc.py',\n"
+    "               [(sys.argv[3], '    return a + b\\n', '    return a - b\\n')],\n"
+    "               'pytest')}\n"
+    "runs = []\n"
+    "def run(runner, test_rel, root, timeout=300.0, *, show_failure=False):\n"
+    "    runs.append(1)\n"
+    "    return len(runs) == 1            # the baseline passes; the mutant is caught\n"
+    "mod.run = run\n"
+    "sys.exit(mod.cli(['mutate.py']))\n"
+)
+
+
+def test_a_name_a_pipe_cannot_encode_does_not_end_the_sweep(tmp_path, scratches):
+    """Run as a program, with stdout a cp1252 pipe: the name is printed whole,
+    and the summary after it is not lost to a UnicodeEncodeError."""
+    project = _project(tmp_path / "proj")
+    driver = tmp_path / "drive.py"
+    driver.write_text(DRIVER, encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONUTF8"}
+    env.update(PYTHONIOENCODING="cp1252", ORCH2_MUTATE_SCRATCH=str(scratches))
+    p = subprocess.run([sys.executable, str(driver), str(TOOL), str(project), NAME],
+                       capture_output=True, env=env, timeout=120)
+    out = p.stdout.decode("utf-8")
+    assert p.returncode == 0, out + p.stderr.decode("utf-8", "replace")
+    assert f"caught   {NAME}" in out, out
+    assert "1/1 caught overall" in out, out
+    assert _copies(scratches) == []
+
+
+def test_a_failing_baseline_is_read_as_python_wrote_it(mutate, tmp_path,
+                                                       monkeypatch, capsys):
+    """A Python suite writes a pipe in the locale's encoding (cp1252 here),
+    not UTF-8: read as UTF-8, its em dash came out as U+FFFD."""
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    monkeypatch.setattr(mutate.locale, "getpreferredencoding", lambda *_a: "cp1252")
+    project = _project(tmp_path / "proj")
+    (project / "tests" / "test_calc.py").write_bytes(
+        b"import calc\n\n\ndef test_limit():\n"
+        b"    assert calc.LIMIT == 12, 'the limit \\u2014 not twelve'\n")
+    copy = mutate.make_scratch(project)
+    assert mutate.sweep("calc", "calc.py", "tests/test_calc.py", MUTATIONS,
+                        "pytest", root=copy) == ["<baseline failure>"]
+    out = capsys.readouterr().out
+    assert "the limit \u2014 not twelve" in out, out

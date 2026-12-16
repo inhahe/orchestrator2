@@ -121,6 +121,7 @@ checks its names.)  It is reported as a survivor, with the reason
 import ast
 import functools
 import importlib.util
+import locale
 import os
 import shutil
 import stat
@@ -6811,6 +6812,20 @@ MUTATE_TOOL_MUTATIONS = [
     ("what the original leaves undefined is blamed on every mutant",
      "    new = sorted((now or set()) - (undefined or set()))\n",
      "    new = sorted(now or set())\n"),
+
+    # Its output: a name a cp1252 pipe cannot encode, and a suite's output
+    # written in cp1252.
+    ("run as a program, it writes what the pipe defaults to",
+     "    _utf8_stdio()\n    try:\n        return main(argv)",
+     "    try:\n        return main(argv)"),
+
+    ("a name the pipe cannot encode is escaped rather than written",
+     "            reconfigure(encoding=\"utf-8\", errors=\"backslashreplace\")",
+     "            reconfigure(errors=\"backslashreplace\")"),
+
+    ("a suite's cp1252 output is read as UTF-8",
+     "        return output.decode(locale.getpreferredencoding(False), \"replace\")",
+     "        return output.decode(\"utf-8\", \"replace\")"),
 ]
 
 
@@ -11046,17 +11061,35 @@ def run(runner: str, test_rel: str, root: Path, timeout: float = 300.0, *,
             return False
         if p.returncode != 0:
             if show_failure:
-                tail = (p.stdout + p.stderr).decode("utf-8", "replace")
-                _print_safely("\n".join(tail.splitlines()[-30:]))
+                tail = _decoded(p.stdout) + _decoded(p.stderr)
+                print("\n".join(tail.splitlines()[-30:]))
             return False
     return True
 
 
-def _print_safely(text: str) -> None:
-    """Print test output to whatever stdout can encode.  A pipe on Windows is
-    cp1252, and an em dash in a test's output must not end the sweep."""
-    enc = getattr(sys.stdout, "encoding", None) or "utf-8"
-    print(text.encode(enc, "replace").decode(enc))
+def _decoded(output: bytes) -> str:
+    """What a suite wrote to a pipe, as text.  node writes UTF-8; Python
+    writes a pipe in the locale's encoding (cp1252 here) unless told
+    otherwise, and cp1252's non-ASCII bytes are almost never valid UTF-8."""
+    try:
+        return output.decode("utf-8")
+    except UnicodeDecodeError:
+        return output.decode(locale.getpreferredencoding(False), "replace")
+
+
+def _utf8_stdio() -> None:
+    """Write this run's output as UTF-8, whatever stdout is.
+
+    A pipe or a file on Windows defaults to cp1252, which has no "✕" or "✓":
+    a mutation named with one raised UnicodeEncodeError halfway through a
+    sweep, and the summary was lost.  UTF-8 encodes every name; a console
+    shows it, and the Bash tool and the logs read it.  Only when run as a
+    program: a caller's own streams are not this tool's to change.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None:
+            reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def _undefined_names(text: str, filename: str) -> set[str] | None:
@@ -11271,8 +11304,15 @@ def main(argv: list[str]) -> int:
     return 1 if survivors else 0
 
 
-if __name__ == "__main__":
+def cli(argv: list[str]) -> int:
+    """The tool run as a program: ``main`` with UTF-8 output, and Ctrl-C
+    ending it quietly."""
+    _utf8_stdio()
     try:
-        sys.exit(main(sys.argv))
+        return main(argv)
     except KeyboardInterrupt:   # the copy is already gone: main's finally
-        sys.exit(130)
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(cli(sys.argv))
