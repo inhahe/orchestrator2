@@ -11083,6 +11083,14 @@ BGTEXTS_PANEL_MUTATIONS = [
     ("another agent's texts are drawn in this row",
      "    return _lastBgTasks.find(t => t.tool_use_id === key) || null;\n",
      "    return _lastBgTasks[0] || null;\n"),
+
+    ("an open list's latest text is under the row too",
+     "        if (saidEl) saidEl.hidden = nowOpen;\n",
+     ""),
+
+    ("a rebuild with the list open shows the latest twice again",
+     "          + `${open ? ' hidden' : ''}></div>`;\n",
+     "          + `></div>`;\n"),
 ]
 
 BGTEXTS_PAGE_MUTATIONS = [

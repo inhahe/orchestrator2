@@ -306,6 +306,32 @@ test('its row opens to show everything it has said, in order', () => {
   assert(p.row('a1').classList.contains('expanded'), 'the row does not say it is open');
 });
 
+// Reported 2026-12-16: with the list open, the latest message showed twice --
+// under the row and at the list's end.  The line under the row stands in for
+// the list while it is closed.
+test('with its list open, the latest is shown once', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'one'));
+  p.Panels.agentText(text(1, 'two'));
+  assert(!said(p, 'a1').hidden, 'the line is hidden while the list is closed');
+  p.row('a1').click();
+  assert(said(p, 'a1').hidden, 'the latest is under the row and in the list');
+  assert(logTexts(p, 'a1').slice(-1)[0] === 'two', 'the list does not end with it');
+  p.row('a1').click();
+  assert(!said(p, 'a1').hidden, 'closed, the line does not come back');
+});
+
+test('and once still when a new text comes, or the panel is rebuilt', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'one'));
+  p.row('a1').click();
+  p.Panels.agentText(text(1, 'two'));
+  assert(said(p, 'a1').hidden, 'a new text brought the line back');
+  p.show([SAYING, SHELL]);                 // a new task: the panel is rebuilt
+  assert(said(p, 'a1').hidden, 'a rebuild brought the line back');
+  assert(said(p, 'a1').textContent === 'two', 'the hidden line fell behind');
+});
+
 test('an open list takes each new text as it comes', () => {
   const p = makePage().show([SAYING]);
   p.Panels.agentText(text(0, 'one'));

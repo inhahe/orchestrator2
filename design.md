@@ -2508,7 +2508,9 @@ carries its `tool_use_id` too, so its texts stay in it while it is shown.
 `panels.js` writes a new text into its row in place (`_patchAgentText`): the
 latest under the row (`.panel-item-said`, cut to three lines by CSS), and
 appended to the list of all of them when that is open (`.agent-log`, drawn
-only when opened). Only an agent's first text rebuilds the panel, to give its
+only when opened). The line under the row stands in for the list: it is
+`hidden` while the list is open, whose last item it is -- reported 2026-12-16,
+the latest showed twice -- and kept up to date meanwhile, for when it closes. Only an agent's first text rebuilds the panel, to give its
 row the line and the list. `app.js` routes both messages to `Panels`, past the
 chat (whose history hold would keep them back), and drops this tab's copy when
 it attaches anywhere but where it resumes; `status.js` drops it when the

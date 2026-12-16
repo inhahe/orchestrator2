@@ -300,7 +300,8 @@ html, body {
   line-clamp: 3;
   overflow: hidden;
 }
-.panel-item-said:empty { display: none; }
+.panel-item-said:empty,
+.panel-item-said[hidden] { display: none; }
 .agent-log {
   max-height: 40vh;
   overflow-y: auto;

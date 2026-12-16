@@ -448,9 +448,11 @@ const Panels = (() => {
         html += `<div class="panel-item-activity" data-bg-activity="${_esc(tid)}"></div>`;
       }
       // What a background agent last said, under that, running or ended;
-      // everything it has said is in its detail.
+      // everything it has said is in its detail -- the latest at its end, so
+      // the line is hidden while the detail is open, not shown twice.
       if (said) {
-        html += `<div class="panel-item-said" data-bg-said="${_esc(tid)}"></div>`;
+        html += `<div class="panel-item-said" data-bg-said="${_esc(tid)}"`
+          + `${open ? ' hidden' : ''}></div>`;
       }
       if (expandable) {
         html += `<div class="panel-item-detail${open ? ' open' : ''}" data-bg-detail="${_esc(tid)}">`
@@ -508,6 +510,9 @@ const Panels = (() => {
         if (caret) caret.textContent = nowOpen ? '\u25BC' : '\u25B6';
         if (nowOpen) _expandedBg.add(bid);
         else _expandedBg.delete(bid);
+        // Its latest text is the list's last: one or the other.
+        const saidEl = elBgBody.querySelector('.panel-item-said' + _sel('data-bg-said', bid));
+        if (saidEl) saidEl.hidden = nowOpen;
         // What the agent has said, drawn now that it is read.
         const log = detail.querySelector('.agent-log');
         const task = _lastBgTasks.find(t => (t.task_id || '') === bid);
