@@ -3500,6 +3500,10 @@ SESSIONNAME_STATE_MUTATIONS = [
 
 # --resume-after-limit (design.md 6h).  tests/test_resume_after_limit.py.
 LIMITRESUME_BRIDGE_MUTATIONS = [
+    ("the record is not given the session's options",
+     "            session_options={name: getattr(st, name) for name in SESSION_OPTIONS},\n",
+     ""),
+
     ("the CLI's own limit message is taken for the model answering, wiping "
      "the rejection and its reset the moment they arrive",
      "        if self._is_synthetic(msg):\n            return False\n"
@@ -3597,6 +3601,11 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 ]
 
 LIMITRESUME_SERVER_MUTATIONS = [
+    ("a session reopened for its limit loses its own options",
+     "                resume_after_limit=True,\n"
+     "                session_options=_session_options(now_rec.get(\"session_options\")))\n",
+     "                resume_after_limit=True)\n"),
+
     ("a reopen is not counted, so one that cannot connect is reopened by "
      "every idle teardown",
      "            limit_resume.note_reopened(now_rec)\n",
@@ -3638,6 +3647,11 @@ LIMITRESUME_SERVER_MUTATIONS = [
 ]
 
 LIMITRESUME_MODULE_MUTATIONS = [
+    ("a record does not keep the session's options",
+     "    fields[\"session_options\"] = {name: on for name, on in (session_options or {}).items()\n"
+     "                                 if isinstance(on, bool)}\n",
+     ""),
+
     ("when the session was stopped is taken from the last retry",
      "        found[\"hit_at\"] = at or found[\"hit_at\"]\n",
      "        found[\"hit_at\"] = found[\"hit_at\"] or at\n"),
@@ -10764,18 +10778,21 @@ MOVELIMIT_TUI_MUTATIONS = [
 # What a background agent says, in its row (--bg-agent-messages).
 BGTEXTS_MUTATIONS = [
     ("a very long message is kept whole",
-     "    cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)\n"
-     "    item = {\"n\": rec[\"next\"], \"text\": text[:BG_AGENT_TEXT_MAX_CHARS],\n",
-     "    cut = 0\n"
-     "    item = {\"n\": rec[\"next\"], \"text\": text,\n"),
+     "    item = {\"n\": state.bg_agent_text_seq, \"text\": text[:BG_AGENT_TEXT_MAX_CHARS],\n",
+     "    item = {\"n\": state.bg_agent_text_seq, \"text\": text,\n"),
 
     ("a message cut short does not say by how much",
      "    cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)\n",
      "    cut = 0\n"),
 
-    ("an agent's texts are all numbered 0",
-     "    rec[\"next\"] += 1\n",
+    ("a session's agent texts are all numbered 0",
+     "    state.bg_agent_text_seq += 1\n",
      ""),
+
+    ("an agent's texts are numbered from 0 again when its record is made again",
+     "    item = {\"n\": state.bg_agent_text_seq, \"text\": text[:BG_AGENT_TEXT_MAX_CHARS],\n",
+     "    rec[\"n\"] = rec.get(\"n\", 0) + 1\n"
+     "    item = {\"n\": rec[\"n\"], \"text\": text[:BG_AGENT_TEXT_MAX_CHARS],\n"),
 
     ("a text does not say how many tool calls came before it",
      "            \"tools\": rec[\"tools\"], \"cut\": cut}\n",
@@ -10804,8 +10821,12 @@ BGTEXTS_MUTATIONS = [
      "    while items and (len(items) > BG_AGENT_TEXTS_KEPT\n"),
 
     ("a tab is not told which texts the hub dropped",
-     "    return {\"agent\": agent, **item, \"first\": items[0][\"n\"]}\n",
-     "    return {\"agent\": agent, **item, \"first\": 0}\n"),
+     "    return {\"agent\": agent, **item, \"first\": items[0][\"n\"],\n",
+     "    return {\"agent\": agent, **item, \"first\": 0,\n"),
+
+    ("what an agent's record dropped is not counted",
+     "        rec[\"dropped\"] += 1\n",
+     ""),
 
     ("every agent ever heard from is kept",
      "    while len(texts) > BG_AGENTS_WITH_TEXTS:\n"
@@ -10835,8 +10856,20 @@ BGTEXTS_BRIDGE_MUTATIONS = [
      "        if not isinstance(msg, AssistantMessage):\n"),
 
     ("its tool calls are not counted",
-     "                note_agent_tool_use(state.bg_agent_texts, agent)\n",
+     "                note_agent_tool_use(state, agent)\n",
      "                pass\n"),
+
+    ("an agent with no task of its own is kept, and pushes out those with one",
+     "        if not any(t.get(\"tool_use_id\") == agent\n",
+     "        if False and not any(t.get(\"tool_use_id\") == agent\n"),
+
+    ("an agent whose task has ended is no longer kept",
+     "                   for tasks in (state.background_tasks, state.current_turn_bg)\n",
+     "                   for tasks in (state.background_tasks,)\n"),
+
+    ("/clear keeps what the old session's agents said",
+     "        state.bg_agent_texts.clear()\n        state.next_bg_seq = 1\n",
+     "        state.next_bg_seq = 1\n"),
 
     ("a blank text is shown",
      "            elif isinstance(block, TextBlock) and block.text.strip():\n",
@@ -10917,8 +10950,8 @@ BGTEXTS_CMD_MUTATIONS = [
      ""),
 
     ("a word that is neither on nor off turns it off",
-     "    if p in (\"on\", \"true\", \"enable\", \"1\", \"off\", \"false\", \"disable\", \"0\"):\n",
-     "    if True:\n"),
+     "    on = _on_off(p)\n    if on is not None:\n        set_session_option(state, name, on)\n",
+     "    on = bool(_on_off(p))\n    if on is not None:\n        set_session_option(state, name, on)\n"),
 ]
 
 BGTEXTS_SERVER_MUTATIONS = [
@@ -10992,7 +11025,15 @@ BGTEXTS_PANEL_MUTATIONS = [
      ""),
 
     ("what the hub no longer keeps stays in the tab",
-     "    while (rec.items.length > 1 && rec.items[0].n < first) { rec.items.shift(); dropped++; }\n",
+     "    while (rec.items.length > 1 && rec.items[0].n < first) { rec.items.shift(); gone++; }\n",
+     ""),
+
+    ("the tab does not take how many the hub dropped",
+     "    if (typeof msg.dropped === 'number') rec.dropped = msg.dropped;\n",
+     ""),
+
+    ("a closed list is still written into",
+     "        else if (log) { log.innerHTML = ''; delete log.dataset.filled; }\n",
      ""),
 
     ("an open list does not take new texts",
@@ -11004,7 +11045,7 @@ BGTEXTS_PANEL_MUTATIONS = [
      ""),
 
     ("the list does not say what is not kept",
-     "    if (head) _setText(head, rec.first > 0\n",
+     "    if (head) _setText(head, rec.dropped > 0\n",
      "    if (head) _setText(head, false\n"),
 
     ("the tool calls between texts are not shown",

@@ -328,7 +328,7 @@ test('what the hub no longer keeps goes, and the list says so', () => {
   p.Panels.agentText(text(0, 'one'));
   p.Panels.agentText(text(1, 'two'));
   p.row('a1').click();
-  p.Panels.agentText(text(2, 'three', { first: 1 }));
+  p.Panels.agentText(text(2, 'three', { first: 1, dropped: 1 }));
   assert(JSON.stringify(logTexts(p, 'a1')) === '["two","three"]',
          JSON.stringify(logTexts(p, 'a1')));
   const head = log(p, 'a1').querySelector('.agent-log-head');
@@ -347,12 +347,39 @@ test('a text the tab has already is not taken twice', () => {
 
 test('what the hub kept is shown when the tab attaches', () => {
   const p = makePage().show([SAYING]);
-  p.Panels.agentTexts({ [AGENT_TU]: { first: 4, items: [
-    { n: 4, text: 'kept', tools: 0, cut: 0 }] } });
+  p.Panels.agentTexts({ [AGENT_TU]: { first: 40, dropped: 4, items: [
+    { n: 40, text: 'kept', tools: 0, cut: 0 }] } });
   assert(said(p, 'a1') && said(p, 'a1').textContent === 'kept', 'not shown');
   p.row('a1').click();
   assert(log(p, 'a1').querySelector('.agent-log-head').textContent.startsWith('4 earlier'),
          'the list does not say what is not kept');
+});
+
+test('the hub forgot the agent and heard from it again: its old texts go', () => {
+  // Its texts are numbered across the session, so the new one is not taken
+  // for one the tab has; the hub's copy starts afresh, and so does the tab's.
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(1, 'one'));
+  p.Panels.agentText(text(2, 'two'));
+  p.row('a1').click();
+  p.Panels.agentText(text(9, 'Found the bug', { first: 9, dropped: 0 }));
+  assert(said(p, 'a1').textContent === 'Found the bug', said(p, 'a1').textContent);
+  assert(JSON.stringify(logTexts(p, 'a1')) === '["Found the bug"]',
+         JSON.stringify(logTexts(p, 'a1')));
+  assert(log(p, 'a1').querySelector('.agent-log-head').textContent === '',
+         'the list counts texts the hub never said it dropped');
+});
+
+test('a closed list is not written into, and is whole when opened again', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(1, 'one'));
+  p.row('a1').click();
+  p.row('a1').click();                     // closed
+  p.Panels.agentText(text(2, 'two'));
+  assert(!log(p, 'a1').querySelector('.agent-said'), 'written into while closed');
+  p.row('a1').click();
+  assert(JSON.stringify(logTexts(p, 'a1')) === '["one","two"]',
+         JSON.stringify(logTexts(p, 'a1')));
 });
 
 test('texts that come before the row are shown when it comes', () => {

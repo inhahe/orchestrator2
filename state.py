@@ -814,15 +814,18 @@ class State:
     # --bg-agent-messages, for this session: what each background agent says
     # is shown in its row of the background panel.  /bg-agent-messages
     # changes it.
-    bg_agent_messages: bool = True
+    bg_agent_messages: bool = SESSION_OPTIONS["bg_agent_messages"]
     # What they said, kept for their rows (tool_manager.keep_agent_text):
     # by the tool use that started each agent, the agent heard from last at
     # the end.  Sent to a tab when it attaches, never with the panels.
     bg_agent_texts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The number of the last text kept there: each gets the next, so none is
+    # given twice in the session.
+    bg_agent_text_seq: int = 0
     # --verbatim-agent-reports, for this session: each report a background
     # agent makes is shown in the chat word for word.  /verbatim-agent-reports
     # changes it.
-    verbatim_agent_reports: bool = False
+    verbatim_agent_reports: bool = SESSION_OPTIONS["verbatim_agent_reports"]
 
     # Thinking history (ring buffer)
     thinking_history: deque[dict[str, Any]] = field(

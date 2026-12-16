@@ -582,36 +582,39 @@ def _agent_record(texts: dict[str, dict[str, Any]], agent: str) -> dict[str, Any
     beyond ``BG_AGENTS_WITH_TEXTS`` are dropped."""
     rec = texts.pop(agent, None)
     if rec is None:
-        # next: the number the agent's next text gets; tools: its tool calls
-        # since its last text; bytes: the UTF-8 size of the texts in items.
-        rec = {"items": [], "next": 0, "tools": 0, "bytes": 0}
+        # tools: its tool calls since its last text; bytes: the UTF-8 size of
+        # the texts in items; dropped: how many of its texts went to keep it
+        # within bounds.
+        rec = {"items": [], "tools": 0, "bytes": 0, "dropped": 0}
     texts[agent] = rec
     while len(texts) > BG_AGENTS_WITH_TEXTS:
         del texts[next(iter(texts))]
     return rec
 
 
-def note_agent_tool_use(texts: dict[str, dict[str, Any]], agent: str) -> None:
+def note_agent_tool_use(state: State, agent: str) -> None:
     """Count a tool call of the background agent *agent* (the tool use that
     started it): its next text says how many came before it."""
-    _agent_record(texts, agent)["tools"] += 1
+    _agent_record(state.bg_agent_texts, agent)["tools"] += 1
 
 
-def keep_agent_text(texts: dict[str, dict[str, Any]], agent: str,
-                    text: str) -> dict[str, Any]:
+def keep_agent_text(state: State, agent: str, text: str) -> dict[str, Any]:
     """Keep *text*, said by the background agent that tool use *agent*
-    started, in *texts* (``State.bg_agent_texts``), and return what the tabs
-    are sent of it: the agent, the text's number ``n`` (each of the agent's
-    texts gets the next), ``text`` itself, cut to ``BG_AGENT_TEXT_MAX_CHARS``
-    with ``cut`` the characters left out, ``tools``, the tool calls the
-    agent made since its text before, and ``first``, the number of the
-    oldest of its texts still kept -- the older ones were dropped to keep it
-    within bounds, and a tab drops them too."""
-    rec = _agent_record(texts, agent)
+    started, in ``state.bg_agent_texts``, and return what the tabs are sent
+    of it: the agent; the text's number ``n``, which orders all the texts of
+    the session's agents and is never given twice -- not when an agent's
+    record is dropped and made again, nor after the option is turned off and
+    on, so a tab never takes a new text for one it has; ``text`` itself, cut
+    to ``BG_AGENT_TEXT_MAX_CHARS`` with ``cut`` the characters left out;
+    ``tools``, the tool calls the agent made since its text before; and
+    ``first``, the number of the oldest of its texts still kept, and
+    ``dropped``, how many of its texts went to keep it within bounds -- a
+    tab drops those too."""
+    rec = _agent_record(state.bg_agent_texts, agent)
+    state.bg_agent_text_seq += 1
     cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)
-    item = {"n": rec["next"], "text": text[:BG_AGENT_TEXT_MAX_CHARS],
+    item = {"n": state.bg_agent_text_seq, "text": text[:BG_AGENT_TEXT_MAX_CHARS],
             "tools": rec["tools"], "cut": cut}
-    rec["next"] += 1
     rec["tools"] = 0
     rec["items"].append(item)
     rec["bytes"] += len(item["text"].encode("utf-8"))
@@ -621,16 +624,18 @@ def keep_agent_text(texts: dict[str, dict[str, Any]], agent: str,
     while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT
                               or rec["bytes"] > BG_AGENT_TEXT_BYTES):
         rec["bytes"] -= len(items.pop(0)["text"].encode("utf-8"))
-    return {"agent": agent, **item, "first": items[0]["n"]}
+        rec["dropped"] += 1
+    return {"agent": agent, **item, "first": items[0]["n"],
+            "dropped": rec["dropped"]}
 
 
 def agent_texts_snapshot(texts: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """All that *texts* keeps, as a tab is sent it when it attaches: for
     each agent that has said anything, its texts (``n``, ``text``, ``cut``,
-    ``tools``, as ``keep_agent_text`` sends them) and ``first``, the number
-    of the oldest of them."""
+    ``tools``, as ``keep_agent_text`` sends them), ``first``, the number of
+    the oldest of them, and ``dropped``, how many went before it."""
     return {agent: {"items": [dict(i) for i in rec["items"]],
-                    "first": rec["items"][0]["n"]}
+                    "first": rec["items"][0]["n"], "dropped": rec["dropped"]}
             for agent, rec in texts.items() if rec["items"]}
 
 

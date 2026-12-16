@@ -115,6 +115,7 @@ from config import (
     DISPATCHER_DEAD,
     INTERRUPT_SENTINEL,
     MAX_SDK_MESSAGE_BYTES,
+    SESSION_OPTIONS,
     WAKEUP_DEFAULT_DELAY,
     WAKEUP_MAX_DEFERS,
     WAKEUP_MAX_DELAY,
@@ -3819,17 +3820,24 @@ class SDKBridge:
         text, never all that was said: the panel's snapshot, which the
         status ticker sends every few seconds, does not carry them.  Its
         thinking and tool results are not shown; its tool calls are only
-        counted, for the next text to say how many came before it."""
+        counted, for the next text to say how many came before it.  Only an
+        agent with a task of its own has a row to show them in: a foreground
+        agent that a background one runs, whose tool use no turn of the
+        session's tracks, has none unless the CLI reported it a task, and
+        would only take the place of agents that do."""
         state = self.state
         if not state.bg_agent_messages or not isinstance(msg, AssistantMessage):
             return
         agent = msg.parent_tool_use_id
+        if not any(t.get("tool_use_id") == agent
+                   for tasks in (state.background_tasks, state.current_turn_bg)
+                   for t in tasks.values()):
+            return
         for block in msg.content:
             if isinstance(block, ToolUseBlock):
-                note_agent_tool_use(state.bg_agent_texts, agent)
+                note_agent_tool_use(state, agent)
             elif isinstance(block, TextBlock) and block.text.strip():
-                said = keep_agent_text(state.bg_agent_texts, agent,
-                                       block.text.strip())
+                said = keep_agent_text(state, agent, block.text.strip())
                 await self.broadcast({"type": "bg_agent_text", **said})
 
     async def _message_dispatcher(self, *, gen: int) -> None:
@@ -4836,6 +4844,7 @@ class SDKBridge:
                       "cli_path": getattr(cfg, "cli_path", None),
                       # The set /bell made, not the launch's.
                       "bell_on": " ".join(sorted(st.bell_events)) or "none"},
+            session_options={name: getattr(st, name) for name in SESSION_OPTIONS},
             attempts=self._limit_attempts)
 
     def _remind_limit_notice(self) -> None:
@@ -8325,6 +8334,7 @@ class SDKBridge:
         state.current_todos = []
         state.current_turn_tool_seqs = []
         state.current_turn_bg.clear()
+        state.bg_agent_texts.clear()
         state.next_bg_seq = 1
         self._initial_resume_id = None
         # With neither id left, _resume_target finds nothing to resume and

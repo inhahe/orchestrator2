@@ -1348,8 +1348,19 @@ def test_a_due_session_is_reopened_as_it_ran(tmp_path, monkeypatch):
     assert opened == [{"cwd": str(tmp_path), "resume": SID, "config_dir": None,
                        "model": "claude-opus-5-5", "effort": "max",
                        "cli_path": "C:/claude-new.exe", "bell_on": "none",
-                       "resume_after_limit": True}]
+                       "resume_after_limit": True, "session_options": {}}]
     assert limit_resume.load(str(tmp_path), SID)["reopens"] == 1
+
+
+def test_a_due_session_is_reopened_with_its_own_options(tmp_path, monkeypatch):
+    """Review: /verbatim-agent-reports on, or a launch's flag, was lost when
+    the session was closed to wait on its limit and reopened."""
+    limit_resume.save(str(tmp_path), SID, due_at=NOW - 5, resets_at=NOW - 65,
+                      session_options={"verbatim_agent_reports": True,
+                                       "bg_agent_messages": False})
+    opened = _reopen(monkeypatch, limit_resume.load(str(tmp_path), SID))
+    assert opened[0]["session_options"] == {"verbatim_agent_reports": True,
+                                            "bg_agent_messages": False}
 
 
 def test_a_session_already_open_is_left_to_its_bridge(tmp_path, monkeypatch):
@@ -1476,6 +1487,21 @@ def test_the_record_keeps_the_attempts_and_the_bell(tmp_path, monkeypatch):
     rec = limit_resume.load(str(tmp_path), SID)
     assert rec["attempts"] == 2
     assert rec["bell_on"] == "none", "the launch's set, not the one /bell made"
+
+
+def test_the_record_keeps_the_sessions_own_options(tmp_path, monkeypatch):
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    st.verbatim_agent_reports = True             # /verbatim-agent-reports on
+
+    async def go():
+        br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
+        await br._arm_limit_resume(br._stopped_by_limit())
+        _stop_timers(br)
+
+    asyncio.run(go())
+    rec = limit_resume.load(str(tmp_path), SID)
+    assert rec["session_options"] == {"bg_agent_messages": True,
+                                      "verbatim_agent_reports": True}
 
 
 def test_a_reconnect_does_not_put_back_a_limit_a_login_cleared(tmp_path, monkeypatch):

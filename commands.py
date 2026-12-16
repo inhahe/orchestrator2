@@ -688,6 +688,17 @@ def export_session(jsonl: Path, sid: str, path_arg: str,
     return _msg(f"Exported → {out_path.resolve()} ({size} bytes)")
 
 
+def _on_off(word: str) -> bool | None:
+    """*word*, a command's argument, as on (True) or off (False), or None
+    when it is neither."""
+    word = word.strip().lower()
+    if word in ("on", "true", "enable", "1"):
+        return True
+    if word in ("off", "false", "disable", "0"):
+        return False
+    return None
+
+
 def _cmd_show_thinking(payload: str, state: State, _config: Config) -> CommandResult:
     """Expand thinking blocks by default (the runtime twin of --show-thinking).
 
@@ -700,13 +711,14 @@ def _cmd_show_thinking(payload: str, state: State, _config: Config) -> CommandRe
     if not p:
         label = "ON" if state.show_thinking else "OFF"
         return CommandResult(messages=[_msg(f"show thinking: {label}")])
-    if p in ("on", "true", "enable", "1"):
+    on = _on_off(p)
+    if on is True:
         state.show_thinking = True
         return CommandResult(
             messages=[_msg("show thinking ON — new thinking blocks start expanded")],
             state_updates={"show_thinking": True},
         )
-    if p in ("off", "false", "disable", "0"):
+    if on is False:
         state.show_thinking = False
         return CommandResult(
             messages=[_msg("show thinking OFF — new thinking blocks start collapsed")],
@@ -720,13 +732,14 @@ def _cmd_collapse(payload: str, state: State, _config: Config) -> CommandResult:
     if not p:
         label = "ON" if state.collapse_tools else "OFF"
         return CommandResult(messages=[_msg(f"collapse repeats: {label}")])
-    if p in ("on", "true", "enable", "1"):
+    on = _on_off(p)
+    if on is True:
         state.collapse_tools = True
         return CommandResult(
             messages=[_msg("collapse repeats ON")],
             state_updates={"collapse_tools": True},
         )
-    if p in ("off", "false", "disable", "0"):
+    if on is False:
         state.collapse_tools = False
         return CommandResult(
             messages=[_msg("collapse repeats OFF")],
@@ -746,8 +759,8 @@ def _session_option_cmd(payload: str, state: State, name: str, what: str,
     if not p:
         label = "ON" if getattr(state, name) else "OFF"
         return CommandResult(messages=[_msg(f"{what}: {label}")])
-    if p in ("on", "true", "enable", "1", "off", "false", "disable", "0"):
-        on = p in ("on", "true", "enable", "1")
+    on = _on_off(p)
+    if on is not None:
         set_session_option(state, name, on)
         return CommandResult(
             messages=[_msg(f"{what} {'ON' if on else 'OFF'} -- "

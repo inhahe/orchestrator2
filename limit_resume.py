@@ -545,11 +545,14 @@ SETTINGS = ("model", "effort", "cli_path", "bell_on")
 
 def save(cwd: str, session_id: str | None, *, due_at: float, resets_at: float,
          config_dir: str | None = None,
-         settings: dict[str, Any] | None = None, reopens: int = 0,
+         settings: dict[str, Any] | None = None,
+         session_options: dict[str, bool] | None = None, reopens: int = 0,
          attempts: int = 0) -> None:
     """Record that *session_id* waits on a limit until *due_at*: after
-    *attempts* resumes that ran back into it.  Failures never stop the resume
-    being armed in the session itself."""
+    *attempts* resumes that ran back into it.  *session_options* are the
+    session's own on/off options (``config.SESSION_OPTIONS``), kept as it
+    has them.  Failures never stop the resume being armed in the session
+    itself."""
     if not session_id or not _is_time(due_at):
         return
     fields: dict[str, Any] = {"config_dir": config_dir, "due_at": float(due_at),
@@ -559,6 +562,8 @@ def save(cwd: str, session_id: str | None, *, due_at: float, resets_at: float,
         value = (settings or {}).get(key)
         if isinstance(value, str) and value:
             fields[key] = value
+    fields["session_options"] = {name: on for name, on in (session_options or {}).items()
+                                 if isinstance(on, bool)}
     _store.save(cwd, session_id, fields)
 
 

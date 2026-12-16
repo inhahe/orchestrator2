@@ -2444,12 +2444,20 @@ when it attaches (§5: nothing broadcast may be unbounded): a text is cut at
 `BG_AGENT_TEXT_MAX_CHARS` (16,000, `cut` saying how many characters went); an
 agent keeps its newest `BG_AGENT_TEXTS_KEPT` (200) within `BG_AGENT_TEXT_BYTES`
 (64 KB of UTF-8), always its newest; and the `BG_AGENTS_WITH_TEXTS` (8) agents
-heard from last are kept. Each text is numbered (`n`), and carries `first`,
-the oldest still kept, so a tab drops what the hub dropped without knowing
-the bounds. The copy is keyed by the agent's tool use, not its row, and
-outlives the row: an agent that stops to wait on a job of its own ends, its
-row going after its grace period, and starts again under the same task id
-and tool use when the job is done.
+heard from last are kept. Each text is numbered (`n`) across the session's
+agents (`State.bg_agent_text_seq`), never twice -- not when an agent's record
+is dropped and made again, nor after the option is turned off and on, either
+of which, numbered per agent from 0, had a tab take the new texts for ones it
+had and drop them. Each carries `first`, the oldest of the agent's still
+kept, and `dropped`, how many went before it, so a tab drops what the hub
+dropped without knowing the bounds. The copy is keyed by the agent's tool
+use, not its row, and outlives the row: an agent that stops to wait on a job
+of its own ends, its row going after its grace period, and starts again
+under the same task id and tool use when the job is done. Only an agent with
+a task of its own, running or ended, is kept: a foreground agent that a
+background agent runs comes as a background agent's too (no turn of the
+session's tracks its tool use) and has no row unless the CLI reported it a
+task, and would only push out agents that have one. `/clear` drops the copy.
 
 **Never with the panels.** The status ticker serialises the panels every two
 seconds (`state_to_panels_dict`), an agent's row among them; the texts are
@@ -2479,8 +2487,11 @@ joins a hub hands over, in `session_options`, only those it was given
 not (`_hub_launch_kwargs`, `_session_options`, `api_session_launch`), and a
 hub ignores a name it does not know; a slash command sets one for one
 session (`state.set_session_option`, `commands._session_option_cmd`); and
-`/move` takes them all along. `/bg-agent-messages off` drops the hub's copy
-and, through the status update, every tab's.
+`/move` takes them all along, as does the reopen of a session closed to wait
+on a usage limit (its `limit_resume` record keeps them; §6h). A hub restart
+does not keep them, as it keeps none of a session's State.
+`/bg-agent-messages off` drops the hub's copy and, through the status
+update, every tab's.
 
 Tests: `tests/test_bg_agent_texts.py`, `tests/bg_panel.test.js`,
 `tests/bg_agent_texts.test.js` (the whole page); mutation targets `bgtexts`,
@@ -3416,7 +3427,8 @@ about 30 ms each.
 `<hub account>/orchestrator2/limit-resumes/<cwd>__<sid>.json` (`cwd`,
 `session_id`, `config_dir`, `due_at`, `resets_at`, `reopens`, `attempts`, and
 the model, effort, Claude Code binary and bell set it runs with -- the bell set
-`/bell` made, not the launch's). The attempts go with it so a session closed
+`/bell` made, not the launch's -- and its own options, `session_options`
+(`config.SESSION_OPTIONS`, as it has them). The attempts go with it so a session closed
 between retries, once a backoff outlasts the idle timeout, goes on counting
 when it is reopened instead of retrying for ever. It shares its store
 with the wakeup loop's (`record_store.RecordStore`: atomic writes, a record

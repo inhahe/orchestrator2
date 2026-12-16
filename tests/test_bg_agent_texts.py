@@ -39,7 +39,7 @@ from claude_agent_sdk.types import TaskStartedMessage  # noqa: E402
 
 import server                                          # noqa: E402
 import tool_manager                                    # noqa: E402
-from cli_stream import send as _send                   # noqa: E402
+from cli_stream import send as _send, updated as _updated  # noqa: E402
 from commands import classify, try_immediate_command   # noqa: E402
 from config import SLASH_COMMANDS, Config, parse_args  # noqa: E402
 from sdk_bridge import SDKBridge                       # noqa: E402
@@ -129,8 +129,9 @@ def test_what_an_agent_says_goes_to_the_tabs_word_for_word():
 
     texts = _texts(sent)
     assert [m["text"] for m in texts] == [said.strip()]
-    assert texts[0]["agent"] == AGENT_TU and texts[0]["n"] == 0
-    assert texts[0]["cut"] == 0 and texts[0]["first"] == 0
+    assert texts[0]["agent"] == AGENT_TU and texts[0]["n"] == 1
+    assert texts[0]["cut"] == 0 and texts[0]["first"] == 1
+    assert texts[0]["dropped"] == 0
 
 
 def test_each_text_is_a_message_of_its_own_numbered_in_order():
@@ -138,7 +139,7 @@ def test_each_text_is_a_message_of_its_own_numbered_in_order():
     _launch_and_say(br, _says("one"), _says("two"), _says("three"))
 
     assert [(m["n"], m["text"]) for m in _texts(sent)] == [
-        (0, "one"), (1, "two"), (2, "three")]
+        (1, "one"), (2, "two"), (3, "three")]
 
 
 def test_its_thinking_tool_calls_and_results_are_not_shown():
@@ -216,82 +217,146 @@ def test_what_is_kept_is_what_a_tab_attaching_later_is_sent():
     _launch_and_say(br, _says("one"), _calls(1), _says("two"))
 
     snap = agent_texts_snapshot(state.bg_agent_texts)
-    assert snap == {AGENT_TU: {"first": 0, "items": [
-        {"n": 0, "text": "one", "tools": 0, "cut": 0},
-        {"n": 1, "text": "two", "tools": 1, "cut": 0}]}}
+    assert snap == {AGENT_TU: {"first": 1, "dropped": 0, "items": [
+        {"n": 1, "text": "one", "tools": 0, "cut": 0},
+        {"n": 2, "text": "two", "tools": 1, "cut": 0}]}}
+
+
+def test_an_agent_with_no_task_is_not_kept():
+    """A foreground agent a background agent runs: no turn of the session's
+    tracks its tool use, so its messages come as a background agent's, but
+    no row shows them -- kept, they would only push out agents that have
+    one."""
+    br, state, sent = _bridge()
+    _launch_and_say(br, _says("mine"), _says("not a row's", "toolu_nested"),
+                    _calls(1, "toolu_nested"))
+
+    assert [m["agent"] for m in _texts(sent)] == [AGENT_TU]
+    assert list(state.bg_agent_texts) == [AGENT_TU]
+
+
+def test_an_agent_whose_task_has_ended_is_still_kept():
+    """Its row stays a while, and an agent that waits on a job of its own
+    ends and starts again under the same tool use."""
+    br, state, sent = _bridge()
+    _launch_and_say(br, _updated("a1"), _says("after its end"))
+
+    assert [m["text"] for m in _texts(sent)] == ["after its end"]
+
+
+def test_clear_drops_them():
+    br, state, sent = _bridge()
+    _launch_and_say(br, _says("one"))
+
+    async def go():
+        async def no_connect():
+            pass
+        br.connect = no_connect
+        await br._clear_context()
+
+    asyncio.run(go())
+    assert not state.bg_agent_texts
 
 
 # --- bounds -------------------------------------------------------------------
 
 def test_a_very_long_message_is_cut_and_says_by_how_much():
-    texts: dict = {}
+    st = State()
     long = "x" * (tool_manager.BG_AGENT_TEXT_MAX_CHARS + 1234)
-    said = keep_agent_text(texts, AGENT_TU, long)
+    said = keep_agent_text(st, AGENT_TU, long)
 
     assert len(said["text"]) == tool_manager.BG_AGENT_TEXT_MAX_CHARS
     assert said["cut"] == 1234
-    assert texts[AGENT_TU]["items"][0]["text"] == said["text"]
+    assert st.bg_agent_texts[AGENT_TU]["items"][0]["text"] == said["text"]
 
 
 def test_an_agent_keeps_only_so_many_messages(monkeypatch):
     monkeypatch.setattr(tool_manager, "BG_AGENT_TEXTS_KEPT", 3)
-    texts: dict = {}
+    st = State()
     for i in range(5):
-        said = keep_agent_text(texts, AGENT_TU, f"t{i}")
+        said = keep_agent_text(st, AGENT_TU, f"t{i}")
 
-    assert [i["text"] for i in texts[AGENT_TU]["items"]] == ["t2", "t3", "t4"]
-    assert said["first"] == 2 and said["n"] == 4
+    assert [i["text"] for i in st.bg_agent_texts[AGENT_TU]["items"]] == ["t2", "t3", "t4"]
+    assert said["n"] == 5 and said["first"] == 3 and said["dropped"] == 2
 
 
 def test_an_agent_keeps_only_so_many_bytes(monkeypatch):
     monkeypatch.setattr(tool_manager, "BG_AGENT_TEXT_BYTES", 10)
-    texts: dict = {}
-    keep_agent_text(texts, AGENT_TU, "aaaa")
-    keep_agent_text(texts, AGENT_TU, "bbbb")
-    said = keep_agent_text(texts, AGENT_TU, "\u00e9\u00e9\u00e9")   # 6 bytes
+    st = State()
+    keep_agent_text(st, AGENT_TU, "aaaa")
+    keep_agent_text(st, AGENT_TU, "bbbb")
+    said = keep_agent_text(st, AGENT_TU, "ééé")   # 6 bytes
 
-    assert [i["text"] for i in texts[AGENT_TU]["items"]] == ["bbbb", "\u00e9\u00e9\u00e9"]
-    assert texts[AGENT_TU]["bytes"] == 10
-    assert said["first"] == 1
+    rec = st.bg_agent_texts[AGENT_TU]
+    assert [i["text"] for i in rec["items"]] == ["bbbb", "ééé"]
+    assert rec["bytes"] == 10
+    assert said["first"] == 2 and said["dropped"] == 1
 
 
 def test_the_newest_message_is_kept_whatever_its_size(monkeypatch):
     monkeypatch.setattr(tool_manager, "BG_AGENT_TEXT_BYTES", 10)
-    texts: dict = {}
-    keep_agent_text(texts, AGENT_TU, "short")
-    said = keep_agent_text(texts, AGENT_TU, "a good deal longer than ten")
+    st = State()
+    keep_agent_text(st, AGENT_TU, "short")
+    said = keep_agent_text(st, AGENT_TU, "a good deal longer than ten")
 
-    assert [i["text"] for i in texts[AGENT_TU]["items"]] == ["a good deal longer than ten"]
-    assert said["first"] == 1
+    assert [i["text"] for i in st.bg_agent_texts[AGENT_TU]["items"]] == [
+        "a good deal longer than ten"]
+    assert said["first"] == 2
 
 
 def test_only_the_agents_heard_from_last_are_kept(monkeypatch):
     monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    texts: dict = {}
-    keep_agent_text(texts, "a", "1")
-    keep_agent_text(texts, "b", "2")
-    keep_agent_text(texts, "a", "3")        # a is heard from again
-    keep_agent_text(texts, "c", "4")
+    st = State()
+    keep_agent_text(st, "a", "1")
+    keep_agent_text(st, "b", "2")
+    keep_agent_text(st, "a", "3")        # a is heard from again
+    keep_agent_text(st, "c", "4")
 
-    assert list(texts) == ["a", "c"]
+    assert list(st.bg_agent_texts) == ["a", "c"]
+
+
+def test_an_agent_dropped_and_heard_from_again_goes_on_numbering():
+    """Review: its texts were numbered from 0 again, and a tab that still
+    had its old ones took the new ones for texts it had, and dropped them."""
+    import tool_manager as tm
+    st = State()
+    old = [keep_agent_text(st, "a", f"old {i}")["n"] for i in range(3)]
+    for other in "bcdefghij"[:tm.BG_AGENTS_WITH_TEXTS]:
+        keep_agent_text(st, other, "x")
+    assert "a" not in st.bg_agent_texts
+    new = keep_agent_text(st, "a", "Found the bug")
+
+    assert new["n"] > max(old)
+    assert new["first"] == new["n"]
+
+
+def test_texts_go_on_numbering_when_turned_off_and_on():
+    """A tab that missed the status update saying it was off keeps the old
+    texts; the new ones must not be taken for them."""
+    st = State()
+    first = keep_agent_text(st, "a", "one")["n"]
+    set_session_option(st, "bg_agent_messages", False)
+    set_session_option(st, "bg_agent_messages", True)
+
+    assert keep_agent_text(st, "a", "two")["n"] > first
 
 
 def test_an_agent_that_has_said_nothing_is_not_sent():
-    texts: dict = {}
-    note_agent_tool_use(texts, AGENT_TU)
+    st = State()
+    note_agent_tool_use(st, AGENT_TU)
 
-    assert agent_texts_snapshot(texts) == {}
+    assert agent_texts_snapshot(st.bg_agent_texts) == {}
 
 
 def test_a_tool_call_counts_as_hearing_from_the_agent(monkeypatch):
     monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    texts: dict = {}
-    keep_agent_text(texts, "a", "1")
-    keep_agent_text(texts, "b", "2")
-    note_agent_tool_use(texts, "a")
-    keep_agent_text(texts, "c", "3")
+    st = State()
+    keep_agent_text(st, "a", "1")
+    keep_agent_text(st, "b", "2")
+    note_agent_tool_use(st, "a")
+    keep_agent_text(st, "c", "3")
 
-    assert list(texts) == ["a", "c"]
+    assert list(st.bg_agent_texts) == ["a", "c"]
 
 
 # --- never with the panels ----------------------------------------------------
@@ -351,7 +416,7 @@ def _attach(monkeypatch, st) -> list[dict]:
 
 def test_a_tab_that_attaches_is_sent_what_was_kept(monkeypatch):
     st = init_state_from_config(parse_args([]))
-    keep_agent_text(st.bg_agent_texts, AGENT_TU, "one")
+    keep_agent_text(st, AGENT_TU, "one")
     got = _attach(monkeypatch, st)
 
     types_ = [m["type"] for m in got]
@@ -395,7 +460,7 @@ def test_the_command_is_known():
 def test_the_command_turns_it_off_and_drops_what_was_kept():
     st = State()
     cfg = Config()
-    keep_agent_text(st.bg_agent_texts, AGENT_TU, "one")
+    keep_agent_text(st, AGENT_TU, "one")
 
     res = try_immediate_command("bg-agent-messages", "off", st, cfg)
     assert st.bg_agent_messages is False and not st.bg_agent_texts
@@ -495,7 +560,7 @@ def test_the_runtime_is_made_with_it(monkeypatch, tmp_path):
 def test_a_launch_at_an_open_session_sets_it_there(monkeypatch):
     st = State()
     st.session_id = "sid-live"
-    keep_agent_text(st.bg_agent_texts, AGENT_TU, "one")
+    keep_agent_text(st, AGENT_TU, "one")
     cfg = parse_args([])
     br = types.SimpleNamespace(event_queue=asyncio.Queue(), config=cfg)
     rt = types.SimpleNamespace(rid="R1", state=st, config=cfg, bridge=br)

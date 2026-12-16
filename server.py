@@ -2740,7 +2740,8 @@ async def _reopen_for_limit(rec: dict, delay: float) -> None:
                 config_dir=now_rec.get("config_dir") or None,
                 model=now_rec.get("model"), effort=now_rec.get("effort"),
                 cli_path=now_rec.get("cli_path"), bell_on=now_rec.get("bell_on"),
-                resume_after_limit=True)
+                resume_after_limit=True,
+                session_options=_session_options(now_rec.get("session_options")))
             _limit_reopened.add(rt.rid)
             log.warning("limit reopen: reopened %s as %s to resume it after "
                         "its usage limit", sid[:8], rt.rid)

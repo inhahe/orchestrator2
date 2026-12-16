@@ -76,6 +76,11 @@ const Panels = (() => {
     _renderQueue(queue || []);
   }
 
+  /** An attribute selector for *attr* equal to *id*, escaped. */
+  function _sel(attr, id) {
+    return `[${attr}="${window.CSS && CSS.escape ? CSS.escape(id) : id}"]`;
+  }
+
   /** Write text only when it differs.
    *
    * Assigning `textContent` always tears down and rebuilds the text node even
@@ -174,7 +179,7 @@ const Panels = (() => {
         const tid = el.dataset.toolId;
         if (!tid) return;
         const detail = elToolsBody.querySelector(
-          `.panel-item-detail[data-tool-detail="${window.CSS && CSS.escape ? CSS.escape(tid) : tid}"]`
+          '.panel-item-detail' + _sel('data-tool-detail', tid)
         );
         if (!detail) return;  // no detail to show
         const nowOpen = !detail.classList.contains('open');
@@ -225,9 +230,12 @@ const Panels = (() => {
 
   // What each background agent has said (--bg-agent-messages), by the tool
   // use that started it -- its row's tool_use_id: {items: [{n, text, tools,
-  // cut}], first}.  The hub keeps a bounded copy and sends it whole when the
+  // cut}], dropped}.  The hub keeps a bounded copy and sends it whole when the
   // tab attaches (bg_agent_texts), then each new text (bg_agent_text), with
-  // `first`, the oldest text it still keeps; the tab keeps the same.  Never
+  // `first`, the oldest text of the agent's it still keeps, and `dropped`,
+  // how many went before that; the tab keeps the same.  A text's `n` is never
+  // given twice in the session, so a text with an `n` the tab has had is
+  // one it has.  Never
   // in the panels snapshot, which comes every few seconds.  An agent's texts
   // outlive its row: one that waits on a job of its own ends, and starts
   // again under the same tool use when the job is done.
@@ -244,7 +252,7 @@ const Panels = (() => {
     for (const key of keys) {
       const rec = agents[key];
       if (rec && Array.isArray(rec.items) && rec.items.length) {
-        _agentTexts.set(key, { items: rec.items.slice(), first: rec.first || 0 });
+        _agentTexts.set(key, { items: rec.items.slice(), dropped: rec.dropped || 0 });
       }
     }
     _lastBgSig = null;          // which rows have texts may have changed
@@ -260,17 +268,17 @@ const Panels = (() => {
     // A snapshot sent after this text was said has it already.
     if (msg.n <= last) return;
     if (rec) _agentTexts.delete(key);       // to the end: heard from last
-    else rec = { items: [], first: 0 };
+    else rec = { items: [], dropped: 0 };
     _agentTexts.set(key, rec);
     while (_agentTexts.size > AGENTS_KEPT) {
       _agentTexts.delete(_agentTexts.keys().next().value);
     }
     rec.items.push({ n: msg.n, text: msg.text, tools: msg.tools || 0, cut: msg.cut || 0 });
     const first = typeof msg.first === 'number' ? msg.first : 0;
-    let dropped = 0;
-    while (rec.items.length > 1 && rec.items[0].n < first) { rec.items.shift(); dropped++; }
-    rec.first = rec.items[0].n;
-    _patchAgentText(key, rec, dropped);
+    let gone = 0;
+    while (rec.items.length > 1 && rec.items[0].n < first) { rec.items.shift(); gone++; }
+    if (typeof msg.dropped === 'number') rec.dropped = msg.dropped;
+    _patchAgentText(key, rec, gone);
   }
 
   /** The row drawn for the agent that tool use *key* started, or null. */
@@ -278,15 +286,12 @@ const Panels = (() => {
     return _lastBgTasks.find(t => t.tool_use_id === key) || null;
   }
 
-  function _sel(attr, tid) {
-    return `[${attr}="${window.CSS && CSS.escape ? CSS.escape(tid) : tid}"]`;
-  }
 
-  /** Write a new text into its agent's row, *dropped* of the oldest gone:
+  /** Write a new text into its agent's row, *gone* of the oldest dropped:
    *  the latest under the row, and appended to the list of all of them when
    *  that is open.  The first text an agent says rebuilds the panel once,
    *  to give its row the line and the list. */
-  function _patchAgentText(key, rec, dropped) {
+  function _patchAgentText(key, rec, gone) {
     const t = _taskOfAgent(key);
     if (!t) return;                         // no row for it now
     const tid = t.task_id || '';
@@ -301,7 +306,7 @@ const Panels = (() => {
     if (!log || !log.dataset.filled) return;
     // Followed to its end if the reader was there.
     const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
-    for (let i = 0; i < dropped; i++) {
+    for (let i = 0; i < gone; i++) {
       const oldest = log.querySelector('.agent-said-item');
       if (oldest) oldest.remove();
     }
@@ -319,8 +324,8 @@ const Panels = (() => {
   /** How many of an agent's earliest texts are no longer kept. */
   function _setLogHead(log, rec) {
     const head = log.querySelector('.agent-log-head');
-    if (head) _setText(head, rec.first > 0
-      ? `${rec.first} earlier message${rec.first === 1 ? '' : 's'} not kept` : '');
+    if (head) _setText(head, rec.dropped > 0
+      ? `${rec.dropped} earlier message${rec.dropped === 1 ? '' : 's'} not kept` : '');
   }
 
   function _logItemHtml(item) {
@@ -493,7 +498,7 @@ const Panels = (() => {
         const bid = el.dataset.bgId;
         if (!bid) return;
         const detail = elBgBody.querySelector(
-          `.panel-item-detail[data-bg-detail="${window.CSS && CSS.escape ? CSS.escape(bid) : bid}"]`
+          '.panel-item-detail' + _sel('data-bg-detail', bid)
         );
         if (!detail) return;  // nothing to show
         const nowOpen = !detail.classList.contains('open');
@@ -508,6 +513,7 @@ const Panels = (() => {
         const task = _lastBgTasks.find(t => (t.task_id || '') === bid);
         const rec = task && _agentTexts.get(task.tool_use_id);
         if (nowOpen && log && rec) _fillLog(log, rec);
+        else if (log) { log.innerHTML = ''; delete log.dataset.filled; }
       });
     });
   }
@@ -519,7 +525,7 @@ const Panels = (() => {
       if (t.status !== 'running') continue;
       const tid = t.task_id || '';
       const el = elBgBody.querySelector(
-        `.panel-item-activity[data-bg-activity="${window.CSS && CSS.escape ? CSS.escape(tid) : tid}"]`
+        '.panel-item-activity' + _sel('data-bg-activity', tid)
       );
       if (!el) continue;
       const text = t.activity || '';
