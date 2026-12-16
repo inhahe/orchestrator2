@@ -112,7 +112,6 @@ def test_it_is_still_bounded():
     which would otherwise leave the UI on "connecting…" with no way out but a
     restart. An unbounded wait trades one stuck state for another.
     """
-    assert CONNECT_TIMEOUT == pytest.approx(CONNECT_TIMEOUT)
     assert 0 < CONNECT_TIMEOUT <= 600, "a hung handshake must still be recovered"
 
 
