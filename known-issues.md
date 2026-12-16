@@ -1,5 +1,19 @@
 # Known issues / tech debt — orchestrator2
 
+## A finished tool or background task broke the side panels — FIXED (2026-12-16)
+
+Seen in the console of a tab on "Unreal room 2" while measuring the hang
+below: `TypeError: s.replace is not a function` at `panels.js _esc`, from
+`_renderBg`, on every status update. The hub sends how long a finished tool
+or background task ran as seconds, a float (`state_to_panels_dict`), and the
+panel escaped it as text. For as long as any finished row was in its grace
+period, its panel kept the row drawn as running (the signature was saved
+before the throw), and the queue and plan panels, drawn after it in the same
+update, were not drawn at all. The tests passed strings ("0:40") where the hub
+sends numbers. Fixed: `_ranFor` writes the seconds as the page's clock
+("0:01:15"); `tests/bg_panel.test.js` now loads `util.js` as the page does,
+uses numbers, and checks the panels after a finished row.
+
 ## Each finished background agent froze the hub for seconds — FIXED (2026-12-16)
 
 Reported in "Unreal room 2": "the webpage keeps hanging for a few seconds at a

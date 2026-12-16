@@ -44,7 +44,7 @@ const Panels = (() => {
     // Merge active + grace-period completed tools.
     if (panels.active_tools != null || panels.completed_tools != null) {
       const active = (panels.active_tools || []).map(t => ({
-        ...t, status: 'running', elapsed: _elapsed(t.started_at)
+        ...t, status: 'running'
       }));
       const grace = (panels.completed_tools || []).map(t => ({
         ...t, status: t.is_error ? 'error' : 'complete'
@@ -55,7 +55,7 @@ const Panels = (() => {
     // Merge running + grace-period completed bg tasks.
     if (panels.background_tasks != null || panels.completed_bg != null) {
       const running = (panels.background_tasks || []).map(t => ({
-        ...t, status: 'running', elapsed: _elapsed(t.started_at)
+        ...t, status: 'running'
       }));
       // An ended task as it ended: a stop (the CLI says "killed" of a task
       // it was asked to stop) is not a completion.
@@ -92,10 +92,11 @@ const Panels = (() => {
     if (el && el.innerHTML !== html) el.innerHTML = html;
   }
 
-  function _elapsed(startedAt) {
-    // startedAt is a monotonic timestamp — server sends elapsed strings
-    // in some cases; if not, we just show a placeholder.
-    return '';
+  /** How long a finished row ran (its ``duration``, seconds), as the page
+   *  writes times; nothing for a running row, whose ``started_at`` is the
+   *  hub's monotonic clock and means nothing here. */
+  function _ranFor(t) {
+    return typeof t.duration === 'number' ? Util.formatDuration(t.duration) : '';
   }
 
   // ----- Tools panel -----
@@ -139,7 +140,7 @@ const Panels = (() => {
                    statusCls === 'error' ? '\u2717' : '\u2713';
       const name = t.name || '?';
       const summary = _toolSummary(t);
-      const dur = t.elapsed || t.duration || '';
+      const dur = _ranFor(t);
       const tid = t.tool_use_id || '';
       const detail = _toolDetail(t);
       const expandable = !!detail;
@@ -264,7 +265,7 @@ const Panels = (() => {
       const cls = ICONS[t.status] ? t.status : 'complete';
       const icon = ICONS[cls];
       const name = t.name || t.command || '(unnamed)';
-      const dur = t.elapsed || t.duration || '';
+      const dur = _ranFor(t);
       const tid = t.task_id || '';
       const cmd = t.command || '';
       const expandable = !!cmd;

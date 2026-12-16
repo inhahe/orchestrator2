@@ -13,6 +13,9 @@ const fs = require('fs');
 const path = require('path');
 const { JSDOM } = require('jsdom');
 
+// Loaded as the page loads them: util.js first.
+const UTIL_JS = fs.readFileSync(
+  path.join(__dirname, '..', 'static', 'util.js'), 'utf8');
 const PANELS_JS = fs.readFileSync(
   path.join(__dirname, '..', 'static', 'panels.js'), 'utf8');
 
@@ -54,8 +57,9 @@ function makePage() {
   };
   const page = {
     win, posts, asked, answer: true,
-    show(tasks, completed) {
-      this.Panels.update({ background_tasks: tasks, completed_bg: completed || [] });
+    show(tasks, completed, more) {
+      this.Panels.update({ background_tasks: tasks, completed_bg: completed || [],
+                           ...more });
       return this;
     },
     row(id) {
@@ -67,7 +71,7 @@ function makePage() {
     },
   };
   win.confirm = (text) => { asked.push(text); return page.answer; };
-  win.eval(PANELS_JS + '\n;globalThis.__Panels = Panels;');
+  win.eval(UTIL_JS + '\n' + PANELS_JS + '\n;globalThis.__Panels = Panels;');
   page.Panels = win.__Panels;
   page.Panels.init();
   return page;
@@ -183,9 +187,9 @@ test('but its process, found meanwhile, can still be killed', () => {
 
 test('an ended task is drawn as it ended', () => {
   const p = makePage().show([], [
-    { task_id: 'c1', name: 'build', status: 'completed', duration: '0:40' },
-    { task_id: 'k1', name: 'stopped agent', status: 'killed', duration: '0:12' },
-    { task_id: 'f1', name: 'tests', status: 'failed', duration: '0:05' },
+    { task_id: 'c1', name: 'build', status: 'completed', duration: 40.2 },
+    { task_id: 'k1', name: 'stopped agent', status: 'killed', duration: 12.9 },
+    { task_id: 'f1', name: 'tests', status: 'failed', duration: 5.0 },
   ]);
   const icon = (id) => p.row(id).querySelector('.item-icon').textContent;
   assert(icon('c1') === '✓', `completed: ${icon('c1')}`);
@@ -195,8 +199,27 @@ test('an ended task is drawn as it ended', () => {
          `a failed task is drawn as completed: ${icon('f1')}`);
 });
 
+// The hub sends how long a finished task or tool ran as seconds, a float
+// (state_to_panels_dict).  Escaped as text, it threw: the row stayed drawn as
+// running, and the panels after it in the same update (queue, plan) were not
+// drawn at all, for as long as any finished row was in its grace period.
+test('a finished row says how long it ran, and the panels after it are drawn', () => {
+  const p = makePage().show([], [{ task_id: 'c1', name: 'build', status: 'completed',
+                                   duration: 75.6 }], {
+    completed_tools: [{ tool_use_id: 't1', name: 'Read', duration: 3.2 }],
+    todos: [{ content: 'ship it', status: 'pending' }],
+  });
+  const time = p.row('c1').querySelector('.item-time').textContent;
+  assert(time === '0:01:15', `the bg row's time reads ${JSON.stringify(time)}`);
+  const tool = p.win.document.querySelector('#panel-tools-body .panel-item[data-tool-id="t1"]');
+  assert(tool && tool.querySelector('.item-time').textContent === '0:00:03',
+         'the finished tool is not drawn with its time');
+  assert(/ship it/.test(p.win.document.getElementById('panel-todos-body').textContent),
+         'the plan after a finished row is not drawn');
+});
+
 test('a finished task has neither a button nor a step', () => {
-  const p = makePage().show([], [{ ...AGENT, status: 'completed', duration: '0:12' }]);
+  const p = makePage().show([], [{ ...AGENT, status: 'completed', duration: 12.0 }]);
   const row = p.row('a1');
   assert(row, 'the finished row is not shown');
   assert(!row.querySelector('.bg-kill-btn'), 'a finished task offers a stop');

@@ -10117,6 +10117,11 @@ BGAGENT_STATE_MUTATIONS = [
 ]
 
 BGPANEL_MUTATIONS = [
+    ("a finished row's time, the hub's seconds, is escaped as text: it throws, "
+     "and the panels after it go undrawn",
+     "    return typeof t.duration === 'number' ? Util.formatDuration(t.duration) : '';\n",
+     "    return t.duration || '';\n"),
+
     ("what a task is doing is not written into its line",
      "      _setText(el, text);\n",
      "      _setText(el, '');\n"),
