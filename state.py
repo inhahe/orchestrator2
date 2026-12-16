@@ -1116,6 +1116,13 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
         "busy_class": busy_class,
         "busy_prefix": busy_prefix,
         "busy_since": busy_since,
+        # What the hub routes a prompt by (server: a turn running or a connect
+        # in flight queues it), apart from which state the bar shows: "rate
+        # limited" outranks "working", and a tab that read a running turn off
+        # busy_class took the turn for never having started (app.js
+        # _armPromptWatchdog).
+        "busy": bool(state.busy),
+        "connecting": bool(state.connecting),
         "turns": state.turns,
         "plan_field": plan_field,
         "plan_title": plan_title,

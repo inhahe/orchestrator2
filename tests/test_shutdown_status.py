@@ -74,6 +74,9 @@ def test_each_tab_is_told_the_session_stopped_before_the_hub_goes():
     assert status["busy_class"] == "shutdown"
     assert status["busy_label"] == "server stopped"
     assert status["busy_since"] is None and status["busy_prefix"] is None
+    # What a tab takes its busy state from (its stop button, where a prompt
+    # goes), apart from the label: nothing runs on a hub that is going.
+    assert status["busy"] is False and status["connecting"] is False
 
 
 def test_the_last_status_is_a_whole_one():

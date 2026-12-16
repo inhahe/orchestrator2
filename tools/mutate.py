@@ -6241,12 +6241,13 @@ SHUTSTATUS_SERVER_MUTATIONS = [
 
     ("the last status still says what it was doing",
      "        status.update(busy_class=\"shutdown\", busy_label=\"server stopped\",\n"
-     "                      busy_prefix=None, busy_since=None)\n",
+     "                      busy_prefix=None, busy_since=None, busy=False,\n"
+     "                      connecting=False)\n",
      ""),
 
     ("the last status keeps its clock",
-     "                      busy_prefix=None, busy_since=None)\n",
-     "                      )\n"),
+     "                      busy_prefix=None, busy_since=None, busy=False,\n",
+     "                      busy=False,\n"),
 
     ("a session nobody is viewing is sent one",
      "        if rt.state is None or not rt.clients:\n            continue\n"
@@ -6272,8 +6273,8 @@ SHUTSTATUS_APP_MUTATIONS = [
      "    Status.update({ busy_label: label, busy_class: 'shutdown', connection: true });\n"),
 
     ("nothing running still leaves the input busy",
-     "    _isBusy = false;\n    Commands.setBusy(false);\n",
-     "    _isBusy = false;\n"),
+     "    _turnRunning = false;\n    Commands.setBusy(false);\n",
+     "    _turnRunning = false;\n"),
 
     ("/connect after a shutdown still ignores the next hub",
      "    _serverShutdown = false;\n    _retriesExhausted = false;\n    reconnectAttempt = 0;\n",
@@ -10500,6 +10501,64 @@ MOVELIMIT_STATE_MUTATIONS = [
      "    state.rate_limit_utils.update(other.rate_limit_utils)\n", ""),
 ]
 
+# A prompt's watchdog reads what the session did -- the status's own busy and
+# connecting -- not the state the bar shows, where a usage limit outranks a
+# running turn; and a prompt waiting on a connect is not called wedged.
+# tests/reconnect_on_show.test.js, tests/test_prompt_ack.py,
+# tests/test_shutdown_status.py.
+WATCHDOG_APP_MUTATIONS = [
+    ("a running turn is read off the bar's label, where a limit outranks it",
+     "        _turnRunning = !!msg.status.busy;",
+     "        _turnRunning = msg.status.busy_class === 'working';"),
+
+    ("a connect is read off the bar's label",
+     "        _isConnecting = !!msg.status.connecting;",
+     "        _isConnecting = msg.status.busy_class === 'connecting';"),
+
+    ("a prompt typed during a connect is drawn here, and again when sent",
+     "        _isBusy = _turnRunning || _isConnecting;",
+     "        _isBusy = _turnRunning;"),
+
+    ("a turn that ran inside the deadline is not remembered",
+     "    if (_turnRunning) watched.started = true;\n",
+     ""),
+
+    ("a slow start is called a wedge",
+     "      if (_isConnecting) {                      // a slow start: wait it out",
+     "      if (false) {                      // a slow start: wait it out"),
+
+    ("the watch is dropped while it waits for the connect",
+     "        watched.waitingForConnect = true;\n        _watchedPrompt = watched;\n",
+     "        watched.waitingForConnect = true;\n"),
+
+    ("a connect that is over never resumes the watch",
+     "    if (watched.waitingForConnect && !_isConnecting) {",
+     "    if (false) {"),
+
+    ("the turn is given no time to start once the connect is over",
+     "      _promptWatchdog = setTimeout(_promptDeadline, PROMPT_WATCHDOG_MS);\n    }\n  }",
+     "      _promptDeadline();\n    }\n  }"),
+]
+
+WATCHDOG_STATE_MUTATIONS = [
+    ("the status does not say a turn is running",
+     "        \"busy\": bool(state.busy),",
+     "        \"busy\": False,"),
+
+    ("the status does not say the session is connecting",
+     "        \"connecting\": bool(state.connecting),",
+     "        \"connecting\": False,"),
+]
+
+WATCHDOG_SERVER_MUTATIONS = [
+    ("a hub that is going says a turn still runs",
+     "        status.update(busy_class=\"shutdown\", busy_label=\"server stopped\",\n"
+     "                      busy_prefix=None, busy_since=None, busy=False,\n"
+     "                      connecting=False)",
+     "        status.update(busy_class=\"shutdown\", busy_label=\"server stopped\",\n"
+     "                      busy_prefix=None, busy_since=None)"),
+]
+
 MOVELIMIT_TUI_MUTATIONS = [
     ("the picker's copy into another account is not told when it arrived",
      "    save_arrival(new_id, str(src_dir), str(dst_dir))",
@@ -10546,6 +10605,12 @@ TARGETS = {
                         MOVELIMIT_STATE_MUTATIONS, "pytest"),
     "movelimit-tui": ("copy_session_tui.py", "tests/test_move_account_limit.py",
                       MOVELIMIT_TUI_MUTATIONS, "pytest"),
+    "watchdog-app": ("static/app.js", "tests/reconnect_on_show.test.js",
+                     WATCHDOG_APP_MUTATIONS, "node"),
+    "watchdog-state": ("state.py", "tests/test_prompt_ack.py",
+                       WATCHDOG_STATE_MUTATIONS, "pytest"),
+    "watchdog-server": ("server.py", "tests/test_shutdown_status.py",
+                        WATCHDOG_SERVER_MUTATIONS, "pytest"),
     "movecmd": ("static/commands.js", "tests/reconnect_on_show.test.js",
                 MOVECMD_MUTATIONS, "node"),
     "panelstoggle": ("static/status.js", "tests/reconnect_on_show.test.js",

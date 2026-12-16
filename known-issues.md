@@ -1,5 +1,30 @@
 # Known issues / tech debt — orchestrator2
 
+## A prompt run under a usage limit was called "worker may be wedged" — FIXED (2026-12-16)
+
+Reported: "two out of two or so times I /move'd a session to a new account and
+then told it to continue there, it took a few seconds, then I got 'The server
+accepted your prompt but this session never started running it — its worker
+may be wedged …', and then the message worked anyway eventually." Not a
+queued prompt behind a slow connect, as first guessed: a runtime is
+`connecting` from its start, and a prompt sent then is acked `queued`. The
+hub log and the copy's transcript for the 05:14 move show the prompt taken at
+once (`run_turn start` 05:15:17.538; the CLI's enqueue 10:15:17.542Z) and the
+model's first message 17 s later (10:15:34.596Z). Meanwhile the copy held the
+old account's weekly limit (the entry below), and the status bar ranks "rate
+limited" above "working", so it read "rate limited · resets Dec 20 5:00pm"
+throughout; the tab took its busy state from that label (`busy_class`), saw
+nothing start, and at 8 s called the running turn wedged. A live limit did the
+same to any prompt sent into it, left the stop button down during such a turn,
+and drew a prompt typed then twice (once here, once when the hub sent it from
+its queue). Fixed: the status carries the hub's own `busy` and `connecting`,
+which the tab reads instead of the label; and an `enqueued` prompt whose
+session is connecting at the deadline waits for the connect, then gets the
+usual 8 s (before, `connecting` counted as started, so a session that came out
+of a connect without running the prompt was never reported). design.md §7,
+"A sent prompt is tracked by id"; tests in `reconnect_on_show.test.js`,
+`test_prompt_ack.py`, `test_shutdown_status.py`; mutation targets `watchdog-*`.
+
 ## A session moved to another account kept the old account's usage limit — FIXED (2026-12-16)
 
 Reported: after a `/move` to another account, the status line still said
@@ -12,8 +37,8 @@ limit · resets Dec 20, 5pm". The copy's open (`_read_open_tail` →
 `_limit_on_open`) took that for its own: the State was rejected; with
 `--resume-after-limit` on (which `/move` carries) a resume would have been
 armed for the old account's reset, and with it off the copy was told
-`/resume-after-limit on` would carry it on. The stale rejection also caused a false
-"worker may be wedged", fixed next. Fixed: a move that changes account records
+`/resume-after-limit on` would carry it on. The stale rejection also caused the
+false "worker may be wedged" above. Fixed: a move that changes account records
 when the copy arrived (`session.save_arrival`), and every open of it sets aside
 a limit reported before then (`limit_stop_in(not_before=)`); the session
 picker's cross-account copy records it too. A new runtime starts with the

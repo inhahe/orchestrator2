@@ -1971,11 +1971,11 @@ function shows(h) {
 }
 
 test('a hub that shut down mid-turn leaves the tab saying so, not "working"', (h) => {
-  statusOf(h, { busy_class: 'working', busy_label: 'working' });
+  statusOf(h, { busy_class: 'working', busy_label: 'working', busy: true });
   h.live.deliver({ type: 'server_shutdown', reason: 'Server shut down from the lobby.' });
   // Its status ticker runs on while it stops the sessions, until it exits.
   h.live.deliver({ type: 'status_update',
-                   status: { busy_class: 'working', busy_label: 'working' } });
+                   status: { busy_class: 'working', busy_label: 'working', busy: true } });
   h.live.drop(1006);
   h.advance(60000);
   const s = shows(h);
@@ -1985,7 +1985,7 @@ test('a hub that shut down mid-turn leaves the tab saying so, not "working"', (h
 });
 
 test('so does one that gave up reconnecting mid-turn', (h) => {
-  statusOf(h, { busy_class: 'working', busy_label: 'working' });
+  statusOf(h, { busy_class: 'working', busy_label: 'working', busy: true });
   h.exhaustRetries();
   const s = shows(h);
   assert(/disconnected/.test(s.state), 'state reads ' + JSON.stringify(s.state));
@@ -1993,11 +1993,11 @@ test('so does one that gave up reconnecting mid-turn', (h) => {
 });
 
 test('and /connect after either lets the next hub say what is running', (h) => {
-  statusOf(h, { busy_class: 'working', busy_label: 'working' });
+  statusOf(h, { busy_class: 'working', busy_label: 'working', busy: true });
   h.live.deliver({ type: 'server_shutdown', reason: 'Server shut down.' });
   h.live.drop(1006);                      // the hub exits
   h.win.__mods.App.reconnect();           // /connect, once one is back up
-  statusOf(h, { busy_class: 'working', busy_label: 'working' });
+  statusOf(h, { busy_class: 'working', busy_label: 'working', busy: true });
   const s = shows(h);
   assert(s.stopButton && /working/.test(s.indicator), JSON.stringify(s));
 });
@@ -2295,6 +2295,132 @@ test('a group opened at its header fits the thinking it hid', (h) => {
   assert(summary() === '(15 chars)', 'measured while shut: ' + summary());
   h.win.document.querySelector('.activity-group-toggle').click();
   assert(summary() === 'short and sweet', summary());
+});
+
+/* ---- a prompt's watchdog reads what the session did, not the bar's label -- */
+
+// Reported 2026-12-16: "two out of two or so times i /move'd a session to a
+// new account and then told it to continue there, it took a few seconds, then
+// i got 'The server accepted your prompt but this session never started
+// running it -- its worker may be wedged' ... and then the message worked
+// anyway eventually."  The copy had taken the old account's usage limit for
+// its own (test_move_account_limit.py), and the bar ranks "rate limited"
+// above "working": the turn ran for 17 s before the model's first answer
+// cleared the limit, and the tab, reading busy off busy_class, saw nothing
+// start.  A live limit does the same to any prompt sent into it.
+
+const WEDGED = 'may be wedged';
+
+function sendPrompt(h, text) {
+  typeCommand(h, text);
+  const sent = JSON.parse(h.live.sent[h.live.sent.length - 1]);
+  assert(sent.type === 'message' && sent.text === text, JSON.stringify(sent));
+  return sent;
+}
+
+function ack(h, sent, disposition) {
+  h.live.deliver({ type: 'prompt_ack', prompt_id: sent.prompt_id, disposition });
+}
+
+function idleSession(h) {
+  attachedAt(h, 'e1', 0);
+  statusOf(h, { busy_class: 'idle', busy_label: 'idle', busy: false,
+                connecting: false });
+}
+
+const LIMITED = { busy_class: 'error',
+                  busy_label: 'rate limited · resets Dec 20 5:00pm' };
+
+test('a prompt that runs under a usage limit is not called wedged', (h) => {
+  idleSession(h);
+  statusOf(h, Object.assign({ busy: false, connecting: false }, LIMITED));
+  const sent = sendPrompt(h, 'continue');
+  assert(sent.prompt_id, 'no watchdog was armed: the test proves nothing');
+  ack(h, sent, 'enqueued');
+  // The turn runs; the bar still says rate limited until the model answers.
+  statusOf(h, Object.assign({ busy: true, connecting: false }, LIMITED));
+  h.advance(8000);
+  assert(shownTimes(h, WEDGED) === 0, 'a running turn was called wedged');
+  assert(shows(h).stopButton, 'no stop button for the running turn');
+});
+
+test('nor is one whose turn ran into the limit and ended inside the deadline', (h) => {
+  idleSession(h);
+  statusOf(h, Object.assign({ busy: false, connecting: false }, LIMITED));
+  const sent = sendPrompt(h, 'continue');
+  ack(h, sent, 'enqueued');
+  statusOf(h, Object.assign({ busy: true, connecting: false }, LIMITED));
+  statusOf(h, Object.assign({ busy: false, connecting: false }, LIMITED));
+  h.advance(8000);
+  assert(shownTimes(h, WEDGED) === 0, 'a turn that ran was called wedged');
+});
+
+test('a prompt typed while a turn runs under a limit is left to the queue', (h) => {
+  // The hub queues it (a turn is running) and draws it when it sends it: drawn
+  // here too, it would be shown twice.
+  idleSession(h);
+  statusOf(h, Object.assign({ busy: true, connecting: false }, LIMITED));
+  typeCommand(h, 'and then this');
+  const sent = JSON.parse(h.live.sent[h.live.sent.length - 1]);
+  assert(sent.client_echoed === false && !sent.prompt_id, JSON.stringify(sent));
+  assert(shownTimes(h, 'and then this') === 0, 'drawn as if it had been sent');
+});
+
+test('a prompt waiting on a connect is not called wedged while it lasts', (h) => {
+  idleSession(h);
+  const sent = sendPrompt(h, 'go on');
+  ack(h, sent, 'enqueued');
+  // Its worker found the CLI gone, and connects a new one first.
+  statusOf(h, { busy_class: 'connecting', busy_label: 'connecting (3s)',
+                busy: false, connecting: true });
+  h.advance(60000);
+  assert(shownTimes(h, WEDGED) === 0, 'a slow start was called wedged');
+  // Connected, and the prompt's turn runs.
+  statusOf(h, { busy_class: 'working', busy_label: 'working', busy: true,
+                connecting: false });
+  h.advance(60000);
+  assert(shownTimes(h, WEDGED) === 0, 'a turn that ran was called wedged');
+});
+
+test('but is once the connect is over and nothing runs it', (h) => {
+  idleSession(h);
+  const sent = sendPrompt(h, 'go on');
+  ack(h, sent, 'enqueued');
+  statusOf(h, { busy_class: 'connecting', busy_label: 'connecting (3s)',
+                busy: false, connecting: true });
+  h.advance(60000);
+  statusOf(h, { busy_class: 'idle', busy_label: 'idle', busy: false,
+                connecting: false });
+  h.advance(7000);
+  assert(shownTimes(h, WEDGED) === 0, 'the turn was not given its time to start');
+  h.advance(1000);
+  assert(shownTimes(h, WEDGED) === 1, 'a session that never ran it went unreported');
+});
+
+test('nor while it connects under a limit, which the bar shows as the limit', (h) => {
+  idleSession(h);
+  statusOf(h, Object.assign({ busy: false, connecting: false }, LIMITED));
+  const sent = sendPrompt(h, 'go on');
+  ack(h, sent, 'enqueued');
+  statusOf(h, Object.assign({ busy: false, connecting: true }, LIMITED));
+  h.advance(60000);
+  assert(shownTimes(h, WEDGED) === 0, 'a connect under a limit was called a wedge');
+});
+
+test('a prompt typed while the session connects is left to the queue', (h) => {
+  idleSession(h);
+  statusOf(h, Object.assign({ busy: false, connecting: true }, LIMITED));
+  typeCommand(h, 'once it is up');
+  const sent = JSON.parse(h.live.sent[h.live.sent.length - 1]);
+  assert(sent.client_echoed === false && !sent.prompt_id, JSON.stringify(sent));
+});
+
+test('a prompt the session never starts is still called wedged', (h) => {
+  idleSession(h);
+  const sent = sendPrompt(h, 'hello?');
+  ack(h, sent, 'enqueued');
+  h.advance(8000);
+  assert(shownTimes(h, WEDGED) === 1, 'the wedge this exists for went unreported');
 });
 
 console.log(`\n${passes}/${passes + failures} passed`);

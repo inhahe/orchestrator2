@@ -11,7 +11,11 @@ const App = (() => {
   let reconnectTimer = null;
   let reconnectDelay = 1000;
   let reconnectAttempt = 0;
+  // A prompt sent now is queued by the hub: a turn is running, or its CLI is
+  // connecting.  From the status's `busy` and `connecting`, never its label.
   let _isBusy = false;
+  let _isConnecting = false;       // the session's CLI is (re)connecting
+  let _turnRunning = false;        // a turn is running (the status's `busy`)
   let _serverShutdown = false;
   // Did _we_ give up, as opposed to the server telling us it was going away?
   // Both latch _serverShutdown, but only our own impatience is ours to reverse
@@ -20,7 +24,8 @@ const App = (() => {
   let _didLaunchRequest = false;   // sent the one-shot ?open/?new request?
   let _promptWatchdog = null;      // detects a prompt that got no server reply
   let _promptSeq = 0;              // per-tab counter behind each prompt_id
-  let _watchedPrompt = null;       // { id, disposition } for the in-flight prompt
+  // { id, disposition, started, waitingForConnect } for the in-flight prompt
+  let _watchedPrompt = null;
   let _pendingSends = [];          // user messages typed while disconnected
   // Where this tab is in its session's numbered stream: { rid, epoch, seq }.
   // Sent back on reconnect, so the hub sends only what was missed instead of
@@ -406,6 +411,8 @@ const App = (() => {
    * so the stop button is not left up for a turn that no longer exists. */
   function _nothingRunning() {
     _isBusy = false;
+    _isConnecting = false;
+    _turnRunning = false;
     Commands.setBusy(false);
     Panels.setBusy(false);
   }
@@ -613,54 +620,88 @@ const App = (() => {
    *   'immediate'       → answered inline.  Done.
    *   'rejected'        → the server said no.  It already explained why.
    *   'enqueued' + busy → the worker picked it up.  Working as intended.
+   *   'enqueued' + connecting
+   *                     → the session's CLI is (re)connecting before it can
+   *                       run it, which the bar shows as "connecting (Ns)".  A
+   *                       slow start is not a wedge: the deadline starts again
+   *                       once the connect is over.  A connect that fails says
+   *                       so itself, and one cannot hang: it has a budget.
    *   'enqueued' + idle → the failure this exists for: the server accepted the
    *                       prompt for immediate execution and the session never
    *                       started.  Reconnecting won't help (the server is
    *                       fine, the session isn't), so say so plainly instead.
+   *
+   * "busy" and "connecting" are the status's own facts (`busy`, `connecting`),
+   * not read off the state the bar shows (`busy_class`): there "rate limited"
+   * outranks "working", so a turn run under a usage limit -- the limit live,
+   * or stale, as a /move to another account left it until 2026-12-16 -- read
+   * as idle, and its prompt was called wedged while it ran.
    */
   function _armPromptWatchdog(promptId) {
     _clearPromptWatchdog();
-    _watchedPrompt = { id: promptId, disposition: null, started: false };
-    _promptWatchdog = setTimeout(() => {
-      _promptWatchdog = null;
-      const watched = _watchedPrompt;
-      _watchedPrompt = null;
-      if (_serverShutdown) return;              // already handled
-      const disposition = watched ? watched.disposition : null;
-      const started = _isBusy || !!(watched && watched.started);
+    _watchedPrompt = { id: promptId, disposition: null, started: false,
+                       waitingForConnect: false };
+    _promptWatchdog = setTimeout(_promptDeadline, PROMPT_WATCHDOG_MS);
+  }
 
-      if (disposition === 'queued' || disposition === 'immediate'
-          || disposition === 'rejected') return;
+  /* The watched prompt's deadline: is what the session did consistent with
+   * where the prompt landed?  See _armPromptWatchdog. */
+  function _promptDeadline() {
+    _promptWatchdog = null;
+    const watched = _watchedPrompt;
+    _watchedPrompt = null;
+    if (!watched || _serverShutdown) return;   // nothing, or already handled
+    const disposition = watched.disposition;
+    const started = watched.started || _turnRunning;
 
-      if (disposition === 'enqueued') {
-        if (started) return;                    // the turn ran
-        Chat.handleMessage({
-          type: 'system_msg',
-          subtype: 'error',
-          data: { message:
-            'The server accepted your prompt but this session never started '
-            + 'running it \u2014 its worker may be wedged. Try /connect, or '
-            + '\u2630 Sessions \u2192 \u21bb Restart server.' },
-        });
+    if (disposition === 'queued' || disposition === 'immediate'
+        || disposition === 'rejected') return;
+
+    if (disposition === 'enqueued') {
+      if (started) return;                      // the turn ran
+      if (_isConnecting) {                      // a slow start: wait it out
+        watched.waitingForConnect = true;
+        _watchedPrompt = watched;
         return;
       }
-
-      // No ack at all.  A turn that visibly ran still proves the server heard
-      // us, which covers a tab talking to a pre-ack backend (version skew is a
-      // recurring reality here — see known-issues.md).
-      if (started) return;
       Chat.handleMessage({
         type: 'system_msg',
         subtype: 'error',
         data: { message:
-          'No response from the server \u2014 it may have stopped. '
-          + 'Reconnecting\u2026' },
+          'The server accepted your prompt but this session never started '
+          + 'running it \u2014 its worker may be wedged. Try /connect, or '
+          + '\u2630 Sessions \u2192 \u21bb Restart server.' },
       });
-      // Force the socket to notice it's dead: closing triggers onclose, which
-      // flips the status bar to "reconnecting" and drives the reconnect loop.
-      // If the server is actually alive, the reconnect re-attaches cleanly.
-      try { if (ws) ws.close(); } catch (e) {}
-    }, PROMPT_WATCHDOG_MS);
+      return;
+    }
+
+    // No ack at all.  A turn that visibly ran still proves the server heard
+    // us, which covers a tab talking to a pre-ack backend (version skew is a
+    // recurring reality here — see known-issues.md).
+    if (started || _isBusy) return;
+    Chat.handleMessage({
+      type: 'system_msg',
+      subtype: 'error',
+      data: { message:
+        'No response from the server \u2014 it may have stopped. '
+        + 'Reconnecting\u2026' },
+    });
+    // Force the socket to notice it's dead: closing triggers onclose, which
+    // flips the status bar to "reconnecting" and drives the reconnect loop.
+    // If the server is actually alive, the reconnect re-attaches cleanly.
+    try { if (ws) ws.close(); } catch (e) {}
+  }
+
+  /* A status update, for the watched prompt: a turn running is its start, and
+   * a connect it was waiting on that is over gives the turn the usual time. */
+  function _watchStatus() {
+    const watched = _watchedPrompt;
+    if (!watched) return;
+    if (_turnRunning) watched.started = true;
+    if (watched.waitingForConnect && !_isConnecting) {
+      watched.waitingForConnect = false;
+      _promptWatchdog = setTimeout(_promptDeadline, PROMPT_WATCHDOG_MS);
+    }
   }
 
   function _clearPromptWatchdog() {
@@ -824,17 +865,18 @@ const App = (() => {
       if (_serverShutdown) return;
       if (msg.status) {
         Status.update(msg.status);
-        // Track busy state for queue routing and input styling.
-        // "compacting" counts as busy: it happens inside a live turn, so a
-        // prompt typed now queues exactly as it would during one.
-        _isBusy = msg.status.busy_class === 'working' ||
-                  msg.status.busy_class === 'connecting' ||
-                  msg.status.busy_class === 'compacting';
+        // Track busy state for queue routing and input styling, by the rule
+        // the hub routes a prompt by -- a turn running (compacting is inside
+        // one) or a connect in flight queues it -- and from its own facts,
+        // not the state the bar shows: "rate limited" outranks "working".
+        _turnRunning = !!msg.status.busy;
+        _isConnecting = !!msg.status.connecting;
+        _isBusy = _turnRunning || _isConnecting;
         // A short turn can start *and finish* inside the watchdog window, so
         // "is busy at the deadline" would wrongly accuse a session that did
         // exactly what it was asked.  What the watchdog actually needs to know
         // is whether the prompt was ever picked up, so latch the transition.
-        if (_isBusy && _watchedPrompt) _watchedPrompt.started = true;
+        _watchStatus();
         Commands.setBusy(_isBusy);
         Panels.setBusy(_isBusy);
       }

@@ -37,6 +37,8 @@ import asyncio
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server                                   # noqa: E402
@@ -305,3 +307,32 @@ def test_ack_does_not_disturb_the_queue_update(hub):
         assert types.index("queue_update") < types.index("prompt_ack")
 
     asyncio.run(go())
+
+
+# ---------------------------------------------------------------------------
+# What the tab reads its side by
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("busy,connecting", [(False, False), (True, False),
+                                             (False, True)])
+def test_the_status_says_what_a_prompt_is_routed_by(hub, busy, connecting):
+    """The tab decides by the status whether to draw a prompt and watch it,
+    and the hub queues it by these two facts.  Read off the bar's label they
+    were wrong under a usage limit, which outranks "working" and
+    "connecting" there: a running turn read as idle, and its prompt was
+    called wedged (2026-12-16, after a /move)."""
+    import time
+    from state import state_to_status_dict
+    st = hub.state
+    st.rate_limit_status = "rejected"
+    st.rate_limit_resets_at = int(time.time()) + 3600
+    st.busy, st.connecting = busy, connecting
+    status = state_to_status_dict(st, hub.config)
+    assert status["busy_class"] == "error", "the bar shows the limit either way"
+    assert (status["busy"], status["connecting"]) == (busy, connecting)
+
+    ws = FakeWS()
+    server._ws_runtime[ws] = hub
+    asyncio.run(_send(ws, hub, "go on", prompt_id="tab-1"))
+    want = server.PROMPT_QUEUED if busy or connecting else server.PROMPT_ENQUEUED
+    assert [a["disposition"] for a in _acks(ws)] == [want]

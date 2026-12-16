@@ -1620,7 +1620,8 @@ async def _broadcast_shutdown(reason: str) -> None:
         except Exception:
             continue
         status.update(busy_class="shutdown", busy_label="server stopped",
-                      busy_prefix=None, busy_since=None)
+                      busy_prefix=None, busy_since=None, busy=False,
+                      connecting=False)
         await rt.broadcast({"type": "status_update", "status": status})
     await broadcast({"type": "server_shutdown", "reason": reason})
     # Give the writer tasks a moment to flush before the process exits.

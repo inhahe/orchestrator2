@@ -3973,6 +3973,47 @@ and only its violation escalates ("the server accepted your prompt but this
 session never started running it"). No ack at all keeps the original meaning:
 half-open socket or dead server → close and reconnect.
 
+**The session's state is read from the status's own facts, not its label.**
+The status snapshot carries `busy` (a turn is running) and `connecting` (its
+CLI is connecting): what the hub routes a prompt by (a prompt sent during
+either is queued). The tab takes `_isBusy` (whether to draw a prompt itself
+and watch it, the stop button) from the two, and the watchdog's "it started"
+latch from `busy`. Until 2026-12-16 both were read off `busy_class`, where
+"rate limited" outranks "working" and "connecting". Reported: *"two out of two
+or so times I /move'd a session to a new account and then told it to continue
+there, it took a few seconds, then I got 'The server accepted your prompt but
+this session never started running it — its worker may be wedged' … and then
+the message worked anyway eventually."* The log and the copy's transcript
+show the sequence for the 05:14 move ("Opal Studio banner Alice round-trip",
+a 4 MB session): the prompt was taken at once (`run_turn start` 05:15:17.538,
+the CLI's enqueue 10:15:17.542Z), but the copy had taken the old account's
+weekly limit for its own (§8, "The old account's usage limit stays behind"),
+so the bar read "rate limited · resets Dec 20 5:00pm" while the turn ran, until
+the model's first message, 17 s later (10:15:34.596Z), cleared the rejection.
+At 8 s the tab, having seen no "working", called it wedged. A live limit does
+the same to any prompt sent into it: the turn runs straight into the limit, under
+a bar that never stops saying "rate limited". It also left the
+stop button down during such a turn, and drew a prompt typed then, which the
+hub queued and drew again when it sent it. The 2026-12-16 guess that the
+prompt sat queued behind the copy's connect was wrong: a runtime is
+`connecting` from `br.start()` on, and a prompt sent then is acked `queued`.
+
+**A prompt waiting on a connect is not called wedged.** An `enqueued` prompt
+whose session is connecting at the deadline -- its worker found the CLI dead,
+or gave up connecting and was woken by the prompt -- waits for the connect,
+which the bar shows as "connecting (Ns)", and the deadline starts again when
+the connect is over: a turn that has not started 8 s after that is reported.
+A connect that fails says so itself, and one cannot hang: it has a budget
+(§6). Before, `connecting` set the "started" latch, so a session that came out
+of its connect idle, never running the prompt, was never reported.
+
+Tests: the watchdog cases in `reconnect_on_show.test.js` (a turn under a
+limit's label, one that ran into the limit inside the deadline, typing under
+a limit and during a connect, a slow connect, a connect that ends idle, a real
+wedge); `test_prompt_ack.py` (the status's facts under a limit, and the ack
+agreeing with them); `test_shutdown_status.py` (the last status says nothing
+runs). Mutation targets `watchdog-app`, `watchdog-state`, `watchdog-server`.
+
 The ack is emitted once, by a wrapper around `_dispatch_ws_message` that
 defaults to `immediate` for any branch that didn't disposition the prompt. A
 missing ack does not fail safe — it closes a healthy socket — so totality is
@@ -4206,9 +4247,10 @@ nobody. Two distinctions make it safe:
     `server_shutdown` and when retries run out.
   - On the hub side, `_broadcast_shutdown` stops the ticker (`_hub_going`), and
     first sends each session's tabs a last full status reading "server
-    stopped". A page loaded before the fix drops its busy state too, and gets
-    every field, so a page older than the connection-only status keeps its
-    title.
+    stopped", with `busy` and `connecting` false (what a page takes its busy
+    state from since 2026-12-16; an older one read the label). A page loaded
+    before the fix drops its busy state too, and gets every field, so a page
+    older than the connection-only status keeps its title.
 
   Tests: `tests/test_shutdown_status.py` and three in
   `reconnect_on_show.test.js`; mutation targets `shutstatus-server`,
