@@ -3633,6 +3633,10 @@ LIMITRESUME_SERVER_MUTATIONS = [
 ]
 
 LIMITRESUME_MODULE_MUTATIONS = [
+    ("when the session was stopped is taken from the last retry",
+     "        found[\"hit_at\"] = at or found[\"hit_at\"]\n",
+     "        found[\"hit_at\"] = found[\"hit_at\"] or at\n"),
+
     ("a record reopened again and again is never dropped",
      '    if int(rec.get("reopens") or 0) >= MAX_REOPENS:',
      "    if False:"),

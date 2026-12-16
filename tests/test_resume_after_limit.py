@@ -163,7 +163,9 @@ def test_a_session_whose_last_word_is_a_limit_is_found(tmp_path):
                                       _limit(NOW - 400, RESET)])
     stop = limit_resume.limit_stop_in(p)
     assert stop["resets_at"] == RESET and stop["kind"] == "five_hour"
-    assert stop["hit_at"] == pytest.approx(_at(_iso(NOW - 400)))
+    # Absolute: approx's default tolerance is relative, some 30 minutes of
+    # epoch time, which would take any of these records' times for another's.
+    assert stop["hit_at"] == pytest.approx(_at(_iso(NOW - 400)), abs=0.01)
 
 
 def test_what_arrived_while_it_was_stopped_is_looked_past(tmp_path):
@@ -177,7 +179,7 @@ def test_what_arrived_while_it_was_stopped_is_looked_past(tmp_path):
     ])
     stop = limit_resume.limit_stop_in(p)
     assert stop["resets_at"] == RESET
-    assert stop["hit_at"] == pytest.approx(_at(_iso(NOW - 800))), \
+    assert stop["hit_at"] == pytest.approx(_at(_iso(NOW - 800)), abs=0.01), \
         "when it was stopped, not the last retry"
 
 

@@ -1,5 +1,17 @@
 # Known issues / tech debt — orchestrator2
 
+## A test of when a limit stopped the session could not fail — FIXED (2026-12-16)
+
+`test_resume_after_limit.py` checked that `limit_stop_in`'s `hit_at` is the
+first report of a run of limit errors, "not the last retry", with
+`pytest.approx(NOW - 800)` against a retry at `NOW - 590`. `approx`'s default
+tolerance is relative (1e-6), which at epoch times is some 30 minutes, so the
+two compared equal and the test passed whichever it got; no mutant covered the
+line either. Found writing the same kind of assertion for the `/move` limit
+fix. Fixed: the two epoch comparisons there are absolute (`abs=0.01`), and
+`limitresume-module` has the mutant that takes the last retry's time, caught
+now and not before. No other `approx` in the suite compares epoch times.
+
 ## A prompt run under a usage limit was called "worker may be wedged" — FIXED (2026-12-16)
 
 Reported: "two out of two or so times I /move'd a session to a new account and
