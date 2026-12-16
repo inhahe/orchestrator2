@@ -11066,7 +11066,7 @@ BGTEXTS_PANEL_MUTATIONS = [
 
     ("its list is not drawn when it is opened",
      "        if (nowOpen && log && rec) _fillLog(log, rec);\n",
-     ""),
+     "        if (false) _fillLog(log, rec);\n"),
 
     ("an open list comes back empty from a rebuild",
      "      if (_expandedBg.has(tid)) {\n        _fillLog(",

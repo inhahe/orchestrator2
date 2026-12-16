@@ -190,13 +190,15 @@ def test_an_agent_an_agent_launched_is_shown_under_its_own_tool_use():
 
 
 def test_a_foreground_agent_is_not_shown_in_the_panel():
-    """Its words are drawn in its turn, as they always were."""
+    """Its words are drawn in its turn, as they always were -- though the
+    CLI reports it a task too, so it has a row."""
     br, state, sent = _bridge()
 
     async def go():
         fg = AssistantMessage(content=[ToolUseBlock(
             AGENT_TU, "Agent", {"description": "fg", "prompt": "p"})], model="m")
         br._track_stream(fg)        # its tool use is running
+        await br._handle_system_message(_started(), during_turn=True)
         await br._route(_says("in the foreground"))
 
     asyncio.run(go())
