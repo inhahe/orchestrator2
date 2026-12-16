@@ -130,6 +130,7 @@ from state import (
     addressable_name,
     apply_api_key_source,
     apply_rate_limit_info,
+    clear_seeded_limit,
     call_context_tokens,
     session_compaction,
     carry_cost,
@@ -171,7 +172,6 @@ from session import (
     _classify_user_text,
     _bg_task_label,
     SESSION_NOTE_PREFIX,
-    arrived_at,
     carried_notifications,
     cut_off_turn,
     describe_cut_off_turn,
@@ -191,6 +191,7 @@ from session import (
     trim_session,
     write_session_title,
     project_dir_for_cwd,
+    written_elsewhere,
 )
 from tool_manager import (
     ASK_DENIAL,
@@ -4630,6 +4631,8 @@ class SDKBridge:
             return False
         self._note_limit_over()
         st = self.state
+        if clear_seeded_limit(st):
+            return True             # another session's report: gone with it
         if st.rate_limit_status != "rejected":
             return False
         st.rate_limit_status = "allowed"
@@ -4641,8 +4644,11 @@ class SDKBridge:
     def _stopped_by_limit(self) -> dict | None:
         """The usage limit that has this session stopped, from the State:
         ``{"resets_at", "kind", "hit_at"}``, or None when none has, or
-        nothing says when it resets."""
+        nothing says when it resets.  Not a limit another session reported
+        of the account (``rate_limit_seeded``): it did not stop this one."""
         st = self.state
+        if st.rate_limit_seeded:
+            return None
         reset = limit_resume.effective_reset(
             status=st.rate_limit_status, resets_at=st.rate_limit_resets_at,
             overage_resets_at=st.rate_limit_overage_resets_at)
@@ -4656,6 +4662,7 @@ class SDKBridge:
         RateLimitEvent that reported it at the time would have: a fresh CLI
         has said nothing yet, and the transcript is the CLI's own word."""
         st = self.state
+        clear_seeded_limit(st)
         st.rate_limit_status = "rejected"
         st.rate_limit_resets_at = int(stop["resets_at"])
         st.rate_limit_type = stop.get("kind")
@@ -4686,19 +4693,19 @@ class SDKBridge:
         read: the turn it was cut off in (only when *cut_off*;
         :func:`session.cut_off_turn`), and the usage limit that stopped it
         (:func:`limit_resume.limit_stop_in`) -- in this account: one
-        reported before ``/move`` brought the session here from another
-        (:func:`session.arrived_at`) was that account's."""
+        reported while the session was in another, before a copy brought it
+        here (:func:`session.written_elsewhere`), was that account's."""
         try:
             jsonl = self._jsonl_for(sid)
             if jsonl is None:
                 return None, None
             tail = read_tail(jsonl)
-            arrived = arrived_at(sid, getattr(self.config, "config_dir", None))
-            stop = limit_resume.limit_stop_in(jsonl, tail=tail, not_before=arrived)
-            if arrived is not None and stop is None:
+            elsewhere = written_elsewhere(sid, getattr(self.config, "config_dir", None))
+            stop = limit_resume.limit_stop_in(jsonl, tail=tail, elsewhere=elsewhere)
+            if elsewhere is not None and stop is None:
                 theirs = limit_resume.limit_stop_in(jsonl, tail=tail)
                 if theirs is not None:
-                    log.info("limit: %s ends in the %s (reset %s) of the account "
+                    log.info("limit: %s ends in the %s (reset %s) of an account "
                              "it was moved from, not this one's: set aside",
                              sid[:8], limit_resume.limit_name(theirs.get("kind")),
                              limit_resume.when(theirs["resets_at"]))
@@ -4733,7 +4740,8 @@ class SDKBridge:
         if stop is None:
             if sent:
                 self._limit_attempts = 0     # the resume worked
-            if self.state.rate_limit_status == "rejected":
+            if self.state.rate_limit_status == "rejected" \
+                    and not self.state.rate_limit_seeded:
                 log.warning("limit resume: a usage limit has the session "
                             "stopped, but nothing says when it resets")
             return
@@ -5053,7 +5061,8 @@ class SDKBridge:
                     f"carry on by itself. Send “continue” to pick it "
                     f"up, or /resume-after-limit on."))
             return
-        if st.rate_limit_status != "rejected":
+        # Its own transcript outranks another session's report of the account.
+        if st.rate_limit_status != "rejected" or st.rate_limit_seeded:
             self._adopt_limit_stop(stop)
         current = self._stopped_by_limit()
         if current is None:

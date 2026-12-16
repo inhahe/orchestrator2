@@ -399,6 +399,9 @@ def apply_rate_limit_info(state: State, info: Any) -> None:
         status = getattr(info, "status", None)
         resets_at = getattr(info, "resets_at", None)
         overage_resets_at = getattr(info, "overage_resets_at", None)
+    # The session's own CLI now speaks for it: another session's report of
+    # the account goes, so a rejection here begins here (its time, its bell).
+    clear_seeded_limit(state)
     if rl_type in SUBSCRIPTION_RL_TYPES and not billed_to_api_key(state):
         state.is_subscription = True
     if isinstance(util, (int, float)) and isinstance(rl_type, str):
@@ -446,21 +449,33 @@ def reset_rate_limit(state: State) -> bool:
     state.rate_limit_overage_resets_at = None
     state.rate_limit_hit_at = None
     state.rate_limit_reset_bell_fired = False
+    state.rate_limit_seeded = False
     state.rate_limit_utils.clear()
     return changed
 
 
 def adopt_account_limit(state: State, other: State) -> None:
-    """Put on *state* the usage limit *other*'s CLI last reported -- another
-    session on the same account, so the same limit -- with its windows' use.
-    For a session whose own CLI has said nothing yet; its first answer
-    corrects it either way (``SDKBridge._note_assistant_message``)."""
+    """Show on *state* the usage limit *other*'s CLI reported -- another
+    session on the same account, so the same limit -- with its windows' use,
+    marked as that (``rate_limit_seeded``).  For a session whose own CLI and
+    transcript have said nothing; anything they say replaces it."""
     state.rate_limit_status = other.rate_limit_status
     state.rate_limit_resets_at = other.rate_limit_resets_at
     state.rate_limit_type = other.rate_limit_type
     state.rate_limit_overage_resets_at = other.rate_limit_overage_resets_at
     state.rate_limit_hit_at = other.rate_limit_hit_at
+    state.rate_limit_utils.clear()
     state.rate_limit_utils.update(other.rate_limit_utils)
+    state.rate_limit_seeded = True
+
+
+def clear_seeded_limit(state: State) -> bool:
+    """Take off *state* a limit ``adopt_account_limit`` put there, figures and
+    all; whether there was one.  Its own report, if any, is left alone."""
+    if not state.rate_limit_seeded:
+        return False
+    reset_rate_limit(state)
+    return True
 
 
 def ring_bell(state: State, event: str) -> None:
@@ -862,6 +877,11 @@ class State:
     rate_limit_overage_resets_at: int | None = None
     rate_limit_hit_at: float | None = None
     rate_limit_reset_bell_fired: bool = False
+    # The limit and figures above are another session's report of this
+    # session's account (server._refresh_account_limit), shown until this
+    # session's own CLI or transcript says anything: not what stopped *this*
+    # session, so nothing resumes on it (SDKBridge._stopped_by_limit).
+    rate_limit_seeded: bool = False
 
     # --resume-after-limit, for this session: /resume-after-limit changes it.
     resume_after_limit: bool = False
@@ -1116,11 +1136,9 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
         "busy_class": busy_class,
         "busy_prefix": busy_prefix,
         "busy_since": busy_since,
-        # What the hub routes a prompt by (server: a turn running or a connect
-        # in flight queues it), apart from which state the bar shows: "rate
-        # limited" outranks "working", and a tab that read a running turn off
-        # busy_class took the turn for never having started (app.js
-        # _armPromptWatchdog).
+        # What the hub routes a prompt by (a turn running or a connect in
+        # flight queues it), apart from which state the bar shows, where
+        # "rate limited" outranks both: a tab's busy state is read from these.
         "busy": bool(state.busy),
         "connecting": bool(state.connecting),
         "turns": state.turns,

@@ -633,14 +633,13 @@ const App = (() => {
    *
    * "busy" and "connecting" are the status's own facts (`busy`, `connecting`),
    * not read off the state the bar shows (`busy_class`): there "rate limited"
-   * outranks "working", so a turn run under a usage limit -- the limit live,
-   * or stale, as a /move to another account left it until 2026-12-16 -- read
-   * as idle, and its prompt was called wedged while it ran.
+   * outranks "working" and "connecting", so a turn run under a usage limit
+   * would read as idle, and its prompt be called wedged while it ran.
    */
   function _armPromptWatchdog(promptId) {
     _clearPromptWatchdog();
     _watchedPrompt = { id: promptId, disposition: null, started: false,
-                       waitingForConnect: false };
+                       waitingForConnect: false, afterConnect: false };
     _promptWatchdog = setTimeout(_promptDeadline, PROMPT_WATCHDOG_MS);
   }
 
@@ -662,6 +661,20 @@ const App = (() => {
       if (_isConnecting) {                      // a slow start: wait it out
         watched.waitingForConnect = true;
         _watchedPrompt = watched;
+        return;
+      }
+      if (watched.afterConnect) {
+        // The connect it waited on is over and the turn has not started: it
+        // failed, and said so itself, or it came up without running the
+        // prompt.  Neither is the worker's to answer for.
+        Chat.handleMessage({
+          type: 'system_msg',
+          subtype: 'error',
+          data: { message:
+            'The server accepted your prompt, but this session has not started '
+            + 'it since its connect ended. If the connect failed, its message '
+            + 'says why; try /connect.' },
+        });
         return;
       }
       Chat.handleMessage({
@@ -700,6 +713,7 @@ const App = (() => {
     if (_turnRunning) watched.started = true;
     if (watched.waitingForConnect && !_isConnecting) {
       watched.waitingForConnect = false;
+      watched.afterConnect = true;
       _promptWatchdog = setTimeout(_promptDeadline, PROMPT_WATCHDOG_MS);
     }
   }
@@ -797,6 +811,9 @@ const App = (() => {
         _stream = (s.rid && msg.epoch)
           ? { rid: s.rid, epoch: msg.epoch, seq: msg.seq || 0 }
           : null;
+        // A prompt still watched was sent to another session (or on a socket
+        // this one replaced): this session's status says nothing about it.
+        _clearPromptWatchdog();
       }
       // A resumed attach is followed by everything this tab missed, back to
       // back, up to the hub's position now (msg.seq).  Drawn a message at a
@@ -869,8 +886,13 @@ const App = (() => {
         // the hub routes a prompt by -- a turn running (compacting is inside
         // one) or a connect in flight queues it -- and from its own facts,
         // not the state the bar shows: "rate limited" outranks "working".
-        _turnRunning = !!msg.status.busy;
-        _isConnecting = !!msg.status.connecting;
+        // A hub that does not send them -- one started before this page's
+        // code, which the hub serves from disk -- is read by its label.
+        const s = msg.status;
+        _turnRunning = ('busy' in s) ? !!s.busy
+          : s.busy_class === 'working' || s.busy_class === 'compacting';
+        _isConnecting = ('connecting' in s) ? !!s.connecting
+          : s.busy_class === 'connecting';
         _isBusy = _turnRunning || _isConnecting;
         // A short turn can start *and finish* inside the watchdog window, so
         // "is busy at the deadline" would wrongly accuse a session that did

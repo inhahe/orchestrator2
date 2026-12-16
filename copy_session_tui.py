@@ -36,15 +36,13 @@ from copy_session import (
     sessions_with_id,
 )
 
-def note_arrival(new_id: str, src_dir: Path, dst_dir: Path) -> None:
-    """After copying a session into another account as *new_id*: a usage
-    limit its transcript ends in was the source account's, which the hub is
-    to set aside when it opens the copy (``session.save_arrival``)."""
-    from account import same_account
-    if same_account(str(src_dir), str(dst_dir)):
-        return
-    from session import save_arrival
-    save_arrival(new_id, str(src_dir), str(dst_dir))
+def note_copy(src_session: Path, new_id: str, src_dir: Path, dst_dir: Path) -> None:
+    """After copying *src_session* (a transcript in account *src_dir*) as
+    *new_id* in account *dst_dir*: which accounts the transcript was written
+    in, so the hub sets aside another account's usage limit it ends in when
+    it opens the copy (``session.note_copy``)."""
+    from session import note_copy as note
+    note(new_id, src_session.stem, str(src_dir), str(dst_dir))
 
 
 # ---------------------------------------------------------------------------
@@ -488,7 +486,7 @@ class CopyApp(App):
             self.result_summary = f"ERROR: copy failed: {exc}"
             self.exit()
             return
-        note_arrival(new_name, src_dir, dst_dir)
+        note_copy(src_session, new_name, src_dir, dst_dir)
 
         self.result_summary = (
             f"Copied '{src_session.stem}'  ->  {dest_file}\n"
@@ -676,7 +674,7 @@ class LaunchPickerApp(App):
             except OSError as exc:
                 self.status_message = f"copy failed: {exc}"
                 return
-            note_arrival(new_name, src_dir, dst_dir)
+            note_copy(src_session, new_name, src_dir, dst_dir)
 
         # Resume only when the copy landed in THIS server's account; the server
         # can't resume a session under a different CLAUDE_CONFIG_DIR.  Even then,

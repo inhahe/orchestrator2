@@ -30,10 +30,14 @@ nothing start, and at 8 s called the running turn wedged. A live limit did the
 same to any prompt sent into it, left the stop button down during such a turn,
 and drew a prompt typed then twice (once here, once when the hub sent it from
 its queue). Fixed: the status carries the hub's own `busy` and `connecting`,
-which the tab reads instead of the label; and an `enqueued` prompt whose
-session is connecting at the deadline waits for the connect, then gets the
-usual 8 s (before, `connecting` counted as started, so a session that came out
-of a connect without running the prompt was never reported). design.md §7,
+which the tab reads instead of the label (and reads the label from a hub that
+sends neither: one still running from before the update serves the new page);
+an `enqueued` prompt whose session is connecting at the deadline waits for
+the connect, then gets the usual 8 s and, if nothing ran, is reported as not
+started since the connect rather than as a wedged worker (before, `connecting`
+counted as started, so a session that came out of a connect without running
+the prompt was never reported); and a watch ends when the tab attaches to
+another session. design.md §7,
 "A sent prompt is tracked by id"; tests in `reconnect_on_show.test.js`,
 `test_prompt_ack.py`, `test_shutdown_status.py`; mutation targets `watchdog-*`.
 
@@ -50,13 +54,16 @@ limit · resets Dec 20, 5pm". The copy's open (`_read_open_tail` →
 `--resume-after-limit` on (which `/move` carries) a resume would have been
 armed for the old account's reset, and with it off the copy was told
 `/resume-after-limit on` would carry it on. The stale rejection also caused the
-false "worker may be wedged" above. Fixed: a move that changes account records
-when the copy arrived (`session.save_arrival`), and every open of it sets aside
-a limit reported before then (`limit_stop_in(not_before=)`); the session
-picker's cross-account copy records it too. A new runtime starts with the
-limit a live session on its account last heard (`server._seed_account_limit`),
-so the copy shows the new account's own limit when the hub knows one, and idle
-otherwise. design.md §8, "The old account's usage limit stays behind";
+false "worker may be wedged" above. Fixed: every copy (`/move`, the session
+picker) records which accounts its transcript was written in
+(`session.note_copy`, carried copy to copy), and every open sets aside a
+limit reported in another account (`limit_stop_in(elsewhere=)`). A session
+whose own CLI and transcript have said nothing of a limit shows the one
+another session on its account holds (`server._refresh_account_limit`, as it
+opens and on every tick), marked as that session's report: replaced by
+anything its own CLI or transcript says, never passed on, and never resumed
+on. So the copy shows the new account's own limit when the hub knows one, and
+idle otherwise. design.md §8, "The old account's usage limit stays behind";
 `tests/test_move_account_limit.py`; mutation targets `movelimit-*`.
 
 ## Every broadcast was encoded once per tab, and once more for the replay — FIXED (2026-12-16)

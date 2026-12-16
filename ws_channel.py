@@ -65,12 +65,11 @@ LARGE_MESSAGE_BYTES = 4 * 1024 * 1024
 class Outgoing:
     """A message on its way to the tabs, with its JSON text, made once.
 
-    A broadcast goes to every tab on its session, and each tab's writer used to
-    serialise its own copy, the replay buffer one more only to measure it.  The
-    text is now made on first use -- by the replay's measure, or by the first
-    writer to reach the message -- and every tab is sent that same string.  A
-    snapshot superseded in every queue before a writer reached it is never
-    encoded.
+    A broadcast goes to every tab on its session and is measured for the
+    replay buffer, all on the event loop.  The text is made on first use --
+    by the replay's measure, or by the first writer to reach the message --
+    and every tab is sent that same string.  A snapshot superseded in every
+    queue before a writer reached it is never encoded.
 
     *msg* is not to be changed once handed over: its text may be made already.
     Compression cannot be shared the same way: each socket's deflate keeps the

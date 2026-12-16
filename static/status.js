@@ -349,8 +349,11 @@ const Status = (() => {
     // A wakeup cannot fire while a turn is running -- it defers instead.  The
     // countdown is still the truth (the model armed it mid-turn, which is when
     // ScheduleWakeup is called), but on its own it promises an injection at
-    // zero that will not happen yet.
-    _wakeupBusy = status.busy_class === 'working';
+    // zero that will not happen yet.  The status's own `busy`, not the state
+    // shown: a turn runs on under "rate limited" and "compacting" (a hub that
+    // does not send it is read by its label).
+    _wakeupBusy = ('busy' in status) ? !!status.busy
+      : status.busy_class === 'working';
     if (at !== _wakeupAt) {
       _wakeupAt = at;
       const show = at !== null;

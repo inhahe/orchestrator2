@@ -957,6 +957,13 @@ test('an idle session\'s wakeup says nothing about a turn', (h) => {
   assert(!/mid-turn/.test(els.field.title), els.field.title);
 });
 
+test('a wakeup armed during a turn under a usage limit waits for it too', (h) => {
+  // The bar shows the limit, not "working", while the turn runs.
+  const els = statusOf(h, { wakeup_at: h.now / 1000 + 60, busy: true,
+                            busy_class: 'error', busy_label: 'rate limited' });
+  assert(/after this turn/.test(els.field.textContent), els.field.textContent);
+});
+
 test('a deferral outranks waiting for the turn', (h) => {
   // Deferred already means a turn was running; saying both is noise.
   const els = statusOf(h, { wakeup_at: h.now / 1000 + 60, wakeup_defers: 2,
@@ -2310,6 +2317,7 @@ test('a group opened at its header fits the thinking it hid', (h) => {
 // start.  A live limit does the same to any prompt sent into it.
 
 const WEDGED = 'may be wedged';
+const NOT_STARTED = 'has not started it since its connect ended';
 
 function sendPrompt(h, text) {
   typeCommand(h, text);
@@ -2392,9 +2400,43 @@ test('but is once the connect is over and nothing runs it', (h) => {
   statusOf(h, { busy_class: 'idle', busy_label: 'idle', busy: false,
                 connecting: false });
   h.advance(7000);
-  assert(shownTimes(h, WEDGED) === 0, 'the turn was not given its time to start');
+  assert(shownTimes(h, NOT_STARTED) === 0, 'the turn was not given its time to start');
   h.advance(1000);
-  assert(shownTimes(h, WEDGED) === 1, 'a session that never ran it went unreported');
+  assert(shownTimes(h, NOT_STARTED) === 1, 'a session that never ran it went unreported');
+  // The connect failed and said so, or came up without the turn: not a
+  // worker to blame.
+  assert(shownTimes(h, WEDGED) === 0, 'blamed a wedged worker for a connect');
+});
+
+test('a prompt watched on one session is dropped when the tab goes to another', (h) => {
+  idleSession(h);
+  const sent = sendPrompt(h, 'go on');
+  ack(h, sent, 'enqueued');
+  statusOf(h, { busy_class: 'connecting', busy_label: 'connecting (3s)',
+                busy: false, connecting: true });
+  h.advance(60000);
+  // The user opens another session in this tab; it is idle.
+  h.live.deliver({ type: 'attached', session: { rid: 's2', cwd: 'D:\\y' },
+                   epoch: 'e2', seq: 0 });
+  statusOf(h, { busy_class: 'idle', busy_label: 'idle', busy: false,
+                connecting: false });
+  h.advance(60000);
+  assert(shownTimes(h, NOT_STARTED) === 0 && shownTimes(h, WEDGED) === 0,
+         'the other session was told about a prompt it was never sent');
+});
+
+test('a hub that does not say busy is read by its label', (h) => {
+  // One started before this page's code, which the hub serves from disk.
+  idleSession(h);
+  statusOf(h, { busy_class: 'working', busy_label: 'working' });
+  assert(shows(h).stopButton, 'no stop button for a turn an older hub reports');
+  typeCommand(h, 'meanwhile');
+  const sent = JSON.parse(h.live.sent[h.live.sent.length - 1]);
+  assert(sent.client_echoed === false, 'drawn here, and again when the hub sends it');
+  statusOf(h, { busy_class: 'connecting', busy_label: 'connecting (2s)' });
+  typeCommand(h, 'once it is up');
+  const later = JSON.parse(h.live.sent[h.live.sent.length - 1]);
+  assert(later.client_echoed === false, 'a prompt typed during a connect was drawn');
 });
 
 test('nor while it connects under a limit, which the bar shows as the limit', (h) => {

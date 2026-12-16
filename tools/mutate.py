@@ -3538,7 +3538,8 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "            if False:\n"),
 
     ("an opened session's limit is never put on the State",
-     "        if st.rate_limit_status != \"rejected\":\n            self._adopt_limit_stop(stop)",
+     "        if st.rate_limit_status != \"rejected\" or st.rate_limit_seeded:\n"
+     "            self._adopt_limit_stop(stop)",
      "        if False:\n            self._adopt_limit_stop(stop)"),
 
     ("a /login meanwhile drops the resume, leaving it half-cancelled",
@@ -10406,62 +10407,98 @@ ENCODE_SERVER_MUTATIONS = [
 ]
 
 
-# A session /move takes to another account leaves that account's usage limit
-# behind, and shows what the hub knows of its own.
+# A copy's transcript keeps the accounts it was written in, and a usage limit
+# reported in another is set aside when it opens; a session shows the limit
+# its account's other sessions hold, marked as theirs and never resumed on.
 # tests/test_move_account_limit.py, and tests/test_move_stops_original.py for
 # what _do_move records.  Not mutated: copy_session_tui's two calls of
-# note_arrival, in flows no test drives (they need textual's pilot).
+# note_copy, in flows no test drives (they need textual's pilot).
 MOVELIMIT_MODULE_MUTATIONS = [
-    ("a limit reported before the session arrived is taken for this account's",
+    ("a limit reported in another account is taken for this account's",
      "            if another_accounts(at):\n                continue\n"
      "            q = _quota_of(rec) or {}",
      "            q = _quota_of(rec) or {}"),
 
-    ("a /compact into the old account's limit is taken for this one's",
+    ("a /compact into another account's limit is taken for this one's",
      "            if text is not None and not another_accounts(at):",
      "            if text is not None:"),
-
-    ("a report of no known time is taken for this account's",
-     "        return not_before is not None and (at is None or at < not_before)",
-     "        return not_before is not None and at is not None and at < not_before"),
 ]
 
 MOVELIMIT_SESSION_MUTATIONS = [
-    ("the arrival is never read back",
-     "    at = (_load_session_record(\"arrived\", session_id, config_dir) or {}).get(\"at\")",
-     "    at = None"),
+    ("a copy within the account loses where its transcript was written",
+     "    stints = account_stints(src_id, src_account)\n",
+     "    stints = []\n"),
 
-    ("the arrival is dated before anything the old account wrote",
-     "        \"at\": time.time() if at is None else at}, config_dir)",
-     "        \"at\": 0.0 if at is None else at}, config_dir)"),
+    ("a copy into another account does not record the one it left",
+     "    if not same_account(src_account, dest_account):\n        stints.append(",
+     "    if False:\n        stints.append("),
+
+    ("it left the old account before anything was written there",
+     "                       \"until\": time.time() if at is None else at})",
+     "                       \"until\": 0.0 if at is None else at})"),
+
+    ("a session never in another account is said to have been",
+     "    if all(same_account(s[\"account\"], config_dir) for s in stints):\n"
+     "        return None\n",
+     ""),
+
+    ("a report of no known time is taken for this account's",
+     "            return True                 # no telling: not taken for this one's",
+     "            return False                # no telling: not taken for this one's"),
+
+    ("what it wrote in this account before a round trip is taken for another's",
+     "                return not same_account(s[\"account\"], config_dir)",
+     "                return True"),
+
+    ("what it wrote here since its last move is taken for another account's",
+     "        return False                    # since its last move: this account",
+     "        return True                     # since its last move: this account"),
 ]
 
 MOVELIMIT_BRIDGE_MUTATIONS = [
-    ("the copy's open takes the old account's limit for its own",
-     "            stop = limit_resume.limit_stop_in(jsonl, tail=tail, not_before=arrived)",
+    ("the copy's open takes another account's limit for its own",
+     "            stop = limit_resume.limit_stop_in(jsonl, tail=tail, elsewhere=elsewhere)",
      "            stop = limit_resume.limit_stop_in(jsonl, tail=tail)"),
 
-    ("setting the old account's limit aside is not logged",
-     "            if arrived is not None and stop is None:\n",
+    ("setting another account's limit aside is not logged",
+     "            if elsewhere is not None and stop is None:\n",
      "            if False:\n"),
+
+    ("a resume or a hint is armed on another session's report",
+     "        if st.rate_limit_seeded:\n            return None\n"
+     "        reset = limit_resume.effective_reset(",
+     "        reset = limit_resume.effective_reset("),
+
+    ("its own transcript's limit does not outrank another session's report",
+     "        if st.rate_limit_status != \"rejected\" or st.rate_limit_seeded:",
+     "        if st.rate_limit_status != \"rejected\":"),
+
+    ("its own transcript's limit keeps the other's mark",
+     "        clear_seeded_limit(st)\n        st.rate_limit_status = \"rejected\"",
+     "        st.rate_limit_status = \"rejected\""),
+
+    ("the model answering leaves another session's report up",
+     "        if clear_seeded_limit(st):\n"
+     "            return True             # another session's report: gone with it\n",
+     ""),
 ]
 
 MOVELIMIT_SERVER_MUTATIONS = [
-    ("a copy in another account is not told when it arrived",
-     "    if account_changed:\n        await asyncio.to_thread(save_arrival,",
-     "    if False:\n        await asyncio.to_thread(save_arrival,"),
-
-    ("a copy in the same account is told it came from another",
-     "    if account_changed:\n        await asyncio.to_thread(save_arrival,",
-     "    if True:\n        await asyncio.to_thread(save_arrival,"),
+    ("a copy is not told which accounts its transcript was written in",
+     "    await asyncio.to_thread(note_copy, new_id, sid, src_cfg, target_cfg)",
+     "    pass"),
 
     ("a new session is not told its account's limit",
-     "    _seed_account_limit(rt)\n    await br.start()",
+     "    _refresh_account_limit(rt)\n    await br.start()",
      "    await br.start()"),
 
     ("it is told only once its connect has looked at the transcript",
-     "    _seed_account_limit(rt)\n    await br.start()",
-     "    await br.start()\n    _seed_account_limit(rt)"),
+     "    _refresh_account_limit(rt)\n    await br.start()",
+     "    await br.start()\n    _refresh_account_limit(rt)"),
+
+    ("the ticker never brings it up to date",
+     "    try:\n        _refresh_account_limit(rt)\n",
+     "    try:\n        pass\n"),
 
     ("another account's limit is taken",
      "        if not same_account(getattr(other.config, \"config_dir\", None),\n"
@@ -10478,14 +10515,28 @@ MOVELIMIT_SERVER_MUTATIONS = [
      "ost.rate_limit_resets_at < held.rate_limit_resets_at"),
 
     ("a session on an API key is given the plan's limit",
-     "    if st is None or cfg is None or billed_to_api_key(st):\n        return\n"
-     "    held",
-     "    if st is None or cfg is None:\n        return\n    held"),
+     "    if billed_to_api_key(st) or (not st.rate_limit_seeded and (",
+     "    if False or (not st.rate_limit_seeded and ("),
+
+    ("its own word is overwritten",
+     "    if billed_to_api_key(st) or (not st.rate_limit_seeded and (",
+     "    if billed_to_api_key(st) or (False and ("),
 
     ("a session on an API key gives the plan its limit",
-     "        if other is rt or ost is None or other.config is None \\\n"
-     "                or billed_to_api_key(ost):",
-     "        if other is rt or ost is None or other.config is None:"),
+     "                or ost.rate_limit_seeded or billed_to_api_key(ost):",
+     "                or ost.rate_limit_seeded:"),
+
+    ("a report is passed on by a session that only reports it",
+     "                or ost.rate_limit_seeded or billed_to_api_key(ost):",
+     "                or billed_to_api_key(ost):"),
+
+    ("a report stays once no session on the account holds the limit",
+     "    if held is None:\n        if not clear_seeded_limit(st):\n",
+     "    if held is None:\n        if True:\n"),
+
+    ("a report is never brought up to date",
+     "    if st.rate_limit_seeded and shown == (",
+     "    if st.rate_limit_seeded or shown == ("),
 ]
 
 MOVELIMIT_STATE_MUTATIONS = [
@@ -10503,21 +10554,44 @@ MOVELIMIT_STATE_MUTATIONS = [
 
     ("the windows' use is not taken",
      "    state.rate_limit_utils.update(other.rate_limit_utils)\n", ""),
+
+    ("another session's report is not marked as such",
+     "    state.rate_limit_seeded = True\n", ""),
+
+    ("its own CLI's report leaves the other's in place",
+     "    clear_seeded_limit(state)\n    if rl_type in SUBSCRIPTION_RL_TYPES",
+     "    if rl_type in SUBSCRIPTION_RL_TYPES"),
+
+    ("taking a report off takes the session's own word with it",
+     "    if not state.rate_limit_seeded:\n        return False\n    reset_rate_limit(state)",
+     "    reset_rate_limit(state)"),
+
+    ("a report taken off leaves its mark",
+     "    state.rate_limit_reset_bell_fired = False\n    state.rate_limit_seeded = False\n",
+     "    state.rate_limit_reset_bell_fired = False\n"),
 ]
 
 # A prompt's watchdog reads what the session did -- the status's own busy and
 # connecting -- not the state the bar shows, where a usage limit outranks a
-# running turn; and a prompt waiting on a connect is not called wedged.
-# tests/reconnect_on_show.test.js, tests/test_prompt_ack.py,
-# tests/test_shutdown_status.py.
+# running turn; a prompt waiting on a connect is not called wedged, nor one
+# sent to another session.  tests/reconnect_on_show.test.js,
+# tests/test_prompt_ack.py, tests/test_shutdown_status.py.
 WATCHDOG_APP_MUTATIONS = [
     ("a running turn is read off the bar's label, where a limit outranks it",
-     "        _turnRunning = !!msg.status.busy;",
-     "        _turnRunning = msg.status.busy_class === 'working';"),
+     "        _turnRunning = ('busy' in s) ? !!s.busy\n",
+     "        _turnRunning = (false) ? !!s.busy\n"),
 
     ("a connect is read off the bar's label",
-     "        _isConnecting = !!msg.status.connecting;",
-     "        _isConnecting = msg.status.busy_class === 'connecting';"),
+     "        _isConnecting = ('connecting' in s) ? !!s.connecting\n",
+     "        _isConnecting = (false) ? !!s.connecting\n"),
+
+    ("an older hub's running turn goes unseen",
+     "          : s.busy_class === 'working' || s.busy_class === 'compacting';",
+     "          : false;"),
+
+    ("an older hub's connect goes unseen",
+     "          : s.busy_class === 'connecting';",
+     "          : false;"),
 
     ("a prompt typed during a connect is drawn here, and again when sent",
      "        _isBusy = _turnRunning || _isConnecting;",
@@ -10542,6 +10616,21 @@ WATCHDOG_APP_MUTATIONS = [
     ("the turn is given no time to start once the connect is over",
      "      _promptWatchdog = setTimeout(_promptDeadline, PROMPT_WATCHDOG_MS);\n    }\n  }",
      "      _promptDeadline();\n    }\n  }"),
+
+    ("a connect that ended without the turn is blamed on the worker",
+     "      watched.afterConnect = true;\n",
+     ""),
+
+    ("a prompt sent to one session is judged by another's status",
+     "        // this one replaced): this session's status says nothing about it.\n"
+     "        _clearPromptWatchdog();\n",
+     "        // this one replaced): this session's status says nothing about it.\n"),
+]
+
+WATCHDOG_STATUS_MUTATIONS = [
+    ("a loop's wakeup during a turn under a limit is promised at zero",
+     "    _wakeupBusy = ('busy' in status) ? !!status.busy\n",
+     "    _wakeupBusy = (false) ? !!status.busy\n"),
 ]
 
 WATCHDOG_STATE_MUTATIONS = [
@@ -10564,15 +10653,10 @@ WATCHDOG_SERVER_MUTATIONS = [
 ]
 
 MOVELIMIT_TUI_MUTATIONS = [
-    ("the picker's copy into another account is not told when it arrived",
-     "    save_arrival(new_id, str(src_dir), str(dst_dir))",
+    ("the picker's copy is not told where its transcript was written",
+     "    note(new_id, src_session.stem, str(src_dir), str(dst_dir))",
      "    pass"),
-
-    ("a copy within the account is told it came from another",
-     "    if same_account(str(src_dir), str(dst_dir)):\n        return\n",
-     ""),
 ]
-
 
 
 TARGETS = {
@@ -10611,6 +10695,8 @@ TARGETS = {
                       MOVELIMIT_TUI_MUTATIONS, "pytest"),
     "watchdog-app": ("static/app.js", "tests/reconnect_on_show.test.js",
                      WATCHDOG_APP_MUTATIONS, "node"),
+    "watchdog-status": ("static/status.js", "tests/reconnect_on_show.test.js",
+                        WATCHDOG_STATUS_MUTATIONS, "node"),
     "watchdog-state": ("state.py", "tests/test_prompt_ack.py",
                        WATCHDOG_STATE_MUTATIONS, "pytest"),
     "watchdog-server": ("server.py", "tests/test_shutdown_status.py",
@@ -11276,8 +11362,8 @@ def _utf8_stdio() -> None:
     """Write this run's output as UTF-8, whatever stdout is.
 
     A pipe or a file on Windows defaults to cp1252, which has no "✕" or "✓":
-    a mutation named with one raised UnicodeEncodeError halfway through a
-    sweep, and the summary was lost.  UTF-8 encodes every name; a console
+    a mutation named with one would raise UnicodeEncodeError halfway through
+    a sweep and lose its summary.  UTF-8 encodes every name; a console
     shows it, and the Bash tool and the logs read it.  Only when run as a
     program: a caller's own streams are not this tool's to change.
     """

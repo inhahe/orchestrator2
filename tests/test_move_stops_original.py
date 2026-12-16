@@ -417,26 +417,41 @@ def test_the_copy_is_told_which_background_tasks_died(move):
 # What does not come across: the old account's usage limit
 # --------------------------------------------------------------------------
 
-def test_a_copy_in_another_account_is_told_when_it_arrived(move):
+def test_a_copy_in_another_account_is_told_where_it_was(move):
     """So its open sets aside the limit its transcript ends in, which was the
     old account's (test_move_account_limit.py)."""
-    from session import arrived_at
+    from session import account_stints
     before = time.time()
     move["run"]()
-    at = arrived_at(_new_id(move), move["dst_cfg"])
-    assert at is not None and before <= at <= time.time()
-    assert arrived_at(_new_id(move), move["src_cfg"]) is None
+    stints = account_stints(_new_id(move), move["dst_cfg"])
+    assert [s["account"] for s in stints] == [move["src_cfg"]]
+    assert before <= stints[0]["until"] <= time.time()
+    assert account_stints(_new_id(move), move["src_cfg"]) == []
 
 
-def test_a_copy_in_the_same_account_is_not(move, tmp_path):
-    """Its limit is its own account's still."""
-    from session import arrived_at
-    there = tmp_path / "elsewhere"
+def _move_within(move, tmp_path, name):
+    there = tmp_path / name
     there.mkdir()
     asyncio.run(server._do_move(move["mover"], {
-        "config_dir": move["src_cfg"], "new_name": "moved dir", "cwd": str(there)}))
-    new_id = _new_id(move)
-    assert arrived_at(new_id, move["src_cfg"]) is None
+        "config_dir": move["src_cfg"], "new_name": name, "cwd": str(there)}))
+
+
+def test_a_copy_in_the_same_account_of_one_never_moved_is_not(move, tmp_path):
+    """Its limit is its own account's still."""
+    from session import account_stints
+    _move_within(move, tmp_path, "elsewhere")
+    assert account_stints(_new_id(move), move["src_cfg"]) == []
+
+
+def test_a_copy_in_the_same_account_carries_where_it_was(move, tmp_path):
+    """Moved here from another account, then to another directory before its
+    first prompt: the transcript still ends in the other account's limit."""
+    from session import account_stints, note_copy
+    note_copy(SID, "00000000-0000-0000-0000-000000000000",
+              str(tmp_path / "acct-c"), move["src_cfg"], at=1000.0)
+    _move_within(move, tmp_path, "elsewhere")
+    assert account_stints(_new_id(move), move["src_cfg"]) == [
+        {"account": str(tmp_path / "acct-c"), "until": 1000.0}]
 
 
 # --------------------------------------------------------------------------

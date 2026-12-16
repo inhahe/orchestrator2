@@ -37,7 +37,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator, NamedTuple
+from typing import Any, Callable, Iterator, NamedTuple
 
 from account import account_dir
 from record_store import RecordStore
@@ -275,7 +275,8 @@ _PASSING_KINDS = frozenset({"task", "peer", "other", "meta", "command", "bookkee
 
 def limit_stop_in(jsonl: Path, *,
                   tail: tuple[list[dict], int] | None = None,
-                  not_before: float | None = None) -> dict | None:
+                  elsewhere: Callable[[float | None], bool] | None = None
+                  ) -> dict | None:
     """Whether *jsonl*'s session was last stopped by a usage limit, and which.
 
     None unless its last word is the CLI reporting a usage limit with a reset
@@ -283,9 +284,9 @@ def limit_stop_in(jsonl: Path, *,
     Looked past on the way, as the user asked: whatever arrived while the
     session was stopped (:func:`_passes_by`), other commands' output, and the
     CLI's resume bookkeeping.  A prompt the user sent after it, or any reply
-    from the model, means the session moved on.  *not_before* is when the
-    session came into its account from another (``session.arrived_at``): a
-    report written before then, or at no known time, was the other account's
+    from the model, means the session moved on.  *elsewhere* says whether a
+    record written at a time was written while the session was in another
+    account (``session.written_elsewhere``): such a report was that account's
     limit, and is looked past like the CLI's other errors.  Otherwise::
 
         {"resets_at": <Unix time the limit lets it go again>,
@@ -322,7 +323,7 @@ def limit_stop_in(jsonl: Path, *,
         found["hit_at"] = at or found["hit_at"]
 
     def another_accounts(at: float | None) -> bool:
-        return not_before is not None and (at is None or at < not_before)
+        return elsewhere is not None and elsewhere(at)
 
     for i in range(len(records) - 1, -1, -1):
         rec = records[i]

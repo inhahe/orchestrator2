@@ -20,9 +20,9 @@ import time
 import uuid as uuid_mod
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from account import account_dir
+from account import account_dir, same_account
 from tool_manager import awaits_reply, content_text, format_tool_header
 
 log = logging.getLogger(__name__)
@@ -1461,34 +1461,67 @@ def load_moved_record(session_id: str,
             "deleter": deleter if isinstance(deleter, dict) else None}
 
 
-# --- A session /move brought into this account from another -----------------
-# Its transcript was written under the other account up to the move, and may
-# end in that account's usage limit, which says nothing about this one.  So
-# the move records when the session arrived, and a limit reported before then
-# is set aside when the session is opened (limit_resume.limit_stop_in's
-# ``not_before``) -- on every open, not only the first: a hub restarted
-# before the copy's first turn reopens it from the same transcript.
+# --- Which accounts a copied session's transcript was written in ------------
+# A copy (/move, the session picker) takes the transcript whole, written in
+# whichever accounts the session was in, and it may end in one of those
+# accounts' usage limit, which says nothing about the account the copy is in.
+# So each copy records the accounts it was in before (``stints``: each
+# account, and when the session left it), carried over and extended copy by
+# copy; and a limit reported in another account is set aside when the session
+# is opened (limit_resume.limit_stop_in's ``elsewhere``) -- on every open, not
+# only the first: a hub restarted before the copy's first turn reopens it from
+# the same transcript.
 
 
-def save_arrival(session_id: str, from_account: str | None,
-                 config_dir: str | None = None, *,
-                 at: float | None = None) -> None:
-    """Record that *session_id* came into account *config_dir* from account
-    *from_account* (its directory, None: the hub's) at *at*, else now."""
-    _save_session_record("arrived", session_id, {
-        "from": str(account_dir(from_account)),
-        "at": time.time() if at is None else at}, config_dir)
+def note_copy(new_id: str, src_id: str, src_account: str | None,
+              dest_account: str | None, *, at: float | None = None) -> None:
+    """Record, for *new_id* in account *dest_account*, the accounts the
+    transcript it was copied from (*src_id*, in *src_account*) was written
+    in: *src_id*'s own record, and -- a copy into another account -- its
+    account until *at*, else now.  Nothing for a session never in another."""
+    stints = account_stints(src_id, src_account)
+    if not same_account(src_account, dest_account):
+        stints.append({"account": str(account_dir(src_account)),
+                       "until": time.time() if at is None else at})
+    if stints:
+        _save_session_record("arrived", new_id, {"stints": stints}, dest_account)
 
 
-def arrived_at(session_id: str | None,
-               config_dir: str | None = None) -> float | None:
-    """When *session_id* came into account *config_dir* from another (epoch
-    seconds), or None if it did not, or the record is not usable."""
+def account_stints(session_id: str | None,
+                   config_dir: str | None = None) -> list[dict[str, Any]]:
+    """The accounts *session_id* (in account *config_dir*) was in before,
+    oldest first: ``{"account", "until"}``, when it left each.  [] if none,
+    or the record is not usable."""
     if not session_id:
+        return []
+    stints = (_load_session_record("arrived", session_id, config_dir) or {}).get("stints")
+    if not isinstance(stints, list) or not all(
+            isinstance(s, dict) and isinstance(s.get("account"), str)
+            and isinstance(s.get("until"), (int, float))
+            and not isinstance(s.get("until"), bool) for s in stints):
+        return []
+    return sorted(stints, key=lambda s: s["until"])
+
+
+def written_elsewhere(session_id: str | None, config_dir: str | None = None
+                      ) -> Callable[[float | None], bool] | None:
+    """Whether a record of *session_id*'s written at a time (epoch seconds,
+    or None: not known) was written while it was in another account than
+    *config_dir*: the account it was in then, by its ``account_stints``.
+    None when it was never in another, so nothing can have been."""
+    stints = account_stints(session_id, config_dir)
+    if all(same_account(s["account"], config_dir) for s in stints):
         return None
-    at = (_load_session_record("arrived", session_id, config_dir) or {}).get("at")
-    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) \
-        else None
+
+    def elsewhere(at: float | None) -> bool:
+        if at is None:
+            return True                 # no telling: not taken for this one's
+        for s in stints:
+            if at < s["until"]:
+                return not same_account(s["account"], config_dir)
+        return False                    # since its last move: this account
+
+    return elsewhere
 
 
 def trash_session(jsonl: Path, config_dir: str | None = None) -> list[str]:

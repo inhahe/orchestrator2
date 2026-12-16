@@ -3276,11 +3276,11 @@ its reset is more than `LATE_S` (12 h) past: the plan is half a day old, and
 opening a session to look at it should not set it going, so it is only
 reported, and kept aside for an explicit `/resume-after-limit on`. A record
 (below) turns the option on for its session: it is being reopened for that.
-A report written before `/move` brought the session from another account is
-that account's, and is looked past like the CLI's other errors (§8, "`/move`",
-*The old account's usage limit stays behind*). A State that already holds a
-limit -- its account's, from another live session (`_seed_account_limit`) --
-is not overwritten by the transcript's.
+A report written while the session was in another account, before a copy
+brought it here, is that account's, and is looked past like the CLI's other
+errors (§8, "`/move`", *The old account's usage limit stays behind*). The
+transcript's limit replaces one another session on the account reported
+(`rate_limit_seeded`), but not one the session's own CLI has.
 Run on real transcripts — a session stopped, then a task notification and the
 limit again; the same with a typed prompt after; a lane stopped mid-turn
 after a tool result with peers' messages after; a lane whose `/compact` ran
@@ -4002,17 +4002,31 @@ prompt sat queued behind the copy's connect was wrong: a runtime is
 whose session is connecting at the deadline -- its worker found the CLI dead,
 or gave up connecting and was woken by the prompt -- waits for the connect,
 which the bar shows as "connecting (Ns)", and the deadline starts again when
-the connect is over: a turn that has not started 8 s after that is reported.
-A connect that fails says so itself, and one cannot hang: it has a budget
-(§6). Before, `connecting` set the "started" latch, so a session that came out
-of its connect idle, never running the prompt, was never reported.
+the connect is over: a turn that has not started 8 s after that is reported,
+as a prompt the session has not started since its connect ended, not as a
+wedged worker -- the connect failed, and said so itself, or came up without
+running it. A connect cannot hang: it has a budget (§6). Before, `connecting`
+set the "started" latch, so a session that came out of its connect idle,
+never running the prompt, was never reported.
+
+**A watch ends when the tab attaches elsewhere** (an `attached` that is not
+a resume of the same stream): a prompt sent to one session is not judged by
+another's status. Waiting on a connect made the window long enough to matter.
+
+**A hub that does not send `busy` and `connecting`** -- one started before
+the page's code, which the hub serves from disk, so any tab loaded after an
+update and before a hub restart -- is read by its label as before:
+`working` and `compacting` are a turn, `connecting` a connect. `status.js`
+reads the loop field's "after this turn" from `busy` the same way.
 
 Tests: the watchdog cases in `reconnect_on_show.test.js` (a turn under a
 limit's label, one that ran into the limit inside the deadline, typing under
-a limit and during a connect, a slow connect, a connect that ends idle, a real
-wedge); `test_prompt_ack.py` (the status's facts under a limit, and the ack
-agreeing with them); `test_shutdown_status.py` (the last status says nothing
-runs). Mutation targets `watchdog-app`, `watchdog-state`, `watchdog-server`.
+a limit and during a connect, a slow connect, a connect that ends idle, a
+watch on another session, an older hub, a real wedge, a loop's wakeup during
+a turn under a limit); `test_prompt_ack.py` (the status's facts under a
+limit, and the ack agreeing with them); `test_shutdown_status.py` (the last
+status says nothing runs). Mutation targets `watchdog-app`,
+`watchdog-status`, `watchdog-state`, `watchdog-server`.
 
 The ack is emitted once, by a wrapper around `_dispatch_ws_message` that
 defaults to `immediate` for any branch that didn't disposition the prompt. A
@@ -4715,24 +4729,42 @@ about how it does so matter:
   and with it off the copy was told `/resume-after-limit on` would carry it
   on. The stale rejection also outranked "working" on the status bar while
   the user's next prompt ran, which the tab's watchdog took for a wedged
-  worker (§7, "A sent prompt is tracked by id"). So a move that changes
-  account records when the copy arrived (`session.save_arrival`, the hub's
-  `arrived` record of the copy's id in its new account), and every open of
-  the copy sets aside a limit reported before then (`limit_stop_in`'s
-  `not_before`, from `SDKBridge._read_open_tail`, which logs it) -- every
-  open, not only the first: a hub restarted before the copy's first turn
-  reopens it from the same transcript. A limit the copy itself runs into
-  afterwards is its own, with its own hit time. A move within the account
-  records nothing: the limit is still its account's. The session picker's
-  copy between accounts (`copy_session_tui.note_arrival`) records it too.
-  What the copy shows instead is what the hub knows of the new account: any
-  new runtime starts with the limit a live session on the same account last
-  heard from its CLI, the one that holds longest, with its windows' use
-  (`_seed_account_limit`, before the bridge starts, so the open's look at the
-  transcript sees it as the account's word). Not for or from a session on an
-  API key, which no plan's limit stops. It is display and routing only: no
-  resume is armed for a limit the session was not itself stopped by, and the
-  copy's first answer corrects it either way. With no such session, the copy
+  worker (§7, "A sent prompt is tracked by id").
+
+  So every copy records which accounts its transcript was written in
+  (`session.note_copy`: the hub's `arrived` record of the copy's id, in its
+  account, a list of `stints`, each an account and when the session left
+  it). A copy into another account adds the account it left; a copy within
+  one carries the source's record as it is, so a copy moved again to another
+  directory before its first prompt still knows. Every open of a session
+  sets aside a limit reported while it was in another account
+  (`session.written_elsewhere`, handed to `limit_stop_in` as `elsewhere`
+  from `SDKBridge._read_open_tail`, which logs it) -- every open, not only
+  the first: a hub restarted before the copy's first turn reopens it from the
+  same transcript. A report of no known time is set aside too. What was
+  written in this account before a round trip (A → B → A) is this account's
+  again, and a limit the copy itself runs into is its own, with its own hit
+  time. The session picker's copy (`copy_session_tui.note_copy`) records
+  the same.
+
+  What the copy shows instead is what the hub knows of its own account
+  (`_refresh_account_limit`): while a session's own CLI and transcript have
+  said nothing of a limit, it shows the one another live session on the
+  same account holds of its own, the one that holds longest, with its
+  windows' use, marked as another session's report (`rate_limit_seeded`).
+  Run as a runtime is made, before its bridge starts (so the open's look at
+  the transcript finds it there, and the transcript's own limit replaces it),
+  and on every status tick, viewers or not, so it follows the account's
+  sessions and goes when none holds the limit any longer. A report is never
+  passed on from a session that only reports it, or a limit nobody holds
+  would live on from session to session. Anything the session's own CLI says
+  (`apply_rate_limit_info`: its rejection then begins here, with its own hit
+  time and bell), its transcript's limit (`_adopt_limit_stop`) and the model
+  answering (`_note_assistant_message`) replace it. It is never resumed on:
+  `_stopped_by_limit` passes over it, so neither a turn's end nor
+  `/resume-after-limit on` arms a resume or a hint for a limit that did not
+  stop this session. Not for or from a session billed to an API key, which no
+  plan's limit stops. With no session on the account holding one, the copy
   reads idle until its CLI says otherwise.
 
 Stopping first has a cost: a failure *after* the stop (the copy cannot be
@@ -4748,14 +4780,14 @@ target, a bad directory, a missing source file) change nothing and just report.
 The copy's note and the user's confirmation both say the original *was
 stopped*, and the confirmation lists what came along.
 
-Pinned by `tests/test_move_stops_original.py` (22). It drives the real
+Pinned by `tests/test_move_stops_original.py` (28). It drives the real
 `_do_move` and `_teardown_runtime` against a runtime registered with the hub,
 faking only the SDK side. Mutation targets: `movestop` (`server.py` × 19) and
 `movestop-wakeup` (`wakeup_store.py` × 1). Stop-before-copy is an ordering, not
 a line a string swap can move, so a test pins it rather than a mutant. The old
-account's limit staying behind: `tests/test_move_account_limit.py` (15), and
+account's limit staying behind: `tests/test_move_account_limit.py` (28), and
 `movelimit-module`, `-session`, `-bridge`, `-server`, `-state` and `-tui`
-(23 mutants). Not mutated: the session picker's two calls of `note_arrival`,
+(38 mutants). Not mutated: the session picker's two calls of `note_copy`,
 in flows no test drives.
 
 #### The original afterwards: kept and marked, or deleted
