@@ -199,6 +199,8 @@ from tool_manager import (
     complete_tool,
     format_tool_result_msg,
     format_tool_use_msg,
+    keep_agent_text,
+    note_agent_tool_use,
     note_stated_output,
     read_task_output,
     register_bg_task,
@@ -3685,6 +3687,7 @@ class SDKBridge:
         self._note_cli_state(msg)
         if self._from_background_agent(msg):
             self._take_background_agent_message(msg)
+            await self._show_background_agent_text(msg)
             return
         # A turn of ours owns what comes until its result; after it, a
         # message is between turns, though the turn may still hold the stream.
@@ -3807,6 +3810,26 @@ class SDKBridge:
         log.info("taking the messages of a subagent whose tool use is over "
                  "(under %s) out of the session's stream: a background "
                  "agent's, or one that was stopped", parent)
+
+    async def _show_background_agent_text(self, msg: Any) -> None:
+        """Send the tabs, for its row of the background panel, each text
+        *msg* -- a background agent's -- says, word for word, and keep it
+        for a tab that attaches later (--bg-agent-messages).  One message per
+        text, never all that was said: the panel's snapshot, which the
+        status ticker sends every few seconds, does not carry them.  Its
+        thinking and tool results are not shown; its tool calls are only
+        counted, for the next text to say how many came before it."""
+        state = self.state
+        if not state.bg_agent_messages or not isinstance(msg, AssistantMessage):
+            return
+        agent = msg.parent_tool_use_id
+        for block in msg.content:
+            if isinstance(block, ToolUseBlock):
+                note_agent_tool_use(state.bg_agent_texts, agent)
+            elif isinstance(block, TextBlock) and block.text.strip():
+                said = keep_agent_text(state.bg_agent_texts, agent,
+                                       block.text.strip())
+                await self.broadcast({"type": "bg_agent_text", **said})
 
     async def _message_dispatcher(self, *, gen: int) -> None:
         """Read SDK messages and route to turn queue or async handler.

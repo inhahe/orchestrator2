@@ -85,10 +85,20 @@ SLASH_COMMANDS = [
     "/connect", "/reconnect", "/resume", "/rename", "/move", "/export",
     "/models",
     "/btw", "/graphify", "/autocompact", "/max-context", "/recycle", "/bell", "/mcp",
-    "/collapse", "/collapse-threshold", "/show-thinking",
+    "/collapse", "/collapse-threshold", "/show-thinking", "/bg-agent-messages",
     "/queue", "/loop", "/resume-after-limit", "/quit", "/exit",
     "/quit!", "/exit!",
 ]
+
+#: A session's own on/off options, with their defaults: fields of Config and
+#: State alike, each a flag and its --no- twin, and a slash command that sets
+#: it for one session (state.set_session_option).  A launch that joins a hub
+#: hands over those it was given, for the session it opens, open already or
+#: not; those it was not given are left as that session has them, the hub's
+#: for a new one (server._hub_launch_kwargs, server.api_session_launch).
+SESSION_OPTIONS: dict[str, bool] = {
+    "bg_agent_messages": True,
+}
 
 # Fallback model list — (id, description).  Used only when the live list
 # from the Anthropic API can't be fetched (see fetch_available_models).
@@ -663,6 +673,11 @@ class Config:
     # joins a hub hands over: not saying leaves the hub's setting.
     resume_after_limit: bool = False
     resume_after_limit_given: bool = False
+    # SESSION_OPTIONS.  What each background agent says is shown in its row of
+    # the background panel (SDKBridge._show_background_agent_text).
+    bg_agent_messages: bool = SESSION_OPTIONS["bg_agent_messages"]
+    # Which of SESSION_OPTIONS the launch was given, on or off.
+    session_options_given: tuple[str, ...] = ()
     agent_name: str | None = None          # cross-account agent identity (agent-comms spec §3)
     # One-shot note prepended to the next prompt (see SDKBridge._with_session_note).
     session_note: str | None = None
@@ -960,6 +975,34 @@ def parse_args(argv: list[str] | None = None) -> Config:
         "--max-dom-messages",
         type=int, default=2000, metavar="N",
         help="Max DOM elements in the chat backscroll before trimming old ones. 0 = never trim. Default: 2000.",
+    )
+    ap.add_argument(
+        "--bg-agent-messages",
+        dest="bg_agent_messages",
+        action="store_true",
+        # None, not True: a launch must tell "not given" from "turned on"
+        # to hand over only what it was given (SESSION_OPTIONS).
+        default=None,
+        help=(
+            "The default: what each background agent says is shown word for "
+            "word, as it says it, in its row of the background panel -- the "
+            "latest under the row, and everything so far when you click it "
+            "-- and stays there after it finishes, for as long as the row is "
+            "shown.  Its text only: not its tool calls, their results or its "
+            "thinking.  Applies to every session a hub opens when the hub is "
+            "started with it or --no-bg-agent-messages; a launch that joins "
+            "a running hub with either sets it for the session it opens, and "
+            "without either leaves the hub's.  /bg-agent-messages turns it "
+            "on or off for one session."
+        ),
+    )
+    ap.add_argument(
+        "--no-bg-agent-messages",
+        dest="bg_agent_messages",
+        action="store_false",
+        default=None,
+        help="A background agent's row shows only its current step, not what "
+             "it says.",
     )
     ap.add_argument(
         "--confirm-close",
@@ -1386,6 +1429,12 @@ def parse_args(argv: list[str] | None = None) -> Config:
         resume_interrupted_turn=args.resume_interrupted_turn,
         resume_after_limit=bool(args.resume_after_limit),
         resume_after_limit_given=args.resume_after_limit is not None,
+        # Each at its default unless given, on or off; a launch hands over
+        # only those it was given.
+        **{name: default if getattr(args, name) is None else getattr(args, name)
+           for name, default in SESSION_OPTIONS.items()},
+        session_options_given=tuple(name for name in SESSION_OPTIONS
+                                    if getattr(args, name) is not None),
         agent_name=_launch_agent_name(args.agent_name),
         session_note=args.session_note,
         agent_labels=_parse_labels(args.agent_label),

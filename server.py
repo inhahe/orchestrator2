@@ -92,6 +92,7 @@ from config import (
     WAKEUP_MIN_DELAY,
     Config,
     MODEL_CACHE_TTL,
+    SESSION_OPTIONS,
     _PICKER_SENTINEL,
     default_compact_at,
     fetch_available_models,
@@ -109,6 +110,7 @@ from state import (
     init_state_from_config,
     is_rate_limited,
     reset_rate_limit,
+    set_session_option,
     stops_model,
     state_to_panels_dict,
     state_to_status_dict,
@@ -150,7 +152,7 @@ from commands import (
     get_command_completions,
     run_immediate_command,
 )
-from tool_manager import format_tool_header
+from tool_manager import agent_texts_snapshot, format_tool_header
 from theme import (
     Theme,
     load_theme,
@@ -2239,6 +2241,7 @@ async def _create_runtime(
     auto_compact: bool | None = None,
     seed_id: str | None = None,
     resume_after_limit: bool | None = None,
+    session_options: dict[str, bool] | None = None,
 ) -> SessionRuntime:
     """Spin up a fresh live session runtime (config clone + state + bridge).
 
@@ -2265,6 +2268,9 @@ async def _create_runtime(
       followed by a resume once it resets (``--resume-after-limit``).  None
       keeps the hub's setting.  ``/move`` passes the original's, and the
       reopen of a session that was waiting on a limit passes True.
+    * ``session_options`` — the session's own on/off options
+      (``config.SESSION_OPTIONS``) the launch gave, by name; one it leaves
+      out keeps the hub's setting.  ``/move`` passes all of the original's.
     * ``api_key`` — this session's own API key (the launch's
       ``ANTHROPIC_API_KEY``).  Without one, a session the hub remembers a
       key for (``_session_api_keys``) gets that; a launch without a key has
@@ -2332,6 +2338,7 @@ async def _create_runtime(
         overrides["resume_interrupted_turn"] = bool(resume_interrupted_turn)
     if resume_after_limit is not None:
         overrides["resume_after_limit"] = bool(resume_after_limit)
+    overrides.update(session_options or {})
     # Per-session CLI. Lets one session run a newer Claude Code (for a model
     # the bundled one refuses) while everything else stays on the bundled
     # binary -- which matters when the newer CLI is `latest` rather than
@@ -4436,6 +4443,17 @@ async def api_session_launch(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 
 
+def _session_options(raw: Any) -> dict[str, bool]:
+    """The session options (``config.SESSION_OPTIONS``) a launch's request
+    sets, *raw* being what it sent for them: each known name with a true or
+    false.  Anything else is ignored, as from a launch older or newer than
+    this hub."""
+    if not isinstance(raw, dict):
+        return {}
+    return {name: on for name, on in raw.items()
+            if name in SESSION_OPTIONS and isinstance(on, bool)}
+
+
 async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
     """``api_session_launch``, less the logging of what it raises."""
     if config is None:
@@ -4470,6 +4488,9 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
     resume_after_limit = body.get("resume_after_limit")
     if not isinstance(resume_after_limit, bool):
         resume_after_limit = None
+    # The session options the launch was given, for the session it opens,
+    # open already or not; one it was not given keeps what the session has.
+    session_options = _session_options(body.get("session_options"))
     confirm_close = body.get("confirm_close") is True
     # The launch's ANTHROPIC_API_KEY, for this session alone (see
     # HANDOVER_KEYS_ENV).
@@ -4617,6 +4638,10 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
             said = await existing.bridge.set_resume_after_limit(True)
             await existing.broadcast({"type": "system_msg", "subtype": "info",
                                       "data": {"message": said}})
+        # The status ticker tells its tabs, a tick from now.
+        if existing.state is not None:
+            for name, on in session_options.items():
+                set_session_option(existing.state, name, on)
         if need_reconnect and existing.bridge is not None:
             # Route the reconnect through the worker's event queue rather
             # than ``asyncio.create_task(bridge.reconnect())``.  A reconnect
@@ -4658,7 +4683,8 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
                                    resume_interrupted_turn=resume_interrupted_turn,
                                    api_key=api_key, compact_at=compact_at,
                                    auto_compact=auto_compact, seed_id=target_sid,
-                                   resume_after_limit=resume_after_limit)
+                                   resume_after_limit=resume_after_limit,
+                                   session_options=session_options)
     except Exception as exc:
         log.exception("hub launch (%s) failed", asked)
         return {"ok": False, "error": str(exc)}
@@ -5861,6 +5887,12 @@ async def _send_initial_state(ws: WebSocket) -> None:
         "status": state_to_status_dict(state, config),
         "panels": panels,
     })
+    # What the background agents have said, for their rows: kept by the hub,
+    # sent once here and then a text at a time, never with the panels the
+    # ticker sends (--bg-agent-messages).  Sent empty too, so that a tab that
+    # showed another session drops that one's.
+    await send_to(ws, {"type": "bg_agent_texts",
+                       "agents": agent_texts_snapshot(state.bg_agent_texts)})
 
     # Tab-completions.
     await send_to(ws, {
@@ -6049,7 +6081,8 @@ async def _do_move(ws: WebSocket, msg: dict[str, Any]) -> None:
                 resume_interrupted_turn=True, api_key=carry["api_key"],
                 compact_at=carry["compact_at"],
                 auto_compact=carry["auto_compact"],
-                resume_after_limit=carry["resume_after_limit"])
+                resume_after_limit=carry["resume_after_limit"],
+                session_options=carry["session_options"])
         except Exception:
             log.exception("move: could not reopen the original session")
             await send_to(ws, {"type": "move_error", "message": (
@@ -6148,7 +6181,8 @@ async def _do_move(ws: WebSocket, msg: dict[str, Any]) -> None:
             agent_labels=carry["agent_labels"],
             resume_interrupted_turn=True, api_key=carry["api_key"],
             compact_at=carry["compact_at"], auto_compact=carry["auto_compact"],
-            resume_after_limit=carry["resume_after_limit"])
+            resume_after_limit=carry["resume_after_limit"],
+            session_options=carry["session_options"])
     except Exception as exc:
         log.exception("move: failed to start runtime for copied session")
         # Nobody has seen the copy, and left there it would be a second
@@ -6440,6 +6474,9 @@ def _move_carry(rt: SessionRuntime, cwd: str, sid: str) -> dict[str, Any]:
         # account of a session waiting on a limit is found waiting on it when
         # it opens; one in another account is not (session.note_copy).
         "resume_after_limit": bool(getattr(st, "resume_after_limit", False)),
+        # And its own options (SESSION_OPTIONS), as it had them.
+        "session_options": {name: bool(getattr(st, name, default))
+                            for name, default in SESSION_OPTIONS.items()},
     }
 
 
@@ -7960,6 +7997,8 @@ def _hub_launch_kwargs(cfg: Config, config_dir: str | None) -> dict[str, Any]:
         "resume_interrupted_turn": cfg.resume_interrupted_turn,
         "resume_after_limit": (cfg.resume_after_limit
                                if cfg.resume_after_limit_given else None),
+        "session_options": {name: getattr(cfg, name)
+                            for name in cfg.session_options_given},
         "api_key": cfg.api_key,
         # What the launch was given, and only that: a value filled in from a
         # default is not this session's to impose.
@@ -8073,6 +8112,7 @@ def _launch_into_hub(
     initial_prompt: str | None = None,
     resume_interrupted_turn: bool = False,
     resume_after_limit: bool | None = None,
+    session_options: dict[str, bool] | None = None,
     api_key: str | None = None,
     compact_at: int | None = None,
     auto_compact: bool | None = None,
@@ -8108,6 +8148,9 @@ def _launch_into_hub(
     And ``resume_after_limit``, the launch's ``--resume-after-limit`` (True)
     or ``--no-resume-after-limit`` (False), or None for neither, which leaves
     the hub's; True also turns it on for a session the hub already has open.
+    And ``session_options``, the session options
+    (``config.SESSION_OPTIONS``) the launch was given, on or off, by name,
+    for the session it opens, open already or not.
     And ``confirm_close``, which a launch can only turn on, for the whole hub
     (_turn_on_confirm_close).
     """
@@ -8127,6 +8170,7 @@ def _launch_into_hub(
         "initial_prompt": initial_prompt,
         "resume_interrupted_turn": bool(resume_interrupted_turn),
         "resume_after_limit": resume_after_limit,
+        "session_options": session_options or {},
         "api_key": api_key,
         "compact_at": compact_at,
         "auto_compact": auto_compact,

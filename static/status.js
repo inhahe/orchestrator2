@@ -304,6 +304,12 @@ const Status = (() => {
       Chat.setMaxDomMessages(status.max_dom_messages);
       _prev.maxDom = status.max_dom_messages;
     }
+
+    // --bg-agent-messages turned off: what the agents said goes from their
+    // rows (the hub has dropped its copy, and sends no more).
+    if (status.bg_agent_messages === false) {
+      Panels.agentTexts({});
+    }
   }
 
   // --- Scheduled wakeup (/loop) -------------------------------------------

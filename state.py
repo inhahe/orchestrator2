@@ -24,6 +24,7 @@ from account import account_dir, cli_config_dir, credentials_path
 from config import (
     MARKERS,
     RL_TYPE_LABEL,
+    SESSION_OPTIONS,
     SUBSCRIPTION_RL_TYPES,
     Config,
     model_context_window,
@@ -810,6 +811,15 @@ class State:
     current_turn_bg: dict[str, dict[str, Any]] = field(default_factory=dict)
     next_bg_seq: int = 1
 
+    # --bg-agent-messages, for this session: what each background agent says
+    # is shown in its row of the background panel.  /bg-agent-messages
+    # changes it.
+    bg_agent_messages: bool = True
+    # What they said, kept for their rows (tool_manager.keep_agent_text):
+    # by the tool use that started each agent, the agent heard from last at
+    # the end.  Sent to a tab when it attaches, never with the panels.
+    bg_agent_texts: dict[str, dict[str, Any]] = field(default_factory=dict)
+
     # Thinking history (ring buffer)
     thinking_history: deque[dict[str, Any]] = field(
         default_factory=lambda: deque(maxlen=200)
@@ -946,6 +956,8 @@ def init_state_from_config(config: Config) -> State:
         agent_name=getattr(config, "agent_name", None),
         agent_labels=dict(getattr(config, "agent_labels", None) or {}),
         resume_after_limit=bool(getattr(config, "resume_after_limit", False)),
+        **{name: bool(getattr(config, name, default))
+           for name, default in SESSION_OPTIONS.items()},
     )
     if getattr(config, "api_key", None):
         # A session given its own key is billed to it, whatever its account
@@ -953,6 +965,18 @@ def init_state_from_config(config: Config) -> State:
         # first turn.  Its CLI's init confirms or corrects it.
         apply_api_key_source(state, OWN_KEY_SOURCE, config_dir)
     return state
+
+
+def set_session_option(state: State, name: str, on: bool) -> None:
+    """Turn the session option *name* (``config.SESSION_OPTIONS``) *on* or
+    off for *state*'s session.  --bg-agent-messages turned off drops what
+    the background agents said, kept for nothing now: each tab drops its own
+    copy when the status update says it is off."""
+    if name not in SESSION_OPTIONS:
+        raise ValueError(f"{name!r} is not a session option")
+    setattr(state, name, on)
+    if name == "bg_agent_messages" and not on:
+        state.bg_agent_texts.clear()
 
 
 # ---------------------------------------------------------------------------
@@ -1205,6 +1229,8 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
         # Display gate for --show-thinking: thinking blocks are always sent in
         # full, this only decides whether they start expanded.
         "show_thinking": state.show_thinking,
+        # --bg-agent-messages: off, a tab drops what background agents said.
+        "bg_agent_messages": state.bg_agent_messages,
         # CLI subprocess memory.  Bytes (or None when unmeasured), plus the
         # effective recycle limit in GiB so the UI can say how close it is.
         # See SDKBridge._maybe_recycle_cli / /recycle.
@@ -1299,6 +1325,9 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
             "status": info.get("status"),
             "duration": info.get("duration"),
             "command": info.get("command"),
+            # What a background agent said stays in its row once it ends:
+            # its texts are kept under the tool use that started it.
+            "tool_use_id": info.get("tool_use_id"),
         })
     for tid in expired_bg:
         state.completed_panel_bg.pop(tid, None)

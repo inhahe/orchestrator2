@@ -1,9 +1,11 @@
-/* The background-task panel: what a running task is doing, and how to stop it.
+/* The background-task panel: what a running task is doing, what a background
+ * agent says, and how to stop a task.
  *
  * A background agent's own messages are not drawn in the chat -- they are no
  * turn of the session, and its history does not have them -- so its row is
  * where the user sees what it is doing: the CLI's words for its current step
- * (task_progress), kept beside a stall note.  And it is where the user stops
+ * (task_progress), kept beside a stall note, and what the agent says, word for
+ * word (--bg-agent-messages).  And it is where the user stops
  * one: every running row has a ✕, which kills the process tree the hub
  * identified, or, for a task with none (a background agent has no process of
  * its own), asks the CLI to stop it.
@@ -242,6 +244,177 @@ test('a finished task has neither a button nor a step', () => {
   assert(row, 'the finished row is not shown');
   assert(!row.querySelector('.bg-kill-btn'), 'a finished task offers a stop');
   assert(!p.activity('a1'), 'a finished task shows a step');
+});
+
+// --- What a background agent says (--bg-agent-messages) -------------------
+//
+// The hub sends a tab all it kept of what each agent said when the tab
+// attaches (bg_agent_texts), then each new text as the agent says it
+// (bg_agent_text), keyed by the tool use that started the agent: its row's
+// tool_use_id.  The latest is under the row; all of it is in the row's
+// detail, drawn when it is opened.
+
+const AGENT_TU = 'toolu_agent';
+const SAYING = { ...AGENT, tool_use_id: AGENT_TU };
+
+function said(p, id) {
+  return p.win.document.querySelector(
+    `#panel-bg-body .panel-item-said[data-bg-said="${id}"]`);
+}
+function log(p, id) {
+  return p.win.document.querySelector(`#panel-bg-body .agent-log[data-agent-log="${id}"]`);
+}
+function logTexts(p, id) {
+  return [...log(p, id).querySelectorAll('.agent-said')].map(e => e.textContent);
+}
+function text(n, t, more) {
+  return { type: 'bg_agent_text', agent: AGENT_TU, n, text: t, tools: 0, cut: 0,
+           first: 0, ...more };
+}
+
+test('what an agent said last is under its row, word for word', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'Looking at <page.js> & its loop.'));
+  const el = said(p, 'a1');
+  assert(el, 'no line for what it said');
+  assert(el.textContent === 'Looking at <page.js> & its loop.', `reads "${el.textContent}"`);
+  assert(!el.querySelector('*'), 'what it said was taken for markup');
+});
+
+test('a new text replaces the last, in place', () => {
+  const p = makePage().show([SAYING, SHELL]);
+  p.Panels.agentText(text(0, 'one'));
+  const shell = p.row('b1');
+  p.Panels.agentText(text(1, 'two'));
+  assert(said(p, 'a1').textContent === 'two', said(p, 'a1').textContent);
+  assert(p.row('b1') === shell,
+         'every text rebuilt the panel: a selection in an open command is lost');
+});
+
+test('its row opens to show everything it has said, in order', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'one <b>bold</b>'));
+  p.Panels.agentText(text(1, 'two', { tools: 3 }));
+  p.row('a1').click();
+  assert(log(p, 'a1'), 'no list');
+  assert(JSON.stringify(logTexts(p, 'a1')) === '["one <b>bold</b>","two"]',
+         JSON.stringify(logTexts(p, 'a1')));
+  assert(!log(p, 'a1').querySelector('b'), 'what it said was taken for markup');
+  const steps = log(p, 'a1').querySelectorAll('.agent-steps');
+  assert(steps.length === 1 && steps[0].textContent.includes('3 tool calls'),
+         'the tool calls between its texts are not counted');
+  assert(p.row('a1').classList.contains('expanded'), 'the row does not say it is open');
+});
+
+test('an open list takes each new text as it comes', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'one'));
+  p.row('a1').click();
+  p.Panels.agentText(text(1, 'two'));
+  assert(JSON.stringify(logTexts(p, 'a1')) === '["one","two"]',
+         JSON.stringify(logTexts(p, 'a1')));
+});
+
+test('a text cut short says by how much', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'the start', { cut: 12345 }));
+  p.row('a1').click();
+  const cut = log(p, 'a1').querySelector('.agent-cut');
+  assert(cut && cut.textContent.includes('12,345'), cut && cut.textContent);
+});
+
+test('what the hub no longer keeps goes, and the list says so', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'one'));
+  p.Panels.agentText(text(1, 'two'));
+  p.row('a1').click();
+  p.Panels.agentText(text(2, 'three', { first: 1 }));
+  assert(JSON.stringify(logTexts(p, 'a1')) === '["two","three"]',
+         JSON.stringify(logTexts(p, 'a1')));
+  const head = log(p, 'a1').querySelector('.agent-log-head');
+  assert(head.textContent === '1 earlier message not kept', head.textContent);
+});
+
+test('a text the tab has already is not taken twice', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentTexts({ [AGENT_TU]: { first: 0, items: [
+    { n: 0, text: 'one', tools: 0, cut: 0 }, { n: 1, text: 'two', tools: 0, cut: 0 }] } });
+  p.Panels.agentText(text(1, 'two'));
+  p.row('a1').click();
+  assert(JSON.stringify(logTexts(p, 'a1')) === '["one","two"]',
+         JSON.stringify(logTexts(p, 'a1')));
+});
+
+test('what the hub kept is shown when the tab attaches', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentTexts({ [AGENT_TU]: { first: 4, items: [
+    { n: 4, text: 'kept', tools: 0, cut: 0 }] } });
+  assert(said(p, 'a1') && said(p, 'a1').textContent === 'kept', 'not shown');
+  p.row('a1').click();
+  assert(log(p, 'a1').querySelector('.agent-log-head').textContent.startsWith('4 earlier'),
+         'the list does not say what is not kept');
+});
+
+test('texts that come before the row are shown when it comes', () => {
+  const p = makePage();
+  p.Panels.agentText(text(0, 'early'));
+  p.show([SAYING]);
+  assert(said(p, 'a1') && said(p, 'a1').textContent === 'early', 'lost');
+});
+
+test('the status updates in between keep what it said', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'one'));
+  p.row('a1').click();
+  p.show([{ ...SAYING, activity: 'Running npm test' }]);
+  assert(said(p, 'a1').textContent === 'one', 'the line was lost');
+  assert(JSON.stringify(logTexts(p, 'a1')) === '["one"]', 'the open list was lost');
+});
+
+test('and so does a rebuild of the panel, with its list still open', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'one'));
+  p.row('a1').click();
+  p.show([SAYING, SHELL]);                 // a new task: the panel is rebuilt
+  assert(said(p, 'a1').textContent === 'one', 'the line was lost');
+  assert(log(p, 'a1') && JSON.stringify(logTexts(p, 'a1')) === '["one"]',
+         'the open list came back empty');
+});
+
+test('what it said stays in its row after it ends', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'Done: the loop is fixed.'));
+  p.show([], [{ ...SAYING, status: 'completed', duration: 12.0 }]);
+  assert(said(p, 'a1') && said(p, 'a1').textContent === 'Done: the loop is fixed.',
+         'gone with the end of the agent');
+  p.row('a1').click();
+  assert(JSON.stringify(logTexts(p, 'a1')) === '["Done: the loop is fixed."]',
+         'the list of an ended agent cannot be opened');
+});
+
+test('another agent\'s texts are not drawn in this row', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText({ ...text(0, 'not mine'), agent: 'toolu_other' });
+  assert(!said(p, 'a1'), 'drawn in the wrong row');
+  p.Panels.agentText(text(0, 'mine'));
+  p.Panels.agentText({ ...text(1, 'not mine either'), agent: 'toolu_other' });
+  assert(said(p, 'a1').textContent === 'mine', `the row reads "${said(p, 'a1').textContent}"`);
+});
+
+test('dropped, they go from every row', () => {
+  const p = makePage().show([SAYING]);
+  p.Panels.agentText(text(0, 'one'));
+  p.Panels.agentTexts({});
+  assert(!said(p, 'a1'), 'still shown');
+  assert(!p.row('a1').classList.contains('expandable'), 'still opens');
+});
+
+test('a shell task\'s command and nothing else is in its detail', () => {
+  const p = makePage().show([SHELL]);
+  p.row('b1').click();
+  const detail = p.win.document.querySelector('.panel-item-detail[data-bg-detail="b1"]');
+  assert(detail.querySelector('pre').textContent === SHELL.command, 'no command');
+  assert(!detail.querySelector('.agent-log'), 'a shell has a list of texts');
 });
 
 console.log(`\n${ran - failures}/${ran} passed`);

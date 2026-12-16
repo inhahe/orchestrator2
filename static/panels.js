@@ -219,8 +219,132 @@ const Panels = (() => {
   // across the frequent status_update re-renders so an open task stays open.
   const _expandedBg = new Set();
   let _lastBgSig = null;
+  // The rows last drawn: a background agent's new text is written into its
+  // row between status updates.
+  let _lastBgTasks = [];
+
+  // What each background agent has said (--bg-agent-messages), by the tool
+  // use that started it -- its row's tool_use_id: {items: [{n, text, tools,
+  // cut}], first}.  The hub keeps a bounded copy and sends it whole when the
+  // tab attaches (bg_agent_texts), then each new text (bg_agent_text), with
+  // `first`, the oldest text it still keeps; the tab keeps the same.  Never
+  // in the panels snapshot, which comes every few seconds.  An agent's texts
+  // outlive its row: one that waits on a job of its own ends, and starts
+  // again under the same tool use when the job is done.
+  const _agentTexts = new Map();
+  // Agents whose texts are kept, the agent heard from last kept longest:
+  // the hub keeps half as many, so this only bounds a tab left open for days.
+  const AGENTS_KEPT = 16;
+
+  /** Take the hub's whole copy, *agents*: on attaching, or {} to drop all. */
+  function agentTexts(agents) {
+    const keys = Object.keys(agents || {});
+    if (!keys.length && !_agentTexts.size) return;
+    _agentTexts.clear();
+    for (const key of keys) {
+      const rec = agents[key];
+      if (rec && Array.isArray(rec.items) && rec.items.length) {
+        _agentTexts.set(key, { items: rec.items.slice(), first: rec.first || 0 });
+      }
+    }
+    _lastBgSig = null;          // which rows have texts may have changed
+    _renderBg(_lastBgTasks);
+  }
+
+  /** Take a background agent's new text, *msg* (a bg_agent_text). */
+  function agentText(msg) {
+    const key = msg && msg.agent;
+    if (!key || typeof msg.text !== 'string' || typeof msg.n !== 'number') return;
+    let rec = _agentTexts.get(key);
+    const last = rec && rec.items.length ? rec.items[rec.items.length - 1].n : -1;
+    // A snapshot sent after this text was said has it already.
+    if (msg.n <= last) return;
+    if (rec) _agentTexts.delete(key);       // to the end: heard from last
+    else rec = { items: [], first: 0 };
+    _agentTexts.set(key, rec);
+    while (_agentTexts.size > AGENTS_KEPT) {
+      _agentTexts.delete(_agentTexts.keys().next().value);
+    }
+    rec.items.push({ n: msg.n, text: msg.text, tools: msg.tools || 0, cut: msg.cut || 0 });
+    const first = typeof msg.first === 'number' ? msg.first : 0;
+    let dropped = 0;
+    while (rec.items.length > 1 && rec.items[0].n < first) { rec.items.shift(); dropped++; }
+    rec.first = rec.items[0].n;
+    _patchAgentText(key, rec, dropped);
+  }
+
+  /** The row drawn for the agent that tool use *key* started, or null. */
+  function _taskOfAgent(key) {
+    return _lastBgTasks.find(t => t.tool_use_id === key) || null;
+  }
+
+  function _sel(attr, tid) {
+    return `[${attr}="${window.CSS && CSS.escape ? CSS.escape(tid) : tid}"]`;
+  }
+
+  /** Write a new text into its agent's row, *dropped* of the oldest gone:
+   *  the latest under the row, and appended to the list of all of them when
+   *  that is open.  The first text an agent says rebuilds the panel once,
+   *  to give its row the line and the list. */
+  function _patchAgentText(key, rec, dropped) {
+    const t = _taskOfAgent(key);
+    if (!t) return;                         // no row for it now
+    const tid = t.task_id || '';
+    const said = elBgBody.querySelector('.panel-item-said' + _sel('data-bg-said', tid));
+    if (!said) {
+      _lastBgSig = null;
+      _renderBg(_lastBgTasks);
+      return;
+    }
+    _fillSaid(said, rec);
+    const log = elBgBody.querySelector('.agent-log' + _sel('data-agent-log', tid));
+    if (!log || !log.dataset.filled) return;
+    // Followed to its end if the reader was there.
+    const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+    for (let i = 0; i < dropped; i++) {
+      const oldest = log.querySelector('.agent-said-item');
+      if (oldest) oldest.remove();
+    }
+    _setLogHead(log, rec);
+    log.insertAdjacentHTML('beforeend', _logItemHtml(rec.items[rec.items.length - 1]));
+    if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+
+  /** The latest of an agent's texts, under its row. */
+  function _fillSaid(el, rec) {
+    const item = rec.items[rec.items.length - 1];
+    _setText(el, item ? item.text : '');
+  }
+
+  /** How many of an agent's earliest texts are no longer kept. */
+  function _setLogHead(log, rec) {
+    const head = log.querySelector('.agent-log-head');
+    if (head) _setText(head, rec.first > 0
+      ? `${rec.first} earlier message${rec.first === 1 ? '' : 's'} not kept` : '');
+  }
+
+  function _logItemHtml(item) {
+    const steps = item.tools > 0
+      ? `<div class="agent-steps">· ${item.tools} tool call${item.tools === 1 ? '' : 's'}</div>`
+      : '';
+    const cut = item.cut > 0
+      ? `<div class="agent-cut">… ${item.cut.toLocaleString('en-US')} more characters not kept</div>`
+      : '';
+    return `<div class="agent-said-item">${steps}<div class="agent-said">${_esc(item.text)}</div>${cut}</div>`;
+  }
+
+  /** Draw everything an agent has said into its list, *log*: only once the
+   *  list is opened, as nobody reads a closed one. */
+  function _fillLog(log, rec) {
+    log.innerHTML = '<div class="agent-log-head"></div>'
+      + rec.items.map(_logItemHtml).join('');
+    _setLogHead(log, rec);
+    log.dataset.filled = '1';
+    log.scrollTop = log.scrollHeight;
+  }
 
   function _renderBg(tasks) {
+    _lastBgTasks = tasks;
     const running = tasks.filter(t => t.status === 'running');
     _setText(elBgCount, String(running.length));
     elBgCount.classList.toggle('active', running.length > 0);
@@ -248,7 +372,9 @@ const Panels = (() => {
     // running row without the task set changing, rarely, and a row that
     // silently stopped updating is the bug this whole feature exists for.
     // What a task is doing is not: it changes at every step of an agent, so
-    // it is written into its line in place (_patchBgActivity).
+    // it is written into its line in place (_patchBgActivity).  Nor what an
+    // agent says, written in place too (_patchAgentText), which rebuilds the
+    // panel itself when a row needs a line and a list it was drawn without.
     const sig = tasks.map(t =>
       `${t.task_id || ''}:${t.status || ''}:${(t.command || '').length}`
       + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.stop_with || ''}`
@@ -270,7 +396,8 @@ const Panels = (() => {
       const dur = _ranFor(t);
       const tid = t.task_id || '';
       const cmd = t.command || '';
-      const expandable = !!cmd;
+      const said = _agentTexts.has(t.tool_use_id);
+      const expandable = !!cmd || said;
       const open = expandable && _expandedBg.has(tid);
 
       // What we observed, never what it means: "no output or CPU for 20m" is
@@ -315,12 +442,29 @@ const Panels = (() => {
       if (isRunning) {
         html += `<div class="panel-item-activity" data-bg-activity="${_esc(tid)}"></div>`;
       }
+      // What a background agent last said, under that, running or ended;
+      // everything it has said is in its detail.
+      if (said) {
+        html += `<div class="panel-item-said" data-bg-said="${_esc(tid)}"></div>`;
+      }
       if (expandable) {
-        html += `<div class="panel-item-detail${open ? ' open' : ''}" data-bg-detail="${_esc(tid)}"><pre>${_esc(cmd)}</pre></div>`;
+        html += `<div class="panel-item-detail${open ? ' open' : ''}" data-bg-detail="${_esc(tid)}">`
+          + (cmd ? `<pre>${_esc(cmd)}</pre>` : '')
+          + (said ? `<div class="agent-log" data-agent-log="${_esc(tid)}"></div>` : '')
+          + '</div>';
       }
     }
     elBgBody.innerHTML = html;
     _patchBgActivity(tasks);
+    for (const t of tasks) {
+      const rec = _agentTexts.get(t.tool_use_id);
+      if (!rec) continue;
+      const tid = t.task_id || '';
+      _fillSaid(elBgBody.querySelector('.panel-item-said' + _sel('data-bg-said', tid)), rec);
+      if (_expandedBg.has(tid)) {
+        _fillLog(elBgBody.querySelector('.agent-log' + _sel('data-agent-log', tid)), rec);
+      }
+    }
 
     elBgBody.querySelectorAll('.bg-kill-btn[data-bg-kill]').forEach(btn => {
       btn.addEventListener('click', (e) => {
@@ -351,7 +495,7 @@ const Panels = (() => {
         const detail = elBgBody.querySelector(
           `.panel-item-detail[data-bg-detail="${window.CSS && CSS.escape ? CSS.escape(bid) : bid}"]`
         );
-        if (!detail) return;  // no command to show
+        if (!detail) return;  // nothing to show
         const nowOpen = !detail.classList.contains('open');
         detail.classList.toggle('open', nowOpen);
         el.classList.toggle('expanded', nowOpen);
@@ -359,6 +503,11 @@ const Panels = (() => {
         if (caret) caret.textContent = nowOpen ? '\u25BC' : '\u25B6';
         if (nowOpen) _expandedBg.add(bid);
         else _expandedBg.delete(bid);
+        // What the agent has said, drawn now that it is read.
+        const log = detail.querySelector('.agent-log');
+        const task = _lastBgTasks.find(t => (t.task_id || '') === bid);
+        const rec = task && _agentTexts.get(task.tool_use_id);
+        if (nowOpen && log && rec) _fillLog(log, rec);
       });
     });
   }
@@ -813,5 +962,5 @@ const Panels = (() => {
     });
   }
 
-  return { init, update, updateQueue, setBusy };
+  return { init, update, updateQueue, setBusy, agentTexts, agentText };
 })();

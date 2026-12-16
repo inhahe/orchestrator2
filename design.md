@@ -126,7 +126,7 @@ Three layers, deliberately separated:
 | `commands.py` | `classify(line)` → `(kind, payload)`, immediate-command dispatch, completions |
 | `plan_usage.py` | `/usage`: fetches the account's plan limits from the usage endpoint (§6f), or says why a session billed to an API key has none (§6g) |
 | `session.py` | Session discovery, JSONL parsing, `render_session_history`, titles, trim, export |
-| `tool_manager.py` | Tool-use / tool-result / thinking rendering helpers, registries |
+| `tool_manager.py` | Tool-use / tool-result / thinking rendering helpers, registries; what a finished background task's row shows of its output; what a background agent says, kept for its row |
 | `theme.py` | CSS-variable theme system, `load_theme()` |
 | `auth.py` | Claude sign-in through the `claude auth` CLI: status, `/login`'s subscription or Console flow, and what its watcher compares to see it finish (§6g). The LAN-vs-external classification and the external password are in `server.py` (§9) |
 | `proc_guard.py` | Job object tying `claude.exe` children to the server's lifetime; duplicate-session detection |
@@ -649,8 +649,8 @@ directory, because the SDK never sees a name it could print.
 
 `_attach_ws(ws, rt)` detaches from any previous runtime (arming that one's idle
 timer if it's now viewer-less), binds the socket, then `_send_initial_state()`
-sends, in order: `attached` → `status_update` → `completion_list` →
-`clear_screen` → `history`.
+sends, in order: `attached` → `status_update` → `bg_agent_texts` (what the
+background agents said, §6) → `completion_list` → `clear_screen` → `history`.
 
 ### Teardown
 
@@ -1951,9 +1951,9 @@ stays beside any stall note -- what a quiet task was last doing is the useful
 half of the note. It changes at every step of an agent, so it is written
 into its line in place (`panels.js _patchBgActivity`) and kept out of the
 signature whose change rebuilds the panel, which would lose a selection in
-an open command and a click in flight. For a background agent this is all
-the session shows of its work (see "A background agent's messages are not a
-turn of the session"). A task ends at whichever comes first of its
+an open command and a click in flight. For a background agent this and what
+it says (`--bg-agent-messages`) are all the session shows of its work (see
+"A background agent's messages are not a turn of the session"). A task ends at whichever comes first of its
 `task_notification` and a `task_updated` with an ending status
 (`TASK_END_STATUSES`, the SDK's terminal ones: "killed" is what the CLI
 sends for a task it was asked to stop, and the notification after it is
@@ -2409,10 +2409,73 @@ was last idle (`_dealt_task_ends`). (The agent no longer being a ghost turn,
 the session reads idle while it works, and either would otherwise ring.)
 
 What the session shows of the agent instead is its row in the background
-panel, below. And with nothing holding the session, a prompt sent while the
-agent works goes to the session at once -- once the CLI is taken for idle
-(the "running" bullet above): the CLI, waiting for the agent, runs it as a
-turn of its own.
+panel, below, with what the agent says (next). And with nothing holding the
+session, a prompt sent while the agent works goes to the session at once --
+once the CLI is taken for idle (the "running" bullet above): the CLI, waiting
+for the agent, runs it as a turn of its own.
+
+#### What a background agent says, in its row (`--bg-agent-messages`)
+
+Taken out of the session's stream, the agent's **text** messages go to its row
+instead (`_show_background_agent_text`, on by default): word for word, one
+`bg_agent_text` message per text as the agent says it, keyed by the tool use
+that started the agent (`agent`, the row's `tool_use_id`). Its thinking (a
+block with no text, as the CLI sends it), its tool calls and their results are
+not shown; its tool calls are counted, and each text says how many came
+before it (`tools`). Measured against 2.1.321 on 2026-12-16: each of an
+agent's messages carries one block; and an agent that a background agent
+launched is reported as one of the session's (a `task_started` naming its own
+Agent tool use, with `parent_task_id`; its end goes to the session, not to the
+agent that launched it), so its texts go to a row of its own.
+
+The hub keeps a copy for a tab that attaches later (`State.bg_agent_texts`,
+`tool_manager.keep_agent_text`), bounded, because each tab is sent all of it
+when it attaches (§5: nothing broadcast may be unbounded): a text is cut at
+`BG_AGENT_TEXT_MAX_CHARS` (16,000, `cut` saying how many characters went); an
+agent keeps its newest `BG_AGENT_TEXTS_KEPT` (200) within `BG_AGENT_TEXT_BYTES`
+(64 KB of UTF-8), always its newest; and the `BG_AGENTS_WITH_TEXTS` (8) agents
+heard from last are kept. Each text is numbered (`n`), and carries `first`,
+the oldest still kept, so a tab drops what the hub dropped without knowing
+the bounds. The copy is keyed by the agent's tool use, not its row, and
+outlives the row: an agent that stops to wait on a job of its own ends, its
+row going after its grace period, and starts again under the same task id
+and tool use when the job is done.
+
+**Never with the panels.** The status ticker serialises the panels every two
+seconds (`state_to_panels_dict`), an agent's row among them; the texts are
+not in it, or every tick would send them all again. A tab that attaches is
+sent them once, `bg_agent_texts` after the `status_update` (§4, "Tab
+attach"), empty when there are none, so that a tab that showed another
+session drops that one's; then each new text, numbered in the session's
+stream, so a tab that resumes is replayed what it missed. A finished row
+carries its `tool_use_id` too, so its texts stay in it while it is shown.
+
+`panels.js` writes a new text into its row in place (`_patchAgentText`): the
+latest under the row (`.panel-item-said`, cut to three lines by CSS), and
+appended to the list of all of them when that is open (`.agent-log`, drawn
+only when opened). Only an agent's first text rebuilds the panel, to give its
+row the line and the list. `app.js` routes both messages to `Panels`, past the
+chat (whose history hold would keep them back), and drops this tab's copy when
+it attaches anywhere but where it resumes; `status.js` drops it when the
+status says the option is off. A page newer than its hub hears neither message
+and shows the rows as before; an older page drops them as unknown.
+
+The option is per session (`State.bg_agent_messages`), one of
+`config.SESSION_OPTIONS`, a session's own on/off options, which share their
+plumbing: each is a field of `Config` and of `State` alike, set from the
+hub's flag (`--bg-agent-messages`, `--no-bg-agent-messages`); a launch that
+joins a hub hands over, in `session_options`, only those it was given
+(`Config.session_options_given`), for the session it opens, open already or
+not (`_hub_launch_kwargs`, `_session_options`, `api_session_launch`), and a
+hub ignores a name it does not know; a slash command sets one for one
+session (`state.set_session_option`, `commands._session_option_cmd`); and
+`/move` takes them all along. `/bg-agent-messages off` drops the hub's copy
+and, through the status update, every tab's.
+
+Tests: `tests/test_bg_agent_texts.py`, `tests/bg_panel.test.js`,
+`tests/bg_agent_texts.test.js` (the whole page); mutation targets `bgtexts`,
+`bgtexts-bridge`, `bgtexts-state`, `bgtexts-config`, `bgtexts-cmd`,
+`bgtexts-server`, `bgtexts-panel`, `bgtexts-page`, `bgtexts-statusjs`.
 
 A **foreground** agent's messages are its turn's, but its words are not the
 session's reply: `run_turn` draws them as blocks of their own (`assistant_text`

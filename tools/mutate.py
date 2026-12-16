@@ -9771,7 +9771,8 @@ BGAGENT_MUTATIONS = [
      "the reported bug: 'working' for as long as it works, a prompt held, and "
      "after Ctrl+C a ghost turn nothing ends",
      "        if self._from_background_agent(msg):\n"
-     "            self._take_background_agent_message(msg)\n            return\n",
+     "            self._take_background_agent_message(msg)\n"
+     "            await self._show_background_agent_text(msg)\n            return\n",
      ""),
 
     ("an agent's last words, which come as user messages after the CLI's "
@@ -10754,6 +10755,314 @@ MOVELIMIT_TUI_MUTATIONS = [
      "    pass"),
 ]
 
+# What a background agent says, in its row (--bg-agent-messages).
+BGTEXTS_MUTATIONS = [
+    ("a very long message is kept whole",
+     "    cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)\n"
+     "    item = {\"n\": rec[\"next\"], \"text\": text[:BG_AGENT_TEXT_MAX_CHARS],\n",
+     "    cut = 0\n"
+     "    item = {\"n\": rec[\"next\"], \"text\": text,\n"),
+
+    ("a message cut short does not say by how much",
+     "    cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)\n",
+     "    cut = 0\n"),
+
+    ("an agent's texts are all numbered 0",
+     "    rec[\"next\"] += 1\n",
+     ""),
+
+    ("a text does not say how many tool calls came before it",
+     "            \"tools\": rec[\"tools\"], \"cut\": cut}\n",
+     "            \"tools\": 0, \"cut\": cut}\n"),
+
+    ("a text counts every tool call since the agent began",
+     "    rec[\"tools\"] = 0\n",
+     ""),
+
+    ("an agent keeps every message it says",
+     "    while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT\n"
+     "                              or rec[\"bytes\"] > BG_AGENT_TEXT_BYTES):\n",
+     "    while len(items) > 1 and rec[\"bytes\"] > BG_AGENT_TEXT_BYTES:\n"),
+
+    ("an agent's messages are not bounded in bytes",
+     "    while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT\n"
+     "                              or rec[\"bytes\"] > BG_AGENT_TEXT_BYTES):\n",
+     "    while len(items) > 1 and len(items) > BG_AGENT_TEXTS_KEPT:\n"),
+
+    ("an agent's bytes are counted as characters",
+     "    rec[\"bytes\"] += len(item[\"text\"].encode(\"utf-8\"))\n",
+     "    rec[\"bytes\"] += len(item[\"text\"])\n"),
+
+    ("the newest message is dropped when it alone is too big",
+     "    while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT\n",
+     "    while items and (len(items) > BG_AGENT_TEXTS_KEPT\n"),
+
+    ("a tab is not told which texts the hub dropped",
+     "    return {\"agent\": agent, **item, \"first\": items[0][\"n\"]}\n",
+     "    return {\"agent\": agent, **item, \"first\": 0}\n"),
+
+    ("every agent ever heard from is kept",
+     "    while len(texts) > BG_AGENTS_WITH_TEXTS:\n"
+     "        del texts[next(iter(texts))]\n",
+     ""),
+
+    ("an agent heard from again is dropped first",
+     "    rec = texts.pop(agent, None)\n",
+     "    rec = texts.get(agent)\n"),
+
+    ("a tab that attaches is sent none of it",
+     "            for agent, rec in texts.items() if rec[\"items\"]}\n",
+     "            for agent, rec in texts.items() if False}\n"),
+
+    ("an agent that has said nothing is sent, and the snapshot throws",
+     "            for agent, rec in texts.items() if rec[\"items\"]}\n",
+     "            for agent, rec in texts.items()}\n"),
+]
+
+BGTEXTS_BRIDGE_MUTATIONS = [
+    ("a background agent's texts are not shown",
+     "            await self._show_background_agent_text(msg)\n",
+     ""),
+
+    ("they are shown with the option off",
+     "        if not state.bg_agent_messages or not isinstance(msg, AssistantMessage):\n",
+     "        if not isinstance(msg, AssistantMessage):\n"),
+
+    ("its tool calls are not counted",
+     "                note_agent_tool_use(state.bg_agent_texts, agent)\n",
+     "                pass\n"),
+
+    ("a blank text is shown",
+     "            elif isinstance(block, TextBlock) and block.text.strip():\n",
+     "            elif isinstance(block, TextBlock):\n"),
+
+    ("its texts are kept but not sent",
+     "                await self.broadcast({\"type\": \"bg_agent_text\", **said})\n",
+     "                pass\n"),
+
+    ("every agent's texts go to the panel, a foreground one's too",
+     "        if self._from_background_agent(msg):\n"
+     "            self._take_background_agent_message(msg)\n"
+     "            await self._show_background_agent_text(msg)\n"
+     "            return\n",
+     "        await self._show_background_agent_text(msg)\n"
+     "        if self._from_background_agent(msg):\n"
+     "            self._take_background_agent_message(msg)\n"
+     "            return\n"),
+]
+
+BGTEXTS_STATE_MUTATIONS = [
+    ("the ticker's panels carry what agents said",
+     "            \"activity\": info.get(\"activity\"),\n        })\n",
+     "            \"activity\": info.get(\"activity\"),\n"
+     "            \"said\": state.bg_agent_texts.get(info.get(\"tool_use_id\")),\n"
+     "        })\n"),
+
+    ("an ended agent's row does not name its tool use",
+     "            # its texts are kept under the tool use that started it.\n"
+     "            \"tool_use_id\": info.get(\"tool_use_id\"),\n",
+     ""),
+
+    ("the status does not say whether it is on",
+     "        \"bg_agent_messages\": state.bg_agent_messages,\n",
+     ""),
+
+    ("a session does not take its options from the hub's flags",
+     "        **{name: bool(getattr(config, name, default))\n"
+     "           for name, default in SESSION_OPTIONS.items()},\n",
+     ""),
+
+    ("turned off, what was kept stays",
+     "    if name == \"bg_agent_messages\" and not on:\n"
+     "        state.bg_agent_texts.clear()\n",
+     ""),
+
+    ("a misspelt option is set as asked, as a new attribute",
+     "    if name not in SESSION_OPTIONS:\n        raise ValueError(",
+     "    if False:\n        raise ValueError("),
+]
+
+BGTEXTS_CONFIG_MUTATIONS = [
+    ("--no-bg-agent-messages does nothing",
+     "        **{name: default if getattr(args, name) is None else getattr(args, name)\n",
+     "        **{name: default\n"),
+
+    ("a launch that said nothing is taken to have said it",
+     "        session_options_given=tuple(name for name in SESSION_OPTIONS\n"
+     "                                    if getattr(args, name) is not None),\n",
+     "        session_options_given=tuple(SESSION_OPTIONS),\n"),
+
+    ("the command is not completed",
+     "\"/show-thinking\", \"/bg-agent-messages\",\n",
+     "\"/show-thinking\",\n"),
+]
+
+BGTEXTS_CMD_MUTATIONS = [
+    ("the command is not known",
+     "    if cmd == \"bg-agent-messages\":\n        return \"bg-agent-messages\", arg\n",
+     ""),
+
+    ("off keeps what was said",
+     "        set_session_option(state, name, on)\n",
+     "        setattr(state, name, on)\n"),
+
+    ("a change does not tell the tabs",
+     "            state_updates={name: on},\n",
+     ""),
+
+    ("a word that is neither on nor off turns it off",
+     "    if p in (\"on\", \"true\", \"enable\", \"1\", \"off\", \"false\", \"disable\", \"0\"):\n",
+     "    if True:\n"),
+]
+
+BGTEXTS_SERVER_MUTATIONS = [
+    ("a tab that attaches is not sent what was kept",
+     "    await send_to(ws, {\"type\": \"bg_agent_texts\",\n"
+     "                       \"agents\": agent_texts_snapshot(state.bg_agent_texts)})\n",
+     ""),
+
+    ("a joining launch hands over no session option",
+     "        \"session_options\": {name: getattr(cfg, name)\n"
+     "                            for name in cfg.session_options_given},\n",
+     ""),
+
+    ("a joining launch hands over the options it was not given",
+     "        \"session_options\": {name: getattr(cfg, name)\n"
+     "                            for name in cfg.session_options_given},\n",
+     "        \"session_options\": {name: getattr(cfg, name)\n"
+     "                            for name in SESSION_OPTIONS},\n"),
+
+    ("they do not go on the wire",
+     "        \"session_options\": session_options or {},\n",
+     ""),
+
+    ("the hub opens the session without them",
+     "                                   resume_after_limit=resume_after_limit,\n"
+     "                                   session_options=session_options)\n",
+     "                                   resume_after_limit=resume_after_limit)\n"),
+
+    ("anything a launch sends is taken as an option",
+     "            if name in SESSION_OPTIONS and isinstance(on, bool)}\n",
+     "            }\n"),
+
+    ("a request whose options are not a dict throws",
+     "    if not isinstance(raw, dict):\n        return {}\n    return {name: on",
+     "    return {name: on"),
+
+    ("a launch at an open session leaves it as it was",
+     "                set_session_option(existing.state, name, on)\n",
+     "                pass\n"),
+
+    ("the runtime is made without them",
+     "    overrides.update(session_options or {})\n",
+     ""),
+
+    ("/move leaves them behind",
+     "        \"session_options\": {name: bool(getattr(st, name, default))\n"
+     "                            for name, default in SESSION_OPTIONS.items()},\n",
+     "        \"session_options\": dict(SESSION_OPTIONS),\n"),
+
+    ("/move's copy is opened without them",
+     "            resume_after_limit=carry[\"resume_after_limit\"],\n"
+     "            session_options=carry[\"session_options\"])\n",
+     "            resume_after_limit=carry[\"resume_after_limit\"])\n"),
+]
+
+BGTEXTS_PANEL_MUTATIONS = [
+    ("what an agent said is not written under its row",
+     "    _setText(el, item ? item.text : '');\n",
+     "    _setText(el, '');\n"),
+
+    ("every new text rebuilds the panel",
+     "    if (!said) {\n      _lastBgSig = null;\n",
+     "    if (true) {\n      _lastBgSig = null;\n"),
+
+    ("a row drawn before its agent spoke never gets a line",
+     "    if (!said) {\n      _lastBgSig = null;\n      _renderBg(_lastBgTasks);\n      return;\n    }\n",
+     "    if (!said) return;\n"),
+
+    ("a text the tab has already is taken again",
+     "    if (msg.n <= last) return;\n",
+     ""),
+
+    ("what the hub no longer keeps stays in the tab",
+     "    while (rec.items.length > 1 && rec.items[0].n < first) { rec.items.shift(); dropped++; }\n",
+     ""),
+
+    ("an open list does not take new texts",
+     "    log.insertAdjacentHTML('beforeend', _logItemHtml(rec.items[rec.items.length - 1]));\n",
+     ""),
+
+    ("an open list keeps what the hub dropped",
+     "      if (oldest) oldest.remove();\n",
+     ""),
+
+    ("the list does not say what is not kept",
+     "    if (head) _setText(head, rec.first > 0\n",
+     "    if (head) _setText(head, false\n"),
+
+    ("the tool calls between texts are not shown",
+     "    const steps = item.tools > 0\n",
+     "    const steps = false\n"),
+
+    ("a text cut short does not say so",
+     "    const cut = item.cut > 0\n",
+     "    const cut = false\n"),
+
+    ("what an agent said is taken for markup in its list",
+     "<div class=\"agent-said\">${_esc(item.text)}</div>",
+     "<div class=\"agent-said\">${item.text}</div>"),
+
+    ("an agent's row cannot be opened",
+     "      const expandable = !!cmd || said;\n",
+     "      const expandable = !!cmd;\n"),
+
+    ("its list is not drawn when it is opened",
+     "        if (nowOpen && log && rec) _fillLog(log, rec);\n",
+     ""),
+
+    ("an open list comes back empty from a rebuild",
+     "      if (_expandedBg.has(tid)) {\n        _fillLog(",
+     "      if (false) {\n        _fillLog("),
+
+    ("an attaching tab's copy is added to the old one",
+     "    _agentTexts.clear();\n    for (const key of keys) {\n",
+     "    for (const key of keys) {\n"),
+
+    ("a shell's detail has a list of texts",
+     "          + (said ? `<div class=\"agent-log\" data-agent-log=\"${_esc(tid)}\"></div>` : '')\n",
+     "          + `<div class=\"agent-log\" data-agent-log=\"${_esc(tid)}\"></div>`\n"),
+
+    ("another agent's texts are drawn in this row",
+     "    return _lastBgTasks.find(t => t.tool_use_id === key) || null;\n",
+     "    return _lastBgTasks[0] || null;\n"),
+]
+
+BGTEXTS_PAGE_MUTATIONS = [
+    ("a new text goes to the chat, not its row",
+     "    if (type === 'bg_agent_text') {\n      Panels.agentText(msg);\n      return;\n    }\n",
+     ""),
+
+    ("what the hub kept is not shown",
+     "    if (type === 'bg_agent_texts') {\n      Panels.agentTexts(msg.agents || {});\n      return;\n    }\n",
+     ""),
+
+    ("another session's agents' texts stay",
+     "        // session's come next, from a hub that keeps them.\n"
+     "        Panels.agentTexts({});\n",
+     ""),
+]
+
+BGTEXTS_STATUSJS_MUTATIONS = [
+    ("turned off, the texts stay",
+     "    if (status.bg_agent_messages === false) {\n",
+     "    if (false) {\n"),
+
+    ("a hub that does not say drops them",
+     "    if (status.bg_agent_messages === false) {\n",
+     "    if (!status.bg_agent_messages) {\n"),
+]
+
 
 TARGETS = {
     "chat": ("static/chat.js", "tests/hidden_window.test.js",
@@ -11002,6 +11311,24 @@ TARGETS = {
                 BGPANEL_MUTATIONS, "node"),
     "bgchat": ("static/chat.js", "tests/bg_complete.test.js",
                BGCHAT_MUTATIONS, "node"),
+    "bgtexts": ("tool_manager.py", "tests/test_bg_agent_texts.py",
+                BGTEXTS_MUTATIONS, "pytest"),
+    "bgtexts-bridge": ("sdk_bridge.py", "tests/test_bg_agent_texts.py",
+                       BGTEXTS_BRIDGE_MUTATIONS, "pytest"),
+    "bgtexts-state": ("state.py", "tests/test_bg_agent_texts.py",
+                      BGTEXTS_STATE_MUTATIONS, "pytest"),
+    "bgtexts-config": ("config.py", "tests/test_bg_agent_texts.py",
+                       BGTEXTS_CONFIG_MUTATIONS, "pytest"),
+    "bgtexts-cmd": ("commands.py", "tests/test_bg_agent_texts.py",
+                    BGTEXTS_CMD_MUTATIONS, "pytest"),
+    "bgtexts-server": ("server.py", "tests/test_bg_agent_texts.py",
+                       BGTEXTS_SERVER_MUTATIONS, "pytest"),
+    "bgtexts-panel": ("static/panels.js", "tests/bg_panel.test.js",
+                      BGTEXTS_PANEL_MUTATIONS, "node"),
+    "bgtexts-page": ("static/app.js", "tests/bg_agent_texts.test.js",
+                     BGTEXTS_PAGE_MUTATIONS, "node"),
+    "bgtexts-statusjs": ("static/status.js", "tests/bg_agent_texts.test.js",
+                         BGTEXTS_STATUSJS_MUTATIONS, "node"),
     "lostbg-session": ("session.py", "tests/test_lost_bg_tasks.py",
                        LOSTBG_SESSION_MUTATIONS, "pytest"),
     "backfill": ("static/chat.js", "tests/history_backfill.test.js",

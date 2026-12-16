@@ -818,6 +818,9 @@ const App = (() => {
         // socket's first attach, whose watch is for what it has just sent
         // -- the prompts typed while it was down (_flushPending).
         if (_socketAttached) _clearPromptWatchdog();
+        // What the background agents of the session shown before said: this
+        // session's come next, from a hub that keeps them.
+        Panels.agentTexts({});
       }
       _socketAttached = true;
       // A resumed attach is followed by everything this tab missed, back to
@@ -916,6 +919,17 @@ const App = (() => {
     // Panel updates (standalone).
     if (type === 'panel_update') {
       Panels.update(msg.panels || msg);
+      return;
+    }
+
+    // What background agents say, for their rows of the background panel:
+    // all the hub kept, on attaching, then each new text as it is said.
+    if (type === 'bg_agent_texts') {
+      Panels.agentTexts(msg.agents || {});
+      return;
+    }
+    if (type === 'bg_agent_text') {
+      Panels.agentText(msg);
       return;
     }
 

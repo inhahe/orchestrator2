@@ -31,6 +31,7 @@ from state import (
     api_key_source_name,
     billed_to_api_key,
     session_compaction,
+    set_session_option,
     state_to_status_dict,
 )
 from session import (
@@ -165,6 +166,8 @@ def classify(line: str) -> tuple[str, str]:
         return "collapse", arg
     if cmd in ("collapse-threshold",):
         return "collapse-threshold", arg
+    if cmd == "bg-agent-messages":
+        return "bg-agent-messages", arg
     if cmd in ("autocompact", "auto-compact"):
         return "autocompact", arg
     if cmd in ("max-context", "maxcontext", "max-ctx"):
@@ -241,6 +244,7 @@ _IMMEDIATE_HANDLERS: dict[str, str] = {
     "show-thinking":   "_cmd_show_thinking",
     "collapse":        "_cmd_collapse",
     "collapse-threshold": "_cmd_collapse_threshold",
+    "bg-agent-messages": "_cmd_bg_agent_messages",
     "autocompact":     "_cmd_autocompact",
     "max-context":     "_cmd_max_context",
     "recycle-show":    "_cmd_recycle_show",
@@ -362,6 +366,7 @@ def _cmd_help(_payload: str, _state: State, _config: Config) -> CommandResult:
         ("/graphify diagnose",           "report multigraph edge-collapse risk"),
         ("/collapse [on|off]",           "toggle collapsing of repeated blocks"),
         ("/collapse-threshold N",        "blocks shown before collapsing"),
+        ("/bg-agent-messages [on|off]",  "show what each background agent says in its row of the background panel"),
         ("/autocompact [on|off|N]",      "auto-compact threshold"),
         ("/max-context [off|N]",         "cap context tokens"),
         ("/loop [off|on|<seconds>]",     "show/stop/arm the self-paced wakeup loop"),
@@ -724,6 +729,40 @@ def _cmd_collapse(payload: str, state: State, _config: Config) -> CommandResult:
             state_updates={"collapse_tools": False},
         )
     return CommandResult(messages=[_msg("Usage: /collapse [on|off]", level="error")])
+
+
+def _session_option_cmd(payload: str, state: State, name: str, what: str,
+                        on_says: str, off_says: str) -> CommandResult:
+    """``/<command> [on|off]`` for the session option *name*
+    (``config.SESSION_OPTIONS``): with no argument, whether it is on; with
+    one, set it for this session and say so (*on_says*, *off_says*).  *what*
+    names it in the answer.  A status update goes to every tab with the
+    change."""
+    p = payload.strip().lower()
+    if not p:
+        label = "ON" if getattr(state, name) else "OFF"
+        return CommandResult(messages=[_msg(f"{what}: {label}")])
+    if p in ("on", "true", "enable", "1", "off", "false", "disable", "0"):
+        on = p in ("on", "true", "enable", "1")
+        set_session_option(state, name, on)
+        return CommandResult(
+            messages=[_msg(f"{what} {'ON' if on else 'OFF'} -- "
+                           f"{on_says if on else off_says}")],
+            state_updates={name: on},
+        )
+    command = name.replace("_", "-")
+    return CommandResult(messages=[_msg(f"Usage: /{command} [on|off]", level="error")])
+
+
+def _cmd_bg_agent_messages(payload: str, state: State, _config: Config) -> CommandResult:
+    """Whether what each background agent says is shown in its row of the
+    background panel, for this session (the runtime twin of
+    --bg-agent-messages).  Off drops what was kept, and every tab drops its
+    copy at the status update."""
+    return _session_option_cmd(
+        payload, state, "bg_agent_messages", "background agents' messages",
+        "what each one says from now on is shown in its row of the background "
+        "panel", "their rows show only what each is doing")
 
 
 def _cmd_collapse_threshold(payload: str, state: State, _config: Config) -> CommandResult:

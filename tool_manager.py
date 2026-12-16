@@ -542,6 +542,79 @@ def _assistant_message(raw: bytes) -> dict[str, Any] | None:
 
 
 # ---------------------------------------------------------------------------
+# What a background agent says, kept for its row (--bg-agent-messages)
+# ---------------------------------------------------------------------------
+
+# Each tab on the session is sent all of what is kept when it attaches, and
+# one message per new text while it watches, so all of it is bounded.  One
+# message is cut beyond BG_AGENT_TEXT_MAX_CHARS; an agent keeps its newest
+# BG_AGENT_TEXTS_KEPT messages within BG_AGENT_TEXT_BYTES of UTF-8 text; and
+# the BG_AGENTS_WITH_TEXTS agents heard from last are kept, the rest dropped.
+BG_AGENT_TEXT_MAX_CHARS = 16_000
+BG_AGENT_TEXTS_KEPT = 200
+BG_AGENT_TEXT_BYTES = 64 * 1024
+BG_AGENTS_WITH_TEXTS = 8
+
+
+def _agent_record(texts: dict[str, dict[str, Any]], agent: str) -> dict[str, Any]:
+    """The record of what *agent* said, made if there is none, and moved to
+    the end of *texts*, the agents heard from last -- the first agents in it
+    beyond ``BG_AGENTS_WITH_TEXTS`` are dropped."""
+    rec = texts.pop(agent, None)
+    if rec is None:
+        # next: the number the agent's next text gets; tools: its tool calls
+        # since its last text; bytes: the UTF-8 size of the texts in items.
+        rec = {"items": [], "next": 0, "tools": 0, "bytes": 0}
+    texts[agent] = rec
+    while len(texts) > BG_AGENTS_WITH_TEXTS:
+        del texts[next(iter(texts))]
+    return rec
+
+
+def note_agent_tool_use(texts: dict[str, dict[str, Any]], agent: str) -> None:
+    """Count a tool call of the background agent *agent* (the tool use that
+    started it): its next text says how many came before it."""
+    _agent_record(texts, agent)["tools"] += 1
+
+
+def keep_agent_text(texts: dict[str, dict[str, Any]], agent: str,
+                    text: str) -> dict[str, Any]:
+    """Keep *text*, said by the background agent that tool use *agent*
+    started, in *texts* (``State.bg_agent_texts``), and return what the tabs
+    are sent of it: the agent, the text's number ``n`` (each of the agent's
+    texts gets the next), ``text`` itself, cut to ``BG_AGENT_TEXT_MAX_CHARS``
+    with ``cut`` the characters left out, ``tools``, the tool calls the
+    agent made since its text before, and ``first``, the number of the
+    oldest of its texts still kept -- the older ones were dropped to keep it
+    within bounds, and a tab drops them too."""
+    rec = _agent_record(texts, agent)
+    cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)
+    item = {"n": rec["next"], "text": text[:BG_AGENT_TEXT_MAX_CHARS],
+            "tools": rec["tools"], "cut": cut}
+    rec["next"] += 1
+    rec["tools"] = 0
+    rec["items"].append(item)
+    rec["bytes"] += len(item["text"].encode("utf-8"))
+    items = rec["items"]
+    # The newest is always kept: it alone fits, being cut to a quarter of
+    # the bytes at the most.
+    while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT
+                              or rec["bytes"] > BG_AGENT_TEXT_BYTES):
+        rec["bytes"] -= len(items.pop(0)["text"].encode("utf-8"))
+    return {"agent": agent, **item, "first": items[0]["n"]}
+
+
+def agent_texts_snapshot(texts: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """All that *texts* keeps, as a tab is sent it when it attaches: for
+    each agent that has said anything, its texts (``n``, ``text``, ``cut``,
+    ``tools``, as ``keep_agent_text`` sends them) and ``first``, the number
+    of the oldest of them."""
+    return {agent: {"items": [dict(i) for i in rec["items"]],
+                    "first": rec["items"][0]["n"]}
+            for agent, rec in texts.items() if rec["items"]}
+
+
+# ---------------------------------------------------------------------------
 # Thinking block tracking
 # ---------------------------------------------------------------------------
 
