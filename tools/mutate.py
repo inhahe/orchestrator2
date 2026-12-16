@@ -10030,8 +10030,8 @@ BGAGENT_MUTATIONS = [
 
     ("a killed task's output is lost with the notification that is dropped "
      "as a duplicate",
-     "        output_file = output_file or (entry or {}).get(\"output_path\")\n",
-     ""),
+     "        paths = [p for p in (output_file, (entry or {}).get(\"output_path\")) if p]\n",
+     "        paths = [p for p in (output_file,) if p]\n"),
 
     ("a job a background agent starts has no command: its process is never "
      "found, and a hung one holds the session's gates for good",
