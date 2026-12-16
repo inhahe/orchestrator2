@@ -88,3 +88,38 @@ def test_completion_is_idempotent():
 def test_completing_an_unknown_task_is_a_noop():
     state = State()
     assert complete_bg_task(state, "never-registered", "completed") is None
+
+
+def test_ended_tasks_are_not_kept_for_good(monkeypatch):
+    """They were kept to tell a task's end from its duplicate, which comes a
+    millisecond later -- and every task a session ever ran stayed, until
+    /clear.  The ones that ended last are kept; a running one always."""
+    import tool_manager
+    monkeypatch.setattr(tool_manager, "BG_TASKS_ENDED_KEPT", 3)
+    state = State()
+    register_bg_task(state, "running", "local_bash", "server")
+    for i in range(5):
+        register_bg_task(state, f"t{i}", "local_bash", "x")
+        complete_bg_task(state, f"t{i}", "completed")
+
+    assert list(state.current_turn_bg) == ["running", "t2", "t3", "t4"]
+    assert complete_bg_task(state, "t4", "completed") is None, "a duplicate counted"
+
+
+def test_an_agent_that_ends_again_is_kept_as_ending_last(monkeypatch):
+    """One that ended to wait on a job of its own starts again under the same
+    id: its second end is the newest, though it started first."""
+    import tool_manager
+    monkeypatch.setattr(tool_manager, "BG_TASKS_ENDED_KEPT", 2)
+    state = State()
+    register_bg_task(state, "agent", "local_agent", "a")
+    complete_bg_task(state, "agent", "completed")
+    for i in range(2):
+        register_bg_task(state, f"t{i}", "local_bash", "x")
+        complete_bg_task(state, f"t{i}", "completed")
+    register_bg_task(state, "agent", "local_agent", "a")
+    complete_bg_task(state, "agent", "completed")
+
+    assert "agent" in state.current_turn_bg
+    assert complete_bg_task(state, "agent", "completed") is None, \
+        "its duplicate end was taken for a first"

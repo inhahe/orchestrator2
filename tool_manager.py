@@ -357,6 +357,22 @@ def register_bg_task(
     return seq
 
 
+# Ended tasks kept in State.current_turn_bg, which tells a task's end from
+# the duplicate that follows it a moment later: the newest this many.  It
+# kept every task a session ever ran, until /clear.
+BG_TASKS_ENDED_KEPT = 256
+
+
+def _forget_old_ends(state: State) -> None:
+    """Drop from ``state.current_turn_bg`` the ended tasks beyond the
+    ``BG_TASKS_ENDED_KEPT`` that ended last, the earliest ended first; a
+    running one is never dropped."""
+    ended = [tid for tid, e in state.current_turn_bg.items()
+             if e.get("ended_at") is not None]
+    for tid in ended[:max(0, len(ended) - BG_TASKS_ENDED_KEPT)]:
+        del state.current_turn_bg[tid]
+
+
 def complete_bg_task(
     state: State,
     task_id: str,
@@ -391,7 +407,11 @@ def complete_bg_task(
 
     # Pop from running; optionally keep in grace.
     state.background_tasks.pop(task_id, None)
+    # To the end, the newest: an agent that ended to wait on a job of its
+    # own, and started again, keeps its id and its first place.
+    state.current_turn_bg.pop(task_id, None)
     state.current_turn_bg[task_id] = entry
+    _forget_old_ends(state)
 
     if (
         entry.get("first_shown_at") is not None

@@ -1,5 +1,18 @@
 # Known issues / tech debt — orchestrator2
 
+## Every background task a session ran was kept until `/clear` — FIXED (2026-12-16)
+
+`State.current_turn_bg`, despite its name, was never cleared by a turn: each
+task's entry was put there when it started and kept after it ended, to tell
+its end from the duplicate end the CLI sends a moment later
+(`complete_bg_task`, `_announce_bg_completion`). Only `/clear` emptied it, so
+a long session kept an entry for every task it ever ran (a hub has seen
+thousands in a day). Found reading who keeps an ended agent's type for
+`--verbatim-agent-reports`. Fixed: the 256 tasks that ended last are kept
+(`BG_TASKS_ENDED_KEPT`), a running one always, and an agent that ends again
+under its old id counts as ending last. `tests/test_bg_task_fields.py`;
+mutation target `bgended`.
+
 ## A background agent that ended quickly showed no reply in its row — FIXED (2026-12-16)
 
 A finished background task's row in the chat shows what it wrote; for a

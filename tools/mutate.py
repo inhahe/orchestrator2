@@ -11059,6 +11059,23 @@ BGTEXTS_PAGE_MUTATIONS = [
      ""),
 ]
 
+# The ended background tasks kept to tell an end from its duplicate.
+BGENDED_MUTATIONS = [
+    ("every task a session ever ran is kept",
+     "    state.current_turn_bg[task_id] = entry\n    _forget_old_ends(state)\n",
+     "    state.current_turn_bg[task_id] = entry\n"),
+
+    ("a running task is dropped with the ended ones",
+     "    ended = [tid for tid, e in state.current_turn_bg.items()\n"
+     "             if e.get(\"ended_at\") is not None]\n",
+     "    ended = [tid for tid, e in state.current_turn_bg.items()]\n"),
+
+    ("an agent that ends again keeps its first place, and is dropped first",
+     "    state.current_turn_bg.pop(task_id, None)\n"
+     "    state.current_turn_bg[task_id] = entry\n",
+     "    state.current_turn_bg[task_id] = entry\n"),
+]
+
 # A background agent's report, word for word (--verbatim-agent-reports).
 REPORTS_MUTATIONS = [
     ("history shows the report XML-escaped, as the CLI wrote it",
@@ -11509,6 +11526,8 @@ TARGETS = {
                      BGTEXTS_PAGE_MUTATIONS, "node"),
     "bgtexts-statusjs": ("static/status.js", "tests/bg_agent_texts.test.js",
                          BGTEXTS_STATUSJS_MUTATIONS, "node"),
+    "bgended": ("tool_manager.py", "tests/test_bg_task_fields.py",
+                BGENDED_MUTATIONS, "pytest"),
     "reports": ("session.py", "tests/test_agent_reports.py",
                 REPORTS_MUTATIONS, "pytest"),
     "reports-bridge": ("sdk_bridge.py", "tests/test_agent_reports.py",

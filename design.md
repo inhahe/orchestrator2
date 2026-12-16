@@ -1435,7 +1435,10 @@ never received their `task_started`, and their completion was dropped with no
 broadcast and no log line at all.
 
 So the helper distinguishes them: a duplicate stays silent (and logs that it
-did), while an unregistered task is rendered from whatever the notification
+did) -- told by the task's ended entry in `State.current_turn_bg`, which keeps
+the `BG_TASKS_ENDED_KEPT` (256) tasks that ended last, as a duplicate comes a
+millisecond after its end (until 2026-12-16 it kept every task the session
+ever ran, until `/clear`) -- while an unregistered task is rendered from whatever the notification
 itself carries (`task_id`, `status`, `summary`, `output`; `name`/`seq`/`command`
 are `None`). The bg-wait bell and the `bg-all-done` wakeup stay gated on a
 *known* entry — an unregistered task was never in `background_tasks`, so "no
