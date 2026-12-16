@@ -3278,9 +3278,9 @@ reported, and kept aside for an explicit `/resume-after-limit on`. A record
 (below) turns the option on for its session: it is being reopened for that.
 A report written while the session was in another account, before a copy
 brought it here, is that account's, and is looked past like the CLI's other
-errors (§8, "`/move`", *The old account's usage limit stays behind*). The
-transcript's limit replaces one another session on the account reported
-(`rate_limit_seeded`), but not one the session's own CLI has.
+errors (§8, "`/move`", *The old account's usage limit stays behind*). A
+limit another session on the account holds is only shown
+(`State.account_limit`), never put on the State as this session's.
 Run on real transcripts — a session stopped, then a task notification and the
 limit again; the same with a typed prompt after; a lane stopped mid-turn
 after a tool result with peers' messages after; a lane whose `/compact` ran
@@ -4010,8 +4010,12 @@ set the "started" latch, so a session that came out of its connect idle,
 never running the prompt, was never reported.
 
 **A watch ends when the tab attaches elsewhere** (an `attached` that is not
-a resume of the same stream): a prompt sent to one session is not judged by
-another's status. Waiting on a connect made the window long enough to matter.
+a resume of the same stream, on a socket that had attached before): a prompt
+sent to one session is not judged by another's status. Waiting on a connect
+made the window long enough to matter. A socket's first attach keeps the
+watch: on a new socket the old one's watch is gone already (`_connect`), and
+the prompts typed while it was down are sent, and watched, as the hub first
+answers, just before that attach is read (`_flushPending`).
 
 **A hub that does not send `busy` and `connecting`** -- one started before
 the page's code, which the hub serves from disk, so any tab loaded after an
@@ -4747,25 +4751,30 @@ about how it does so matter:
   time. The session picker's copy (`copy_session_tui.note_copy`) records
   the same.
 
-  What the copy shows instead is what the hub knows of its own account
-  (`_refresh_account_limit`): while a session's own CLI and transcript have
-  said nothing of a limit, it shows the one another live session on the
-  same account holds of its own, the one that holds longest, with its
-  windows' use, marked as another session's report (`rate_limit_seeded`).
-  Run as a runtime is made, before its bridge starts (so the open's look at
-  the transcript finds it there, and the transcript's own limit replaces it),
-  and on every status tick, viewers or not, so it follows the account's
-  sessions and goes when none holds the limit any longer. A report is never
-  passed on from a session that only reports it, or a limit nobody holds
-  would live on from session to session. Anything the session's own CLI says
-  (`apply_rate_limit_info`: its rejection then begins here, with its own hit
-  time and bell), its transcript's limit (`_adopt_limit_stop`) and the model
-  answering (`_note_assistant_message`) replace it. It is never resumed on:
-  `_stopped_by_limit` passes over it, so neither a turn's end nor
-  `/resume-after-limit on` arms a resume or a hint for a limit that did not
-  stop this session. Not for or from a session billed to an API key, which no
-  plan's limit stops. With no session on the account holding one, the copy
-  reads idle until its CLI says otherwise.
+  What the copy shows instead is what the hub knows of its own account.
+  The hub keeps the usage limits it has seen its sessions stopped by, per
+  account (`account.account_key`) and window (`server._account_limits`):
+  each session's own rejection, the one that holds longest per window. An
+  entry outlives the session that reported it -- the idle teardown closes
+  exactly such a session, one stopped by a limit with no tab -- and goes
+  when its reset passes, when a session it would stop has said since it was
+  hit that it is not stopped (its CLI's report, or its model answering:
+  `rate_limit_seen_at`), or when a `/login` puts another login in the config
+  dir. A weekly Opus or Sonnet limit stops only sessions on that model, and
+  none whose model is not known (`limit_resume.stops_model`). Each session
+  gets the entry that would stop it, the one that holds longest, as
+  `account_limit`: display only, separate from its own rate-limit fields, so
+  nothing that acts on a limit (resumes, hints, the bell) ever reads it. The
+  status bar shows it, with its windows' use, while the session's own word is
+  older (`state.shown_account_limit`): its own rejection outranks it, and so
+  does anything its CLI or model said after the limit was hit -- the model
+  answering sets the session's own status to "allowed". It ranks below
+  everything the session itself is doing ("working", "connecting", an error
+  of its own). `_refresh_account_limits` runs once per status tick, viewers or
+  not, since the session list shows each session's state, and as a runtime is
+  made, so the first status a tab is sent has it. Not for or from a session
+  billed to an API key, which no plan's limit stops. With nothing held for
+  its account, the copy reads idle until its CLI says otherwise.
 
 Stopping first has a cost: a failure *after* the stop (the copy cannot be
 written, or its runtime will not start) would otherwise leave nothing running.
@@ -4785,10 +4794,11 @@ Pinned by `tests/test_move_stops_original.py` (28). It drives the real
 faking only the SDK side. Mutation targets: `movestop` (`server.py` × 19) and
 `movestop-wakeup` (`wakeup_store.py` × 1). Stop-before-copy is an ordering, not
 a line a string swap can move, so a test pins it rather than a mutant. The old
-account's limit staying behind: `tests/test_move_account_limit.py` (28), and
+account's limit staying behind: `tests/test_move_account_limit.py` (36), and
 `movelimit-module`, `-session`, `-bridge`, `-server`, `-state` and `-tui`
-(38 mutants). Not mutated: the session picker's two calls of `note_copy`,
-in flows no test drives.
+(39 mutants). Not mutated: the session picker's two calls of `note_copy`,
+in flows no test drives; and the record step's `is_rate_limited`, whose
+reset check the entry's expiry repeats.
 
 #### The original afterwards: kept and marked, or deleted
 

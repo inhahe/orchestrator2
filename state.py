@@ -399,14 +399,12 @@ def apply_rate_limit_info(state: State, info: Any) -> None:
         status = getattr(info, "status", None)
         resets_at = getattr(info, "resets_at", None)
         overage_resets_at = getattr(info, "overage_resets_at", None)
-    # The session's own CLI now speaks for it: another session's report of
-    # the account goes, so a rejection here begins here (its time, its bell).
-    clear_seeded_limit(state)
     if rl_type in SUBSCRIPTION_RL_TYPES and not billed_to_api_key(state):
         state.is_subscription = True
     if isinstance(util, (int, float)) and isinstance(rl_type, str):
         state.rate_limit_utils[rl_type] = float(util)
     if isinstance(status, str):
+        state.rate_limit_seen_at = time.time()
         if status == "rejected" and state.rate_limit_status != "rejected":
             state.rate_limit_reset_bell_fired = False
             state.rate_limit_hit_at = time.time()
@@ -449,33 +447,27 @@ def reset_rate_limit(state: State) -> bool:
     state.rate_limit_overage_resets_at = None
     state.rate_limit_hit_at = None
     state.rate_limit_reset_bell_fired = False
-    state.rate_limit_seeded = False
     state.rate_limit_utils.clear()
+    # Until the hub looks again, which after a /login finds nothing of the
+    # old login's (server._propagate_login_to_siblings).
+    state.account_limit = None
     return changed
 
 
-def adopt_account_limit(state: State, other: State) -> None:
-    """Show on *state* the usage limit *other*'s CLI reported -- another
-    session on the same account, so the same limit -- with its windows' use,
-    marked as that (``rate_limit_seeded``).  For a session whose own CLI and
-    transcript have said nothing; anything they say replaces it."""
-    state.rate_limit_status = other.rate_limit_status
-    state.rate_limit_resets_at = other.rate_limit_resets_at
-    state.rate_limit_type = other.rate_limit_type
-    state.rate_limit_overage_resets_at = other.rate_limit_overage_resets_at
-    state.rate_limit_hit_at = other.rate_limit_hit_at
-    state.rate_limit_utils.clear()
-    state.rate_limit_utils.update(other.rate_limit_utils)
-    state.rate_limit_seeded = True
-
-
-def clear_seeded_limit(state: State) -> bool:
-    """Take off *state* a limit ``adopt_account_limit`` put there, figures and
-    all; whether there was one.  Its own report, if any, is left alone."""
-    if not state.rate_limit_seeded:
-        return False
-    reset_rate_limit(state)
-    return True
+def shown_account_limit(state: State, now_ts: int | None = None) -> dict | None:
+    """The usage limit of *state*'s account to show for it, or None: the one
+    another session on the account holds (``account_limit``), while it is in
+    force, unless the session's own word is newer -- anything its CLI or
+    model said since that limit was hit.  Its own rejection ranks above it
+    on the status bar (``busy_state``)."""
+    acct = state.account_limit
+    now = int(time.time()) if now_ts is None else now_ts
+    if not acct or acct["resets_at"] <= now:
+        return None
+    seen = state.rate_limit_seen_at
+    if seen is not None and seen >= (acct.get("hit_at") or 0):
+        return None
+    return acct
 
 
 def ring_bell(state: State, event: str) -> None:
@@ -877,11 +869,14 @@ class State:
     rate_limit_overage_resets_at: int | None = None
     rate_limit_hit_at: float | None = None
     rate_limit_reset_bell_fired: bool = False
-    # The limit and figures above are another session's report of this
-    # session's account (server._refresh_account_limit), shown until this
-    # session's own CLI or transcript says anything: not what stopped *this*
-    # session, so nothing resumes on it (SDKBridge._stopped_by_limit).
-    rate_limit_seeded: bool = False
+    # When this session's CLI last said where it stands with the limits, or
+    # its model last answered (epoch): its own word, against which another
+    # session's report of the account is weighed (shown_account_limit).
+    rate_limit_seen_at: float | None = None
+    # The usage limit another session on this session's account holds
+    # (server._refresh_account_limits): {"resets_at", "kind", "hit_at",
+    # "utils"}, or None.  Shown, never acted on: it did not stop this session.
+    account_limit: dict | None = None
 
     # --resume-after-limit, for this session: /resume-after-limit changes it.
     resume_after_limit: bool = False
@@ -1023,6 +1018,11 @@ def busy_state(state: "State", now_ts: int | None = None
         # elsewhere).  Not "idle" — nothing here can run until the user acts.
         busy_label = "already open elsewhere"
         busy_class = "error"
+    elif (acct := shown_account_limit(state, now_ts)) is not None:
+        # Its account is stopped, as another session on it says: below
+        # everything the session itself is doing, which is its own word.
+        busy_label = f"rate limited · resets {fmt_reset_time(int(acct['resets_at']))}"
+        busy_class = "error"
     else:
         # The minute between a limit's reset and the resume that follows it.
         busy_label = "idle" + resumes
@@ -1054,14 +1054,17 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
         plan_title = "Claude subscription plan"
         # Each window's share used, in the known windows' order -- while a
         # limit is hit too, when they matter most.  When a hit limit resets
-        # is on the state's label (busy_state).
-        known = [w for w in RL_TYPE_LABEL if w in state.rate_limit_utils]
-        others = [w for w in state.rate_limit_utils if w not in RL_TYPE_LABEL]
+        # is on the state's label (busy_state).  Before its own CLI has said
+        # any, those another session on the account reported with the limit.
+        acct = shown_account_limit(state, now_ts)
+        utils = state.rate_limit_utils or (acct or {}).get("utils") or {}
+        known = [w for w in RL_TYPE_LABEL if w in utils]
+        others = [w for w in utils if w not in RL_TYPE_LABEL]
         for w in known + others:
             label = RL_TYPE_LABEL.get(w, w)
             rate_limits[label] = {
                 "label": label,
-                "percent_used": round(state.rate_limit_utils[w] * 100, 1),
+                "percent_used": round(utils[w] * 100, 1),
             }
     elif billed_to_api_key(state):
         # What the key was charged, not the session's whole cost, which counts

@@ -3538,8 +3538,7 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "            if False:\n"),
 
     ("an opened session's limit is never put on the State",
-     "        if st.rate_limit_status != \"rejected\" or st.rate_limit_seeded:\n"
-     "            self._adopt_limit_stop(stop)",
+     "        if st.rate_limit_status != \"rejected\":\n            self._adopt_limit_stop(stop)",
      "        if False:\n            self._adopt_limit_stop(stop)"),
 
     ("a /login meanwhile drops the resume, leaving it half-cancelled",
@@ -10409,10 +10408,12 @@ ENCODE_SERVER_MUTATIONS = [
 
 # A copy's transcript keeps the accounts it was written in, and a usage limit
 # reported in another is set aside when it opens; a session shows the limit
-# its account's other sessions hold, marked as theirs and never resumed on.
+# its account holds, as the hub saw its sessions stopped by it, until its own
+# word is newer -- shown only, never acted on.
 # tests/test_move_account_limit.py, and tests/test_move_stops_original.py for
 # what _do_move records.  Not mutated: copy_session_tui's two calls of
-# note_copy, in flows no test drives (they need textual's pilot).
+# note_copy, in flows no test drives (they need textual's pilot); and the
+# record step's is_rate_limited, whose reset check the expiry repeats.
 MOVELIMIT_MODULE_MUTATIONS = [
     ("a limit reported in another account is taken for this account's",
      "            if another_accounts(at):\n                continue\n"
@@ -10422,6 +10423,14 @@ MOVELIMIT_MODULE_MUTATIONS = [
     ("a /compact into another account's limit is taken for this one's",
      "            if text is not None and not another_accounts(at):",
      "            if text is not None:"),
+
+    ("a model's weekly limit stops every model",
+     "    return family is None or family in (model or \"\").lower()",
+     "    return True"),
+
+    ("a model's weekly limit stops a model nobody named",
+     "    return family is None or family in (model or \"\").lower()",
+     "    return family is None or family in (model or \"opus sonnet\").lower()"),
 ]
 
 MOVELIMIT_SESSION_MUTATIONS = [
@@ -10436,6 +10445,11 @@ MOVELIMIT_SESSION_MUTATIONS = [
     ("it left the old account before anything was written there",
      "                       \"until\": time.time() if at is None else at})",
      "                       \"until\": 0.0 if at is None else at})"),
+
+    ("a copy over a moved session keeps that session's record",
+     "    else:\n"
+     "        _session_record_file(\"arrived\", new_id, dest_account).unlink(missing_ok=True)\n",
+     ""),
 
     ("a session never in another account is said to have been",
      "    if all(same_account(s[\"account\"], config_dir) for s in stints):\n"
@@ -10464,23 +10478,19 @@ MOVELIMIT_BRIDGE_MUTATIONS = [
      "            if elsewhere is not None and stop is None:\n",
      "            if False:\n"),
 
-    ("a resume or a hint is armed on another session's report",
-     "        if st.rate_limit_seeded:\n            return None\n"
-     "        reset = limit_resume.effective_reset(",
-     "        reset = limit_resume.effective_reset("),
+    ("the model answering is not the session's own word",
+     "        st.rate_limit_seen_at = time.time()\n        if st.rate_limit_status is None:",
+     "        if st.rate_limit_status is None:"),
 
-    ("its own transcript's limit does not outrank another session's report",
-     "        if st.rate_limit_status != \"rejected\" or st.rate_limit_seeded:",
-     "        if st.rate_limit_status != \"rejected\":"),
-
-    ("its own transcript's limit keeps the other's mark",
-     "        clear_seeded_limit(st)\n        st.rate_limit_status = \"rejected\"",
-     "        st.rate_limit_status = \"rejected\""),
-
-    ("the model answering leaves another session's report up",
-     "        if clear_seeded_limit(st):\n"
-     "            return True             # another session's report: gone with it\n",
+    ("a session that never spoke has no word of its own after an answer",
+     "        if st.rate_limit_status is None:\n"
+     "            st.rate_limit_status = \"allowed\"\n"
+     "            return st.account_limit is not None\n",
      ""),
+
+    ("the bar keeps the account's limit up after an answer",
+     "            return st.account_limit is not None\n",
+     "            return False\n"),
 ]
 
 MOVELIMIT_SERVER_MUTATIONS = [
@@ -10488,87 +10498,88 @@ MOVELIMIT_SERVER_MUTATIONS = [
      "    await asyncio.to_thread(note_copy, new_id, sid, src_cfg, target_cfg)",
      "    pass"),
 
-    ("a new session is not told its account's limit",
-     "    _refresh_account_limit(rt)\n    await br.start()",
+    ("a new session is not shown its account's limit",
+     "    _refresh_account_limits()\n    await br.start()",
      "    await br.start()"),
 
-    ("it is told only once its connect has looked at the transcript",
-     "    _refresh_account_limit(rt)\n    await br.start()",
-     "    await br.start()\n    _refresh_account_limit(rt)"),
-
     ("the ticker never brings it up to date",
-     "    try:\n        _refresh_account_limit(rt)\n",
-     "    try:\n        pass\n"),
+     "        try:\n            _refresh_account_limits()\n        except Exception:\n",
+     "        try:\n            pass\n        except Exception:\n"),
 
-    ("another account's limit is taken",
-     "        if not same_account(getattr(other.config, \"config_dir\", None),\n"
-     "                            getattr(cfg, \"config_dir\", None)):\n"
-     "            continue\n",
+    ("every account's limits are one account's",
+     "        live.append((st, account_key(getattr(cfg, \"config_dir\", None))))",
+     "        live.append((st, \"\"))"),
+
+    ("a session billed to an API key is shown, and gives, the plan's limit",
+     "        if billed_to_api_key(st):\n            st.account_limit = None\n            continue\n",
      ""),
 
-    ("a limit that has reset is taken",
-     "        if is_rate_limited(ost) and (",
-     "        if ost.rate_limit_status == \"rejected\" and ("),
+    ("of two limits of one window, the one that ends first is kept",
+     "        if held is None or st.rate_limit_resets_at > held[\"resets_at\"]:",
+     "        if held is None or st.rate_limit_resets_at < held[\"resets_at\"]:"),
 
-    ("the limit that ends first is taken",
-     "ost.rate_limit_resets_at > held.rate_limit_resets_at",
-     "ost.rate_limit_resets_at < held.rate_limit_resets_at"),
+    ("a limit that has reset is kept",
+     "            if held[\"resets_at\"] <= now or any(",
+     "            if False or any("),
 
-    ("a session on an API key is given the plan's limit",
-     "    if billed_to_api_key(st) or (not st.rate_limit_seeded and (",
-     "    if False or (not st.rate_limit_seeded and ("),
+    ("another account's answer ends this account's limit",
+     "                    k == key and st.rate_limit_status not in (None, \"rejected\")",
+     "                    st.rate_limit_status not in (None, \"rejected\")"),
 
-    ("its own word is overwritten",
-     "    if billed_to_api_key(st) or (not st.rate_limit_seeded and (",
-     "    if billed_to_api_key(st) or (False and ("),
+    ("the holder's own later rejection ends its limit",
+     "                    k == key and st.rate_limit_status not in (None, \"rejected\")",
+     "                    k == key and st.rate_limit_status is not None"),
 
-    ("a session on an API key gives the plan its limit",
-     "                or ost.rate_limit_seeded or billed_to_api_key(ost):",
-     "                or ost.rate_limit_seeded:"),
+    ("an answer from before the limit ends it",
+     "                    and (st.rate_limit_seen_at or 0) > (held[\"hit_at\"] or 0)",
+     "                    and True"),
 
-    ("a report is passed on by a session that only reports it",
-     "                or ost.rate_limit_seeded or billed_to_api_key(ost):",
-     "                or billed_to_api_key(ost):"),
+    ("an answer on another model ends a model's limit",
+     "                    and limit_resume.stops_model(held[\"kind\"], _model_of(st))\n"
+     "                    for st, k in live):",
+     "\n                    for st, k in live):"),
 
-    ("a report stays once no session on the account holds the limit",
-     "    if held is None:\n        if not clear_seeded_limit(st):\n",
-     "    if held is None:\n        if True:\n"),
+    ("an account with none left is kept",
+     "        if not kinds:\n            del _account_limits[key]\n",
+     ""),
 
-    ("a report is never brought up to date",
-     "    if st.rate_limit_seeded and shown == (",
-     "    if st.rate_limit_seeded or shown == ("),
+    ("a model's weekly limit is shown on another model",
+     "                    if limit_resume.stops_model(held[\"kind\"], _model_of(st))]",
+     "                    ]"),
+
+    ("the limit that ends first is shown",
+     "        st.account_limit = max(stopping, key=lambda h: h[\"resets_at\"], default=None)",
+     "        st.account_limit = min(stopping, key=lambda h: h[\"resets_at\"], default=None)"),
+
+    ("a login keeps the old login's limits",
+     "    _account_limits.pop(account_key(cfg_dir), None)\n",
+     ""),
 ]
 
 MOVELIMIT_STATE_MUTATIONS = [
-    ("the reset is not taken",
-     "    state.rate_limit_resets_at = other.rate_limit_resets_at\n", ""),
+    ("its CLI's report is not its own word",
+     "        state.rate_limit_seen_at = time.time()\n        if status == \"rejected\"",
+     "        if status == \"rejected\""),
 
-    ("which window it is is not taken",
-     "    state.rate_limit_type = other.rate_limit_type\n", ""),
+    ("a login keeps the account's limit shown until the next tick",
+     "    state.account_limit = None\n    return changed\n",
+     "    return changed\n"),
 
-    ("the extra-usage reset is not taken",
-     "    state.rate_limit_overage_resets_at = other.rate_limit_overage_resets_at\n", ""),
+    ("an account's limit past its reset is shown",
+     "    if not acct or acct[\"resets_at\"] <= now:\n        return None\n    seen",
+     "    if not acct:\n        return None\n    seen"),
 
-    ("when it was hit is not taken",
-     "    state.rate_limit_hit_at = other.rate_limit_hit_at\n", ""),
+    ("the session's own newer word does not outrank it",
+     "    if seen is not None and seen >= (acct.get(\"hit_at\") or 0):\n        return None\n",
+     ""),
 
-    ("the windows' use is not taken",
-     "    state.rate_limit_utils.update(other.rate_limit_utils)\n", ""),
+    ("the account's limit is never on the bar",
+     "    elif (acct := shown_account_limit(state, now_ts)) is not None:",
+     "    elif (acct := None) is not None:"),
 
-    ("another session's report is not marked as such",
-     "    state.rate_limit_seeded = True\n", ""),
-
-    ("its own CLI's report leaves the other's in place",
-     "    clear_seeded_limit(state)\n    if rl_type in SUBSCRIPTION_RL_TYPES",
-     "    if rl_type in SUBSCRIPTION_RL_TYPES"),
-
-    ("taking a report off takes the session's own word with it",
-     "    if not state.rate_limit_seeded:\n        return False\n    reset_rate_limit(state)",
-     "    reset_rate_limit(state)"),
-
-    ("a report taken off leaves its mark",
-     "    state.rate_limit_reset_bell_fired = False\n    state.rate_limit_seeded = False\n",
-     "    state.rate_limit_reset_bell_fired = False\n"),
+    ("its windows' use is not shown",
+     "        utils = state.rate_limit_utils or (acct or {}).get(\"utils\") or {}",
+     "        utils = state.rate_limit_utils"),
 ]
 
 # A prompt's watchdog reads what the session did -- the status's own busy and
@@ -10622,9 +10633,20 @@ WATCHDOG_APP_MUTATIONS = [
      ""),
 
     ("a prompt sent to one session is judged by another's status",
-     "        // this one replaced): this session's status says nothing about it.\n"
-     "        _clearPromptWatchdog();\n",
-     "        // this one replaced): this session's status says nothing about it.\n"),
+     "        if (_socketAttached) _clearPromptWatchdog();\n",
+     ""),
+
+    ("a socket's first attach drops the watch of what it has just sent",
+     "        if (_socketAttached) _clearPromptWatchdog();",
+     "        _clearPromptWatchdog();"),
+
+    ("a socket never counts as attached",
+     "      _socketAttached = true;\n",
+     ""),
+
+    ("a new socket counts as attached already",
+     "    _socketAttached = false;\n    const sock = new WebSocket(wsUrl);",
+     "    const sock = new WebSocket(wsUrl);"),
 ]
 
 WATCHDOG_STATUS_MUTATIONS = [

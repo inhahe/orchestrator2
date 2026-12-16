@@ -77,6 +77,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 from account import (
     account_dir,
+    account_key,
     account_label,
     adopt_from_environment,
     child_env,
@@ -102,10 +103,8 @@ from state import (
     OWN_KEY_SOURCE,
     State,
     addressable_name,
-    adopt_account_limit,
     apply_api_key_source,
     billed_to_api_key,
-    clear_seeded_limit,
     detect_account_info,
     init_state_from_config,
     is_rate_limited,
@@ -1247,8 +1246,11 @@ async def _propagate_login_to_siblings(
     every other live runtime on the same config dir is re-authenticated to the
     same account.  Update their ``account`` field, clear any sticky auth error
     and stale rate-limit rejection, and push a status refresh — so re-logging in
-    one tab fixes them all instead of the user repeating it per session.
+    one tab fixes them all instead of the user repeating it per session.  The
+    limits the hub saw sessions on this config dir stopped by were the
+    previous login's, so they go too.
     """
+    _account_limits.pop(account_key(cfg_dir), None)
     for other in list(runtimes.values()):
         if other is origin or other.state is None or other.config is None:
             continue
@@ -1267,57 +1269,67 @@ async def _propagate_login_to_siblings(
             log.warning("sibling login-propagate broadcast failed: %r", exc)
 
 
-def _refresh_account_limit(rt: "SessionRuntime") -> bool:
-    """Show on *rt* the usage limit its account is stopped by, as far as the
-    hub knows, for as long as its own CLI and transcript have said nothing of
-    one: the limit another live session on the same account has from its
-    own (not one shown this way), the one that holds longest.  A fresh CLI
-    says nothing until its first request, so without this a session opened
-    on a stopped account -- the copy ``/move`` makes is one -- reads "idle"
-    until it is sent a prompt.  Run as the session opens, before its bridge
-    starts (so the open's look at the transcript finds it there), and on
-    every status tick, so it goes when the account's sessions say the limit
-    is over.  Not for or from a session billed to an API key, which no
-    plan's limit stops.  Marked as such (``rate_limit_seeded``), so no
-    resume or hint is armed on it.  Whether it changed."""
-    st, cfg = rt.state, rt.config
-    if st is None or cfg is None:
-        return False
-    if billed_to_api_key(st) or (not st.rate_limit_seeded and (
-            st.rate_limit_status is not None or st.rate_limit_utils)):
-        return clear_seeded_limit(st)          # its own word, or a key's
-    held: State | None = None
-    for other in list(runtimes.values()):
-        ost = other.state
-        if other is rt or ost is None or other.config is None \
-                or ost.rate_limit_seeded or billed_to_api_key(ost):
+#: The usage limits the hub has seen its sessions stopped by, per account
+#: (``account_key``) and window (``rateLimitType``): ``{"resets_at", "kind",
+#: "hit_at", "utils"}``.  Kept after the session that reported one closes --
+#: the idle teardown closes exactly those, a session stopped by a limit with
+#: no tab -- until the limit resets, or a session it would stop says
+#: otherwise, later than it was hit.
+_account_limits: dict[str, dict[str, dict[str, Any]]] = {}
+
+
+def _refresh_account_limits() -> None:
+    """Bring ``_account_limits`` up to date from the live sessions, and set
+    each session's ``account_limit``: the limit its account holds that would
+    stop it (``limit_resume.stops_model``), the one that holds longest.  The
+    status bar shows it while the session's own word is older
+    (``state.shown_account_limit``): a fresh CLI says nothing until its first
+    request, so without this a session opened on a stopped account -- the
+    copy ``/move`` makes is one -- reads "idle" until it is sent a prompt.
+    Shown only, never acted on.  Not for or from a session billed to an API
+    key, which no plan's limit stops.  Once per status tick, and as a runtime
+    is made."""
+    now = time.time()
+    live = []
+    for rt in list(runtimes.values()):
+        st, cfg = rt.state, rt.config
+        if st is None or cfg is None:
             continue
-        if not same_account(getattr(other.config, "config_dir", None),
-                            getattr(cfg, "config_dir", None)):
+        if billed_to_api_key(st):
+            st.account_limit = None
             continue
-        if is_rate_limited(ost) and (
-                held is None or ost.rate_limit_resets_at > held.rate_limit_resets_at):
-            held = ost
-    if held is None:
-        if not clear_seeded_limit(st):
-            return False
-        log.info("runtime %s: no session on its account is stopped by a usage "
-                 "limit any longer", rt.rid)
-        return True
-    shown = (st.rate_limit_resets_at, st.rate_limit_type, st.rate_limit_hit_at,
-             st.rate_limit_overage_resets_at, dict(st.rate_limit_utils))
-    if st.rate_limit_seeded and shown == (
-            held.rate_limit_resets_at, held.rate_limit_type, held.rate_limit_hit_at,
-            held.rate_limit_overage_resets_at, held.rate_limit_utils):
-        return False
-    if (st.rate_limit_resets_at, st.rate_limit_type) != (
-            held.rate_limit_resets_at, held.rate_limit_type):
-        log.info("runtime %s: its account is stopped by a usage limit until %s, "
-                 "as another session on it says", rt.rid,
-                 time.strftime("%Y-%m-%d %H:%M",
-                               time.localtime(held.rate_limit_resets_at)))
-    adopt_account_limit(st, held)
-    return True
+        live.append((st, account_key(getattr(cfg, "config_dir", None))))
+    # What the sessions hold of their own.
+    for st, key in live:
+        if not is_rate_limited(st, int(now)):
+            continue
+        kinds = _account_limits.setdefault(key, {})
+        kind = st.rate_limit_type or ""
+        held = kinds.get(kind)
+        if held is None or st.rate_limit_resets_at > held["resets_at"]:
+            kinds[kind] = {"resets_at": st.rate_limit_resets_at,
+                           "kind": st.rate_limit_type, "hit_at": st.rate_limit_hit_at,
+                           "utils": dict(st.rate_limit_utils)}
+    # What is over: reset, or answered since by a session it would stop.
+    for key, kinds in list(_account_limits.items()):
+        for kind, held in list(kinds.items()):
+            if held["resets_at"] <= now or any(
+                    k == key and st.rate_limit_status not in (None, "rejected")
+                    and (st.rate_limit_seen_at or 0) > (held["hit_at"] or 0)
+                    and limit_resume.stops_model(held["kind"], _model_of(st))
+                    for st, k in live):
+                del kinds[kind]
+        if not kinds:
+            del _account_limits[key]
+    for st, key in live:
+        stopping = [held for held in _account_limits.get(key, {}).values()
+                    if limit_resume.stops_model(held["kind"], _model_of(st))]
+        st.account_limit = max(stopping, key=lambda h: h["resets_at"], default=None)
+
+
+def _model_of(st: State) -> str | None:
+    """The model a session runs, as far as is known."""
+    return st.model or st.active_model
 
 
 # How long /login's browser sign-in may take, and how often to look.
@@ -1772,12 +1784,6 @@ async def _tick_runtime(rt: SessionRuntime) -> bool:
     driving an infinite loop.
     """
     st, cfg = rt.state, rt.config
-    # Viewers or not: the session list shows its state too.  Never the reason
-    # a tick stops.
-    try:
-        _refresh_account_limit(rt)
-    except Exception:
-        log.debug("account limit refresh failed for %s", rt.rid, exc_info=True)
     if st is None or cfg is None or not rt.clients:
         return False
 
@@ -1872,6 +1878,11 @@ async def _status_ticker() -> None:
         if _hub_going:
             # The tabs have been told the hub is going; see _broadcast_shutdown.
             return
+        # Viewers or not: the session list shows each session's state too.
+        try:
+            _refresh_account_limits()
+        except Exception:
+            log.exception("account limits refresh error")
         for rt in list(runtimes.values()):
             try:
                 await _probe_bg_stalls(rt)
@@ -2377,9 +2388,8 @@ async def _create_runtime(
             name=f"title-{rt.rid}",
         )
 
-    # Before the connect, whose look at the transcript's end
-    # (SDKBridge._limit_on_open) finds the account's limit there.
-    _refresh_account_limit(rt)
+    # So the first status a tab is sent shows its account's limit.
+    _refresh_account_limits()
     await br.start()
     log.info("runtime %s started (cwd=%s, resume=%s, %s)",
              rt.rid, resolved_cwd, seed_id,
@@ -6101,7 +6111,7 @@ async def _do_move(ws: WebSocket, msg: dict[str, Any]) -> None:
     # that another account reported is set aside when the copy opens
     # (SDKBridge._read_open_tail) -- with it the resume --resume-after-limit
     # would arm for that account's reset, and the hint -- and the copy shows
-    # what the hub knows of its own account (_refresh_account_limit).  Carried
+    # what the hub knows of its own account (_refresh_account_limits).  Carried
     # by a move within the account too, which keeps the transcript as it is.
     # The option itself comes along (carry["resume_after_limit"]).
     await asyncio.to_thread(note_copy, new_id, sid, src_cfg, target_cfg)

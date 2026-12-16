@@ -57,12 +57,13 @@ armed for the old account's reset, and with it off the copy was told
 false "worker may be wedged" above. Fixed: every copy (`/move`, the session
 picker) records which accounts its transcript was written in
 (`session.note_copy`, carried copy to copy), and every open sets aside a
-limit reported in another account (`limit_stop_in(elsewhere=)`). A session
-whose own CLI and transcript have said nothing of a limit shows the one
-another session on its account holds (`server._refresh_account_limit`, as it
-opens and on every tick), marked as that session's report: replaced by
-anything its own CLI or transcript says, never passed on, and never resumed
-on. So the copy shows the new account's own limit when the hub knows one, and
+limit reported in another account (`limit_stop_in(elsewhere=)`). The hub
+keeps the limits it saw its sessions stopped by, per account and window,
+past the session that reported one, until the reset, a later word from a
+session it would stop, or a `/login`; a session is shown the one that would
+stop it (a weekly Opus or Sonnet limit only on that model) while its own word
+is older -- display only (`State.account_limit`), so nothing resumes on it.
+So the copy shows the new account's own limit when the hub knows one, and
 idle otherwise. design.md §8, "The old account's usage limit stays behind";
 `tests/test_move_account_limit.py`; mutation targets `movelimit-*`.
 

@@ -130,7 +130,6 @@ from state import (
     addressable_name,
     apply_api_key_source,
     apply_rate_limit_info,
-    clear_seeded_limit,
     call_context_tokens,
     session_compaction,
     carry_cost,
@@ -4624,15 +4623,21 @@ class SDKBridge:
         rejection still on the State is stale (one from before a ``/login`` to
         another account, say).  The CLI's own messages prove nothing; its
         limit message arrives just after the RateLimitEvent that set the
-        rejection.  True when this cleared one, so the caller refreshes the
-        status bar.
+        rejection.  It is also the session's own word, newer than a limit
+        another session on the account reported.  True when this cleared
+        one, its own or the account's it was showing, so the caller refreshes
+        the status bar.
         """
         if self._is_synthetic(msg):
             return False
         self._note_limit_over()
         st = self.state
-        if clear_seeded_limit(st):
-            return True             # another session's report: gone with it
+        # Its own word, newer than any limit another session on the
+        # account reported (state.shown_account_limit).
+        st.rate_limit_seen_at = time.time()
+        if st.rate_limit_status is None:
+            st.rate_limit_status = "allowed"
+            return st.account_limit is not None
         if st.rate_limit_status != "rejected":
             return False
         st.rate_limit_status = "allowed"
@@ -4644,11 +4649,8 @@ class SDKBridge:
     def _stopped_by_limit(self) -> dict | None:
         """The usage limit that has this session stopped, from the State:
         ``{"resets_at", "kind", "hit_at"}``, or None when none has, or
-        nothing says when it resets.  Not a limit another session reported
-        of the account (``rate_limit_seeded``): it did not stop this one."""
+        nothing says when it resets."""
         st = self.state
-        if st.rate_limit_seeded:
-            return None
         reset = limit_resume.effective_reset(
             status=st.rate_limit_status, resets_at=st.rate_limit_resets_at,
             overage_resets_at=st.rate_limit_overage_resets_at)
@@ -4662,7 +4664,6 @@ class SDKBridge:
         RateLimitEvent that reported it at the time would have: a fresh CLI
         has said nothing yet, and the transcript is the CLI's own word."""
         st = self.state
-        clear_seeded_limit(st)
         st.rate_limit_status = "rejected"
         st.rate_limit_resets_at = int(stop["resets_at"])
         st.rate_limit_type = stop.get("kind")
@@ -4740,8 +4741,7 @@ class SDKBridge:
         if stop is None:
             if sent:
                 self._limit_attempts = 0     # the resume worked
-            if self.state.rate_limit_status == "rejected" \
-                    and not self.state.rate_limit_seeded:
+            if self.state.rate_limit_status == "rejected":
                 log.warning("limit resume: a usage limit has the session "
                             "stopped, but nothing says when it resets")
             return
@@ -5061,8 +5061,7 @@ class SDKBridge:
                     f"carry on by itself. Send “continue” to pick it "
                     f"up, or /resume-after-limit on."))
             return
-        # Its own transcript outranks another session's report of the account.
-        if st.rate_limit_status != "rejected" or st.rate_limit_seeded:
+        if st.rate_limit_status != "rejected":
             self._adopt_limit_stop(stop)
         current = self._stopped_by_limit()
         if current is None:

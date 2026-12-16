@@ -134,6 +134,19 @@ def limit_name(kind: str | None) -> str:
     return _LIMIT_NAMES.get(kind or "", "usage limit")
 
 
+#: The windows that hold one model family only, and that family as it appears
+#: in a model's name.
+_MODEL_WINDOWS = {"seven_day_opus": "opus", "seven_day_sonnet": "sonnet"}
+
+
+def stops_model(kind: str | None, model: str | None) -> bool:
+    """Whether a limit of *kind* stops a session on *model* (its name, or
+    None when not known): the weekly Opus or Sonnet limit stops only that
+    family, and is not taken to stop a model nobody has named."""
+    family = _MODEL_WINDOWS.get(kind or "")
+    return family is None or family in (model or "").lower()
+
+
 def effective_reset(*, status: Any, resets_at: Any,
                     overage_resets_at: Any = None) -> int | None:
     """When a rejected limit lets the session go again for free.

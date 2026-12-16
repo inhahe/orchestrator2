@@ -42,8 +42,9 @@ import session  # noqa: E402
 from config import parse_args  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
 from session_runtime import SessionRuntime  # noqa: E402
-from state import (apply_rate_limit_info, busy_state,  # noqa: E402
-                   init_state_from_config, is_rate_limited, state_to_status_dict)
+from state import (apply_rate_limit_info, busy_state, in_bg_wait,  # noqa: E402
+                   init_state_from_config, is_rate_limited, shown_account_limit,
+                   state_to_status_dict)
 
 SID = "11111111-2222-3333-4444-555555555555"
 SRC = "99999999-2222-3333-4444-555555555555"
@@ -189,6 +190,15 @@ def test_a_round_trip_keeps_its_own_accounts_limit(tmp_path):
     assert elsewhere(2500.0) is False, "written here since"
 
 
+def test_a_copy_over_a_moved_session_does_not_keep_its_record(tmp_path):
+    """The session picker can copy over a session; what it records is the
+    new transcript's, not the old one's."""
+    a, b = _acct(tmp_path, "a"), _acct(tmp_path, "b")
+    session.note_copy(SID, SRC, a, b, at=1000.0)
+    session.note_copy(SID, "33333333-3333-3333-3333-333333333333", b, b)
+    assert session.account_stints(SID, b) == []
+
+
 def test_an_unusable_record_is_none(tmp_path):
     a, b = _acct(tmp_path, "a"), _acct(tmp_path, "b")
     session._save_session_record("arrived", SID, {"stints": [{"account": a}]}, b)
@@ -274,13 +284,14 @@ def test_without_an_arrival_the_limit_is_the_sessions_own_as_before(tmp_path,
 # ---------------------------------------------------------------------------
 
 def _runtime(tmp_path, rid, account, *, until=None, kind="seven_day", api_key=None,
-             utils=None):
+             utils=None, model="claude-opus-5-5"):
     argv = ["--cwd", str(tmp_path), "--config-dir", str(tmp_path / account)]
     cfg = parse_args(argv)
     if api_key:
         import dataclasses
         cfg = dataclasses.replace(cfg, api_key=api_key)
     st = init_state_from_config(cfg)
+    st.model = model
     if until is not None:
         st.rate_limit_status = "rejected"
         st.rate_limit_resets_at = until
@@ -291,127 +302,162 @@ def _runtime(tmp_path, rid, account, *, until=None, kind="seven_day", api_key=No
     return SessionRuntime(config=cfg, state=st, rid=rid)
 
 
-def _seeded(monkeypatch, new, *others):
-    monkeypatch.setattr(server, "runtimes", {r.rid: r for r in (new, *others)})
-    server._refresh_account_limit(new)
-    return new.state
+@pytest.fixture(autouse=True)
+def _no_limits_seen(monkeypatch):
+    monkeypatch.setattr(server, "_account_limits", {})
+
+
+def _seen(monkeypatch, *rts):
+    """Make *rts* the hub's sessions and let it look; the first one's State."""
+    monkeypatch.setattr(server, "runtimes", {r.rid: r for r in rts})
+    server._refresh_account_limits()
+    return rts[0].state
 
 
 def test_a_session_opened_on_a_stopped_account_says_so(tmp_path, monkeypatch, now):
     until = int(now) + 86400
-    st = _seeded(monkeypatch, _runtime(tmp_path, "new", "b"),
-                 _runtime(tmp_path, "sib", "b", until=until,
-                          utils={"seven_day": 1.0, "five_hour": 0.4}))
-    assert is_rate_limited(st) and st.rate_limit_resets_at == until
-    assert st.rate_limit_seeded, "not marked as another session's report"
-    assert st.rate_limit_type == "seven_day"
-    assert st.rate_limit_hit_at == until - 7 * 86400
-    assert st.rate_limit_overage_resets_at == until - 3600
-    assert st.rate_limit_utils == {"seven_day": 1.0, "five_hour": 0.4}
-    assert busy_state(st)[0].startswith("rate limited")
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"),
+               _runtime(tmp_path, "sib", "b", until=until,
+                        utils={"seven_day": 1.0, "five_hour": 0.4}))
+    assert shown_account_limit(st) == {"resets_at": until, "kind": "seven_day",
+                                       "hit_at": until - 7 * 86400,
+                                       "utils": {"seven_day": 1.0, "five_hour": 0.4}}
+    assert busy_state(st)[0].startswith("rate limited · resets")
+    st.is_subscription = True
+    status = state_to_status_dict(st, parse_args([]))
+    assert status["busy_class"] == "error"
+    assert status["rate_limits"]["7d"]["percent_used"] == 100.0, "no figures shown"
+    # Shown, not its own: nothing reads it as what stopped this session.
+    assert st.rate_limit_status is None and not is_rate_limited(st)
 
 
 def test_another_accounts_limit_is_not_taken(tmp_path, monkeypatch, now):
-    st = _seeded(monkeypatch, _runtime(tmp_path, "new", "b"),
-                 _runtime(tmp_path, "old", "a", until=int(now) + 86400))
-    assert not is_rate_limited(st) and st.rate_limit_status is None
-    assert st.rate_limit_utils == {}
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"),
+               _runtime(tmp_path, "old", "a", until=int(now) + 86400))
+    assert shown_account_limit(st) is None
 
 
 def test_a_limit_that_has_reset_is_not_taken(tmp_path, monkeypatch, now):
-    st = _seeded(monkeypatch, _runtime(tmp_path, "new", "b"),
-                 _runtime(tmp_path, "sib", "b", until=int(now) - 60))
-    assert st.rate_limit_status is None
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"),
+               _runtime(tmp_path, "sib", "b", until=int(now) - 60))
+    assert shown_account_limit(st) is None
 
 
 def test_the_limit_that_holds_longest_is_taken(tmp_path, monkeypatch, now):
-    st = _seeded(monkeypatch, _runtime(tmp_path, "new", "b"),
-                 _runtime(tmp_path, "s1", "b", until=int(now) + 3600, kind="five_hour"),
-                 _runtime(tmp_path, "s2", "b", until=int(now) + 86400),
-                 _runtime(tmp_path, "s3", "b", until=int(now) + 600, kind="five_hour"))
-    assert st.rate_limit_resets_at == int(now) + 86400
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"),
+               _runtime(tmp_path, "s1", "b", until=int(now) + 3600, kind="five_hour"),
+               _runtime(tmp_path, "s2", "b", until=int(now) + 86400),
+               _runtime(tmp_path, "s4", "b", until=int(now) + 7200),
+               _runtime(tmp_path, "s3", "b", until=int(now) + 600, kind="five_hour"))
+    assert shown_account_limit(st)["resets_at"] == int(now) + 86400
 
 
 def test_no_plan_limit_for_or_from_a_session_on_an_api_key(tmp_path,
                                                            monkeypatch, now):
-    keyed = _seeded(monkeypatch, _runtime(tmp_path, "new", "b", api_key="sk-x"),
-                    _runtime(tmp_path, "sib", "b", until=int(now) + 86400))
-    assert keyed.rate_limit_status is None, "an API key is no plan's"
+    keyed = _seen(monkeypatch, _runtime(tmp_path, "new", "b", api_key="sk-x"),
+                  _runtime(tmp_path, "sib", "b", until=int(now) + 86400))
+    assert keyed.account_limit is None, "an API key is no plan's"
+    server._account_limits.clear()
     billed = _runtime(tmp_path, "sib3", "b", until=int(now) + 86400)
     billed.state.api_key_source = "ANTHROPIC_API_KEY"   # its CLI said so
-    plain = _seeded(monkeypatch, _runtime(tmp_path, "new3", "b"), billed)
-    assert plain.rate_limit_status is None, "a session billed to a key gave its limit"
+    plain = _seen(monkeypatch, _runtime(tmp_path, "new3", "b"), billed)
+    assert plain.account_limit is None, "a session billed to a key gave its limit"
 
 
-def test_it_goes_when_no_session_on_the_account_is_stopped_any_longer(
-        tmp_path, monkeypatch, now):
-    """The account's own sessions said the limit is over: so is the report."""
-    sib = _runtime(tmp_path, "sib", "b", until=int(now) + 86400, utils={"seven_day": 1.0})
-    new = _runtime(tmp_path, "new", "b")
-    st = _seeded(monkeypatch, new, sib)
-    assert is_rate_limited(st)
-    sib.state.rate_limit_status = "allowed"        # its model answered
-    sib.state.rate_limit_resets_at = None
-    assert server._refresh_account_limit(new) is True
-    assert not is_rate_limited(st) and not st.rate_limit_seeded
-    assert st.rate_limit_utils == {}, "the report's figures went with it"
-    assert server._refresh_account_limit(new) is False, "nothing more to do"
+def test_a_models_weekly_limit_stops_only_that_model(tmp_path, monkeypatch, now):
+    opus_limit = _runtime(tmp_path, "sib", "b", until=int(now) + 86400,
+                          kind="seven_day_opus")
+    sonnet = _seen(monkeypatch, _runtime(tmp_path, "s", "b", model="claude-sonnet-4-5"),
+                   opus_limit)
+    assert shown_account_limit(sonnet) is None, "an Opus limit on a Sonnet session"
+    opus = _seen(monkeypatch, _runtime(tmp_path, "o", "b"), opus_limit)
+    assert shown_account_limit(opus) is not None
+    unknown = _seen(monkeypatch, _runtime(tmp_path, "u", "b", model=None), opus_limit)
+    assert shown_account_limit(unknown) is None, "taken to stop a model nobody named"
 
 
-def test_it_follows_what_the_accounts_sessions_say(tmp_path, monkeypatch, now):
-    sib = _runtime(tmp_path, "sib", "b", until=int(now) + 3600, kind="five_hour")
-    new = _runtime(tmp_path, "new", "b")
-    st = _seeded(monkeypatch, new, sib)
-    assert st.rate_limit_resets_at == int(now) + 3600
-    sib.state.rate_limit_resets_at = int(now) + 86400   # the weekly one now
-    sib.state.rate_limit_type = "seven_day"
-    assert server._refresh_account_limit(new) is True
-    assert (st.rate_limit_resets_at, st.rate_limit_type) == (int(now) + 86400, "seven_day")
-
-
-def test_a_report_is_not_passed_on_from_a_session_that_only_reports_it(
-        tmp_path, monkeypatch, now):
-    """Or a limit the account's sessions no longer hold would live on in the
-    sessions opened afterwards, copied from each other."""
+def test_it_outlives_the_session_that_reported_it(tmp_path, monkeypatch, now):
+    """The idle teardown closes a session stopped by a limit with no tab: the
+    account is no less stopped."""
     sib = _runtime(tmp_path, "sib", "b", until=int(now) + 86400)
-    first = _runtime(tmp_path, "first", "b")
-    assert is_rate_limited(_seeded(monkeypatch, first, sib))
-    later = _seeded(monkeypatch, _runtime(tmp_path, "later", "b"), first)
-    assert later.rate_limit_status is None
+    new = _runtime(tmp_path, "new", "b")
+    _seen(monkeypatch, new, sib)
+    st = _seen(monkeypatch, new)                    # sib is gone
+    assert shown_account_limit(st)["resets_at"] == int(now) + 86400
 
 
-def test_its_own_word_is_not_overwritten(tmp_path, monkeypatch, now):
-    own = _runtime(tmp_path, "own", "b")
-    own.state.rate_limit_status = "allowed"         # its CLI said so
-    st = _seeded(monkeypatch, own, _runtime(tmp_path, "sib", "b", until=int(now) + 86400))
-    assert st.rate_limit_status == "allowed" and not st.rate_limit_seeded
+def test_it_goes_when_a_session_it_would_stop_answers_after_it(
+        tmp_path, monkeypatch, now):
+    sib = _runtime(tmp_path, "sib", "b", until=int(now) + 86400,
+                   utils={"seven_day": 1.0})
+    other = _runtime(tmp_path, "other", "b")
+    new = _runtime(tmp_path, "new", "b")
+    st = _seen(monkeypatch, new, sib, other)
+    assert shown_account_limit(st) is not None
+    # Its CLI reporting the limit again is no answer.
+    sib.state.rate_limit_seen_at = sib.state.rate_limit_hit_at + 60
+    _seen(monkeypatch, new, sib, other)
+    assert shown_account_limit(st) is not None, "a later rejection ended it"
+    # An answer from before the limit was hit says nothing about it.
+    other.state.rate_limit_status = "allowed"
+    other.state.rate_limit_seen_at = sib.state.rate_limit_hit_at - 60
+    _seen(monkeypatch, new, sib, other)
+    assert shown_account_limit(st) is not None, "an older word dropped it"
+    # The one that held it answers: the limit is over.
+    sib.state.rate_limit_status = "allowed"
+    sib.state.rate_limit_seen_at = now
+    _seen(monkeypatch, new, sib, other)
+    assert shown_account_limit(st) is None and server._account_limits == {}
 
 
-def test_its_own_report_replaces_another_sessions(tmp_path, monkeypatch, now):
-    """When its CLI reports the limit, the rejection begins here: its own
-    time, its own bell."""
-    st = _seeded(monkeypatch, _runtime(tmp_path, "new", "b"),
-                 _runtime(tmp_path, "sib", "b", until=int(now) + 86400))
+def test_an_answer_on_another_model_does_not_end_a_models_limit(
+        tmp_path, monkeypatch, now):
+    opus_limit = _runtime(tmp_path, "sib", "b", until=int(now) + 86400,
+                          kind="seven_day_opus")
+    sonnet = _runtime(tmp_path, "s", "b", model="claude-sonnet-4-5")
+    sonnet.state.rate_limit_status = "allowed"
+    sonnet.state.rate_limit_seen_at = now
+    st = _seen(monkeypatch, _runtime(tmp_path, "o", "b"), opus_limit, sonnet)
+    assert shown_account_limit(st) is not None
+
+
+def test_its_own_newer_word_outranks_it(tmp_path, monkeypatch, now):
+    """The review's case: the model answered, so this session is not
+    stopped, whatever the other session holds -- on this tick and the next."""
+    from claude_agent_sdk import AssistantMessage, TextBlock
+    br, st, _ = _bridge(tmp_path, monkeypatch)
+    new = SessionRuntime(config=br.config, state=st, rid="new")
+    sib = _runtime(tmp_path, "sib", "acct-b", until=int(now) + 86400)
+    _seen(monkeypatch, new, sib)
+    assert shown_account_limit(st) is not None
+    assert br._note_assistant_message(AssistantMessage(
+        content=[TextBlock(text="on it")], model="claude-opus-5-5")) is True
+    assert shown_account_limit(st) is None
+    _seen(monkeypatch, new, sib)
+    assert shown_account_limit(st) is None, "the next tick showed it again"
+    assert st.rate_limit_status == "allowed"
+
+
+def test_its_own_report_of_the_limit_begins_here(tmp_path, monkeypatch, now):
+    """Its CLI reports the limit: its own rejection, its own time and bell."""
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"),
+               _runtime(tmp_path, "sib", "b", until=int(now) + 86400))
     st.bell_events = {"rate-hit"}
     before = time.time()
     apply_rate_limit_info(st, {"status": "rejected", "resets_at": int(now) + 7200,
                                "rate_limit_type": "five_hour"})
-    assert not st.rate_limit_seeded
-    assert st.rate_limit_hit_at >= before, "the other session's hit time stayed"
-    assert st.rate_limit_resets_at == int(now) + 7200
+    assert is_rate_limited(st) and st.rate_limit_hit_at >= before
     assert st.pending_bell == "rate-hit"
+    assert shown_account_limit(st) is None, "its own limit is the one shown"
 
 
-def test_nothing_resumes_on_another_sessions_report(tmp_path, monkeypatch, now):
+def test_nothing_resumes_on_another_sessions_limit(tmp_path, monkeypatch, now):
     """No resume, no hint: it did not stop this session."""
     _write(tmp_path / f"{SID}.jsonl", [_prompt("go", now - 900)])
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     sib = _runtime(tmp_path, "sib", "acct-b", until=int(now) + 86400)
-    monkeypatch.setattr(server, "runtimes",
-                        {"new": SessionRuntime(config=br.config, state=st, rid="new"),
-                         "sib": sib})
-    server._refresh_account_limit(server.runtimes["new"])
-    assert is_rate_limited(st) and st.rate_limit_seeded
+    _seen(monkeypatch, SessionRuntime(config=br.config, state=st, rid="new"), sib)
+    assert shown_account_limit(st) is not None
 
     async def go():
         await br._after_limit_turn()
@@ -429,47 +475,35 @@ def test_nothing_resumes_on_another_sessions_report(tmp_path, monkeypatch, now):
         br._cancel_limit_resume(forget=False)
 
 
-def test_its_own_transcripts_limit_outranks_another_sessions(tmp_path,
-                                                             monkeypatch, now):
+def test_nor_does_it_keep_the_bell_for_a_finished_task_from_ringing(
+        tmp_path, monkeypatch, now):
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"),
+               _runtime(tmp_path, "sib", "b", until=int(now) + 86400))
+    assert shown_account_limit(st) is not None
+    assert in_bg_wait(st), "a session only shown its account's limit is not stopped"
+
+
+def test_its_own_transcripts_limit_is_its_own(tmp_path, monkeypatch, now):
     """Opened with its own limit at the end of its transcript: that is the one
-    it was stopped by, at its own time."""
+    it was stopped by, at its own time, and the one shown."""
     _stopped_copy(tmp_path, now, arrived=False)
     br, st, sent = _bridge(tmp_path, monkeypatch)
     sib = _runtime(tmp_path, "sib", "acct-b", until=int(now) + 3600, kind="five_hour")
-    monkeypatch.setattr(server, "runtimes",
-                        {"new": SessionRuntime(config=br.config, state=st, rid="new"),
-                         "sib": sib})
-    server._refresh_account_limit(server.runtimes["new"])
-    assert st.rate_limit_seeded
+    _seen(monkeypatch, SessionRuntime(config=br.config, state=st, rid="new"), sib)
     try:
         _open(br)
-        assert not st.rate_limit_seeded
-        assert st.rate_limit_resets_at == int(now) + 86400
+        assert is_rate_limited(st) and st.rate_limit_resets_at == int(now) + 86400
         assert st.rate_limit_hit_at == pytest.approx(now - 800, abs=1)
+        assert busy_state(st)[0].startswith("rate limited")
     finally:
         br._cancel_limit_resume(forget=False)
 
 
-def test_the_model_answering_takes_another_sessions_report_away(tmp_path,
-                                                               monkeypatch, now):
-    from claude_agent_sdk import AssistantMessage, TextBlock
-    br, st, _ = _bridge(tmp_path, monkeypatch)
-    monkeypatch.setattr(server, "runtimes",
-                        {"new": SessionRuntime(config=br.config, state=st, rid="new"),
-                         "sib": _runtime(tmp_path, "sib", "acct-b",
-                                         until=int(now) + 86400)})
-    server._refresh_account_limit(server.runtimes["new"])
-    assert st.rate_limit_seeded
-    assert br._note_assistant_message(AssistantMessage(
-        content=[TextBlock(text="on it")], model="claude-opus-5-5")) is True
-    assert not is_rate_limited(st) and not st.rate_limit_seeded
-
-
-def test_a_new_runtime_knows_its_accounts_limit_before_it_connects(tmp_path,
-                                                                   monkeypatch, now):
-    """So the open's look at the transcript finds it there."""
+def test_a_new_runtime_knows_its_accounts_limit_as_it_opens(tmp_path,
+                                                           monkeypatch, now):
+    """So the first status a tab is sent shows it."""
     sib = _runtime(tmp_path, "sib", "b", until=int(now) + 86400)
-    monkeypatch.setattr(server, "config", parse_args([]))
+    monkeypatch.setattr(server, "config", parse_args(["--model", "claude-opus-5-5"]))
     monkeypatch.setattr(server, "runtimes", {"sib": sib})
     seen: dict = {}
 
@@ -478,7 +512,7 @@ def test_a_new_runtime_knows_its_accounts_limit_before_it_connects(tmp_path,
             self.st = st
 
         async def start(self):
-            seen["stopped"] = is_rate_limited(self.st)
+            seen["shown"] = shown_account_limit(self.st) is not None
 
     async def nothing(*a, **k):
         pass
@@ -487,19 +521,84 @@ def test_a_new_runtime_knows_its_accounts_limit_before_it_connects(tmp_path,
     monkeypatch.setattr(server, "_push_session_list", nothing)
     rt = asyncio.run(server._create_runtime(cwd=str(tmp_path), no_continue=True,
                                             config_dir=str(tmp_path / "b")))
-    assert seen == {"stopped": True}
-    assert rt.state.rate_limit_resets_at == int(now) + 86400
+    assert seen == {"shown": True}
+    assert shown_account_limit(rt.state)["resets_at"] == int(now) + 86400
 
 
-def test_the_ticker_keeps_it_current_with_or_without_viewers(tmp_path,
-                                                            monkeypatch, now):
-    """The session list shows a session's state whether or not a tab does."""
+def test_the_ticker_keeps_it_current(tmp_path, monkeypatch, now):
+    """Every pass, viewers or not: the session list shows its state too."""
     sib = _runtime(tmp_path, "sib", "b", until=int(now) + 86400)
     new = _runtime(tmp_path, "new", "b")
     monkeypatch.setattr(server, "runtimes", {"sib": sib, "new": new})
-    assert not new.clients
-    asyncio.run(server._tick_runtime(new))
-    assert is_rate_limited(new.state)
+    monkeypatch.setattr(server, "_hub_going", False)
+    monkeypatch.setattr(server, "_lobby_targets", lambda: set())
+    naps = []
+
+    async def nap(_s):
+        naps.append(_s)
+        if len(naps) > 1:
+            server._hub_going = True
+
+    monkeypatch.setattr(server.asyncio, "sleep", nap)
+    asyncio.run(server._status_ticker())
+    assert shown_account_limit(new.state) is not None
+
+
+def test_a_limit_that_has_reset_is_forgotten(tmp_path, monkeypatch, now):
+    """The session that held it may be long closed."""
+    server._account_limits["k"] = {"five_hour": {
+        "resets_at": int(now) - 1, "kind": "five_hour", "hit_at": now - 3600,
+        "utils": {}}}
+    _seen(monkeypatch, _runtime(tmp_path, "new", "b"))
+    assert server._account_limits == {}
+
+
+def test_a_limit_past_its_reset_is_not_shown_before_the_next_tick(tmp_path, now):
+    st = _runtime(tmp_path, "new", "b").state
+    st.account_limit = {"resets_at": int(now) - 1, "kind": "five_hour",
+                        "hit_at": now - 3600, "utils": {}}
+    assert shown_account_limit(st) is None
+
+
+def test_another_accounts_answer_does_not_end_it(tmp_path, monkeypatch, now):
+    sib = _runtime(tmp_path, "sib", "b", until=int(now) + 86400)
+    elsewhere = _runtime(tmp_path, "el", "a")
+    elsewhere.state.rate_limit_status = "allowed"
+    elsewhere.state.rate_limit_seen_at = now
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"), sib, elsewhere)
+    assert shown_account_limit(st) is not None
+
+
+def test_its_cli_saying_it_is_not_stopped_outranks_it(tmp_path, monkeypatch, now):
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"),
+               _runtime(tmp_path, "sib", "b", until=int(now) + 86400))
+    apply_rate_limit_info(st, {"status": "allowed", "rate_limit_type": "seven_day"})
+    assert shown_account_limit(st) is None
+
+
+def test_a_login_forgets_the_old_logins_limits(tmp_path, monkeypatch, now):
+    """A /login can put another account in the same config dir."""
+    sib = _runtime(tmp_path, "sib", "b", until=int(now) + 86400)
+    new = _runtime(tmp_path, "new", "b")
+    st = _seen(monkeypatch, new, sib)
+    assert server._account_limits
+    sib.state.rate_limit_status = None              # the login reset its State
+    asyncio.run(server._propagate_login_to_siblings(
+        sib, str(tmp_path / "b"), {"email": "x@example.invalid"}))
+    assert server._account_limits == {}
+    _seen(monkeypatch, new, sib)
+    assert shown_account_limit(st) is None
+
+
+def test_a_login_takes_the_shown_limit_off_at_once(tmp_path, monkeypatch, now):
+    """Not shown in the status sent as the sign-in completes, before the hub
+    looks again: it was the old login's."""
+    from state import reset_rate_limit
+    st = _seen(monkeypatch, _runtime(tmp_path, "new", "b"),
+               _runtime(tmp_path, "sib", "b", until=int(now) + 86400))
+    assert shown_account_limit(st) is not None
+    reset_rate_limit(st)
+    assert shown_account_limit(st) is None
 
 
 def test_the_session_pickers_copy_records_where_it_was_too(tmp_path):

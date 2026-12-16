@@ -16,6 +16,7 @@ const App = (() => {
   let _isBusy = false;
   let _isConnecting = false;       // the session's CLI is (re)connecting
   let _turnRunning = false;        // a turn is running (the status's `busy`)
+  let _socketAttached = false;     // the current socket has been attached once
   let _serverShutdown = false;
   // Did _we_ give up, as opposed to the server telling us it was going away?
   // Both latch _serverShutdown, but only our own impatience is ours to reverse
@@ -245,6 +246,7 @@ const App = (() => {
     // The resume position has already moved past it, so it must be on screen.
     _endCatchUp();
 
+    _socketAttached = false;
     const sock = new WebSocket(wsUrl);
     ws = sock;
 
@@ -811,10 +813,13 @@ const App = (() => {
         _stream = (s.rid && msg.epoch)
           ? { rid: s.rid, epoch: msg.epoch, seq: msg.seq || 0 }
           : null;
-        // A prompt still watched was sent to another session (or on a socket
-        // this one replaced): this session's status says nothing about it.
-        _clearPromptWatchdog();
+        // A prompt still watched was sent to the session this socket showed
+        // before: this one's status says nothing about it.  Not on a
+        // socket's first attach, whose watch is for what it has just sent
+        // -- the prompts typed while it was down (_flushPending).
+        if (_socketAttached) _clearPromptWatchdog();
       }
+      _socketAttached = true;
       // A resumed attach is followed by everything this tab missed, back to
       // back, up to the hub's position now (msg.seq).  Drawn a message at a
       // time, a long backlog takes seconds, repainting all the way, so

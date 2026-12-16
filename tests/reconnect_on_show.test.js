@@ -2425,6 +2425,27 @@ test('a prompt watched on one session is dropped when the tab goes to another', 
          'the other session was told about a prompt it was never sent');
 });
 
+test('a prompt typed while disconnected keeps its watch through the next attach', (h) => {
+  // The tab sends it as soon as a hub answers, before the attach it answers
+  // with (here a restarted hub's, so not a resume): that attach is not
+  // another session's, and must not take the watch away.
+  idleSession(h);
+  h.live.drop(1006);
+  typeCommand(h, 'while it was down');
+  h.advance(1500);                          // the backoff's next socket
+  h.live.accept();
+  h.live.deliver({ type: 'attached', session: { rid: 's1', cwd: 'D:\\x' },
+                   epoch: 'e9', seq: 0 });
+  const sent = h.live.sent.map((t) => JSON.parse(t))
+    .find((m) => m.text === 'while it was down');
+  assert(sent && sent.prompt_id, 'it was not sent, or not watched');
+  ack(h, sent, 'enqueued');
+  statusOf(h, { busy_class: 'idle', busy_label: 'idle', busy: false,
+                connecting: false });
+  h.advance(8000);
+  assert(shownTimes(h, WEDGED) === 1, 'a prompt the session never ran went unreported');
+});
+
 test('a hub that does not say busy is read by its label', (h) => {
   // One started before this page's code, which the hub serves from disk.
   idleSession(h);

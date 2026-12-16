@@ -62,6 +62,18 @@ def same_account(a: str | None, b: str | None) -> bool:
     return _same_path(account_dir(a), account_dir(b))
 
 
+def account_key(config_dir: str | None) -> str:
+    """Account *config_dir* (None: the hub's) as a key: equal for two exactly
+    when ``same_account`` says they are one, so a lookup costs one resolve
+    rather than one per comparison."""
+    path = account_dir(config_dir)
+    try:
+        path = path.resolve()
+    except OSError:
+        path = path.absolute()
+    return os.path.normcase(str(path))
+
+
 def adopt_from_environment(given: str | None = None) -> str | None:
     """Make this process's account its own, out of its environment.
 

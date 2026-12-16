@@ -1478,13 +1478,16 @@ def note_copy(new_id: str, src_id: str, src_account: str | None,
     """Record, for *new_id* in account *dest_account*, the accounts the
     transcript it was copied from (*src_id*, in *src_account*) was written
     in: *src_id*'s own record, and -- a copy into another account -- its
-    account until *at*, else now.  Nothing for a session never in another."""
+    account until *at*, else now.  None for a session never in another, and
+    none left over from a session copied over (the session picker can)."""
     stints = account_stints(src_id, src_account)
     if not same_account(src_account, dest_account):
         stints.append({"account": str(account_dir(src_account)),
                        "until": time.time() if at is None else at})
     if stints:
         _save_session_record("arrived", new_id, {"stints": stints}, dest_account)
+    else:
+        _session_record_file("arrived", new_id, dest_account).unlink(missing_ok=True)
 
 
 def account_stints(session_id: str | None,
