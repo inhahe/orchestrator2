@@ -78,12 +78,16 @@ OUTPUT_SEARCH_PROBES = 4
 # Anchored on the task file itself, `tasks/<id>.output`: a lazy match on the
 # first ".output" would stop inside a temp root named like `build.outputs`.
 _STATED_OUTPUT = re.compile(
-    r"Output is being written to: (.+?[\\/]tasks[\\/][^\\/\s]+\.output)")
+    r"(?:Output is being written to|output_file): "
+    r"(.+?[\\/]tasks[\\/][^\\/\s]+\.output)")
 
 
 def stated_output_path(result_text: str | None) -> str | None:
-    """The output file a background shell task's starting tool result names
-    ("Output is being written to: ..."), or None when it names none.
+    """The output file a background task's starting tool result names, or
+    None when it names none: a shell task's ("Output is being written to:
+    ..."), or a background agent's launch ("output_file: ...", 2.1.321).
+    The agent's is its transcript, which its row reads its last reply from
+    when it ends (tool_manager.read_task_output).
 
     This is the CLI's own word on the path, so it holds whatever the CLI's
     temp root and folder naming are -- including a ``CLAUDE_CODE_TMPDIR`` set

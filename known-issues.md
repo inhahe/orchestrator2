@@ -1,5 +1,22 @@
 # Known issues / tech debt — orchestrator2
 
+## A background agent that ended quickly showed no reply in its row — FIXED (2026-12-16)
+
+A finished background task's row in the chat shows what it wrote; for a
+background agent, its last reply, read from its transcript (the task's output
+file). Measured against 2.1.321 while building `--verbatim-agent-reports`:
+the `task_updated` that ends an agent names no output file, and the
+`task_notification` that does comes a millisecond later as its duplicate,
+which is ignored (the hub log shows every agent completing "via
+task_updated"). So the row read the file the task's start had stated, and
+`bg_stall.stated_output_path` knew only a shell's wording ("Output is being
+written to: …"), not the agent's launch ("output_file: …"). The file was
+known only once the stall probe had searched it out, which runs every 15 s
+at most: an agent that ended before that showed no reply. Fixed: the launch's
+wording is read too, so the row has the file from the agent's start.
+`tests/test_bg_task_output.py` (the measured sequence, through the bridge),
+`tests/test_bg_stall.py`; mutation target `bgstall`.
+
 ## `/move` does not take the session's model or effort to the copy — OPEN (found 2026-12-16)
 
 `_move_carry` (server.py) reads the queue, wakeup, background tasks, name,

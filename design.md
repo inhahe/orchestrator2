@@ -1473,6 +1473,12 @@ for 4.8 s and each tab's main thread for 0.8 s (§5). Now:
 - The file the ending message names is read, else, or if it cannot be, the
   one the task's start stated. A read that fails costs only the output: the
   completion is booked before it, and its row, bell and wakeup still come.
+  For a background agent that is the one its start stated: measured against
+  2.1.321, the `task_updated` that ends it names no file, and the
+  notification that does is its duplicate. Its launch result names it
+  ("output_file: …"); until 2026-12-16 only the shell's wording was read, so
+  an agent's row had its file only once the stall probe had searched it
+  out, and one that ended before the first probe showed no reply.
 - A task never seen to start is shown once, though its end too comes twice
   (`_unknown_tasks_ended`); it used to be drawn twice.
 
@@ -1865,7 +1871,8 @@ removes a row or invents a completion. It decides whether a task is still
   `<temp>/claude/<project folder>/<session>/tasks/<task id>.output`; a
   size/mtime that has not moved is a task producing nothing. The path is the
   one the task's starting tool result states ("Output is being written to:
-  …", `bg_stall.stated_output_path`), recorded once on the entry
+  …", or for a background agent's launch "output_file: …",
+  `bg_stall.stated_output_path`), recorded once on the entry
   (`output_path`): by `tool_manager.complete_tool` when the result arrives
   after `task_started`, by the `task_started` handler from `tool_history` when
   it arrived before. It is the CLI's own word, right whatever its temp root

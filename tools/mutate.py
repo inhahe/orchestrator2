@@ -2452,8 +2452,13 @@ BGSTALL_MUTATIONS = [
 
     ("the stated path ends at the first '.output' anywhere in it, so a temp "
      "root named like build.outputs is cut short",
-     '    r"Output is being written to: (.+?[\\\\/]tasks[\\\\/][^\\\\/\\s]+\\.output)")',
-     '    r"Output is being written to: (.+?\\.output)")'),
+     '    r"(.+?[\\\\/]tasks[\\\\/][^\\\\/\\s]+\\.output)")',
+     '    r"(.+?\\.output)")'),
+
+    ("an agent's launch is not read for its output file, so an agent that "
+     "ends before the stall probe finds it shows no reply",
+     '    r"(?:Output is being written to|output_file): "',
+     '    r"(?:Output is being written to): "'),
 
     ("the stated path keeps the words around it, so no stated file is ever "
      "found",
@@ -9641,9 +9646,10 @@ OFFLOOP_SERVER_MUTATIONS = [
 
     ("/history reads the transcript on the event loop",
      "            count, history_msgs, _orphans, todos = await asyncio.to_thread(\n"
-     "                functools.partial(render_session_history, jsonl, **cap))\n",
+     "                functools.partial(render_session_history, jsonl, **cap,\n"
+     "                                  agent_reports=state.verbatim_agent_reports))\n",
      "            count, history_msgs, _orphans, todos = render_session_history(\n"
-     "                jsonl, **cap)\n"),
+     "                jsonl, **cap, agent_reports=state.verbatim_agent_reports)\n"),
 
     ("/history N shows the default number of records",
      "    trouble = await _send_session_history(ws, state, jsonl, max_history=limit,\n",

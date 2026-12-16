@@ -136,6 +136,45 @@ def test_a_named_file_that_is_gone_falls_back_to_the_stated_one(tmp_path):
     assert [m["output"] for m in _completions(sent)] == [REPLY]
 
 
+def test_an_agent_that_ends_before_any_probe_shows_its_reply(tmp_path):
+    """As 2.1.321 sends it: the task_updated that ends an agent names no
+    output file, and the notification that does is its duplicate.  The
+    agent's launch result names the file ("output_file: ..."), which the row
+    keeps from then -- it used to wait for the stall probe to find it, and
+    an agent done before the first probe showed no reply."""
+    from claude_agent_sdk import (AssistantMessage, ToolResultBlock,
+                                  ToolUseBlock, UserMessage)
+    from claude_agent_sdk.types import TaskStartedMessage
+    from cli_stream import cli, init, send
+
+    tasks = tmp_path / "s" / "tasks"
+    tasks.mkdir(parents=True)
+    path = str(tasks / "a1.output")
+    os.replace(_agent_transcript(tmp_path), path)    # where the CLI writes it
+    launched = ("Async agent launched successfully. (This tool result is "
+                "internal metadata.)\nagentId: a1 (internal ID)\nThe agent is "
+                "working in the background.\noutput_file: " + path + "\nDo NOT "
+                "Read or tail this file via the shell tool.")
+    br, state, sent = _bridge()
+    asyncio.run(send(
+        br, cli("running"), init(),
+        AssistantMessage(content=[ToolUseBlock("toolu_a", "Agent", {
+            "description": "Banner upscale", "prompt": "p",
+            "run_in_background": True})], model="m"),
+        TaskStartedMessage(subtype="task_started", data={}, task_id="a1",
+                           description="Banner upscale", uuid="u",
+                           session_id="s", tool_use_id="toolu_a",
+                           task_type="local_agent"),
+        UserMessage(content=[ToolResultBlock("toolu_a", [
+            {"type": "text", "text": launched}], None)]),
+        SystemMessage(subtype="task_updated", data={
+            "task_id": "a1", "patch": {"status": "completed"}}),
+        _notified("a1", path),
+    ))
+
+    assert [m["output"] for m in _completions(sent)] == [REPLY]
+
+
 def _notified(task_id: str, path, summary: str = "finished"):
     return TaskNotificationMessage(
         subtype="task_notification", data={}, task_id=task_id,

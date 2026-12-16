@@ -407,6 +407,19 @@ def test_a_stated_path_with_output_in_a_folder_name_is_read_whole():
         "D:/build.outputs/tmp/claude/x/" + SID + "/tasks/b1.output")
 
 
+def test_an_agents_launch_names_its_output_file_too():
+    """As 2.1.321 words a background agent's launch: the file is the agent's
+    transcript, which its row reads the agent's last reply from."""
+    text = ("Async agent launched successfully.\nagentId: a1b3c3868210c7d32\n"
+            "output_file: C:\\Users\\someone\\AppData\\Local\\Temp\\claude\\"
+            "79678421bea6667e\\" + SID + "\\tasks\\a1b3c3868210c7d32.output\n"
+            "Do NOT Read or tail this file via the shell tool.")
+
+    assert stated_output_path(text) == (
+        "C:\\Users\\someone\\AppData\\Local\\Temp\\claude\\79678421bea6667e\\"
+        + SID + "\\tasks\\a1b3c3868210c7d32.output")
+
+
 def test_a_result_naming_no_output_file_gives_none():
     """A monitor's starting result names no path; nor does an unfinished call."""
     assert stated_output_path("Monitor started (task bxyeut9sj, expires in 2m "
