@@ -819,6 +819,10 @@ class State:
     # by the tool use that started each agent, the agent heard from last at
     # the end.  Sent to a tab when it attaches, never with the panels.
     bg_agent_texts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # --verbatim-agent-reports, for this session: each report a background
+    # agent makes is shown in the chat word for word.  /verbatim-agent-reports
+    # changes it.
+    verbatim_agent_reports: bool = False
 
     # Thinking history (ring buffer)
     thinking_history: deque[dict[str, Any]] = field(

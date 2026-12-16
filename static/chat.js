@@ -820,6 +820,7 @@ const Chat = (() => {
       case 'btw_end':         _addBtwEnd(msg); break;
       case 'bg_started':      _addBgStarted(msg); break;
       case 'bg_complete':     _addBgComplete(msg); break;
+      case 'agent_report':    _addAgentReport(msg); break;
       case 'clear_screen':    clear(); break;
       case 'session_loading':
         _setSessionLoading(msg.on);
@@ -897,6 +898,43 @@ const Chat = (() => {
     el.querySelector('.msg-label').textContent =
       '\u2709 From ' + ((msg && msg.name) || 'another session');
     el.querySelector('.msg-content').textContent = body;
+    elMessages.appendChild(el);
+    _scrollToBottom();
+  }
+
+  // --- A background agent's report, word for word (--verbatim-agent-reports) ---
+  //
+  // Each time a background agent stops, the hub draws the report it made --
+  // what the session's model is handed -- live and from history: a block of
+  // the agent's, which no group of activity takes, saying whose it is, how
+  // the agent stopped, and whether it is interim (the agent waits on work of
+  // its own, and will report again).
+
+  const _REPORT_STOPS = {
+    failed: 'failed',
+    stopped: 'stopped',
+  };
+
+  function _addAgentReport(msg) {
+    _flushStreaming();
+    const el = document.createElement('div');
+    el.className = 'msg msg-agent-report' + (msg.interim ? ' interim' : '');
+    el.innerHTML = '<div class="msg-label"></div><div class="msg-content md-rendered"></div>';
+    const who = msg.name ? `background agent “${msg.name}”` : 'a background agent';
+    const how = msg.interim
+      ? ' — interim: it is waiting on work of its own, and will report again'
+      : _REPORT_STOPS[msg.status] ? ` — ${_REPORT_STOPS[msg.status]}` : '';
+    el.querySelector('.msg-label').textContent = `↳ Report from ${who}${how}`;
+    const content = el.querySelector('.msg-content');
+    if (msg.text) content.innerHTML = _md(msg.text);
+    else content.textContent = '(it said nothing)';
+    if (msg.cut > 0) {
+      const note = document.createElement('div');
+      note.className = 'agent-report-cut';
+      note.textContent = `… ${Number(msg.cut).toLocaleString('en-US')} more characters not shown`;
+      el.appendChild(note);
+    }
+    _standApart(el);
     elMessages.appendChild(el);
     _scrollToBottom();
   }
@@ -1585,6 +1623,8 @@ const Chat = (() => {
       _addUserMessage(m.content || m.text || '', false, m.mid_turn === true);
     } else if (type === 'peer_message') {
       _addPeerMessage(m);
+    } else if (type === 'agent_report') {
+      _addAgentReport(m);
     } else if (type === 'injected_prompt') {
       _addInjectedPrompt({ content: m.content || m.text || '' });
     } else if (type === 'assistant') {

@@ -86,6 +86,7 @@ SLASH_COMMANDS = [
     "/models",
     "/btw", "/graphify", "/autocompact", "/max-context", "/recycle", "/bell", "/mcp",
     "/collapse", "/collapse-threshold", "/show-thinking", "/bg-agent-messages",
+    "/verbatim-agent-reports",
     "/queue", "/loop", "/resume-after-limit", "/quit", "/exit",
     "/quit!", "/exit!",
 ]
@@ -98,6 +99,7 @@ SLASH_COMMANDS = [
 #: for a new one (server._hub_launch_kwargs, server.api_session_launch).
 SESSION_OPTIONS: dict[str, bool] = {
     "bg_agent_messages": True,
+    "verbatim_agent_reports": False,
 }
 
 # Fallback model list — (id, description).  Used only when the live list
@@ -676,6 +678,9 @@ class Config:
     # SESSION_OPTIONS.  What each background agent says is shown in its row of
     # the background panel (SDKBridge._show_background_agent_text).
     bg_agent_messages: bool = SESSION_OPTIONS["bg_agent_messages"]
+    # Each report a background agent makes is shown in the chat word for
+    # word (SDKBridge._show_agent_report, session.agent_report_from_record).
+    verbatim_agent_reports: bool = SESSION_OPTIONS["verbatim_agent_reports"]
     # Which of SESSION_OPTIONS the launch was given, on or off.
     session_options_given: tuple[str, ...] = ()
     agent_name: str | None = None          # cross-account agent identity (agent-comms spec §3)
@@ -1003,6 +1008,33 @@ def parse_args(argv: list[str] | None = None) -> Config:
         default=None,
         help="A background agent's row shows only its current step, not what "
              "it says.",
+    )
+    ap.add_argument(
+        "--verbatim-agent-reports",
+        dest="verbatim_agent_reports",
+        action="store_true",
+        default=None,           # as --bg-agent-messages's
+        help=(
+            "Each time a background agent stops -- finished, failed, stopped, "
+            "or waiting on background work of its own -- show the report it "
+            "makes, word for word, in the chat, as a block of the agent's "
+            "own, before the session's reply to it: the user otherwise sees "
+            "only what the session makes of it.  Drawn by the hub, so it "
+            "costs no tokens, and drawn again when the history is.  Applies "
+            "to every session a hub opens when the hub is started with it or "
+            "--no-verbatim-agent-reports; a launch that joins a running hub "
+            "with either sets it for the session it opens, and without "
+            "either leaves the hub's.  /verbatim-agent-reports turns it on or "
+            "off for one session."
+        ),
+    )
+    ap.add_argument(
+        "--no-verbatim-agent-reports",
+        dest="verbatim_agent_reports",
+        action="store_false",
+        default=None,
+        help="The default: a background agent's report reaches you as the "
+             "session tells it.",
     )
     ap.add_argument(
         "--confirm-close",

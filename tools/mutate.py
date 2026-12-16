@@ -11053,6 +11053,180 @@ BGTEXTS_PAGE_MUTATIONS = [
      ""),
 ]
 
+# A background agent's report, word for word (--verbatim-agent-reports).
+REPORTS_MUTATIONS = [
+    ("history shows the report XML-escaped, as the CLI wrote it",
+     "    result = html.unescape(text[start + len(\"\\n<result>\"):end])\n",
+     "    result = text[start + len(\"\\n<result>\"):end]\n"),
+
+    ("a shell task's notification is drawn as a report",
+     "    if not text.startswith(\"<task-notification>\") or start < 0 or end < start:\n",
+     "    if not text.startswith(\"<task-notification>\"):\n"),
+
+    ("a record is read as a report by its text, whoever wrote it",
+     "    if rec.get(\"type\") != \"user\" or not isinstance(origin, dict) \\\n"
+     "            or origin.get(\"kind\") != \"task-notification\":\n        return None\n",
+     ""),
+
+    ("a name with quotes in it is cut at the first",
+     "    r'Agent \"(.*?)\" (?:finished|completed|failed|was |is |stopped|has )', re.S)\n",
+     "    r'Agent \"(.*?)\"', re.S)\n"),
+
+    ("an interim report in history is not marked so",
+     "                        \"is waiting on\" in summary or \"interim\" in tag(\"note\"),\n",
+     "                        False,\n"),
+
+    ("a killed agent is not said to have stopped",
+     "            \"status\": \"stopped\" if status in (\"killed\", \"cancelled\") else status,\n",
+     "            \"status\": status,\n"),
+
+    ("a very long report is sent whole",
+     "            \"text\": text[:AGENT_REPORT_SHOWN_CHARS], \"cut\": cut}\n",
+     "            \"text\": text, \"cut\": cut}\n"),
+
+    ("a report cut short does not say so",
+     "    cut = max(0, len(text) - AGENT_REPORT_SHOWN_CHARS)\n",
+     "    cut = 0\n"),
+
+    ("history draws no report",
+     "        report = agent_report_from_record(rec) if agent_reports else None\n",
+     "        report = None\n"),
+
+    ("history draws reports with the option off",
+     "        report = agent_report_from_record(rec) if agent_reports else None\n",
+     "        report = agent_report_from_record(rec)\n"),
+]
+
+REPORTS_BRIDGE_MUTATIONS = [
+    ("no report is shown",
+     "            await self._show_agent_report(msg)\n",
+     ""),
+
+    ("a report is shown with the option off",
+     "        if not state.verbatim_agent_reports:\n            return\n"
+     "        task_id = getattr(msg, \"task_id\", None) or \"\"\n",
+     "        task_id = getattr(msg, \"task_id\", None) or \"\"\n"),
+
+    ("a shell task's end is drawn as a report",
+     "            if \"agent\" not in (entry.get(\"task_type\") or \"\"):\n                return\n",
+     ""),
+
+    ("an agent never seen to start is not found by its tool use",
+     "            if tool is None or tool.get(\"name\") not in (\"Agent\", \"Task\"):\n",
+     "            if True:\n"),
+
+    ("any tool use is taken for an agent's",
+     "            if tool is None or tool.get(\"name\") not in (\"Agent\", \"Task\"):\n",
+     "            if tool is None:\n"),
+
+    ("a task the CLI ended already is not found",
+     "        entry = (state.background_tasks.get(task_id)\n"
+     "                 or state.current_turn_bg.get(task_id))\n",
+     "        entry = state.background_tasks.get(task_id)\n"),
+
+    ("no report is interim",
+     "        interim = any(t.get(\"parent_task_id\") == task_id\n",
+     "        interim = False and any(t.get(\"parent_task_id\") == task_id\n"),
+
+    ("another agent's job makes it interim",
+     "        interim = any(t.get(\"parent_task_id\") == task_id\n",
+     "        interim = any(t.get(\"parent_task_id\")\n"),
+
+    ("an agent it launched makes it interim",
+     "                      and \"agent\" not in (t.get(\"task_type\") or \"\")\n"
+     "                      for t in state.background_tasks.values())\n",
+     "                      for t in state.background_tasks.values())\n"),
+
+    ("a job does not keep which task started it",
+     "                entry[\"parent_task_id\"] = (\n"
+     "                    (getattr(msg, \"data\", None) or {}).get(\"parent_task_id\"))\n",
+     "                entry[\"parent_task_id\"] = None\n"),
+
+    ("the report comes before the end it reports on",
+     "                source=\"task_notification\",\n            )\n"
+     "            await self._show_agent_report(msg)\n",
+     "                source=\"task_notification\",\n            )\n"),
+]
+
+REPORTS_CMD_MUTATIONS = [
+    ("/verbatim-agent-reports is not known",
+     "    if cmd == \"verbatim-agent-reports\":\n        return \"verbatim-agent-reports\", arg\n",
+     ""),
+
+    ("/verbatim-agent-reports sets another option",
+     "        payload, state, \"verbatim_agent_reports\", \"verbatim agent reports\",\n",
+     "        payload, state, \"bg_agent_messages\", \"verbatim agent reports\",\n"),
+]
+
+REPORTS_CONFIG_MUTATIONS = [
+    ("/verbatim-agent-reports is not completed",
+     "    \"/verbatim-agent-reports\",\n",
+     ""),
+
+    ("--verbatim-agent-reports does nothing",
+     "        \"--verbatim-agent-reports\",\n        dest=\"verbatim_agent_reports\",\n"
+     "        action=\"store_true\",\n",
+     "        \"--verbatim-agent-reports\",\n        dest=\"verbatim_agent_reports\",\n"
+     "        action=\"store_false\",\n"),
+]
+
+REPORTS_SERVER_MUTATIONS = [
+    ("history is drawn without the session's option",
+     "                functools.partial(render_session_history, jsonl, **cap,\n"
+     "                                  agent_reports=state.verbatim_agent_reports))\n",
+     "                functools.partial(render_session_history, jsonl, **cap))\n"),
+]
+
+REPORTS_CHAT_MUTATIONS = [
+    ("a live report is not drawn",
+     "      case 'agent_report':    _addAgentReport(msg); break;\n",
+     ""),
+
+    ("history skips the report",
+     "    } else if (type === 'agent_report') {\n      _addAgentReport(m);\n",
+     "    } else if (false) {\n      _addAgentReport(m);\n"),
+
+    ("the agent is not named",
+     "    const who = msg.name ? ",
+     "    const who = false ? "),
+
+    ("an interim report does not say so",
+     "    const how = msg.interim\n",
+     "    const how = false\n"),
+
+    ("an interim report is not marked",
+     "    el.className = 'msg msg-agent-report' + (msg.interim ? ' interim' : '');\n",
+     "    el.className = 'msg msg-agent-report';\n"),
+
+    ("a failed or stopped agent is not said to be",
+     "      : _REPORT_STOPS[msg.status] ? ",
+     "      : false ? "),
+
+    ("the report is shown as raw markdown",
+     "    if (msg.text) content.innerHTML = _md(msg.text);\n",
+     "    if (msg.text) content.textContent = msg.text;\n"),
+
+    ("markup in the report is the page's",
+     "    if (msg.text) content.innerHTML = _md(msg.text);\n",
+     "    if (msg.text) content.innerHTML = msg.text;\n"),
+
+    ("a report with no words is drawn blank",
+     "    else content.textContent = '(it said nothing)';\n",
+     ""),
+
+    ("a report cut short does not say so",
+     "    if (msg.cut > 0) {\n      const note = document.createElement('div');\n"
+     "      note.className = 'agent-report-cut';\n",
+     "    if (false) {\n      const note = document.createElement('div');\n"
+     "      note.className = 'agent-report-cut';\n"),
+
+    ("a report is folded into the activity around it",
+     "    _standApart(el);\n    elMessages.appendChild(el);\n    _scrollToBottom();\n"
+     "  }\n\n  // --- Injected prompts",
+     "    elMessages.appendChild(el);\n    _scrollToBottom();\n"
+     "  }\n\n  // --- Injected prompts"),
+]
+
 BGTEXTS_STATUSJS_MUTATIONS = [
     ("turned off, the texts stay",
      "    if (status.bg_agent_messages === false) {\n",
@@ -11329,6 +11503,18 @@ TARGETS = {
                      BGTEXTS_PAGE_MUTATIONS, "node"),
     "bgtexts-statusjs": ("static/status.js", "tests/bg_agent_texts.test.js",
                          BGTEXTS_STATUSJS_MUTATIONS, "node"),
+    "reports": ("session.py", "tests/test_agent_reports.py",
+                REPORTS_MUTATIONS, "pytest"),
+    "reports-bridge": ("sdk_bridge.py", "tests/test_agent_reports.py",
+                       REPORTS_BRIDGE_MUTATIONS, "pytest"),
+    "reports-server": ("server.py", "tests/test_agent_reports.py",
+                       REPORTS_SERVER_MUTATIONS, "pytest"),
+    "reports-cmd": ("commands.py", "tests/test_agent_reports.py",
+                    REPORTS_CMD_MUTATIONS, "pytest"),
+    "reports-config": ("config.py", "tests/test_agent_reports.py",
+                       REPORTS_CONFIG_MUTATIONS, "pytest"),
+    "reports-chat": ("static/chat.js", "tests/agent_report.test.js",
+                     REPORTS_CHAT_MUTATIONS, "node"),
     "lostbg-session": ("session.py", "tests/test_lost_bg_tasks.py",
                        LOSTBG_SESSION_MUTATIONS, "pytest"),
     "backfill": ("static/chat.js", "tests/history_backfill.test.js",

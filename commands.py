@@ -168,6 +168,8 @@ def classify(line: str) -> tuple[str, str]:
         return "collapse-threshold", arg
     if cmd == "bg-agent-messages":
         return "bg-agent-messages", arg
+    if cmd == "verbatim-agent-reports":
+        return "verbatim-agent-reports", arg
     if cmd in ("autocompact", "auto-compact"):
         return "autocompact", arg
     if cmd in ("max-context", "maxcontext", "max-ctx"):
@@ -245,6 +247,7 @@ _IMMEDIATE_HANDLERS: dict[str, str] = {
     "collapse":        "_cmd_collapse",
     "collapse-threshold": "_cmd_collapse_threshold",
     "bg-agent-messages": "_cmd_bg_agent_messages",
+    "verbatim-agent-reports": "_cmd_verbatim_agent_reports",
     "autocompact":     "_cmd_autocompact",
     "max-context":     "_cmd_max_context",
     "recycle-show":    "_cmd_recycle_show",
@@ -367,6 +370,7 @@ def _cmd_help(_payload: str, _state: State, _config: Config) -> CommandResult:
         ("/collapse [on|off]",           "toggle collapsing of repeated blocks"),
         ("/collapse-threshold N",        "blocks shown before collapsing"),
         ("/bg-agent-messages [on|off]",  "show what each background agent says in its row of the background panel"),
+        ("/verbatim-agent-reports [on|off]", "show each background agent's report in the chat, word for word"),
         ("/autocompact [on|off|N]",      "auto-compact threshold"),
         ("/max-context [off|N]",         "cap context tokens"),
         ("/loop [off|on|<seconds>]",     "show/stop/arm the self-paced wakeup loop"),
@@ -763,6 +767,19 @@ def _cmd_bg_agent_messages(payload: str, state: State, _config: Config) -> Comma
         payload, state, "bg_agent_messages", "background agents' messages",
         "what each one says from now on is shown in its row of the background "
         "panel", "their rows show only what each is doing")
+
+
+def _cmd_verbatim_agent_reports(payload: str, state: State,
+                                _config: Config) -> CommandResult:
+    """Whether each report a background agent makes is shown in the chat,
+    word for word, for this session (the runtime twin of
+    --verbatim-agent-reports)."""
+    return _session_option_cmd(
+        payload, state, "verbatim_agent_reports", "verbatim agent reports",
+        "each background agent's report from now on is shown in the chat "
+        "word for word, and so are those in the history when it is drawn "
+        "again", "a background agent's report reaches you as the session "
+        "tells it")
 
 
 def _cmd_collapse_threshold(payload: str, state: State, _config: Config) -> CommandResult:

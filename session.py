@@ -8,6 +8,7 @@ window trim, and markdown export.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import math
@@ -523,6 +524,64 @@ def carried_notifications(records: list[dict]) -> list[str]:
         if is_carried_notification(rec):
             found.append(carried_text(rec))
     return found[::-1]
+
+
+#: How much of a background agent's report the chat is sent, live or from
+#: history (--verbatim-agent-reports): every tab on the session is sent it,
+#: so it is bounded like what a finished task's row shows.
+AGENT_REPORT_SHOWN_CHARS = 64 * 1024
+
+#: How the CLI names what an agent's stop was, after its quoted description,
+#: in a notification's ``<summary>`` ("finished", "is waiting on its own
+#: background work", "failed: ...", "was stopped by user", ...).
+_AGENT_SUMMARY = re.compile(
+    r'Agent "(.*?)" (?:finished|completed|failed|was |is |stopped|has )', re.S)
+
+
+def agent_report(name: str | None, status: str | None, interim: bool,
+                 text: str | None, *, task_id: str | None = None) -> dict:
+    """The chat's block for a report a background agent made on stopping
+    (--verbatim-agent-reports), live or from history.  *name* is the agent's
+    description; *status* how it stopped, "killed" said as "stopped"; and
+    *interim* whether it was waiting on work of its own, to report again.
+    *text* is the report, word for word, cut to ``AGENT_REPORT_SHOWN_CHARS``
+    with ``cut`` the characters left out."""
+    text = text or ""
+    cut = max(0, len(text) - AGENT_REPORT_SHOWN_CHARS)
+    return {"type": "agent_report", "task_id": task_id, "name": name or None,
+            "status": "stopped" if status in ("killed", "cancelled") else status,
+            "interim": bool(interim),
+            "text": text[:AGENT_REPORT_SHOWN_CHARS], "cut": cut}
+
+
+def agent_report_from_record(rec: dict) -> dict | None:
+    """The report in *rec*, a transcript record, as :func:`agent_report`
+    draws it: when *rec* is the notification of a background agent's stop
+    (``origin.kind`` "task-notification", with a ``<result>``), else None.
+
+    The CLI writes the result XML-escaped (2.1.321), so it is unescaped back
+    to what the agent said; the summary names the agent and says whether it
+    is waiting on work of its own ("is waiting on its own background work")."""
+    origin = rec.get("origin")
+    if rec.get("type") != "user" or not isinstance(origin, dict) \
+            or origin.get("kind") != "task-notification":
+        return None
+    text = _record_text(rec.get("message"))
+    start = text.find("\n<result>")
+    end = text.rfind("</result>")
+    if not text.startswith("<task-notification>") or start < 0 or end < start:
+        return None
+    result = html.unescape(text[start + len("\n<result>"):end])
+
+    def tag(name: str) -> str:
+        m = re.search(rf"<{name}>(.*?)</{name}>", text[:start], re.S)
+        return html.unescape(m.group(1)) if m else ""
+
+    summary = tag("summary")
+    named = _AGENT_SUMMARY.match(summary)
+    return agent_report(named.group(1) if named else None, tag("status") or None,
+                        "is waiting on" in summary or "interim" in tag("note"),
+                        result, task_id=tag("task-id") or None)
 
 
 def cut_off_turn(jsonl: Path, *,
@@ -2890,10 +2949,16 @@ def render_session_history(
     jsonl: Path,
     *,
     max_history: int = 2000,
+    agent_reports: bool = False,
 ) -> tuple[int, list[dict[str, Any]], list[str], list[dict[str, Any]]]:
     """Build structured history for the frontend.
 
     Returns ``(message_count, messages, orphan_ids, todos)``.
+
+    *agent_reports*: draw each report a background agent made on stopping,
+    word for word, where its notification went to the model
+    (--verbatim-agent-reports, :func:`agent_report_from_record`).  Without
+    it a notification is not drawn: the user sees what the model made of it.
 
     *todos* is the plan as of the last ``TodoWrite`` in the records read — see
     :func:`last_todos_from_records`.  It rides along on this call because the
@@ -2991,6 +3056,13 @@ def render_session_history(
                 "content": carried_text(rec),
                 "is_history": True,
             })
+            rendered += 1
+            continue
+
+        # --- A background agent's report (--verbatim-agent-reports) ---
+        report = agent_report_from_record(rec) if agent_reports else None
+        if report is not None:
+            messages.append({**report, "is_history": True})
             rendered += 1
             continue
 

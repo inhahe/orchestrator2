@@ -408,7 +408,7 @@ def test_history_holds_the_live_view_before_it_reads(transcript):
 
     (read,) = transcript.reads
     assert read.thread != loop_thread, "the transcript was read on the loop"
-    assert read.kw == {"max_history": 50}
+    assert read.kw == {"max_history": 50, "agent_reports": False}
     assert read.sent[-1:] == [("session_loading", True)]
     assert ("clear_screen", None) not in _kinds(ws)
     last = ws.sent[-1]
@@ -417,7 +417,7 @@ def test_history_holds_the_live_view_before_it_reads(transcript):
 
 def test_history_without_a_count_leaves_the_default(transcript):
     _type("/history", transcript.ws)
-    assert transcript.reads[0].kw == {}
+    assert transcript.reads[0].kw == {"agent_reports": False}
 
 
 @pytest.mark.parametrize("arg, level, text", [

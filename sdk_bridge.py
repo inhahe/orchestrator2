@@ -172,6 +172,7 @@ from session import (
     _classify_user_text,
     _bg_task_label,
     SESSION_NOTE_PREFIX,
+    agent_report,
     carried_notifications,
     cut_off_turn,
     describe_cut_off_turn,
@@ -5874,6 +5875,45 @@ class SDKBridge:
             })
             self.event_queue.put_nowait(("wakeup", "bg-all-done"))
 
+    async def _show_agent_report(self, msg: Any) -> None:
+        """Show the user, word for word, the report a background agent made
+        on stopping (--verbatim-agent-reports): *msg* is its
+        ``task_notification``, whose ``summary`` is the agent's last reply --
+        the ``<result>`` the session's model is handed (measured against
+        2.1.321; a shell task's is the CLI's one line, and is no report).
+        Interim when the agent stopped with a job of its own still running,
+        as the CLI's word to the model says ("is waiting on its own
+        background work"), which the message does not carry; an agent the
+        agent launched is no job of its own -- it reports to the session.
+        Shown for every stop, not only the first: the notification is the
+        duplicate of a ``task_updated`` that ended the task already."""
+        state = self.state
+        if not state.verbatim_agent_reports:
+            return
+        task_id = getattr(msg, "task_id", None) or ""
+        entry = (state.background_tasks.get(task_id)
+                 or state.current_turn_bg.get(task_id))
+        if entry is not None:
+            if "agent" not in (entry.get("task_type") or ""):
+                return
+            name = entry.get("name")
+        else:
+            # Never seen to start: an agent if the Agent tool started it.
+            tool = self._bg_task_history(
+                {"tool_use_id": getattr(msg, "tool_use_id", None)})
+            if tool is None or tool.get("name") not in ("Agent", "Task"):
+                return
+            name = (tool.get("input") or {}).get("description")
+        interim = any(t.get("parent_task_id") == task_id
+                      and "agent" not in (t.get("task_type") or "")
+                      for t in state.background_tasks.values())
+        log.info("bg task %s: an agent's report (%s%s), %d characters",
+                 task_id[:12] or "?", getattr(msg, "status", None),
+                 ", interim" if interim else "", len(getattr(msg, "summary", "") or ""))
+        await self.broadcast(agent_report(
+            name, getattr(msg, "status", None), interim,
+            getattr(msg, "summary", None), task_id=task_id))
+
     async def _handle_system_message(self, msg: SystemMessage, *, during_turn: bool) -> None:
         """Process a SystemMessage from the SDK."""
         state = self.state
@@ -5985,7 +6025,8 @@ class SDKBridge:
             data = {"error": str(error_info) if error_info else None}
 
         elif subtype == "task_notification":
-            # Background task completion.
+            # Background task completion -- which a task_updated has often
+            # announced already -- and after it, an agent's report.
             await self._announce_bg_completion(
                 task_id=getattr(msg, "task_id", None) or "",
                 status=getattr(msg, "status", None) or "completed",
@@ -5993,6 +6034,7 @@ class SDKBridge:
                 output_file=getattr(msg, "output_file", None),
                 source="task_notification",
             )
+            await self._show_agent_report(msg)
 
         elif subtype == "task_started":
             task_id = getattr(msg, "task_id", None) or ""
@@ -6017,6 +6059,11 @@ class SDKBridge:
             # Marked now, while its tool use is still known.
             if entry and tool_use_id in self._bg_agent_tool_uses:
                 entry["agent_job"] = True
+            # The task that started it, an agent: that agent's report, while
+            # this runs, is interim (_show_agent_report).
+            if entry:
+                entry["parent_task_id"] = (
+                    (getattr(msg, "data", None) or {}).get("parent_task_id"))
             # The path the starting tool result states, if that result came
             # first; otherwise complete_tool records it when it comes.
             if entry and entry.get("output_path") is None:

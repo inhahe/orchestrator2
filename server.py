@@ -5763,7 +5763,8 @@ async def _send_session_history(ws: WebSocket, state: State, jsonl: Path, *,
     try:
         async with _transcript_read_slot(jsonl, sid):
             count, history_msgs, _orphans, todos = await asyncio.to_thread(
-                functools.partial(render_session_history, jsonl, **cap))
+                functools.partial(render_session_history, jsonl, **cap,
+                                  agent_reports=state.verbatim_agent_reports))
     except Exception as exc:
         log.warning("[history] failed to load history for %s: %s",
                     sid, exc, exc_info=True)

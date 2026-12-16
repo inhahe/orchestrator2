@@ -2477,6 +2477,58 @@ Tests: `tests/test_bg_agent_texts.py`, `tests/bg_panel.test.js`,
 `bgtexts-bridge`, `bgtexts-state`, `bgtexts-config`, `bgtexts-cmd`,
 `bgtexts-server`, `bgtexts-panel`, `bgtexts-page`, `bgtexts-statusjs`.
 
+#### A background agent's report, word for word (`--verbatim-agent-reports`)
+
+Each time a background agent stops -- finished, failed, stopped, or waiting on
+background work of its own -- the CLI hands the session's model a
+`<task-notification>` whose `<result>` is the agent's last reply, and runs a
+turn for it; the user saw only the model's account of it. With this session
+option on (`config.SESSION_OPTIONS`, off by default), the hub draws the report
+itself, as a block of the agent's (`agent_report`: its description, how it
+stopped, whether it is interim, the text), before the model's turn about it.
+Drawn by the hub rather than asked of the model: deterministic, word for word,
+and free. What the hub sees, measured against 2.1.321 on 2026-12-16 (probes
+in a scratch directory):
+
+- The notification's text never comes on the stream as a message (nor, in the
+  hub's whole log, as an "unclassified" user text).
+- The `task_notification` system message's `summary` is, for an agent, its
+  last reply, whole and word for word: 3,513 characters with `<`, `>` and `&`
+  in them, equal to the agent's own last text. For a shell task it is the
+  CLI's line ("Background command … completed (exit code 0)"), and no report.
+- It comes a millisecond after a `task_updated` that ended the task, so it is
+  the duplicate `_announce_bg_completion` ignores: the report is taken from it
+  past that check (`_show_agent_report`, after the completion), for every
+  stop of the agent, interim ones included.
+- Nothing in it says the result is interim. The transcript's record does
+  (`<summary>Agent "…" is waiting on its own background work</summary>`, and
+  a `<note>`); and the CLI says so exactly when the agent stopped with a job
+  of its own still running: one whose `task_started` named the agent as its
+  `parent_task_id`, which the job's row now keeps. An agent the agent launched
+  does not count: it reports to the session, and the record says "finished".
+- The session's transcript keeps the notification as a user record
+  (`origin.kind` "task-notification"), its `<result>` XML-escaped.
+
+So the live block comes from the notification (an agent's by its row's task
+type, or, for one never seen to start, by its Agent tool use in the tool
+history), and the history's from the record (`session.agent_report_from_record`,
+unescaped: `render_session_history(..., agent_reports=...)`, from the session's
+option when the history is drawn), the two built by one `session.agent_report`
+and drawn by one `chat.js _addAgentReport`, rendered as the session's replies
+are and kept out of any group of activity. A notification the CLI carried to
+the next prompt without a turn of its own (`queueTranscriptOnly`) is drawn as
+before. Bounded at `AGENT_REPORT_SHOWN_CHARS` (64 KB of text), `cut` saying how
+much went. A page older than the hub drops the live block as unknown and skips
+it in history; a page newer than its hub is sent none.
+
+Considered and not taken: having the model quote each notification's result
+in full, by an instruction appended to the system prompt. It costs tokens at
+every report, and a model can paraphrase, cut or forget it.
+
+Tests: `tests/test_agent_reports.py`, `tests/agent_report.test.js`; mutation
+targets `reports`, `reports-bridge`, `reports-server`, `reports-cmd`,
+`reports-config`, `reports-chat`.
+
 A **foreground** agent's messages are its turn's, but its words are not the
 session's reply: `run_turn` draws them as blocks of their own (`assistant_text`
 with `delta: false`, blank ones not at all), outside the turn's streamed

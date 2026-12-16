@@ -521,5 +521,5 @@ def test_move_takes_the_setting_along():
     st = State()
     st.bg_agent_messages = False
     rt = types.SimpleNamespace(state=st, config=parse_args([]), bridge=None)
-    assert server._move_carry(rt, "C:/w", "sid")["session_options"] == {
-        "bg_agent_messages": False}
+    assert server._move_carry(rt, "C:/w", "sid")["session_options"][
+        "bg_agent_messages"] is False

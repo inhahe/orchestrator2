@@ -656,6 +656,29 @@ html, body {
   white-space: pre-wrap;
 }
 
+/* A background agent's report, word for word (--verbatim-agent-reports):
+   the agent's words, not the session's, so set apart and labelled with the
+   agent; dashed while interim -- the agent will report again. */
+.msg-agent-report {
+  background: var(--bg-tool);
+  border-left: 3px solid var(--accent, #61afef);
+  align-self: flex-start;
+  max-width: 90%;
+}
+.msg-agent-report.interim { border-left-style: dashed; }
+.msg-agent-report .msg-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent, #61afef);
+  margin-bottom: 4px;
+}
+.msg-agent-report .agent-report-cut {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-style: italic;
+  margin-top: 4px;
+}
+
 /* Synthetic prompts the CLI harness injects (autonomous-loop ticks,
    /loop reschedules, system reminders, post-compact nudges).
    Collapsed by default — these tend to be long and repetitive.
