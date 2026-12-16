@@ -1461,6 +1461,36 @@ def load_moved_record(session_id: str,
             "deleter": deleter if isinstance(deleter, dict) else None}
 
 
+# --- A session /move brought into this account from another -----------------
+# Its transcript was written under the other account up to the move, and may
+# end in that account's usage limit, which says nothing about this one.  So
+# the move records when the session arrived, and a limit reported before then
+# is set aside when the session is opened (limit_resume.limit_stop_in's
+# ``not_before``) -- on every open, not only the first: a hub restarted
+# before the copy's first turn reopens it from the same transcript.
+
+
+def save_arrival(session_id: str, from_account: str | None,
+                 config_dir: str | None = None, *,
+                 at: float | None = None) -> None:
+    """Record that *session_id* came into account *config_dir* from account
+    *from_account* (its directory, None: the hub's) at *at*, else now."""
+    _save_session_record("arrived", session_id, {
+        "from": str(account_dir(from_account)),
+        "at": time.time() if at is None else at}, config_dir)
+
+
+def arrived_at(session_id: str | None,
+               config_dir: str | None = None) -> float | None:
+    """When *session_id* came into account *config_dir* from another (epoch
+    seconds), or None if it did not, or the record is not usable."""
+    if not session_id:
+        return None
+    at = (_load_session_record("arrived", session_id, config_dir) or {}).get("at")
+    return float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) \
+        else None
+
+
 def trash_session(jsonl: Path, config_dir: str | None = None) -> list[str]:
     """Send the session whose transcript is *jsonl*, in account *config_dir*,
     to the Recycle Bin, with what the CLI and the hub keep of it elsewhere.

@@ -10401,6 +10401,116 @@ ENCODE_SERVER_MUTATIONS = [
 ]
 
 
+# A session /move takes to another account leaves that account's usage limit
+# behind, and shows what the hub knows of its own.
+# tests/test_move_account_limit.py, and tests/test_move_stops_original.py for
+# what _do_move records.  Not mutated: copy_session_tui's two calls of
+# note_arrival, in flows no test drives (they need textual's pilot).
+MOVELIMIT_MODULE_MUTATIONS = [
+    ("a limit reported before the session arrived is taken for this account's",
+     "            if another_accounts(at):\n                continue\n"
+     "            q = _quota_of(rec) or {}",
+     "            q = _quota_of(rec) or {}"),
+
+    ("a /compact into the old account's limit is taken for this one's",
+     "            if text is not None and not another_accounts(at):",
+     "            if text is not None:"),
+
+    ("a report of no known time is taken for this account's",
+     "        return not_before is not None and (at is None or at < not_before)",
+     "        return not_before is not None and at is not None and at < not_before"),
+]
+
+MOVELIMIT_SESSION_MUTATIONS = [
+    ("the arrival is never read back",
+     "    at = (_load_session_record(\"arrived\", session_id, config_dir) or {}).get(\"at\")",
+     "    at = None"),
+
+    ("the arrival is dated before anything the old account wrote",
+     "        \"at\": time.time() if at is None else at}, config_dir)",
+     "        \"at\": 0.0 if at is None else at}, config_dir)"),
+]
+
+MOVELIMIT_BRIDGE_MUTATIONS = [
+    ("the copy's open takes the old account's limit for its own",
+     "            stop = limit_resume.limit_stop_in(jsonl, tail=tail, not_before=arrived)",
+     "            stop = limit_resume.limit_stop_in(jsonl, tail=tail)"),
+
+    ("setting the old account's limit aside is not logged",
+     "            if arrived is not None and stop is None:\n",
+     "            if False:\n"),
+]
+
+MOVELIMIT_SERVER_MUTATIONS = [
+    ("a copy in another account is not told when it arrived",
+     "    if account_changed:\n        await asyncio.to_thread(save_arrival,",
+     "    if False:\n        await asyncio.to_thread(save_arrival,"),
+
+    ("a copy in the same account is told it came from another",
+     "    if account_changed:\n        await asyncio.to_thread(save_arrival,",
+     "    if True:\n        await asyncio.to_thread(save_arrival,"),
+
+    ("a new session is not told its account's limit",
+     "    _seed_account_limit(rt)\n    await br.start()",
+     "    await br.start()"),
+
+    ("it is told only once its connect has looked at the transcript",
+     "    _seed_account_limit(rt)\n    await br.start()",
+     "    await br.start()\n    _seed_account_limit(rt)"),
+
+    ("another account's limit is taken",
+     "        if not same_account(getattr(other.config, \"config_dir\", None),\n"
+     "                            getattr(cfg, \"config_dir\", None)):\n"
+     "            continue\n",
+     ""),
+
+    ("a limit that has reset is taken",
+     "        if is_rate_limited(ost) and (",
+     "        if ost.rate_limit_status == \"rejected\" and ("),
+
+    ("the limit that ends first is taken",
+     "ost.rate_limit_resets_at > held.rate_limit_resets_at",
+     "ost.rate_limit_resets_at < held.rate_limit_resets_at"),
+
+    ("a session on an API key is given the plan's limit",
+     "    if st is None or cfg is None or billed_to_api_key(st):\n        return\n"
+     "    held",
+     "    if st is None or cfg is None:\n        return\n    held"),
+
+    ("a session on an API key gives the plan its limit",
+     "        if other is rt or ost is None or other.config is None \\\n"
+     "                or billed_to_api_key(ost):",
+     "        if other is rt or ost is None or other.config is None:"),
+]
+
+MOVELIMIT_STATE_MUTATIONS = [
+    ("the reset is not taken",
+     "    state.rate_limit_resets_at = other.rate_limit_resets_at\n", ""),
+
+    ("which window it is is not taken",
+     "    state.rate_limit_type = other.rate_limit_type\n", ""),
+
+    ("the extra-usage reset is not taken",
+     "    state.rate_limit_overage_resets_at = other.rate_limit_overage_resets_at\n", ""),
+
+    ("when it was hit is not taken",
+     "    state.rate_limit_hit_at = other.rate_limit_hit_at\n", ""),
+
+    ("the windows' use is not taken",
+     "    state.rate_limit_utils.update(other.rate_limit_utils)\n", ""),
+]
+
+MOVELIMIT_TUI_MUTATIONS = [
+    ("the picker's copy into another account is not told when it arrived",
+     "    save_arrival(new_id, str(src_dir), str(dst_dir))",
+     "    pass"),
+
+    ("a copy within the account is told it came from another",
+     "    if same_account(str(src_dir), str(dst_dir)):\n        return\n",
+     ""),
+]
+
+
 
 TARGETS = {
     "chat": ("static/chat.js", "tests/hidden_window.test.js",
@@ -10420,6 +10530,22 @@ TARGETS = {
                        ENCODE_RUNTIME_MUTATIONS, "pytest"),
     "encode-server": ("server.py", "tests/test_broadcast_encoding.py",
                       ENCODE_SERVER_MUTATIONS, "pytest"),
+    "movelimit-module": ("limit_resume.py", "tests/test_move_account_limit.py",
+                         MOVELIMIT_MODULE_MUTATIONS, "pytest"),
+    "movelimit-session": ("session.py",
+                          "tests/test_move_account_limit.py "
+                          "tests/test_move_stops_original.py",
+                          MOVELIMIT_SESSION_MUTATIONS, "pytest"),
+    "movelimit-bridge": ("sdk_bridge.py", "tests/test_move_account_limit.py",
+                         MOVELIMIT_BRIDGE_MUTATIONS, "pytest"),
+    "movelimit-server": ("server.py",
+                         "tests/test_move_account_limit.py "
+                         "tests/test_move_stops_original.py",
+                         MOVELIMIT_SERVER_MUTATIONS, "pytest"),
+    "movelimit-state": ("state.py", "tests/test_move_account_limit.py",
+                        MOVELIMIT_STATE_MUTATIONS, "pytest"),
+    "movelimit-tui": ("copy_session_tui.py", "tests/test_move_account_limit.py",
+                      MOVELIMIT_TUI_MUTATIONS, "pytest"),
     "movecmd": ("static/commands.js", "tests/reconnect_on_show.test.js",
                 MOVECMD_MUTATIONS, "node"),
     "panelstoggle": ("static/status.js", "tests/reconnect_on_show.test.js",

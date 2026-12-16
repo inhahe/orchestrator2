@@ -274,7 +274,8 @@ _PASSING_KINDS = frozenset({"task", "peer", "other", "meta", "command", "bookkee
 
 
 def limit_stop_in(jsonl: Path, *,
-                  tail: tuple[list[dict], int] | None = None) -> dict | None:
+                  tail: tuple[list[dict], int] | None = None,
+                  not_before: float | None = None) -> dict | None:
     """Whether *jsonl*'s session was last stopped by a usage limit, and which.
 
     None unless its last word is the CLI reporting a usage limit with a reset
@@ -282,7 +283,10 @@ def limit_stop_in(jsonl: Path, *,
     Looked past on the way, as the user asked: whatever arrived while the
     session was stopped (:func:`_passes_by`), other commands' output, and the
     CLI's resume bookkeeping.  A prompt the user sent after it, or any reply
-    from the model, means the session moved on.  Otherwise::
+    from the model, means the session moved on.  *not_before* is when the
+    session came into its account from another (``session.arrived_at``): a
+    report written before then, or at no known time, was the other account's
+    limit, and is looked past like the CLI's other errors.  Otherwise::
 
         {"resets_at": <Unix time the limit lets it go again>,
          "kind": <the CLI's rateLimitType, e.g. "five_hour", or None>,
@@ -317,6 +321,9 @@ def limit_stop_in(jsonl: Path, *,
             exact = from_headers
         found["hit_at"] = at or found["hit_at"]
 
+    def another_accounts(at: float | None) -> bool:
+        return not_before is not None and (at is None or at < not_before)
+
     for i in range(len(records) - 1, -1, -1):
         rec = records[i]
         if _is_cli_resume_bookkeeping(rec):
@@ -325,7 +332,7 @@ def limit_stop_in(jsonl: Path, *,
         at = _epoch(rec.get("timestamp"))
         if t == "system":
             text = _compaction_limit_text(rec)
-            if text is not None:
+            if text is not None and not another_accounts(at):
                 report(at, reset_from_text(text, at) if at else None,
                        _kind_from_text(text), False)
             continue                  # a boundary, another command's output
@@ -341,6 +348,8 @@ def limit_stop_in(jsonl: Path, *,
                         or (rec.get("message") or {}).get("model") == "<synthetic>":
                     continue          # the CLI's: a dropped connection, say
                 break                 # the model's reply
+            if another_accounts(at):
+                continue
             q = _quota_of(rec) or {}
             reset = effective_reset(
                 status=q.get("status"), resets_at=q.get("resetsAt"),

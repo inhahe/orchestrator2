@@ -102,10 +102,12 @@ from state import (
     OWN_KEY_SOURCE,
     State,
     addressable_name,
+    adopt_account_limit,
     apply_api_key_source,
     billed_to_api_key,
     detect_account_info,
     init_state_from_config,
+    is_rate_limited,
     reset_rate_limit,
     state_to_panels_dict,
     state_to_status_dict,
@@ -129,6 +131,7 @@ from session import (
     render_session_history,
     resolve_session_ref,
     resumable_sessions,
+    save_arrival,
     save_moved_record,
     save_persisted_bg_tasks,
     save_persisted_queue,
@@ -1263,6 +1266,38 @@ async def _propagate_login_to_siblings(
             log.warning("sibling login-propagate broadcast failed: %r", exc)
 
 
+def _seed_account_limit(rt: "SessionRuntime") -> None:
+    """Start *rt* with the usage limit its account is stopped by, as far as
+    the hub knows: what a live session on the same account last heard from
+    its CLI.  A fresh CLI says nothing until its first request, so without
+    this a session opened on a stopped account -- the copy ``/move`` makes
+    is one -- reads "idle" until it is sent a prompt.  The limit that holds
+    longest wins.  Not for or from a session billed to an API key -- one of
+    its own, which its State says from the start, or one its CLI reported --
+    which no plan's limit stops.  Display and routing only: no resume is
+    armed for a limit this session was not itself stopped by."""
+    st, cfg = rt.state, rt.config
+    if st is None or cfg is None or billed_to_api_key(st):
+        return
+    held: State | None = None
+    for other in list(runtimes.values()):
+        ost = other.state
+        if other is rt or ost is None or other.config is None \
+                or billed_to_api_key(ost):
+            continue
+        if not same_account(getattr(other.config, "config_dir", None),
+                            getattr(cfg, "config_dir", None)):
+            continue
+        if is_rate_limited(ost) and (
+                held is None or ost.rate_limit_resets_at > held.rate_limit_resets_at):
+            held = ost
+    if held is not None:
+        adopt_account_limit(st, held)
+        log.info("runtime %s: its account is stopped by a usage limit until %s, "
+                 "as another session's CLI said", rt.rid,
+                 time.strftime("%Y-%m-%d %H:%M", time.localtime(held.rate_limit_resets_at)))
+
+
 # How long /login's browser sign-in may take, and how often to look.
 LOGIN_WATCH_S = 300.0
 LOGIN_POLL_S = 2.0
@@ -2313,6 +2348,10 @@ async def _create_runtime(
             name=f"title-{rt.rid}",
         )
 
+    # Before the connect, whose look at the transcript's end
+    # (SDKBridge._limit_on_open) takes a limit already on the State as the
+    # account's word.
+    _seed_account_limit(rt)
     await br.start()
     log.info("runtime %s started (cwd=%s, resume=%s, %s)",
              rt.rid, resolved_cwd, seed_id,
@@ -6030,6 +6069,13 @@ async def _do_move(ws: WebSocket, msg: dict[str, Any]) -> None:
     if key_spent:
         await asyncio.to_thread(save_session_cost, new_id,
                                 {"key_spent": key_spent}, target_cfg)
+    # A usage limit the transcript ends in was the old account's: the copy's
+    # open sets it aside (SDKBridge._read_open_tail) -- with it the resume
+    # --resume-after-limit would arm for that account's reset, and the hint
+    # -- and shows what the hub knows of this account (_seed_account_limit).
+    # The option itself comes along (carry["resume_after_limit"]).
+    if account_changed:
+        await asyncio.to_thread(save_arrival, new_id, src_cfg, target_cfg)
 
     # Spin up a runtime bound to the target account *and directory*, resuming
     # the copy.  `dest_cwd` is `cwd` unless the move moved it.
@@ -6330,8 +6376,9 @@ def _move_carry(rt: SessionRuntime, cwd: str, sid: str) -> dict[str, Any]:
         "compact_at": own_compaction(st)[0],
         "auto_compact": own_compaction(st)[1],
         # And carries on after a usage limit, or not, as it did.  The copy's
-        # transcript ends where the original's did, so a copy of a session
-        # waiting on a limit is found waiting on it when it opens.
+        # transcript ends where the original's did, so a copy in the same
+        # account of a session waiting on a limit is found waiting on it when
+        # it opens; one in another account is not (session.save_arrival).
         "resume_after_limit": bool(getattr(st, "resume_after_limit", False)),
     }
 

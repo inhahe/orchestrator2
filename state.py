@@ -450,6 +450,19 @@ def reset_rate_limit(state: State) -> bool:
     return changed
 
 
+def adopt_account_limit(state: State, other: State) -> None:
+    """Put on *state* the usage limit *other*'s CLI last reported -- another
+    session on the same account, so the same limit -- with its windows' use.
+    For a session whose own CLI has said nothing yet; its first answer
+    corrects it either way (``SDKBridge._note_assistant_message``)."""
+    state.rate_limit_status = other.rate_limit_status
+    state.rate_limit_resets_at = other.rate_limit_resets_at
+    state.rate_limit_type = other.rate_limit_type
+    state.rate_limit_overage_resets_at = other.rate_limit_overage_resets_at
+    state.rate_limit_hit_at = other.rate_limit_hit_at
+    state.rate_limit_utils.update(other.rate_limit_utils)
+
+
 def ring_bell(state: State, event: str) -> None:
     """Record a bell event.
 

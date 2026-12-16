@@ -171,6 +171,7 @@ from session import (
     _classify_user_text,
     _bg_task_label,
     SESSION_NOTE_PREFIX,
+    arrived_at,
     carried_notifications,
     cut_off_turn,
     describe_cut_off_turn,
@@ -4684,14 +4685,24 @@ class SDKBridge:
         """What a connect asks of the end of *sid*'s transcript, from one
         read: the turn it was cut off in (only when *cut_off*;
         :func:`session.cut_off_turn`), and the usage limit that stopped it
-        (:func:`limit_resume.limit_stop_in`)."""
+        (:func:`limit_resume.limit_stop_in`) -- in this account: one
+        reported before ``/move`` brought the session here from another
+        (:func:`session.arrived_at`) was that account's."""
         try:
             jsonl = self._jsonl_for(sid)
             if jsonl is None:
                 return None, None
             tail = read_tail(jsonl)
-            return ((cut_off_turn(jsonl, tail=tail) if cut_off else None),
-                    limit_resume.limit_stop_in(jsonl, tail=tail))
+            arrived = arrived_at(sid, getattr(self.config, "config_dir", None))
+            stop = limit_resume.limit_stop_in(jsonl, tail=tail, not_before=arrived)
+            if arrived is not None and stop is None:
+                theirs = limit_resume.limit_stop_in(jsonl, tail=tail)
+                if theirs is not None:
+                    log.info("limit: %s ends in the %s (reset %s) of the account "
+                             "it was moved from, not this one's: set aside",
+                             sid[:8], limit_resume.limit_name(theirs.get("kind")),
+                             limit_resume.when(theirs["resets_at"]))
+            return ((cut_off_turn(jsonl, tail=tail) if cut_off else None), stop)
         except Exception:
             log.debug("could not read the end of %s", sid[:8], exc_info=True)
             return None, None

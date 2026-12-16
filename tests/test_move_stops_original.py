@@ -414,6 +414,32 @@ def test_the_copy_is_told_which_background_tasks_died(move):
 
 
 # --------------------------------------------------------------------------
+# What does not come across: the old account's usage limit
+# --------------------------------------------------------------------------
+
+def test_a_copy_in_another_account_is_told_when_it_arrived(move):
+    """So its open sets aside the limit its transcript ends in, which was the
+    old account's (test_move_account_limit.py)."""
+    from session import arrived_at
+    before = time.time()
+    move["run"]()
+    at = arrived_at(_new_id(move), move["dst_cfg"])
+    assert at is not None and before <= at <= time.time()
+    assert arrived_at(_new_id(move), move["src_cfg"]) is None
+
+
+def test_a_copy_in_the_same_account_is_not(move, tmp_path):
+    """Its limit is its own account's still."""
+    from session import arrived_at
+    there = tmp_path / "elsewhere"
+    there.mkdir()
+    asyncio.run(server._do_move(move["mover"], {
+        "config_dir": move["src_cfg"], "new_name": "moved dir", "cwd": str(there)}))
+    new_id = _new_id(move)
+    assert arrived_at(new_id, move["src_cfg"]) is None
+
+
+# --------------------------------------------------------------------------
 # A move that fails after the stop
 # --------------------------------------------------------------------------
 

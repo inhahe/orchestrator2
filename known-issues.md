@@ -1,5 +1,27 @@
 # Known issues / tech debt — orchestrator2
 
+## A session moved to another account kept the old account's usage limit — FIXED (2026-12-16)
+
+Reported: after a `/move` to another account, the status line still said
+"rate limited · resets dec 20 5:00pm", the old account's weekly limit. Seen
+in the hub log and the copies' transcripts: "Opal Studio banner Alice
+round-trip" (05:14, `.claude-account-b` → `.claude`) and "Unreal room 2"
+(00:18, the same) both moved from an account stopped by its weekly limit, and
+each copy's transcript ends in the CLI's `<synthetic>` "You've hit your weekly
+limit · resets Dec 20, 5pm". The copy's open (`_read_open_tail` →
+`_limit_on_open`) took that for its own: the State was rejected; with
+`--resume-after-limit` on (which `/move` carries) a resume would have been
+armed for the old account's reset, and with it off the copy was told
+`/resume-after-limit on` would carry it on. The stale rejection also caused a false
+"worker may be wedged", fixed next. Fixed: a move that changes account records
+when the copy arrived (`session.save_arrival`), and every open of it sets aside
+a limit reported before then (`limit_stop_in(not_before=)`); the session
+picker's cross-account copy records it too. A new runtime starts with the
+limit a live session on its account last heard (`server._seed_account_limit`),
+so the copy shows the new account's own limit when the hub knows one, and idle
+otherwise. design.md §8, "The old account's usage limit stays behind";
+`tests/test_move_account_limit.py`; mutation targets `movelimit-*`.
+
 ## Every broadcast was encoded once per tab, and once more for the replay — FIXED (2026-12-16)
 
 Seen while measuring the 60 MB `bg_complete` hang below: each tab's writer
