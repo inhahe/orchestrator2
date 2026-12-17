@@ -507,9 +507,8 @@ RECONNECT_MUTATIONS = [
      ""),
 
     ("/clear leaves a deferred switch armed, so it reconnects a second time",
-     "        self._deferred_reconnect = None\n"
-     "        # ...and a /rename still waiting for the CLI",
-     "        # ...and a /rename still waiting for the CLI"),
+     "        self._deferred_reconnect = None\n        self._rerun_refused_turn = False\n",
+     "        self._rerun_refused_turn = False\n"),
 
     ("giving up on a dead CLI leaves the registry pointing at a dead process",
      '            await self._orphan_bg_tasks("the CLI exiting for good")\n',
@@ -806,14 +805,14 @@ RESUMETURN_MUTATIONS = [
 
     ("every reconnect is a recovery, so a /model switch finishes a turn left "
      "waiting when the session was opened",
-     "        recovering = (self._turn_cut_short or self.turn_active.is_set()\n"
-     "                      or bool(self.state.busy))",
+     "        recovering = (self._turn_cut_short or self._rerun_refused_turn\n"
+     "                      or self.turn_active.is_set() or bool(self.state.busy))",
      "        recovering = True"),
 
     ("reconnecting a stuck turn abandons it",
-     "        recovering = (self._turn_cut_short or self.turn_active.is_set()\n"
-     "                      or bool(self.state.busy))",
-     "        recovering = self._turn_cut_short"),
+     "        recovering = (self._turn_cut_short or self._rerun_refused_turn\n"
+     "                      or self.turn_active.is_set() or bool(self.state.busy))",
+     "        recovering = (self._turn_cut_short or self._rerun_refused_turn)"),
 
     ("a death is remembered forever, so every later reconnect finishes turns",
      "        self._turn_cut_short = False\n        self._last_reconnect_recovered = recovering\n",
@@ -821,8 +820,8 @@ RESUMETURN_MUTATIONS = [
 
     ("the ghost-turn notice is armed on every resume, calling a peer's message "
      "a recovered turn",
-     '        self._unprompted_resume_pending = bool(kwargs.get("resume")) and finish',
-     '        self._unprompted_resume_pending = bool(kwargs.get("resume"))'),
+     "        self._unprompted_resume_pending = (bool(kwargs.get(\"resume\")) and finish\n",
+     "        self._unprompted_resume_pending = (bool(kwargs.get(\"resume\"))\n"),
 
     ("the connect is never told whether it finishes one",
      "        self._finishing_cut_off_turn = finish\n",
@@ -2088,8 +2087,8 @@ RESUMENOTICE_MUTATIONS = [
      "        pass"),
 
     ("a brand-new session with nothing to resume announces a recovery",
-     '        self._unprompted_resume_pending = bool(kwargs.get("resume")) and finish',
-     "        self._unprompted_resume_pending = finish"),
+     "        self._unprompted_resume_pending = (bool(kwargs.get(\"resume\")) and finish\n",
+     "        self._unprompted_resume_pending = (finish\n"),
 
     ("sending a prompt no longer disarms it, so the user's own first turn "
      "on a resumed session is labelled a recovery",
@@ -10861,12 +10860,12 @@ BGTEXTS_BRIDGE_MUTATIONS = [
      "                pass\n"),
 
     ("an agent with no task of its own is kept, and pushes out those with one",
-     "        if not any(t.get(\"tool_use_id\") == agent\n",
+     "        if not running and not any(t.get(\"tool_use_id\") == agent\n",
      "        if False and not any(t.get(\"tool_use_id\") == agent\n"),
 
     ("an agent whose task has ended is no longer kept",
-     "                   for tasks in (state.background_tasks, state.current_turn_bg)\n",
-     "                   for tasks in (state.background_tasks,)\n"),
+     "        if not running and not any(t.get(\"tool_use_id\") == agent\n                                   for t in state.current_turn_bg.values()):\n",
+     "        if not running:\n"),
 
     ("/clear keeps what the old session's agents said",
      "        state.bg_agent_texts.clear()\n        state.next_bg_seq = 1\n",
@@ -11495,6 +11494,18 @@ MODELREFUSED_MUTATIONS = [
      "                state.model = payload\n"
      "                reconnect_needed = True\n"),
 
+
+    ("the refusal is put on the model chosen since, not the CLI's",
+     "        model = self._cli_model\n",
+     "        model = self.state.model\n"),
+
+    ("the model a CLI starts on is not kept",
+     "        self._cli_model = self.state.model\n        if self.state.model:\n",
+     "        if self.state.model:\n"),
+
+    ("/clear leaves a refused turn to be run again",
+     "        self._rerun_refused_turn = False\n        self._refused_model = None\n",
+     ""),
 ]
 
 # A finished background agent that said something keeps its row until the
@@ -11513,22 +11524,20 @@ BGKEPT_MUTATIONS = [
      "        \"grace_end\": ended + state.panel_grace,\n"),
 
     ("a text after its agent's end leaves its row gone",
-     "        if entry.get(\"tool_use_id\") == agent and entry.get(\"ended_at\") is not None:\n"
-     "            _show_finished(state, task_id, entry)\n",
-     "        if entry.get(\"tool_use_id\") == agent and entry.get(\"ended_at\") is not None:\n"
-     "            pass\n"),
+     "                and not entry.get(\"dismissed\")):\n            _show_finished(state, task_id, entry)\n",
+     "                and not entry.get(\"dismissed\")):\n            pass\n"),
 
     ("a running agent's text shows it finished",
-     "        if entry.get(\"tool_use_id\") == agent and entry.get(\"ended_at\") is not None:\n",
-     "        if entry.get(\"tool_use_id\") == agent:\n"),
+     "        if (entry.get(\"tool_use_id\") == agent and entry.get(\"ended_at\") is not None\n",
+     "        if (entry.get(\"tool_use_id\") == agent\n"),
 
     ("a dismissal keeps what the agent said",
      "    if agent:\n        state.bg_agent_texts.pop(agent, None)\n",
      ""),
 
     ("a task with no finished row is dismissed all the same",
-     "    if entry is None:\n        return None\n    agent = entry.get(\"tool_use_id\") or \"\"\n",
-     "    if entry is None:\n        return \"\"\n    agent = entry.get(\"tool_use_id\") or \"\"\n"),
+     "    if entry is None:\n        return None\n    ended = state.current_turn_bg.get(task_id)\n",
+     "    if entry is None:\n        return \"\"\n    ended = state.current_turn_bg.get(task_id)\n"),
 
     ("a running agent is ranked with a kept row",
      "        return 2\n    if any(",
@@ -11547,20 +11556,36 @@ BGKEPT_MUTATIONS = [
      ""),
 
     ("the agent heard from last goes first",
-     "        gone = min(texts, key=lambda a: (_loss(state, a), order[a]))\n",
-     "        gone = min(texts, key=lambda a: (_loss(state, a), -order[a]))\n"),
+     "        gone = min(texts, key=lambda a: _loss(state, a))\n",
+     "        gone = min(reversed(list(texts)), key=lambda a: _loss(state, a))\n"),
 
     ("a kept row stays on the panel when what it said goes",
-     "            if said and row.get(\"tool_use_id\") == gone:\n",
-     "            if False:\n"),
+     "            if row.get(\"tool_use_id\") == gone:\n                del state.completed_panel_bg[task_id]\n",
+     "            if False:\n                del state.completed_panel_bg[task_id]\n"),
 
     ("a row in its grace goes when its count of tool calls does",
-     "            if said and row.get(\"tool_use_id\") == gone:\n",
-     "            if row.get(\"tool_use_id\") == gone:\n"),
+     "        if not texts.pop(gone)[\"items\"]:\n            continue\n",
+     "        texts.pop(gone)\n"),
 
     ("the caller is not told which kept row went",
      "                if dismissed is not None:\n                    dismissed.append(",
      "                if False:\n                    dismissed.append("),
+
+    ("a late text brings a dismissed row back",
+     "                and not entry.get(\"dismissed\")):\n",
+     "                ):\n"),
+
+    ("a dismissal is not remembered",
+     "        ended[\"dismissed\"] = True\n",
+     "        pass\n"),
+
+    ("a newcomer's first tool call pushes out a kept row",
+     "            and min(_loss(state, a) for a in texts) > 1):\n",
+     "            and False):\n"),
+
+    ("a newcomer's tool calls push out nothing, not even what no row shows",
+     "            and min(_loss(state, a) for a in texts) > 1):\n",
+     "            and min(_loss(state, a) for a in texts) >= 0):\n"),
 ]
 
 BGKEPT_STATE_MUTATIONS = [
@@ -11582,10 +11607,6 @@ BGKEPT_STATE_MUTATIONS = [
 ]
 
 BGKEPT_SERVER_MUTATIONS = [
-    ("the status ticker drops a kept row with its grace",
-     "                  if v.get(\"grace_end\", 0) < now and not bg_row_kept(st, v)]\n",
-     "                  if v.get(\"grace_end\", 0) < now]\n"),
-
     ("a tab's dismissal is never made",
      "    if not await br.dismiss_bg_row(task_id):\n",
      "    if False:\n"),
@@ -11619,9 +11640,12 @@ BGKEPT_BRIDGE_MUTATIONS = [
      "        if False:\n            await self.broadcast("),
 
     ("the panels come a tick after a dismissal",
-     "                                  \"data\": {\"message\": note}})\n"
-     "        await self._broadcast_panels()\n",
-     "                                  \"data\": {\"message\": note}})\n"),
+     "        await self._tell_dismissed({\"task_id\": task_id, \"agent\": agent})\n        await self._broadcast_panels()\n",
+     "        await self._tell_dismissed({\"task_id\": task_id, \"agent\": agent})\n"),
+
+    ("the panels come a tick after a row went to make room",
+     "                f\"said, and another needed the room.\"))\n        await self._broadcast_panels()\n",
+     "                f\"said, and another needed the room.\"))\n"),
 
     ("a dismissal from a tab takes nothing off the panel",
      "        agent = dismiss_bg_row(self.state, task_id)\n",
@@ -11645,6 +11669,14 @@ BGKEPT_BRIDGE_MUTATIONS = [
     ("/clear leaves the tabs what the old agents said",
      "        await self.broadcast({\"type\": \"bg_agent_texts\", \"agents\": {}})\n",
      ""),
+
+    ("an agent a reconnect stops loses its row, said or not",
+     "            if bg_row_kept(self.state, entry):\n                complete_bg_task(self.state, task_id, \"stopped\")\n",
+     "            if False:\n                complete_bg_task(self.state, task_id, \"stopped\")\n"),
+
+    ("a nameless agent is named by a placeholder",
+     "            what = (f\"The finished background agent “{row['name']}”\"\n                    if row[\"name\"] else \"A finished background agent\")\n",
+     "            what = f\"The finished background agent “{row['name'] or 'a background agent'}”\"\n"),
 ]
 
 BGKEPT_PANEL_MUTATIONS = [

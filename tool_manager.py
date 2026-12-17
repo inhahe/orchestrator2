@@ -444,7 +444,8 @@ def show_ended_agent_row(state: State, agent: str) -> None:
     after the agent's end finds its row gone with its grace, or never put
     there."""
     for task_id, entry in state.current_turn_bg.items():
-        if entry.get("tool_use_id") == agent and entry.get("ended_at") is not None:
+        if (entry.get("tool_use_id") == agent and entry.get("ended_at") is not None
+                and not entry.get("dismissed")):
             _show_finished(state, task_id, entry)
 
 
@@ -453,10 +454,16 @@ def dismiss_bg_row(state: State, task_id: str) -> str | None:
     the user's say-so, and with it what its agent said: kept for the row, and
     for nothing once it is gone.  Returns the agent's tool use ("" for a task
     that was no agent), or None, doing nothing, when *task_id* has no
-    finished row -- a running task is stopped, not dismissed."""
+    finished row -- a running task is stopped, not dismissed.  Marked on the
+    task's record of its end, so a text that comes after does not put the
+    row back (show_ended_agent_row); an agent that starts again under the
+    id has a new record."""
     entry = state.completed_panel_bg.pop(task_id, None)
     if entry is None:
         return None
+    ended = state.current_turn_bg.get(task_id)
+    if ended is not None:
+        ended["dismissed"] = True
     agent = entry.get("tool_use_id") or ""
     if agent:
         state.bg_agent_texts.pop(agent, None)
@@ -607,8 +614,8 @@ def _assistant_message(raw: bytes) -> dict[str, Any] | None:
 # BG_AGENT_TEXTS_KEPT messages within BG_AGENT_TEXT_BYTES of UTF-8 text; and
 # BG_AGENTS_WITH_TEXTS agents are kept, at most -- what a tab is sent when it
 # attaches is a megabyte at the most.  Beyond that, the one whose loss shows
-# least goes (_agent_rank): a finished agent's row, kept for what it said,
-# only when every other has a row of its own.
+# least goes (_loss): a finished agent's row, kept for what it said, only
+# when every other has a row of its own.
 BG_AGENT_TEXT_MAX_CHARS = 16_000
 BG_AGENT_TEXTS_KEPT = 200
 BG_AGENT_TEXT_BYTES = 64 * 1024
@@ -658,13 +665,14 @@ def _agent_record(state: State, agent: str,
         # within bounds.
         rec = {"items": [], "tools": 0, "bytes": 0, "dropped": 0}
     while len(texts) >= BG_AGENTS_WITH_TEXTS:
-        order = {a: i for i, a in enumerate(texts)}
-        gone = min(texts, key=lambda a: (_loss(state, a), order[a]))
-        said = bool(texts.pop(gone)["items"])
+        # The first of the cheapest, in the order heard from.
+        gone = min(texts, key=lambda a: _loss(state, a))
+        if not texts.pop(gone)["items"]:
+            continue
         # Its finished row was kept for what it said: dismissed with it.  One
         # still in its grace period (it has said nothing) is left to it.
         for task_id, row in list(state.completed_panel_bg.items()):
-            if said and row.get("tool_use_id") == gone:
+            if row.get("tool_use_id") == gone:
                 del state.completed_panel_bg[task_id]
                 if dismissed is not None:
                     dismissed.append({"task_id": task_id, "agent": gone,
@@ -677,7 +685,13 @@ def note_agent_tool_use(state: State, agent: str,
                         dismissed: list[dict[str, Any]] | None = None) -> None:
     """Count a tool call of the background agent *agent* (the tool use that
     started it): its next text says how many came before it.  *dismissed*:
-    see ``_agent_record``."""
+    see ``_agent_record``.  Not for an agent with no record when the bound is
+    reached and nothing kept is cheaper to lose than its count would be
+    (``_loss`` 1): a kept row's words are not given up for a number."""
+    texts = state.bg_agent_texts
+    if (agent not in texts and len(texts) >= BG_AGENTS_WITH_TEXTS
+            and min(_loss(state, a) for a in texts) > 1):
+        return
     _agent_record(state, agent, dismissed)["tools"] += 1
 
 

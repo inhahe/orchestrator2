@@ -1111,9 +1111,13 @@ a model id no account has). That is what a `/move` into an account whose plan
 lacks the session's model would come to, and a mistyped `/model`. So
 `_note_model` (in `_route`, for the session's own messages only: an agent's
 refusal is in its tool result) asks the worker once, `("model-refused",
-<model>)`, and `_let_go_of_refused_model` -- unless a `/model` has changed it
+<model>)` -- the model the running CLI was started with (`_cli_model`, set
+in `_make_options`), not `State.model`, which a `/model` typed since already
+holds -- and `_let_go_of_refused_model` -- unless a `/model` has changed it
 since -- unpins the model, warns the tab which model was refused, and
-reconnects as `/model` does (waiting for background tasks to drain). The
+reconnects as `/model` does (waiting for background tasks to drain, which
+the warning says: until then turns are still refused). `/clear` forgets a
+refused turn waiting to run again; it was the wiped conversation's. The
 reconnect is a recovery (`_rerun_refused_turn`, §6e): the CLI skips its own
 error message when it looks for a cut-off turn, so it runs the refused turn
 again on the account's default -- measured, a session resumed so on another
@@ -2508,7 +2512,8 @@ dismissed.** A finished row goes at the end of its grace period, `panel_grace`
 (10 s) from when it was first shown -- at once, for a task that ran longer --
 and what an agent said went with it, its report among it. Now a finished
 agent's row whose texts are kept stays (`state.bg_row_kept`, read where
-finished rows expire: `state_to_panels_dict` and the status ticker), marked
+finished rows expire: `state_to_panels_dict`, which the status ticker's
+snapshot goes through too), marked
 `kept` in the panels, until the user dismisses it with its ✕ (`POST
 /api/bg/dismiss`, `SDKBridge.dismiss_bg_row`, `tool_manager.dismiss_bg_row`),
 which drops its texts too. Rows that said nothing keep the grace. Dismissal is
@@ -2517,11 +2522,15 @@ the session's, not the tab's: the hub's state, so every tab drops the row
 reloads never sees it, and a tab that resumes is replayed the dismissal -- a
 row kept per tab would come back on every reload, and two tabs would disagree.
 Where rows meet the bounds above: a kept row's texts go only when every other
-agent kept has a row of its own, and then the row goes with them, said. A
-text that comes after its agent's end puts its row back
-(`show_ended_agent_row`); an agent that starts again under its old task id
-loses its finished row, running again (`register_bg_task`). A reconnect,
-which orphans running tasks and clears finished rows, leaves the kept ones;
+agent kept has a row of its own, and then the row goes with them, said; a new
+agent's first tool calls, a mere count, push out no kept row
+(`note_agent_tool_use`). A text that comes after its agent's end puts its row
+back (`show_ended_agent_row`) -- unless the user dismissed it, which is marked
+on the task's record of its end; an agent that starts again under its old
+task id loses its finished row, running again (`register_bg_task`). A
+reconnect, which orphans running tasks and clears finished rows, leaves the
+kept ones, and an agent it stops that said something ends there, `stopped`,
+kept like any other;
 `/clear` clears them; `/bg-agent-messages off`, which drops the texts, lets
 them go with their grace; a hub restart keeps none of a session's State, and
 these go with it. A page offers the ✕ only on a row the hub says it keeps: a

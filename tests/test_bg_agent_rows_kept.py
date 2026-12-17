@@ -142,6 +142,19 @@ def test_a_text_after_its_end_brings_its_row_back():
     assert _finished(st)["a1"]["kept"] is True
 
 
+def test_a_text_after_a_dismissal_does_not_bring_it_back():
+    """Review: the agent's last words can come after its end -- and after
+    the user dismissed its row."""
+    br, st, sent = _bridge()
+    asyncio.run(_send(br, _launch(), _started(), _launched(), _says("one")))
+    asyncio.run(_send(br, _updated("a1")))
+    assert asyncio.run(br.dismiss_bg_row("a1")) is True
+
+    asyncio.run(_send(br, _says("and one more thing")))
+
+    assert "a1" not in _finished(st)
+
+
 def test_an_agent_that_starts_again_has_one_row():
     """An agent that ended to wait on a job of its own starts again under
     its old task id: running, not finished as well."""
@@ -253,6 +266,31 @@ def test_tool_calls_alone_go_before_a_kept_row(monkeypatch):
     assert list(st.bg_agent_texts) == ["kept", "new"]
 
 
+def test_a_new_agents_tool_calls_do_not_push_out_a_kept_row(monkeypatch):
+    """Review: a newcomer's first tool call is only a count; a kept row is
+    what its agent said.  The count is not kept."""
+    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 1)
+    st = State()
+    _agent(st, "a1", "kept")
+    complete_bg_task(st, "a1", "completed")
+    _agent(st, "a2", "new", said=None)
+    dismissed: list[dict] = []
+    note_agent_tool_use(st, "new", dismissed)
+
+    assert list(st.bg_agent_texts) == ["kept"] and dismissed == []
+    assert "a1" in _finished(st)
+
+
+def test_but_they_push_out_what_no_row_shows(monkeypatch):
+    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 1)
+    st = State()
+    keep_agent_text(st, "rowless", "said in no row")
+    _agent(st, "a2", "new", said=None)
+    note_agent_tool_use(st, "new")
+
+    assert list(st.bg_agent_texts) == ["new"]
+
+
 def test_a_running_agent_goes_last(monkeypatch):
     monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
     st = State()
@@ -320,8 +358,24 @@ def test_a_kept_row_that_has_to_go_is_dismissed_with_a_note(monkeypatch):
     assert [m for m in sent if m.get("type") == "bg_agent_dismissed"] == [
         {"type": "bg_agent_dismissed", "task_id": "a1", "agent": "kept"}]
     notes = [m["data"].get("message", "") for m in sent if m.get("type") == "system_msg"]
-    assert any("agent a1" in n and "at most 1 agent said" in n for n in notes), notes
+    assert any("“agent a1”" in n and "at most 1 agent said" in n for n in notes), notes
     assert "a1" not in _finished(st)
+    panels = [m["panels"] for m in sent if m.get("type") == "status_update"]
+    assert panels and "a1" not in [r["task_id"] for r in panels[-1]["completed_bg"]],         "the tabs keep the row until the next tick"
+
+
+def test_a_nameless_one_is_not_named_by_a_placeholder(monkeypatch):
+    """Review: the note read “a background agent” as if it were a name."""
+    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 1)
+    br, st, sent = _bridge()
+    _agent(st, "a1", "kept")
+    st.background_tasks["a1"]["name"] = ""
+    complete_bg_task(st, "a1", "completed")
+    asyncio.run(_send(br, _launch("toolu_new"), _started("a2", "toolu_new"),
+                      _launched("toolu_new"), _says("hello", "toolu_new")))
+
+    notes = [m["data"].get("message", "") for m in sent if m.get("type") == "system_msg"]
+    assert any(n.startswith("A finished background agent was taken off") for n in notes), notes
 
 
 # --- reconnect, /clear ------------------------------------------------------------
@@ -339,6 +393,21 @@ def test_a_reconnect_keeps_the_kept_rows():
     assert asyncio.run(br._orphan_bg_tasks("the reconnect")) == 1
 
     assert set(st.completed_panel_bg) == {"a1"}
+
+
+def test_an_agent_a_reconnect_stops_keeps_its_row_if_it_said_something():
+    """Review: its words went with its running row, as its report never
+    would come.  It ends there, stopped, and is kept like any finished
+    agent; one that said nothing goes with the rest."""
+    br, st, sent = _bridge()
+    _agent(st, "a1", "talker")
+    _agent(st, "a2", "quiet", said=None)
+
+    assert asyncio.run(br._orphan_bg_tasks("the reconnect")) == 2
+
+    rows = _finished(st)
+    assert set(rows) == {"a1"} and rows["a1"]["status"] == "stopped"
+    assert rows["a1"]["kept"] is True and st.background_tasks == {}
 
 
 def test_clear_drops_them_and_tells_the_tabs():

@@ -58,6 +58,7 @@ def _bridge(*argv: str, model: str | None = FABLE):
 
     br = SDKBridge(config=cfg, state=st, broadcaster=bcast)
     br._set_cli_state("idle")
+    br._cli_model = model                 # what its CLI was started with
     connects: list[dict] = []
 
     async def no_disconnect():
@@ -217,11 +218,50 @@ def test_a_model_chosen_since_is_kept():
     assert not connects and not _warnings(sent)
 
 
+def test_a_model_chosen_before_the_refusal_comes_is_kept():
+    """Review: /model typed while the CLI still runs the refused model
+    (its reconnect waiting) -- the refusal is of the CLI's model, not the
+    one chosen, which must not be the one let go of."""
+    br, st, sent, connects = _bridge()
+    st.model = "claude-sonnet-5"              # /model, not yet reconnected
+    asyncio.run(_send(br, _refused(), _result()))
+    events = _events(br)
+    assert events == [("model-refused", FABLE)]
+    _apply(br, events)
+
+    assert st.model == "claude-sonnet-5"
+    assert not any(FABLE in w or "sonnet" in w for w in _warnings(sent))
+
+
+def test_clear_forgets_a_turn_waiting_to_run_again(monkeypatch):
+    """Review: the refused turn is the conversation /clear wipes; a later
+    reconnect (an /effort) must not run a turn again."""
+    br, st, sent, connects = _bridge()
+    monkeypatch.setattr(br, "_active_bg_tasks", lambda: ["t1"])
+    asyncio.run(_send(br, _refused(), _result()))
+    _apply(br, _events(br))                   # deferred, behind the task
+    assert br._rerun_refused_turn is True
+    asyncio.run(br._clear_context())
+
+    assert br._rerun_refused_turn is False and br._refused_model is None
+
+
+def test_once_let_go_of_the_clis_default_is_not_ours_to_drop():
+    """The reconnect starts the CLI on no model of ours: a refusal then is
+    of the account's default, with nothing to let go of."""
+    br, st, sent, connects = _bridge()
+    asyncio.run(_send(br, _refused(), _result()))
+    _apply(br, _events(br))
+    asyncio.run(_send(br, _refused("claude-opus-5-5"), _result()))
+
+    assert _events(br) == []
+
+
 def test_refused_again_after_a_new_pin_it_is_let_go_of_again():
     br, st, sent, _ = _bridge()
     asyncio.run(_send(br, _refused(), _result()))
     _apply(br, _events(br))
-    st.model = FABLE                          # /model claude-fable-5 again
+    _apply(br, [("model", FABLE)])            # /model claude-fable-5 again
     asyncio.run(_send(br, _refused(), _result()))
 
     assert _events(br) == [("model-refused", FABLE)]

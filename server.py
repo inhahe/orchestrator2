@@ -105,7 +105,6 @@ from state import (
     State,
     addressable_name,
     apply_api_key_source,
-    bg_row_kept,
     billed_to_api_key,
     detect_account_info,
     init_state_from_config,
@@ -1808,16 +1807,9 @@ async def _tick_runtime(rt: SessionRuntime) -> bool:
     if st is None or cfg is None or not rt.clients:
         return False
 
-    # Expire panel grace items.
+    # Finished rows past their grace go where the panels are made
+    # (state_to_panels_dict), once, for the snapshot below as for any other.
     now = time.monotonic()
-    expired = [k for k, v in st.completed_panel_tools.items()
-               if v.get("grace_end", 0) < now]
-    for k in expired:
-        st.completed_panel_tools.pop(k, None)
-    expired_bg = [k for k, v in st.completed_panel_bg.items()
-                  if v.get("grace_end", 0) < now and not bg_row_kept(st, v)]
-    for k in expired_bg:
-        st.completed_panel_bg.pop(k, None)
 
     # The status bar's agent name, read from the CLI before the snapshot so a
     # change shows on this tick (the bridge throttles the read itself).
@@ -6505,9 +6497,9 @@ def _move_carry(rt: SessionRuntime, cwd: str, sid: str) -> dict[str, Any]:
         # And its own options (SESSION_OPTIONS), as it had them.
         "session_options": {name: bool(getattr(st, name, default))
                             for name, default in SESSION_OPTIONS.items()},
-        # And runs on the model, effort, Claude Code binary and bell set it
-        # ran with -- what /model, /effort and /bell made them, not the
-        # hub's.  A model the copy's account cannot use is let go of on the
+        # And runs on the model, effort, Claude Code binary, bell set and
+        # thinking it ran with -- what /model, /effort, /bell and /thinking
+        # made them, not the hub's.  A model the copy's account cannot use is let go of on the
         # first turn it refuses (SDKBridge._let_go_of_refused_model).
         "settings": session_settings(st, rt.config),
     }

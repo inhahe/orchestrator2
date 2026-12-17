@@ -1204,6 +1204,9 @@ class SDKBridge:
         # the reconnect that does runs that turn again.
         self._refused_model: str | None = None
         self._rerun_refused_turn: bool = False
+        # The model the running CLI was started with (_make_options): None
+        # for the CLI's own default.
+        self._cli_model: str | None = None
         # What the first detector saw kill it (_note_transport_death), which is
         # what the user is told -- the turn's own failure only says that the
         # stream stopped.
@@ -1760,7 +1763,9 @@ class SDKBridge:
         if self.state.effort:
             kwargs["effort"] = self.state.effort
 
-        # Model override.
+        # Model override.  Kept as the CLI's: a refusal is of the model the
+        # CLI asks for, which a /model since has not reached yet.
+        self._cli_model = self.state.model
         if self.state.model:
             kwargs["model"] = self.state.model
 
@@ -3418,10 +3423,14 @@ class SDKBridge:
         labels = self._bg_task_labels()
         if not labels:
             return 0
+        # An agent that said something ends here, stopped with its CLI, and
+        # keeps its row for that like any finished agent (bg_row_kept).
+        for task_id, entry in list(self.state.background_tasks.items()):
+            if bg_row_kept(self.state, entry):
+                complete_bg_task(self.state, task_id, "stopped")
         self.state.background_tasks.clear()
         # Finished rows are gone with them -- but for those kept for what
-        # their agents said, which the user has yet to dismiss: those agents
-        # had ended, and the new CLI changes nothing about them.
+        # their agents said, which the user has yet to dismiss.
         for task_id, row in list(self.state.completed_panel_bg.items()):
             if not bg_row_kept(self.state, row):
                 del self.state.completed_panel_bg[task_id]
@@ -3854,9 +3863,10 @@ class SDKBridge:
         if not state.bg_agent_messages or not isinstance(msg, AssistantMessage):
             return
         agent = msg.parent_tool_use_id
-        if not any(t.get("tool_use_id") == agent
-                   for tasks in (state.background_tasks, state.current_turn_bg)
-                   for t in tasks.values()):
+        running = any(t.get("tool_use_id") == agent
+                      for t in state.background_tasks.values())
+        if not running and not any(t.get("tool_use_id") == agent
+                                   for t in state.current_turn_bg.values()):
             return
         dismissed: list[dict[str, Any]] = []
         for block in msg.content:
@@ -3865,16 +3875,20 @@ class SDKBridge:
             elif isinstance(block, TextBlock) and block.text.strip():
                 said = keep_agent_text(state, agent, block.text.strip(), dismissed)
                 # Its finished row, if this came after its end: kept for it.
-                show_ended_agent_row(state, agent)
+                if not running:
+                    show_ended_agent_row(state, agent)
                 await self.broadcast({"type": "bg_agent_text", **said})
+        if not dismissed:
+            return
         n = tool_manager.BG_AGENTS_WITH_TEXTS
         for row in dismissed:
-            name = row["name"] or "a background agent"
+            what = (f"The finished background agent “{row['name']}”"
+                    if row["name"] else "A finished background agent")
             await self._tell_dismissed(row, (
-                f"The finished background agent “{name}” was taken off the "
-                f"panel, with what it said: the panel keeps what at most {n} "
-                f"agent{'' if n == 1 else 's'} said, and another needed the "
-                f"room."))
+                f"{what} was taken off the panel, with what it said: the "
+                f"panel keeps what at most {n} agent{'' if n == 1 else 's'} "
+                f"said, and another needed the room."))
+        await self._broadcast_panels()
 
     async def dismiss_bg_row(self, task_id: str) -> bool:
         """Take the finished row of task *task_id* off every tab's
@@ -3884,6 +3898,7 @@ class SDKBridge:
         if agent is None:
             return False
         await self._tell_dismissed({"task_id": task_id, "agent": agent})
+        await self._broadcast_panels()
         return True
 
     async def _tell_dismissed(self, row: dict[str, Any],
@@ -3891,14 +3906,13 @@ class SDKBridge:
         """Tell the tabs the finished row *row* (``task_id``, ``agent``) is
         off the panel, and what its agent said gone with it -- a page drops
         its copy, which outlives a row -- and say *note* in the chat, if
-        given.  The panels are sent at once: the ticker's would come a tick
-        late."""
+        given.  The caller sends the panels after, once: the ticker's would
+        come a tick late."""
         await self.broadcast({"type": "bg_agent_dismissed",
                               "task_id": row["task_id"], "agent": row["agent"]})
         if note:
             await self.broadcast({"type": "system_msg", "subtype": "info",
                                   "data": {"message": note}})
-        await self._broadcast_panels()
 
     async def _message_dispatcher(self, *, gen: int) -> None:
         """Read SDK messages and route to turn queue or async handler.
@@ -4750,8 +4764,9 @@ class SDKBridge:
         session's own message, not an agent's (whose model is the agent's,
         and whose refusals are in its tool result): the model that answered
         (``State.active_model``), or that the API refused a turn for the
-        model the session asks for.  That one the worker lets go of
-        (``("model-refused", <model>)``, _let_go_of_refused_model); asked
+        model the running CLI asks for -- the one it was started with, which
+        a ``/model`` since has not reached yet.  That one the worker lets go
+        of (``("model-refused", <model>)``, _let_go_of_refused_model); asked
         once, until it has."""
         if (not isinstance(msg, AssistantMessage)
                 or getattr(msg, "parent_tool_use_id", None) is not None):
@@ -4760,7 +4775,7 @@ class SDKBridge:
             if getattr(msg, "model", None):
                 self.state.active_model = msg.model
             return
-        model = self.state.model
+        model = self._cli_model
         if (getattr(msg, "error", None) != self._MODEL_REFUSED or not model
                 or self._refused_model == model):
             return
@@ -4791,9 +4806,10 @@ class SDKBridge:
             "data": {"message": (
                 f"This session's account cannot use the model {model}: the "
                 f"API answered that it does not exist or that the account has "
-                f"no access to it. The session now runs on the account's "
-                f"default model, and the refused turn is run again (if "
-                f"nothing starts, send it again). /model picks another.")},
+                f"no access to it. The session goes on on the account's "
+                f"default model: its CLI is restarted on it, which runs the "
+                f"refused turn again (if nothing starts, send it again). "
+                f"Until then, turns are still refused. /model picks another.")},
         })
         return True
 
@@ -8413,7 +8429,11 @@ class SDKBridge:
         self._limit_resume_queued = self._limit_resume_moot = False
         # ...as does a reconnect we were holding for the background tasks: the
         # settings it carried are applied by the connect() at the bottom.
+        # So, with it, does a turn the API refused, which is the wiped
+        # conversation's: the next reconnect must not run a turn again.
         self._deferred_reconnect = None
+        self._rerun_refused_turn = False
+        self._refused_model = None
         # ...and a /rename still waiting for the CLI: it named the session
         # being wiped, and would otherwise be run against the new one.
         self._pending_cli_command = None
