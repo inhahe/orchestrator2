@@ -78,6 +78,27 @@ they should stay accepted and be ignored, with a line in the log, instead.
 long result read from the hub as it is drawn, against reading them when
 opened.
 
+## The first JS suite of a full run can take minutes on a busy D: — runner FIXED, the slowness OPEN (2026-12-17)
+
+In one full run (`pytest tests/`, with a `claude -p` review starting beside
+it and the machine's video upscaling running) `tests/test_frontend_js.py`
+reported `activity_collapse.test.js` timed out after 300 s, though the
+`Popen` it waited on had exited (with 1) -- and what node printed was lost.
+In the next full run the same suite, the first of the JS suites, ran for
+minutes at 0.6 s of CPU, reading files at about 57 KB/s: node loading
+jsdom's files from `node_modules` on D:, a spinning disk, which the other
+work had at 960% busy. Alone, with the files in the cache, it takes 1 s.
+
+* Fixed: the runner sent node's output to a pipe, and a pipe whose handle a
+  process started meanwhile inherits stays open after node exits, so the
+  run waited out its timeout and lost the output. It now writes to a file
+  and reads it once node has exited (`_run`), as UTF-8.
+* Open: a cold `node_modules` on a saturated D: makes the first suite slow
+  enough to near the 300 s limit. The project could keep `node_modules` on
+  C: (an NTFS junction), as design.md §10 already advises for the Python
+  interpreter; that is the user's machine's layout to decide. Why node
+  exited with 1 that once is unknown: its output was the part lost.
+
 ## Scripts were served without a charset; the start's text-store clean had no test — FIXED (2026-12-17)
 
 Found while building the text store (2026-12-16):

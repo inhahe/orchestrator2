@@ -34,16 +34,27 @@ def test_frontend_suites_are_discovered():
     assert SUITES, "no tests/*.test.js found -- the JS suites are not running"
 
 
+def _run(suite: str, out: Path) -> tuple[int, str]:
+    """Run *suite* under node: (its exit code, what it printed).  What it
+    prints goes to the file *out*, not a pipe, and is read once node has
+    exited: a pipe's handle that a process started meanwhile inherits stays
+    open after node exits (Windows), and a run reading the pipe would then
+    wait out its timeout and lose what node said.  Read as UTF-8, which is
+    what node writes."""
+    with open(out, "wb") as f:
+        proc = subprocess.run([_node(), str(ROOT / "tests" / suite)], cwd=str(ROOT),
+                              stdout=f, stderr=subprocess.STDOUT, timeout=300)
+    return proc.returncode, out.read_text(encoding="utf-8", errors="replace")
+
+
 @pytest.mark.skipif(_node() is None, reason="node is not installed")
 @pytest.mark.parametrize("suite", SUITES)
-def test_frontend_js_suite(suite: str):
+def test_frontend_js_suite(suite: str, tmp_path: Path):
     if not (ROOT / "node_modules" / "jsdom").is_dir():
         pytest.skip("jsdom not installed -- run `npm install` in the project root")
 
-    proc = subprocess.run([_node(), str(ROOT / "tests" / suite)], cwd=str(ROOT),
-                          capture_output=True, text=True, timeout=300)
-    output = proc.stdout + proc.stderr
-    assert proc.returncode == 0, "\n" + output
+    code, output = _run(suite, tmp_path / "out.txt")
+    assert code == 0, "\n" + output
 
     # A suite that ran no assertions at all would also exit 0.
     m = re.search(r"(\d+)/(\d+) passed", output)
