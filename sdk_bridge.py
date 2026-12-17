@@ -128,7 +128,6 @@ from config import (
 )
 from state import (
     State,
-    agent_unseen,
     addressable_name,
     apply_api_key_source,
     apply_rate_limit_info,
@@ -206,7 +205,6 @@ from tool_manager import (
     complete_tool,
     dismiss_bg_row,
     forget_agent_texts,
-    mark_agent_seen,
     format_tool_result_msg,
     format_tool_use_msg,
     keep_agent_text,
@@ -3873,8 +3871,11 @@ class SDKBridge:
         agent = msg.parent_tool_use_id
         running = any(t.get("tool_use_id") == agent
                       for t in state.background_tasks.values())
-        if not running and not any(t.get("tool_use_id") == agent
-                                   for t in state.current_turn_bg.values()):
+        ended = [t for t in state.current_turn_bg.values()
+                 if t.get("tool_use_id") == agent]
+        # One whose row the user dismissed said its last: what comes after
+        # would be kept for no row, and never dismissed.
+        if not running and (not ended or any(t.get("dismissed") for t in ended)):
             return
         for block in msg.content:
             if isinstance(block, ToolUseBlock):
@@ -3906,21 +3907,6 @@ class SDKBridge:
         if gone:
             await self._broadcast_panels()
         return len(gone)
-
-    async def mark_texts_seen(self, seen: dict[str, Any]) -> dict[str, int]:
-        """Note what background agents said that a tab has had on screen
-        (``POST /api/bg/seen``): *seen*, by agent, the ranges of its texts'
-        ``k`` (``tool_manager.mark_agent_seen``).  For the session: every
-        tab's rows say how many of their agent's texts are still unseen, so
-        the panels go out again when that changed.  Returns that, for each
-        agent named that has texts."""
-        changed = False
-        for agent, ranges in seen.items():
-            changed = mark_agent_seen(self.state, agent, ranges) or changed
-        if changed:
-            await self._broadcast_panels()
-        return {agent: agent_unseen(rec) for agent in seen
-                if (rec := self.state.bg_agent_texts.get(agent)) is not None}
 
     async def _message_dispatcher(self, *, gen: int) -> None:
         """Read SDK messages and route to turn queue or async handler.

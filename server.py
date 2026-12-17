@@ -104,6 +104,7 @@ from state import (
     OWN_KEY_SOURCE,
     OWN_SETTINGS,
     State,
+    agent_unseen,
     addressable_name,
     apply_api_key_source,
     billed_to_api_key,
@@ -161,7 +162,9 @@ from commands import (
     get_command_completions,
     run_immediate_command,
 )
-from tool_manager import agent_texts_snapshot, format_tool_header, unseen_in_rows
+from tool_manager import (
+    agent_texts_snapshot, format_tool_header, mark_agent_seen, unseen_in_rows,
+)
 from theme import (
     Theme,
     load_theme,
@@ -5227,19 +5230,27 @@ def _unread_refusal(st: Any, rows: list[tuple[str, int | None]],
 async def api_bg_seen(body: dict[str, Any]) -> dict[str, Any]:
     """What a tab has had on screen of what background agents said, while
     it was in sight: ``seen``, by agent (its tool use), ranges ``[first k,
-    last k]`` of its texts, numbered among its own.  For the session, so a
-    text read in one tab, or on another computer, is read: dismissing a row
-    asks first only while its agent said something never seen.  Answers
-    ``unseen``, how many are left unseen, by agent."""
-    rt, st, br = _resolve_queue_rt(body)
-    if st is None or br is None:
+    last k]`` of its texts, numbered among its own
+    (``tool_manager.mark_agent_seen``).  For the session, so a text read in
+    one tab, or on another computer, is read: dismissing a row asks first
+    only while its agent said something never seen.  Answers ``unseen``, how
+    many are left unseen, by agent; the other tabs' rows say so with the
+    next panels the status ticker sends, not one broadcast per report --
+    scrolling a list reports as it goes, and it matters only to a click."""
+    _rt, st, _br = _resolve_queue_rt(body)
+    if st is None:
         return {"ok": False, "error": "not ready"}
     seen = body.get("seen")
     if not isinstance(seen, dict):
         return {"ok": False, "error": "seen required"}
-    named = {agent: ranges for agent, ranges in seen.items()
-             if isinstance(agent, str) and isinstance(ranges, list)}
-    return {"ok": True, "unseen": await br.mark_texts_seen(named)}
+    unseen = {}
+    for agent, ranges in seen.items():
+        if isinstance(agent, str) and isinstance(ranges, list):
+            mark_agent_seen(st, agent, ranges)
+            rec = st.bg_agent_texts.get(agent)
+            if rec is not None:
+                unseen[agent] = agent_unseen(rec)
+    return {"ok": True, "unseen": unseen}
 
 
 def _sent_int(value: Any) -> int | None:

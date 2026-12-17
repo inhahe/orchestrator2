@@ -18,11 +18,8 @@ const Panels = (() => {
   let elTodosBody, elTodosCount;
   let _busy = false;
 
-  /** Read the current runtime ID from the page URL (?rid=...). */
-  function _rid() {
-    try { return new URL(location.href).searchParams.get('rid') || ''; }
-    catch (_) { return ''; }
-  }
+  /** The current runtime ID, from the page URL (?rid=...). */
+  const _rid = () => Util.rid();
 
   function init() {
     elToolsBody  = document.getElementById('panel-tools-body');
@@ -266,11 +263,14 @@ const Panels = (() => {
   //    it sent, as it kept them, and how many it no longer keeps.
   //  - seen: the texts this tab has had on screen, as [first k, last k]
   //    ranges, told to the hub (_markSeen).
+  //  - shown: whether the panel has drawn the agent's row yet.
   // A text's `n` is never given twice in the session, so a text with an `n`
   // the tab has had is one it has.  Never in the panels snapshot, which comes
-  // every few seconds.  Kept while the panel shows the agent's row, and no
-  // longer: a finished row the hub keeps for what its agent said (``kept``)
-  // goes when the user dismisses it, in every tab (bg_agent_dismissed).
+  // every few seconds.  Kept while the panel shows the agent's row -- from
+  // its text on, if that comes before the panels with the row -- and no
+  // longer (_renderBg): a finished row the hub keeps for what its agent said
+  // (``kept``) goes when the user dismisses it, in every tab
+  // (bg_agent_dismissed), and the next drawing of the panel lets its texts go.
   const _agentTexts = new Map();
   // Whether the hub gives an agent's texts on asking ('agent-texts'), and
   // keeps which have been on screen ('seen'): what it said it hears.
@@ -279,14 +279,7 @@ const Panels = (() => {
 
   function _newAgentRec() {
     return { last: null, count: 0, pager: null,
-             items: _hubLoadsTexts ? null : [], dropped: 0, seen: [] };
-  }
-
-  /** Forget what the agent *key* said here: its row has gone. */
-  function _forgetAgent(key) {
-    const rec = _agentTexts.get(key);
-    if (rec && rec.pager) rec.pager.release();
-    _agentTexts.delete(key);
+             items: _hubLoadsTexts ? null : [], dropped: 0, seen: [], shown: false };
   }
 
   /** Take the hub's copy, *agents*: {} to drop all, as a tab attaching is
@@ -295,7 +288,7 @@ const Panels = (() => {
   function agentTexts(agents) {
     const keys = Object.keys(agents || {});
     if (!keys.length && !_agentTexts.size) return;
-    for (const key of [..._agentTexts.keys()]) _forgetAgent(key);
+    _agentTexts.clear();
     for (const key of keys) {
       const got = agents[key];
       if (got && Array.isArray(got.items) && got.items.length) {
@@ -353,7 +346,6 @@ const Panels = (() => {
    *  The panels that follow it drop the row; it goes from here at once. */
   function agentDismissed(msg) {
     if (!msg) return;
-    if (msg.agent) _forgetAgent(msg.agent);
     if (_asking && _asking.tid === msg.task_id) _stopAsking(false);
     _lastBgTasks = _lastBgTasks.filter(t => (t.task_id || '') !== msg.task_id);
     _lastBgSig = null;
@@ -416,12 +408,15 @@ const Panels = (() => {
   }
 
   /** *el*, a row's line or an item of its list, is on screen: what it shows
-   *  is seen, if the tab is in sight. */
+   *  is seen, if the tab is in sight.  The line shows a text whole only if
+   *  the hub sent it whole: a long report's first three lines are not the
+   *  report read, and its list has it all. */
   function _noteSeen(el) {
     if (document.visibilityState !== 'visible' || !el.isConnected) return;
     if (el.classList.contains('panel-item-said')) {
       const rec = _agentTexts.get(el.dataset.agent);
-      if (!el.hidden && rec && rec.last && typeof rec.last.k === 'number') {
+      if (!el.hidden && rec && rec.last && typeof rec.last.k === 'number'
+          && !rec.last.cut) {
         _markSeen(el.dataset.agent, rec.last.k);
       }
       return;
@@ -465,23 +460,35 @@ const Panels = (() => {
     if (!_seenToTell.size) return;
     const seen = Object.fromEntries(_seenToTell);
     _seenToTell = new Map();
+    // What the hub did not take is told again, with what is seen next, or
+    // before a dismissal is decided.
+    const again = () => {
+      for (const [key, ranges] of Object.entries(seen)) {
+        let merged = _seenToTell.get(key) || [];
+        for (const [lo, hi] of ranges) {
+          for (let k = lo; k <= hi; k++) merged = _withSeen(merged, k);
+        }
+        _seenToTell.set(key, merged);
+      }
+    };
     _tellsUnderWay++;
     _seenTelling = Util.postJSON('/api/bg/seen', { seen, rid: _rid() }).then(res => {
-      if (!res || !res.ok || !res.unseen) return;
-      // Its rows say so at once, as the panels the hub sends next will.
+      if (!res || !res.ok) { again(); return; }
+      // Its rows say so at once, as the panels the ticker sends next will.
       for (const t of _lastBgTasks) {
-        if (t.tool_use_id && typeof res.unseen[t.tool_use_id] === 'number') {
+        if (t.tool_use_id && res.unseen && typeof res.unseen[t.tool_use_id] === 'number') {
           t.unseen = res.unseen[t.tool_use_id];
         }
       }
+      if (_asking) _asking.hubLost = null;
       _refreshQuestion();
-    }).catch(() => {}).then(() => { _tellsUnderWay--; });
+    }, again).then(() => { _tellsUnderWay--; });
   }
 
   /** Run *fn* once the hub has been told all this tab has seen -- at once
    *  if it has: a dismissal is decided, here and by the hub, on it. */
   function _afterSeenTold(fn) {
-    if (_tellQueued) _tellSeen();
+    if (_tellQueued || _seenToTell.size) _tellSeen();
     if (_tellsUnderWay) _seenTelling.then(fn);
     else fn();
   }
@@ -564,12 +571,12 @@ const Panels = (() => {
     elBgDismissAllBtn = box.querySelector('.bg-dismiss-all-btn');
     elBgDismissAllAsk = box.querySelector('.bg-dismiss-all-ask');
     box.addEventListener('click', (e) => e.stopPropagation());
-    elBgDismissAllBtn.addEventListener('click', () => _dismissAll(false));
+    elBgDismissAllBtn.addEventListener('click', _dismissAll);
     box.querySelector('.bg-dismiss-all-yes').addEventListener('click', (e) => {
       // The second click of a double click, which began on the button the
       // question took the place of, is not an answer.
       if (e.detail > 1) return;
-      _dismissAll(true);
+      _answerYes();
     });
     box.querySelector('.bg-dismiss-all-no').addEventListener('click',
       () => _stopAsking(true));
@@ -585,14 +592,15 @@ const Panels = (() => {
   }
 
   /** Ask, in the place of what was clicked: *what* 'all', or 'row' for the
-   *  row of task *tid*; *lost*, what it would throw away unread (null if
-   *  the hub does not say). */
-  function _ask(what, tid, lost) {
+   *  row of task *tid*.  The rows it names are those drawn now, and Yes
+   *  dismisses those.  *hubLost*: what the hub said would be lost unread,
+   *  when it refused -- said until the next panels, which say it too. */
+  function _ask(what, tid, hubLost) {
     _stopAsking(false);
     const rows = what === 'all' ? _finishedRows()
       : _finishedRows().filter(r => r.task_id === tid);
     if (!rows.length) return;
-    _asking = { what, tid, sig: _rowsSig(rows), lost };
+    _asking = { what, tid, rows, sig: _rowsSig(rows), hubLost };
     if (what === 'all') {
       elBgDismissAllBtn.hidden = true;
       elBgDismissAllAsk.hidden = false;
@@ -626,7 +634,7 @@ const Panels = (() => {
     q.addEventListener('click', (e) => e.stopPropagation());
     q.querySelector('.bg-row-yes').addEventListener('click', (e) => {
       if (e.detail > 1) return;
-      _dismissRow(tid, true);
+      _answerYes();
     });
     q.querySelector('.bg-row-no').addEventListener('click', () => _stopAsking(true));
   }
@@ -636,12 +644,10 @@ const Panels = (() => {
   function _refreshQuestion() {
     const el = _questionEl();
     if (!el) return;
-    const tids = _asking.what === 'all' ? _finishedRows().map(r => r.task_id) : [_asking.tid];
-    // As the rows say now, or what the hub answered, if the rows say less.
-    const now = _unseenIn(tids);
-    const lost = now && (now.texts || !_asking.lost) ? now : _asking.lost;
-    const text = _questionText(_asking.what, _finishedRows().filter(r => tids.includes(r.task_id)),
-                               lost);
+    const tids = _asking.rows.map(r => r.task_id);
+    // What the hub answered, until the rows say it; then the rows.
+    const lost = _asking.hubLost || _unseenIn(tids);
+    const text = _questionText(_asking.what, _asking.rows, lost);
     _setText(el.querySelector('.bg-ask-q'), text);
     const yes = el.querySelector('.bg-ask-yes');
     if (yes) yes.title = 'Dismiss, and what the agents said, in every tab.'
@@ -692,6 +698,7 @@ const Panels = (() => {
       if ((hide && _asking.what === 'all') || _rowsSig(rows) !== _asking.sig) {
         _stopAsking(false);
       } else {
+        _asking.hubLost = null;
         _refreshQuestion();
       }
     }
@@ -699,72 +706,93 @@ const Panels = (() => {
     if (hide && elBgDismissAllBtn.disabled) elBgDismissAllBtn.disabled = false;
   }
 
-  /** Dismiss every finished row this tab shows, each by its task and seq,
-   *  in one request: at once if nothing their agents said is unseen, or
-   *  *confirmed* by the user; else ask first.  These rows, not whatever has
-   *  finished when the hub gets it: a task that ends meanwhile has a row,
-   *  and a report, the user has not seen -- and a question that counted the
-   *  rows is taken back when they change.  Waits for what this tab has seen
-   *  to be told, so the hub decides on it too.  The hub's answer is the
-   *  rows going, in every tab (bg_agent_dismissed each); its reply only
-   *  frees the control, or says what is unseen, to ask with. */
-  function _dismissAll(confirmed) {
+  /** "dismiss finished" was clicked: every finished row this tab shows goes
+   *  at once if nothing their agents said is unseen, else it asks first.
+   *  Decided once the hub has been told what this tab has seen, so it
+   *  decides on that too; asked, too, if the rows changed meanwhile, as
+   *  they are then not the ones clicked. */
+  function _dismissAll() {
+    const clicked = _rowsSig(_finishedRows());
     _afterSeenTold(() => {
       const rows = _finishedRows();
       if (!rows.length) return;
       const lost = _unseenIn(rows.map(r => r.task_id));
-      if (!confirmed && (!lost || lost.texts > 0)) {
-        _ask('all', null, lost);
+      if (!lost || lost.texts > 0 || _rowsSig(rows) !== clicked) {
+        _ask('all', null, null);
         return;
       }
-      _stopAsking(true);
-      const btn = elBgDismissAllBtn;
-      btn.disabled = true;
-      const body = { rows, rid: _rid() };
-      if (_hubKeepsSeen) body.confirmed = !!confirmed;
-      Util.postJSON('/api/bg/dismiss-finished', body).then(res => {
-        btn.disabled = false;
-        if (res && res.error === 'unseen') {
-          _ask('all', null, { texts: res.unseen || 0, agents: res.agents || 0 });
-        }
-      }).catch(err => {
-        console.error('bg dismiss-finished error:', err);
-        btn.disabled = false;
-      });
+      _sendDismissAll(rows, false);
     });
   }
 
-  /** Dismiss the finished row of task *tid*: at once if everything its
-   *  agent said has been seen, or *confirmed*; else ask first, in its ✕'s
-   *  place.  Its seq names this ending of the task: one that has ended
-   *  again since is left (a hub older than this ignores it).  A hub that
-   *  does not keep what was seen dismisses it at once, as before. */
-  function _dismissRow(tid, confirmed) {
+  /** A row's ✕ was clicked: it goes at once if everything its agent said
+   *  has been seen, else it asks first, in the ✕'s place -- and asks, too,
+   *  if it ended again meanwhile.  A hub that does not keep what was seen
+   *  dismisses it at once, as before. */
+  function _dismissRow(tid) {
+    const clicked = _seqOf(tid);
     _afterSeenTold(() => {
       const t = _lastBgTasks.find(x => (x.task_id || '') === tid);
       if (!t || t.status === 'running') return;
       const lost = _unseenIn([tid]);
-      if (!confirmed && lost && lost.texts > 0) {
-        _ask('row', tid, lost);
+      if ((lost && lost.texts > 0) || _seqOf(tid) !== clicked) {
+        _ask('row', tid, null);
         return;
       }
-      if (_asking && _asking.tid === tid) _stopAsking(false);
-      const btn = elBgBody.querySelector('.bg-dismiss-btn' + _sel('data-bg-dismiss', tid));
-      if (btn) btn.disabled = true;
-      const body = { task_id: tid, seq: _seqOf(tid), rid: _rid() };
-      if (_hubKeepsSeen) body.confirmed = !!confirmed;
-      // The hub's answer is the row going, from every tab on the session.
-      Util.postJSON('/api/bg/dismiss', body).then(res => {
-        if (res && res.error === 'unseen') {
-          if (btn) btn.disabled = false;
-          _ask('row', tid, { texts: res.unseen || 0, agents: res.agents || 0 });
-        } else if (!res || !res.ok) {
-          if (btn) btn.disabled = false;
-        }
-      }).catch(err => {
-        console.error('bg dismiss error:', err);
+      _sendDismissRow(tid, clicked, false);
+    });
+  }
+
+  /** Yes: dismiss what the question named, as it named them -- not rows
+   *  that came since, which it did not ask about. */
+  function _answerYes() {
+    const asked = _asking;
+    if (!asked) return;
+    _stopAsking(true);
+    if (asked.what === 'all') _sendDismissAll(asked.rows, true);
+    else _sendDismissRow(asked.tid, asked.rows[0].seq, true);
+  }
+
+  /** Ask the hub to dismiss *rows*, each by its task and seq, in one
+   *  request; *confirmed*: the user said Yes.  These rows, not whatever has
+   *  finished when the hub gets it: a task that ends meanwhile has a row,
+   *  and a report, the user has not seen.  The hub's answer is the rows
+   *  going, in every tab (bg_agent_dismissed each); its reply only frees
+   *  the control, or says what is unseen, to ask with. */
+  function _sendDismissAll(rows, confirmed) {
+    const btn = elBgDismissAllBtn;
+    btn.disabled = true;
+    const body = { rows, rid: _rid() };
+    if (_hubKeepsSeen) body.confirmed = confirmed;
+    Util.postJSON('/api/bg/dismiss-finished', body).then(res => {
+      btn.disabled = false;
+      if (res && res.error === 'unseen') {
+        _ask('all', null, { texts: res.unseen || 0, agents: res.agents || 0 });
+      }
+    }).catch(err => {
+      console.error('bg dismiss-finished error:', err);
+      btn.disabled = false;
+    });
+  }
+
+  /** Ask the hub to dismiss the row of task *tid* as ended *seq*: one that
+   *  has ended again since is left (a hub older than this ignores it). */
+  function _sendDismissRow(tid, seq, confirmed) {
+    const btn = elBgBody.querySelector('.bg-dismiss-btn' + _sel('data-bg-dismiss', tid));
+    if (btn) btn.disabled = true;
+    const body = { task_id: tid, seq, rid: _rid() };
+    if (_hubKeepsSeen) body.confirmed = confirmed;
+    // The hub's answer is the row going, from every tab on the session.
+    Util.postJSON('/api/bg/dismiss', body).then(res => {
+      if (res && res.error === 'unseen') {
         if (btn) btn.disabled = false;
-      });
+        _ask('row', tid, { texts: res.unseen || 0, agents: res.agents || 0 });
+      } else if (!res || !res.ok) {
+        if (btn) btn.disabled = false;
+      }
+    }).catch(err => {
+      console.error('bg dismiss error:', err);
+      if (btn) btn.disabled = false;
     });
   }
 
@@ -780,7 +808,7 @@ const Panels = (() => {
       btn.addEventListener('click', (e) => {
         // The row itself opens what the agent said; dismissing is not that.
         e.stopPropagation();
-        _dismissRow(tid, false);
+        _dismissRow(tid);
       });
     }
     return btn;
@@ -801,18 +829,16 @@ const Panels = (() => {
 
   /** Write a new text into its agent's row, *gone* of the oldest dropped:
    *  the latest under the row, and, *added*, appended to the list of all of
-   *  them when that is open.  The first text an agent says rebuilds the
-   *  panel once, to give its row the line and the list. */
+   *  them when that is open.  An agent's row has its line and its list from
+   *  the start (_renderBg), so its first text only makes the row open its
+   *  list: a tab attaching to many agents, a text each, rebuilds nothing. */
   function _patchAgentText(key, rec, gone, added) {
     const t = _taskOfAgent(key);
     if (!t) return;                         // no row for it now
+    rec.shown = true;
     const tid = t.task_id || '';
     const said = elBgBody.querySelector('.panel-item-said' + _sel('data-bg-said', tid));
-    if (!said) {
-      _lastBgSig = null;
-      _renderBg(_lastBgTasks);
-      return;
-    }
+    _canOpen(tid);
     _fillSaid(said, rec);
     const log = elBgBody.querySelector('.agent-log' + _sel('data-agent-log', tid));
     if (!log || !log.dataset.filled || !added || (rec.pager && !rec.pager.loaded)) return;
@@ -827,6 +853,15 @@ const Panels = (() => {
     log.insertAdjacentHTML('beforeend', _logItemHtml(items[items.length - 1]));
     _observe(log.lastElementChild);
     if (atEnd) log.scrollTop = log.scrollHeight;
+  }
+
+  /** Make the row of task *tid* one that opens, with its caret, if it is
+   *  not yet: an agent's row that has just said its first. */
+  function _canOpen(tid) {
+    const row = elBgBody.querySelector('.panel-item' + _sel('data-bg-id', tid));
+    if (!row || row.classList.contains('expandable')) return;
+    row.classList.add('expandable');
+    row.insertAdjacentHTML('beforeend', '<span class="item-caret">\u25B6</span>');
   }
 
   /** The latest of an agent's texts, under its row; "…" if cut.  Seen, if
@@ -897,14 +932,17 @@ const Panels = (() => {
   }
 
   /** Open the list of the agent *key*, *log*: from a hub with the store,
-   *  its newest page is loaded now, and earlier ones on asking. */
-  function _openLog(key, rec, log) {
+   *  its newest page is loaded now, and earlier ones on asking.  *place*:
+   *  where its reader was in it before the panel was drawn again --
+   *  {fromEnd}, or none for at its end. */
+  function _openLog(key, rec, log, place) {
     if (_hubLoadsTexts && !rec.pager) {
       rec.pager = new Util.TextPager('agent', key,
-                                     (p, how) => _onPage(key, p, how));
+                                     (p, how, got) => _onPage(key, p, how, got));
       rec.pager.loadNewest();
     }
     _fillLog(log, rec, 'end');
+    if (place && log) log.scrollTop = log.scrollHeight - place.fromEnd;
   }
 
   /** Close the list *log*: what it loaded goes. */
@@ -914,19 +952,29 @@ const Panels = (() => {
       log.innerHTML = '';
       delete log.dataset.filled;
     }
-    if (rec && rec.pager) {
-      rec.pager.release();
-      rec.pager = null;
-    }
+    if (rec) rec.pager = null;
   }
 
-  /** A page, or a whole text, came for the list of the agent *key*. */
-  function _onPage(key, pager, how) {
+  /** A page, or a whole text (*got*, its answer), came for the list of the
+   *  agent *key*. */
+  function _onPage(key, pager, how, got) {
     const rec = _agentTexts.get(key);
     if (!rec || rec.pager !== pager) return;
     const t = _taskOfAgent(key);
     const log = t && elBgBody.querySelector('.agent-log' + _sel('data-agent-log', t.task_id || ''));
     if (!log || !log.dataset.filled) return;
+    if (how === 'whole') {
+      // In place of its start, the reader kept at the end if there.
+      const atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 4;
+      const item = pager.items.find(i => i.n === got.n);
+      const el = log.querySelector('.agent-said-item' + _sel('data-n', String(got.n)));
+      if (!item || !el) return;
+      _unobserve(el);
+      el.outerHTML = _logItemHtml(item);
+      _observe(log.querySelector('.agent-said-item' + _sel('data-n', String(got.n))));
+      if (atEnd) log.scrollTop = log.scrollHeight;
+      return;
+    }
     _fillLog(log, rec, how === 'newest' ? 'end' : how === 'earlier' ? 'kept' : null);
   }
 
@@ -954,10 +1002,12 @@ const Panels = (() => {
     _setText(elBgCount, String(running.length));
     elBgCount.classList.toggle('active', running.length > 0);
     _offerDismissAll(running.length < tasks.length);
-    // What an agent said is kept while the panel shows its row.
+    // What an agent said is kept while the panel shows its row -- from the
+    // first time it does: a text can come before the panels with its row.
     const rowsOf = new Set(tasks.map(t => t.tool_use_id).filter(Boolean));
-    for (const key of [..._agentTexts.keys()]) {
-      if (!rowsOf.has(key)) _forgetAgent(key);
+    for (const [key, rec] of [..._agentTexts]) {
+      if (rowsOf.has(key)) rec.shown = true;
+      else if (rec.shown) _agentTexts.delete(key);
     }
 
     if (tasks.length === 0) {
@@ -1071,18 +1121,28 @@ const Panels = (() => {
       // What a background agent last said, under that, running or ended;
       // everything it has said is in its detail -- the latest at its end, so
       // the line is hidden while the detail is open, not shown twice.
-      const agentAttr = said ? ` data-agent="${_esc(t.tool_use_id)}"` : '';
-      if (said) {
+      // An agent's row has them from the start, empty and hidden until it
+      // says something: its first text then fills them in place.
+      const agent = !!t.tool_use_id;
+      const agentAttr = agent ? ` data-agent="${_esc(t.tool_use_id)}"` : '';
+      if (agent) {
         html += `<div class="panel-item-said" data-bg-said="${_esc(tid)}"${agentAttr}`
           + `${open ? ' hidden' : ''}></div>`;
       }
-      if (expandable) {
+      if (cmd || agent) {
         html += `<div class="panel-item-detail${open ? ' open' : ''}" data-bg-detail="${_esc(tid)}">`
           + (cmd ? `<pre>${_esc(cmd)}</pre>` : '')
-          + (said ? `<div class="agent-log" data-agent-log="${_esc(tid)}"${agentAttr}></div>` : '')
+          + (agent ? `<div class="agent-log" data-agent-log="${_esc(tid)}"${agentAttr}></div>` : '')
           + '</div>';
       }
     }
+    // Where the reader of each open list was, kept through the rebuild.
+    const places = {};
+    elBgBody.querySelectorAll('.agent-log[data-filled]').forEach(log => {
+      if (log.scrollTop + log.clientHeight < log.scrollHeight - 4) {
+        places[log.dataset.agentLog] = { fromEnd: log.scrollHeight - log.scrollTop };
+      }
+    });
     if (_seenObserver) _seenObserver.disconnect();
     _inSight.clear();
     elBgBody.innerHTML = html;
@@ -1096,7 +1156,8 @@ const Panels = (() => {
       _observe(line);
       if (_expandedBg.has(tid)) {
         _openLog(t.tool_use_id, rec,
-                 elBgBody.querySelector('.agent-log' + _sel('data-agent-log', tid)));
+                 elBgBody.querySelector('.agent-log' + _sel('data-agent-log', tid)),
+                 places[tid]);
       }
     }
     if (_asking && _asking.what === 'row') {
@@ -1137,7 +1198,7 @@ const Panels = (() => {
         const detail = elBgBody.querySelector(
           '.panel-item-detail' + _sel('data-bg-detail', bid)
         );
-        if (!detail) return;  // nothing to show
+        if (!detail || !el.classList.contains('expandable')) return;  // nothing to show
         const nowOpen = !detail.classList.contains('open');
         detail.classList.toggle('open', nowOpen);
         el.classList.toggle('expanded', nowOpen);

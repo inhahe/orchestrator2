@@ -155,6 +155,9 @@ def test_a_text_after_a_dismissal_does_not_bring_it_back():
     asyncio.run(_send(br, _says("and one more thing")))
 
     assert "a1" not in _finished(st)
+    # Nor kept for no row, which nothing would dismiss (review).
+    assert AGENT_TU not in st.bg_agent_texts
+    assert [m["text"] for m in sent if m.get("type") == "bg_agent_text"] == ["one"]
 
 
 def test_an_agent_that_starts_again_has_one_row():

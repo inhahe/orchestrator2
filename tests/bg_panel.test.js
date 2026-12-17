@@ -295,9 +295,12 @@ test('a finished task has neither a button nor a step', () => {
 const AGENT_TU = 'toolu_agent';
 const SAYING = { ...AGENT, tool_use_id: AGENT_TU };
 
+/** The line under row *id* that says what its agent said last; null while
+ *  it says nothing (an agent's row has it from the start, empty). */
 function said(p, id) {
-  return p.win.document.querySelector(
+  const el = p.win.document.querySelector(
     `#panel-bg-body .panel-item-said[data-bg-said="${id}"]`);
+  return el && el.textContent ? el : null;
 }
 function log(p, id) {
   return p.win.document.querySelector(`#panel-bg-body .agent-log[data-agent-log="${id}"]`);
@@ -1041,13 +1044,11 @@ async function tests2() {
     assert(p.sent('/api/bg/seen').length === 0, JSON.stringify(p.sent('/api/bg/seen')));
   });
 
-  await testAsync('a list takes a text once, and keeps nothing once let go', async () => {
+  await testAsync('a list takes a text once', async () => {
     const p = onANewHub();
     const pager = new p.win.__Util.TextPager('agent', 'toolu_x');
     assert(pager.add({ n: 3, text: 'a' }) && !pager.add({ n: 3, text: 'a' })
            && !pager.add({ n: 2, text: 'b' }), 'taken twice, or out of order');
-    pager.release();
-    assert(pager.items.length === 0 && !pager.add({ n: 9, text: 'c' }), 'kept after release');
   });
 
   await testAsync('a hub that does not keep it is told nothing', async () => {
@@ -1190,6 +1191,146 @@ async function tests2() {
     await settle();
     const q = p.win.document.querySelector('.bg-row-ask');
     assert(q && q.textContent.includes('1 unread message'), q ? q.textContent : 'not asked');
+  });
+
+  // The review's findings.
+
+  await testAsync('a text before its row survives a drawing of the panel without it', async () => {
+    const p = onANewHub().show([SHELL]);
+    p.Panels.agentText(said3(15, 1, 'early'));       // its row not drawn yet
+    p.show([SHELL]);                                // a tick from before it
+    p.show([SHELL, SAYING]);
+    assert(said(p, 'a1') && said(p, 'a1').textContent === 'early', 'forgotten');
+    p.show([SHELL]);                                // its row gone, once drawn
+    p.show([SHELL, SAYING]);
+    assert(!said(p, 'a1'), 'kept after its row went');
+  });
+
+  await testAsync('an agent\'s first text opens its row without drawing the panel again', async () => {
+    const p = onANewHub().show([SAYING, SHELL]);
+    const shell = p.row('b1');
+    assert(!p.row('a1').classList.contains('expandable'), 'opens before it said anything');
+    p.Panels.agentText(said3(15, 1, 'first'));
+    assert(p.row('b1') === shell, 'the panel was drawn again');
+    assert(p.row('a1').classList.contains('expandable')
+           && p.row('a1').querySelector('.item-caret'), 'it does not open');
+    pages(p, [{ n: 15, k: 1, text: 'first' }], 5);
+    p.row('a1').click();
+    await settle();
+    assert(JSON.stringify(logTexts(p, 'a1')) === '["first"]', JSON.stringify(logTexts(p, 'a1')));
+  });
+
+  await testAsync('a silent agent\'s row does not open', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.row('a1').click();
+    await settle();
+    assert(!p.row('a1').classList.contains('expanded'), 'opened on nothing');
+    assert(p.sent('/api/text/page').length === 0, 'loaded for nothing');
+  });
+
+  await testAsync('a line cut short on screen is not the text seen', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.Panels.agentText(said3(15, 1, 'the start of a long report', { cut: 4000 }));
+    p.onScreen(said(p, 'a1'));
+    await settle();
+    assert(p.sent('/api/bg/seen').length === 0, JSON.stringify(p.sent('/api/bg/seen')));
+  });
+
+  await testAsync('a text read whole goes in place, the rest of the list untouched', async () => {
+    const p = onANewHub().show([SAYING]);
+    pages(p, TEXTS, 5);
+    p.answers['/api/text/whole'] = (b) => ({ ok: true, n: b.n, text: 'all of text 6' });
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.row('a1').click();
+    await settle();
+    const first = log(p, 'a1').querySelector('.agent-said-item');
+    p.Panels.agentText(said3(16, 6, 'all of', { cut: 7 }));
+    await settle();
+    assert(log(p, 'a1').querySelector('.agent-said-item') === first, 'the list was drawn again');
+    assert(logTexts(p, 'a1').slice(-1)[0] === 'all of text 6', JSON.stringify(logTexts(p, 'a1')));
+    const last = log(p, 'a1').querySelector('.agent-said-item:last-child');
+    assert(p.watched.has(last), 'the whole text is not watched');
+  });
+
+  await testAsync('Yes dismisses the rows it asked about, at once', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(3), GRACED]);
+    let hold;
+    p.answers['/api/bg/seen'] = () => new Promise(r => { hold = r; });
+    allBtn(p).click();
+    await settle();
+    p.Panels.agentText(said3(15, 1, 'read now'));
+    p.onScreen(said(p, 'a1'));                   // a tell under way, unanswered
+    await settle();
+    answer(p, 'yes');
+    const sent = p.sent('/api/bg/dismiss-finished');
+    assert(sent.length === 1 && sent[0].confirmed === true
+           && JSON.stringify(sent[0].rows) === JSON.stringify([{ task_id: 'a1', seq: 3 },
+                                                               { task_id: 'b2', seq: 5 }]),
+           JSON.stringify(sent));
+    hold({ ok: true });
+  });
+
+  await testAsync('rows that changed while a click waited are asked about, not sent', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(0)]);
+    let hold;
+    p.answers['/api/bg/seen'] = () => new Promise(r => { hold = r; });
+    p.Panels.agentText(said3(15, 1, 'read now'));
+    p.onScreen(said(p, 'a1'));                   // a tell under way
+    await settle();
+    allBtn(p).click();                           // waits for it
+    p.show([], [KEPT_UNSEEN(0), GRACED]);         // a row more meanwhile
+    hold({ ok: true, unseen: { [AGENT_TU]: 0 } });
+    await settle();
+    assert(p.sent('/api/bg/dismiss-finished').length === 0, 'sent rows never clicked');
+    assert(asking(p), 'not asked');
+  });
+
+  await testAsync('and a row that ended again while its click waited', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(0)]);
+    let hold;
+    p.answers['/api/bg/seen'] = () => new Promise(r => { hold = r; });
+    p.Panels.agentText(said3(15, 1, 'read now'));
+    p.onScreen(said(p, 'a1'));
+    await settle();
+    dismissBtn(p, 'a1').click();
+    p.show([], [{ ...KEPT_UNSEEN(0), seq: 9 }]);
+    hold({ ok: true, unseen: { [AGENT_TU]: 0 } });
+    await settle();
+    assert(p.sent('/api/bg/dismiss').length === 0, 'sent an ending never clicked');
+    assert(p.win.document.querySelector('.bg-row-ask'), 'not asked');
+  });
+
+  await testAsync('read to the end, the question says nothing is unread', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(0)]);
+    p.answers['/api/bg/dismiss-finished'] = () => ({ ok: false, error: 'unseen',
+                                                     unseen: 2, agents: 1 });
+    allBtn(p).click();
+    await settle();
+    assert(/2 unread messages/.test(question(p).textContent), question(p).textContent);
+    p.show([], [KEPT_UNSEEN(2)]);                 // the panels say it too
+    p.show([], [KEPT_UNSEEN(0)]);                 // and then all is read
+    assert(asking(p), 'the question went');
+    const q = question(p).querySelector('.bg-ask-q').textContent;
+    assert(q === 'Dismiss 1 finished?', q);
+  });
+
+  await testAsync('what the hub did not take is told again before a dismissal', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(1)]);
+    let fail = true;
+    p.answers['/api/bg/seen'] = () => (fail ? { ok: false }
+                                       : { ok: true, unseen: { [AGENT_TU]: 0 } });
+    p.Panels.agentText(said3(15, 1, 'the only one'));
+    p.onScreen(said(p, 'a1'));
+    await settle();
+    fail = false;
+    dismissBtn(p, 'a1').click();
+    await settle();
+    const urls = p.posts.map(x => x.url);
+    assert(JSON.stringify(urls) === '["/api/bg/seen","/api/bg/seen","/api/bg/dismiss"]',
+           JSON.stringify(urls));
+    assert(JSON.stringify(p.sent('/api/bg/seen')[1].seen) === JSON.stringify({ [AGENT_TU]: [[1, 1]] }),
+           JSON.stringify(p.sent('/api/bg/seen')));
+    assert(!p.win.document.querySelector('.bg-row-ask'), 'asked about a text read');
   });
 
   await testAsync('a dismissal waits for what was seen to be told first', async () => {

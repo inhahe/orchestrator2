@@ -75,10 +75,13 @@ _CHUNK = 64 * 1024
 #: said.  It holds several times what an open list shows at once (the
 #: background panel's is at most 40% of the window's height, styles.css
 #: ``.agent-log``: about a hundred lines of a hundred characters), so a second
-#: page is seldom needed; and it is what the hub sent of one agent before this
-#: store, which drew without complaint.  It decides how often "load earlier"
-#: is clicked, never what is kept.
+#: page is seldom needed.  It decides how often "load earlier" is clicked,
+#: never what is kept.
 PAGE_CHARS = 64 * 1024
+
+#: A line as ``append_now`` writes it begins with its number: read from
+#: there, a line need not be parsed to be passed over.
+_LEADING_N = re.compile(rb'\{"n": (-?\d+),')
 
 _EMPTY = {"items": [], "more": False, "cursor": 0}
 
@@ -102,10 +105,12 @@ def _name(word: str) -> str:
 
 
 class TextStore:
-    """The texts of one State, in *directory*."""
+    """The texts of one State, in *directory*.  *closed* once the State is
+    gone (``drop_all``): nothing is written after."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
+        self.closed = False
 
     def path(self, kind: str, key: str) -> Path:
         return self.directory / _name(kind) / (_name(key) + ".jsonl")
@@ -115,6 +120,8 @@ class TextStore:
     def append_now(self, kind: str, key: str, line: dict[str, Any]) -> None:
         """Add *line* (``n``, ``text``, and what else the kind keeps) to the
         texts of *key*."""
+        if self.closed:
+            return
         data = (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8")
         path = self.path(kind, key)
         try:
@@ -150,8 +157,10 @@ class TextStore:
             oldest = end
             more = False
             for start, raw in _lines_before(f, end):
-                item = _parsed(raw)
-                if item is None or (before is not None and item["n"] >= before):
+                n = _n_of(raw)
+                item = (None if n is None or (before is not None and n >= before)
+                        else _parsed(raw))
+                if item is None:
                     oldest = start
                     continue
                 text = item["text"]
@@ -173,10 +182,11 @@ class TextStore:
             return None
         with f:
             for _start, raw in _lines_before(f, f.seek(0, os.SEEK_END)):
-                item = _parsed(raw)
-                if item is None or item["n"] > n:
+                at = _n_of(raw)
+                if at is None or at > n:
                     continue
-                return item["text"] if item["n"] == n else None
+                item = _parsed(raw) if at == n else None
+                return item["text"] if item else None
         return None
 
     def drop_now(self, kind: str, key: str) -> None:
@@ -216,15 +226,32 @@ def _lines_before(f: Any, end: int):
         # The break before buf's last line, which tells where it starts.
         cut = buf.rfind(b"\n", 0, len(buf) - 1)
         if cut < 0 and pos > 0:
-            step = min(_CHUNK, pos)
-            pos -= step
-            f.seek(pos)
-            buf = f.read(step) + buf
+            # Chunks back to the next break, joined once: a long line read
+            # back is copied once, not once a chunk.
+            chunks = []
+            while pos > 0:
+                step = min(_CHUNK, pos)
+                pos -= step
+                f.seek(pos)
+                chunks.append(f.read(step))
+                if b"\n" in chunks[-1]:
+                    break
+            buf = b"".join(reversed(chunks)) + buf
             continue
         if not buf:
             return
         yield pos + cut + 1, buf[cut + 1:-1]
         buf = buf[:cut + 1]
+
+
+def _n_of(raw: bytes) -> int | None:
+    """The number of the text line *raw* holds: from its start, as
+    ``append_now`` writes it, else parsed; None for no text."""
+    m = _LEADING_N.match(raw)
+    if m:
+        return int(m.group(1))
+    item = _parsed(raw)
+    return item["n"] if item else None
 
 
 def _parsed(raw: bytes) -> dict[str, Any] | None:
@@ -241,12 +268,19 @@ def _parsed(raw: bytes) -> dict[str, Any] | None:
 
 # -- A State's store -----------------------------------------------------------
 
+def _this_hub() -> str:
+    """What names this process's directories: its pid and when it started,
+    so that a later process given the same pid is not taken for it."""
+    import psutil
+    return f"{os.getpid()}-{int(psutil.Process().create_time())}"
+
+
 def for_state(state: Any) -> TextStore:
     """*state*'s store, made the first time it is needed: a directory of its
-    own under ``root()``, named for this hub's pid."""
+    own under ``root()``, named for this hub (``_this_hub``)."""
     store = getattr(state, "text_store", None)
     if store is None:
-        store = TextStore(root() / f"{os.getpid()}-{uuid.uuid4().hex[:12]}")
+        store = TextStore(root() / f"{_this_hub()}-{uuid.uuid4().hex[:12]}")
         state.text_store = store
     return store
 
@@ -283,9 +317,12 @@ def drop_kind(state: Any, kind: str) -> None:
 
 
 def drop_all(state: Any) -> None:
-    """Forget everything *state* keeps: it is gone."""
+    """Forget everything *state* keeps: it is gone.  Its store closes at
+    once, so an append still on its way -- a text the bridge handles while it
+    stops -- does not make the directory again."""
     store = getattr(state, "text_store", None)
     if store is not None:
+        store.closed = True
         _queue(store.drop_all_now)
 
 
@@ -313,24 +350,31 @@ def flush() -> None:
     _IO.submit(lambda: None).result()
 
 
-def _pid_of(name: str) -> int | None:
-    pid, sep, _rest = name.partition("-")
-    return int(pid) if sep and pid.isdigit() else None
+def _running(name: str) -> bool | None:
+    """Whether the hub a directory *name* (``<pid>-<start>-<id>``) is named
+    for is running: a process of that pid, started then.  None for a name
+    that is not a hub's."""
+    import psutil
+    pid, start, _rest = (name.split("-", 2) + ["", ""])[:3]
+    if not (pid.isdigit() and start.isdigit()):
+        return None
+    try:
+        return int(psutil.Process(int(pid)).create_time()) == int(start)
+    except (psutil.Error, ValueError, OverflowError):
+        return False
 
 
 def clean_stale() -> int:
-    """Delete the directories of hubs that are no longer running, and any
-    named for this process's pid, which it has not made yet: a hub that ran
-    before under the same pid.  Returns how many went.  Blocking."""
-    import psutil
+    """Delete the directories of hubs that are no longer running: a hub
+    restart keeps none of its sessions' States, so nothing reads them.  A
+    running hub's, this one's among them, are left.  Returns how many went.
+    Blocking."""
     here = root()
     if not here.is_dir():
         return 0
     gone = 0
     for path in here.iterdir():
-        pid = _pid_of(path.name)
-        if pid is None or (pid != os.getpid() and psutil.pid_exists(pid)):
-            continue
-        shutil.rmtree(path, ignore_errors=True)
-        gone += 1
+        if _running(path.name) is False:
+            shutil.rmtree(path, ignore_errors=True)
+            gone += 1
     return gone

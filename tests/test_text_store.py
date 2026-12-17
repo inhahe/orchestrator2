@@ -177,15 +177,56 @@ def test_a_states_store_is_in_the_hubs_state_directory_named_for_its_pid():
 
 
 def test_the_hubs_start_deletes_the_stores_of_hubs_gone(tmp_path):
+    """Named for the pid and the start time of the hub that made them: one
+    whose process has gone, or whose pid another process has now, is gone;
+    a running hub's, this one's among them, stays -- the start runs while
+    sessions may be writing already (review)."""
+    import psutil
     root = text_store.root()
-    alive = root / f"{os.getppid()}-alive"
-    for d in (root / "999999999-gone", root / f"{os.getpid()}-before", alive,
-              root / "not-a-hub"):
-        (d / AGENT).mkdir(parents=True)
+    parent = os.getppid()
+    alive = f"{parent}-{int(psutil.Process(parent).create_time())}-x"
+    mine = text_store.for_state(State()).directory.name
+    for name in ("999999999-123-gone", f"{os.getpid()}-1-before", alive, mine,
+                 "not-a-hub"):
+        (root / name / AGENT).mkdir(parents=True)
 
     assert text_store.clean_stale() == 2
 
-    assert {p.name for p in root.iterdir()} == {"not-a-hub", alive.name}
+    assert {p.name for p in root.iterdir()} == {"not-a-hub", alive, mine}
+
+
+def test_a_closed_store_makes_nothing_again(tmp_path):
+    """Review: a runtime torn down drops its store first, then waits for its
+    bridge to stop, which may still take an agent's text: written, it made
+    the directory again, which nothing would ever delete."""
+    st = State()
+    text_store.append(st, AGENT, TU, {"n": 1, "text": "one"})
+    text_store.drop_all(st)
+    text_store.append(st, AGENT, TU, {"n": 2, "text": "two, while stopping"})
+    text_store.flush()
+
+    assert not st.text_store.directory.exists()
+
+
+def test_a_line_whose_number_is_not_first_is_still_read(tmp_path):
+    store = _store(tmp_path)
+    store.path(AGENT, TU).parent.mkdir(parents=True)
+    store.path(AGENT, TU).write_bytes(b'{"text": "odd", "n": 3}' + bytes([10]))
+
+    assert store.page_now(AGENT, TU, None, None)["items"][0]["text"] == "odd"
+    assert store.whole_now(AGENT, TU, 3) == "odd"
+
+
+def test_a_long_text_far_back_is_found(tmp_path, monkeypatch):
+    monkeypatch.setattr(text_store, "_CHUNK", 64)
+    store = _store(tmp_path)
+    store.append_now(AGENT, TU, {"n": 1, "text": "x" * 5000})
+    _fill(store, n=30, key=TU, size=lambda i: 3)          # n 1..30 again: newer
+    store.append_now(AGENT, TU, {"n": 31, "text": "y" * 3000})
+
+    assert store.whole_now(AGENT, TU, 31) == "y" * 3000
+    page = store.page_now(AGENT, TU, None, None, budget=10**6)
+    assert len(page["items"]) == 32 and page["items"][0]["text"] == "x" * 5000
 
 
 # --- the routes ---------------------------------------------------------------------
@@ -195,10 +236,6 @@ def _hub(monkeypatch):
     sent = []
 
     class _Br:
-        async def mark_texts_seen(self, seen):
-            from sdk_bridge import SDKBridge
-            return await SDKBridge.mark_texts_seen(self, seen)
-
         async def _broadcast_panels(self):
             sent.append("panels")
 
@@ -330,9 +367,10 @@ def test_a_tab_tells_the_hub_what_it_saw(monkeypatch):
     got = asyncio.run(server.api_bg_seen({"seen": {TU: [[1, 2]], "toolu_never": [[1, 1]],
                                                    7: [[1, 1]], "bad": "x"}}))
     assert got == {"ok": True, "unseen": {TU: 1}}
-    assert sent == ["panels"], "the other tabs are not told"
-    asyncio.run(server.api_bg_seen({"seen": {TU: [[1, 2]]}}))
-    assert sent == ["panels"], "told the tabs though nothing changed"
+    assert state_to_panels_dict(st)["completed_bg"][0]["unseen"] == 1
+    # The other tabs hear it with the ticker's next panels: a report a
+    # scroll, broadcast, would send the panels as often (review).
+    assert sent == []
     assert not asyncio.run(server.api_bg_seen({"seen": [[1, 2]]}))["ok"]
 
 

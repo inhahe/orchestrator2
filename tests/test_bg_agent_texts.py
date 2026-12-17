@@ -322,6 +322,7 @@ def test_the_rows_line_is_its_first_three_lines():
 def test_and_no_more_than_three_lines_can_hold():
     n = tool_manager.SAID_PREVIEW_CHARS
     assert said_preview("y" * (n + 50)) == "y" * n
+    assert said_preview("y" * (n + 50) + "\nb\nc\nd") == "y" * n
     wide = "y" * (n - 10) + "\n" + "z" * 40 + "\nthird"
     assert said_preview(wide) == wide[:n]
 

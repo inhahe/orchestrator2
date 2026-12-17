@@ -435,10 +435,10 @@ def show_ended_agent_row(state: State, agent: str) -> None:
     started, if it has ended -- called when it has just said something, so
     the row is kept for that until the user dismisses it: a text that came
     after the agent's end finds its row gone with its grace, or never put
-    there."""
+    there.  Not for an agent whose row was dismissed, whose texts the
+    caller does not take (``SDKBridge._show_background_agent_text``)."""
     for task_id, entry in state.current_turn_bg.items():
-        if (entry.get("tool_use_id") == agent and entry.get("ended_at") is not None
-                and not entry.get("dismissed")):
+        if entry.get("tool_use_id") == agent and entry.get("ended_at") is not None:
             _show_finished(state, task_id, entry)
 
 

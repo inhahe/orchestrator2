@@ -103,10 +103,11 @@ const Util = (() => {
    * (from where the last page stopped, ``cursor``; ``more`` says there is
    * one), ``loadWhole(n)`` the whole of one text a page sent cut (``cut``
    * characters left out).  ``add`` takes a text said meanwhile, which a page
-   * coming later does not duplicate.  ``release`` lets all of it go: a
-   * closed list keeps nothing.  One load at a time; *onChange(pager, how)*
-   * after each, *how* ``'newest'``, ``'earlier'``, ``'whole'`` or
-   * ``'failed'``.  Nothing here waits on a timer.
+   * coming later does not duplicate.  Dropped, it keeps nothing: an answer
+   * still on its way then reaches *onChange*, which tells it by the pager
+   * it names.  One load at a time; *onChange(pager, how, answer)* after
+   * each, *how* ``'newest'``, ``'earlier'``, ``'whole'`` or ``'failed'``.
+   * Nothing here waits on a timer.
    */
   function TextPager(kind, key, onChange) {
     this.kind = kind;
@@ -118,7 +119,6 @@ const Util = (() => {
     this.loading = false;
     this.loaded = false;        // the newest page has come
     this.failed = false;
-    this.released = false;
   }
 
   TextPager.prototype.loadNewest = function () { return this._load(false); };
@@ -127,7 +127,7 @@ const Util = (() => {
   };
 
   TextPager.prototype._load = function (earlier) {
-    if (this.loading || this.released) return Promise.resolve();
+    if (this.loading) return Promise.resolve();
     this.loading = true;
     this.failed = false;
     const body = { rid: rid(), kind: this.kind, key: this.key };
@@ -137,7 +137,6 @@ const Util = (() => {
     }
     return postJSON('/api/text/page', body).then(page => {
       this.loading = false;
-      if (this.released) return;
       if (!page || !page.ok || !Array.isArray(page.items)) {
         this.failed = true;
         this.onChange(this, 'failed', page);
@@ -159,7 +158,6 @@ const Util = (() => {
       this.onChange(this, earlier ? 'earlier' : 'newest', page);
     }, () => {
       this.loading = false;
-      if (this.released) return;
       this.failed = true;
       this.onChange(this, 'failed', null);
     });
@@ -169,27 +167,21 @@ const Util = (() => {
    *  holds already. */
   TextPager.prototype.add = function (item) {
     const last = this.items[this.items.length - 1];
-    if (this.released || (last && item.n <= last.n)) return false;
+    if (last && item.n <= last.n) return false;
     this.items.push(item);
     return true;
   };
 
   TextPager.prototype.loadWhole = function (n) {
-    if (this.released) return Promise.resolve();
     return postJSON('/api/text/whole', { rid: rid(), kind: this.kind, key: this.key, n })
       .then(res => {
-        if (this.released || !res || !res.ok || typeof res.text !== 'string') return;
+        if (!res || !res.ok || typeof res.text !== 'string') return;
         const item = this.items.find(i => i.n === n);
         if (!item) return;
         item.text = res.text;
         item.cut = 0;
         this.onChange(this, 'whole', res);
       }, () => {});
-  };
-
-  TextPager.prototype.release = function () {
-    this.released = true;
-    this.items = [];
   };
 
   return { formatDuration, STATE_COLOUR_VARS, restsIdle, stateColourVar, knowsState,

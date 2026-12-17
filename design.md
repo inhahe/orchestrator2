@@ -2594,7 +2594,8 @@ row kept per tab would come back on every reload, and two tabs would disagree.
 Nothing but the user dismisses a kept row: no bound makes room by it.
 A text that comes after its agent's end puts its row
 back (`show_ended_agent_row`) -- unless the user dismissed it, which is marked
-on the task's record of its end; an agent that starts again under its old
+on the task's record of its end, and then the text is not kept at all: kept
+for no row, nothing would ever dismiss it; an agent that starts again under its old
 task id loses its finished row, running again (`register_bg_task`). A
 reconnect, which orphans running tasks and clears finished rows, leaves the
 kept ones, and an agent it stops that said something ends there, `stopped`,
@@ -2631,8 +2632,11 @@ it asked about changing: the set of finished rows it counted, or its row
 ending again (`_offerDismissAll`, which every drawing of the panel goes
 through, compares them by task and `seq` with what it counted); the question
 would then not say what Yes does. What is read meanwhile, in this tab or
-another, only changes the count it says. A row's question survives the panel
-being drawn again. The second click of a double click (`detail` > 1) is no
+another, only changes the count it says -- down to none (the hub's count
+from a refusal is said until the next panels, which say it too). Yes
+dismisses the rows the question named, as it named them, at once: it waits
+on nothing, so no row that came since can slip into it. A row's question
+survives the panel being drawn again. The second click of a double click (`detail` > 1) is no
 answer, as it began on the button the question took the place of; the
 keyboard goes to No. No modal: it asks where the user is looking and blocks
 nothing else. Considered and not taken: an undo, which needs the hub to keep
@@ -2644,9 +2648,10 @@ The hub decides too, on what it knows (`server._unread_refusal`,
 false until the user said Yes, and a dismissal not confirmed that would throw
 away unseen texts is refused, with how many and of how many agents
 (`{"error": "unseen", "unseen", "agents"}`), which the page then asks with --
-the rows the tab drew may be a tick behind. The page waits, before deciding,
-for what it has seen to be told (`_afterSeenTold`), so a text read a moment
-ago does not ask. A page from before this sends no `confirmed`, and is
+the rows the tab drew may be a tick behind. The page waits, before deciding
+on a click, for what it has seen to be told (`_afterSeenTold`), so a text
+read a moment ago does not ask -- telling again first what the hub did not
+take -- and asks if the rows changed while it waited. A page from before this sends no `confirmed`, and is
 dismissed for as it always was. A hub that does not keep what was seen
 (`seen` not in `HUB_HEARS`) cannot say: the page then asks before every
 *dismiss finished*, as the first version of this did, and a row's ✕ is one
@@ -2698,7 +2703,11 @@ after it when the hub cut it), and appended to the row's list when that is
 open (`.agent-log`). The line under the row stands in for the list: it is
 `hidden` while the list is open, whose last item it is -- reported 2026-12-16,
 the latest showed twice -- and kept up to date meanwhile, for when it closes.
-Only an agent's first text rebuilds the panel, to give its row the line and
+An agent's row has its line and its list from the start, empty and
+hidden while it has said nothing, so its first text only makes the row
+open (`_canOpen`): a tab attaching to many agents, a text each, draws the
+panel once, not once an agent (review: N rebuilds of N rows). Before, only
+an agent's first text rebuilt the panel, to give its row the line and
 the list. The list is loaded when it is opened (`_openLog`, a
 `Util.TextPager`, below): the newest page, then "load earlier (N more)" at
 its head, from where the last page stopped; a text said while it is open is
@@ -2720,7 +2729,9 @@ the rows as before; an older page drops them as unknown.
 
 **Texts given on asking (`text_store.py`).** What a tab is sent as things
 happen stays small; what the user opens is asked for then. The store is the
-session State's, on disk: `<hub account>/orchestrator2/texts/<pid>-<id>/`, a
+session State's, on disk: `<hub account>/orchestrator2/texts/<pid>-<start>-<id>/`
+(the hub's pid and its process's start time, so a later process given the
+same pid is not taken for it), a
 directory a *kind* (`agent` for an agent's texts), a JSON-lines file a *key*
 (the agent's tool use), a line a text (`n`, `k`, `text`, `tools`). Every read,
 write and delete runs on one worker thread (`_IO`), in the order asked: a
@@ -2743,8 +2754,13 @@ kind says it is the session's (`server._TEXT_KINDS`: an agent's only while
 the session keeps its record). Its lifetime is the State's: a key's file
 goes with its dismissed row, a kind with `/clear` and with
 `/bg-agent-messages off`, the directory with its runtime's teardown and when
-the hub's own tab moves to another session (`_reconfigure`); and at the hub's
-start (`text_store.clean_stale`), the directories of hubs no longer running,
+the hub's own tab moves to another session (`_reconfigure`) -- closing the
+store at once (`TextStore.closed`), as the bridge, still stopping, may yet
+take an agent's text, which would make the directory again for nothing ever
+to delete; and at the hub's
+start (`text_store.clean_stale`), the directories of hubs no longer running
+-- a running hub's, this one's among them, are left, so it does not matter
+whether a session has written before the clean runs --
 as a hub restart keeps none of a session's State. The page's side is
 `Util.TextPager` (`static/util.js`): one list of one kind and key -- its
 loaded run of texts, oldest first; `loadNewest`, `loadEarlier`, `loadWhole`;
@@ -2770,7 +2786,10 @@ as the tab has it.
 **What has been on screen.** A text counts as seen once it has been on
 screen -- in its row's line or in its row's open list -- in a tab that was
 itself in sight (`document.visibilityState`): at any moment, not now, as a
-row shows only its latest and a text read and scrolled past is read. An
+row shows only its latest and a text read and scrolled past is read. The
+line counts only for a text the hub sent it whole: a long report's first
+three lines are not the report read, and asking before it is thrown away
+is the point (a deliberate narrowing of "in the row's line"). An
 `IntersectionObserver` watches the lines and the list's items; in sight at
 all is seen -- no dwell time, no share of it in view. A line whose text is
 replaced in place while on screen sees the new one (the observer says
@@ -2781,7 +2800,9 @@ agent's own, as ranges (`[[3, 6], [10, 10]]`: texts are only appended, so a
 few ranges cover them). The page tells the hub (`POST /api/bg/seen`, by agent,
 batched in a microtask, each text once), which keeps it for the session
 (`tool_manager.mark_agent_seen`), so a text read in another tab, or on the
-other computer, counts; the panels go out again when that changed anything,
+other computer, counts; the other tabs hear it with the next panels the
+status ticker sends (each report broadcast, a scroll through a list would
+send the panels as often, for a count that matters only to a click),
 and every row says how many of its agent's texts are still `unseen`
 (`state.agent_unseen`). A text never loaded into the page is unseen. Tests:
 `tests/bg_panel.test.js`, `tests/test_text_store.py`; mutation targets

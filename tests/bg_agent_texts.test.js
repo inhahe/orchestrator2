@@ -75,7 +75,9 @@ function build() {
     win,
     hear(msg) { ws.onmessage({ data: JSON.stringify(msg) }); return page; },
     said(id) {
-      return win.document.querySelector(`#panel-bg-body .panel-item-said[data-bg-said="${id}"]`);
+      // The line that says what its agent said last; null while it says nothing.
+      const el = win.document.querySelector(`#panel-bg-body .panel-item-said[data-bg-said="${id}"]`);
+      return el && el.textContent ? el : null;
     },
   };
   return page;
