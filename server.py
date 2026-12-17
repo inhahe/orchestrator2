@@ -102,6 +102,7 @@ from config import (
 )
 from state import (
     OWN_KEY_SOURCE,
+    OWN_SETTINGS,
     State,
     addressable_name,
     apply_api_key_source,
@@ -111,6 +112,7 @@ from state import (
     init_state_from_config,
     is_rate_limited,
     own_settings,
+    put_setting,
     reset_rate_limit,
     session_settings,
     set_session_option,
@@ -2310,7 +2312,8 @@ async def _create_runtime(
       out keeps the hub's setting.  ``/move`` passes all of the original's.
     * ``unkept_settings`` — a model, effort or thinking (by name, as said)
       the session runs on in place of the hub's, but not as its own: what
-      it kept by its id wins, and nothing is kept of these.  What a limit
+      it kept by its id wins, as does what this launch gives it, and nothing
+      is kept of these (``state.put_setting``).  What a limit
       record from before the per-session store says it ran on, which may
       have been the hub's then (``limit_resume.SETTINGS_BEFORE_THE_STORE``).
     * ``api_key`` — this session's own API key (the launch's
@@ -2368,13 +2371,6 @@ async def _create_runtime(
         overrides["bell_on"] = bell_on
     if thinking in ("on", "off"):
         overrides["no_thinking"] = thinking == "off"
-    unkept = unkept_settings or {}
-    if unkept.get("model") and not model:
-        overrides["model"] = unkept["model"]
-    if unkept.get("effort") and not effort:
-        overrides["effort"] = unkept["effort"]
-    if unkept.get("thinking") in ("on", "off") and thinking not in ("on", "off"):
-        overrides["no_thinking"] = unkept["thinking"] == "off"
     # A launch's one-shot inputs are set every time, never inherited.
     # ``config`` is the *hub's*, and the hub's --initial-prompt and
     # --session-note were for the one session the hub's own launch opened.
@@ -2435,6 +2431,11 @@ async def _create_runtime(
         st._compact_at = compact_at  # type: ignore[attr-defined]
     if auto_compact is not None:
         st._auto_compact = auto_compact  # type: ignore[attr-defined]
+    # What an old limit record says it ran on is run on, but is not its own:
+    # what it kept, or this launch gives it, goes over it.
+    for name, value in (unkept_settings or {}).items():
+        if name in OWN_SETTINGS and value and (name != "thinking" or value in ("on", "off")):
+            put_setting(st, name, value)
     # The model, effort and thinking this launch gives the session are its
     # own likewise, over what it kept, which joins them the same way.
     for name, value in (("model", model), ("effort", effort), ("thinking", thinking)):

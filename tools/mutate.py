@@ -12020,16 +12020,16 @@ OWNSETTINGS_SERVER_MUTATIONS = [
      "            if False:\n                st._settings_sid = None\n"),
 
     ("what an old limit record says the session ran on is not run on",
-     "        overrides[\"model\"] = unkept[\"model\"]\n",
-     "        pass\n"),
+     "            put_setting(st, name, value)\n",
+     "            pass\n"),
 
-    ("what an old limit record says beats the launch's model",
-     "    if unkept.get(\"model\") and not model:\n",
-     "    if unkept.get(\"model\"):\n"),
+    ("what an old limit record says is made the session's own",
+     "            put_setting(st, name, value)\n",
+     "            give_setting(st, name, value)\n"),
 
-    ("what an old limit record says beats the launch's thinking",
-     "    if unkept.get(\"thinking\") in (\"on\", \"off\") and thinking not in (\"on\", \"off\"):\n",
-     "    if unkept.get(\"thinking\") in (\"on\", \"off\"):\n"),
+    ("what an old limit record says is put on whatever it says",
+     "        if name in OWN_SETTINGS and value and (name != \"thinking\" or value in (\"on\", \"off\")):\n",
+     "        if value:\n"),
 
     ("a launch that joins a hub drops --no-thinking",
      "        \"thinking\": \"off\" if cfg.no_thinking else None,\n",

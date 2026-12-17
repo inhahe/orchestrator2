@@ -222,6 +222,16 @@ def test_what_an_old_limit_record_says_it_ran_on_is_run_on_but_not_kept(monkeypa
     assert not session._session_record_file("settings", "S1", None).exists()
 
 
+def test_what_no_setting_can_be_is_left_out(monkeypatch, tmp_path):
+    """A record is read from disk: what it says that no setting can be does
+    not stop the session opening."""
+    _cfg, st = _new_runtime(monkeypatch, tmp_path, ["--no-thinking"], resume="S1",
+                            unkept_settings={"thinking": "maybe", "bell_on": "none",
+                                             "effort": ""})
+
+    assert (st.thinking_enabled, st.effort, own_settings(st)) == (False, None, {})
+
+
 def test_but_what_the_session_kept_wins(monkeypatch, tmp_path):
     save_session_settings("S1", {"model": "claude-sonnet-4-5"})
     cfg, st = _new_runtime(monkeypatch, tmp_path, ["--model", HUB], resume="S1",

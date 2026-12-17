@@ -1001,6 +1001,14 @@ def give_setting(state: State, name: str, value: str) -> None:
     *value* as said: a model or an effort level, ``"auto"`` for none (the
     CLI's own default); ``"on"`` or ``"off"`` for thinking.  The CLI takes
     it when it next starts."""
+    put_setting(state, name, value)
+    state.given_settings.add(name)
+
+
+def put_setting(state: State, name: str, value: str) -> None:
+    """Put *value* (as ``give_setting`` takes it) on *state* for its setting
+    *name*, without making it the session's own: what it kept by its id, or
+    is given, goes over it, and nothing is kept of it."""
     if name == "model":
         state.model = None if value == "auto" else value
     elif name == "effort":
@@ -1009,7 +1017,6 @@ def give_setting(state: State, name: str, value: str) -> None:
         state.thinking_enabled = value == "on"
     else:
         raise ValueError(f"{name}={value!r} is no setting of a session's own")
-    state.given_settings.add(name)
 
 
 def settings_merged_for(state: Any) -> str | None:
