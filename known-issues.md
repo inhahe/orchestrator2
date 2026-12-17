@@ -1,5 +1,41 @@
 # Known issues / tech debt — orchestrator2
 
+## A reverse proxy or tunnel in front of the hub skips the password — OPEN, the user's decision (2026-12-17)
+
+`_ExternalAuthMiddleware` judges a connection by its TCP peer
+(`scope["client"]`). A reverse proxy or tunnel that adds HTTPS (Caddy,
+nginx, Cloudflare Tunnel, ngrok) connects from `127.0.0.1` or a LAN address,
+so every visitor it passes on is "local" and is let in with no password,
+external access on or off. The README now recommends a VPN first and says
+a proxy needs sign-in of its own; until 2026-12-17 the trap was noted only
+in an old entry below ("Watch out only if a reverse proxy is ever put in
+front"). Options:
+
+* A request carrying a forwarding header (`Forwarded`, `X-Forwarded-For`,
+  `X-Real-IP`, `CF-Connecting-IP`) is never local: it is asked for the
+  password like any outside one. No setting, and a header can only take
+  trust away, so a forged one costs its sender alone. But nginx sends none
+  unless told to (`proxy_set_header X-Forwarded-For ...`), and a proxy now
+  serving LAN devices would start asking them for the password, or refuse
+  them while external access is off.
+* `--trusted-proxy ADDR`: from that address, judge the client named in
+  `X-Forwarded-For` instead. Exact, but one more thing to configure.
+
+Recommended: the first, with the README telling nginx users the line to add.
+
+## The sign-in cookie is a plain hash of the password — OPEN, the user's decision (2026-12-17)
+
+`_ExternalAuthMiddleware.token` is `sha256("orch2-auth:" + password)`. The
+cookie never expires and survives restarts, so whoever copies it (a browser
+extension, a shared HAR file, a screenshot of the developer tools, or the
+network while the hub serves plain HTTP) is in until the password changes;
+and as an unsalted fast hash it can be brute-forced offline, outside the
+throttle, for the password itself. Fix: an HMAC of the password under a
+random key -- made at each start (every remote browser signs in again after
+a restart; most resend their cached Basic credentials without asking), or
+kept in a file of the hub's (cookies survive restarts; deleting the file
+signs everyone out). Which of the two is the user's choice.
+
 ## The mutation sweep counted a JS suite that stopped short as passing — FIXED (2026-12-17)
 
 `tools/mutate.py` `run` judged a suite by its exit code alone. A JS suite's

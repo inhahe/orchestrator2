@@ -1384,7 +1384,10 @@ def parse_args(argv: list[str] | None = None) -> Config:
             "(--external-password-file or --external-password); on without one is "
             "refused with a warning rather than left open.  Falls back to the "
             "ORCH2_EXTERNAL_ACCESS env var when omitted.  Private/loopback "
-            "clients are unaffected and never need a password."
+            "clients are unaffected and never need a password.  The hub "
+            "serves plain HTTP: from outside, the password and everything "
+            "after it cross the network unencrypted, so prefer a VPN to a "
+            "forwarded port."
         ),
     )
     # Two ways of giving one password: both at once is a mistake.

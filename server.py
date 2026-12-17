@@ -3774,9 +3774,10 @@ def build_app() -> Any:
     if _ext.warn:
         log.warning("SECURITY: %s", _ext.warn)
     elif _ext.enabled:
-        log.info("external access: ON — non-LAN clients must supply the "
-                 "password%s", (f" in {config.external_password_file}"
-                                if config.external_password_file else ""))
+        log.warning("external access: ON — non-LAN clients must supply the "
+                    "password%s. %s", (f" in {config.external_password_file}"
+                                       if config.external_password_file else ""),
+                    EXTERNAL_PLAIN_HTTP)
     else:
         log.info("external access: off (LAN/loopback only). %s",
                  EXTERNAL_HOWTO.replace("\n", " "))
@@ -3807,6 +3808,15 @@ EXTERNAL_HOWTO = (
     "(--external-password \"<password>\" or ORCH2_EXTERNAL_PASSWORD=<password>\n"
     "give it as it is; on a command line, any process can read it)"
 )
+
+#: Said once, in the startup line that says external access is on: the hub
+#: serves plain HTTP, so a remote client's password and everything after it
+#: cross the network as they are.
+EXTERNAL_PLAIN_HTTP = (
+    "Remote connections are unencrypted HTTP: the password and everything on "
+    "the page cross the network readable by anyone on the way. Reach the hub "
+    "through a VPN such as Tailscale or WireGuard rather than a forwarded "
+    "port (README, \"Accessing the hub from other devices\").")
 
 
 class ExternalAuthPolicy(NamedTuple):

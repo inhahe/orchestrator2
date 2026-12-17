@@ -12897,9 +12897,15 @@ EXTPASS_SERVER_MUTATIONS = [
      "    if _ext.caution:\n"
      '        log.warning("SECURITY: %s", _ext.caution)\n',
      ""),
+    ("the startup line does not say remote connections are unencrypted",
+     "                    EXTERNAL_PLAIN_HTTP)\n",
+     '                    "")\n'),
+    ("that external access is on is said among the routine lines",
+     '        log.warning("external access: ON — non-LAN clients must supply the "\n',
+     '        log.info("external access: ON — non-LAN clients must supply the "\n'),
     ("the startup line does not name the file",
-     '                 "password%s", (f" in {config.external_password_file}"\n',
-     '                 "password%s", (f""\n'),
+     '                    "password%s. %s", (f" in {config.external_password_file}"\n',
+     '                    "password%s. %s", (f""\n'),
 
     ("/status is not told what the hub enforces",
      "    commands.hub_external_auth = _ext\n",
@@ -12946,11 +12952,16 @@ EXTPASS_SERVER_MUTATIONS = [
      ""),
 ]
 
-# /status says why external access is refused.  tests/test_external_password.py.
+# /status says why external access is refused, and that it is unencrypted
+# when on.  tests/test_external_password.py.
 EXTPASS_COMMANDS_MUTATIONS = [
     ("/status says only that there is no password",
      '        return "ON BUT REFUSED — " + policy.warn.split("\\n", 1)[0]\n',
      '        return "ON BUT REFUSED — no password set"\n'),
+    ("/status does not say the connection is unencrypted",
+     '        return ("on (password required for non-LAN clients; the connection "\n'
+     '                "is unencrypted HTTP)")\n',
+     '        return "on (password required for non-LAN clients)"\n'),
 ]
 
 # The suite's failed launches write where it says, never over the record a

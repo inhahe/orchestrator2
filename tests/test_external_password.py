@@ -380,6 +380,38 @@ def test_the_startup_line_names_the_file(monkeypatch, caplog, tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Remote connections are unencrypted, and the hub says so
+# ---------------------------------------------------------------------------
+
+def test_the_hub_says_once_that_remote_connections_are_unencrypted(monkeypatch, caplog):
+    """The hub serves plain HTTP: a remote sign-in sends the password, and
+    the page, as they are.  Once a start, as a warning, in the line that
+    says external access is on."""
+    said = _startup_log(monkeypatch, caplog, server.ExternalAuthPolicy(True, PW, None))
+    plain = [r for r in caplog.records if "unencrypted" in r.getMessage()]
+    assert len(plain) == 1, said
+    assert plain[0].getMessage().startswith("external access: ON")
+    assert plain[0].levelno == logging.WARNING
+    assert "VPN" in plain[0].getMessage()
+
+
+@pytest.mark.parametrize("policy", [
+    server.ExternalAuthPolicy(False, None, None),
+    server.ExternalAuthPolicy(False, None, "external access is ON but no password "
+                              "is set — refusing all non-LAN connections."),
+], ids=["off", "refused"])
+def test_nor_is_it_said_when_nothing_comes_in_from_outside(monkeypatch, caplog, policy):
+    said = _startup_log(monkeypatch, caplog, policy)
+    assert not any("unencrypted" in m for m in said), said
+
+
+def test_status_says_it_too(monkeypatch, tmp_path):
+    _built(monkeypatch, ["--external-access", "on",
+                         "--external-password-file", str(_pw_file(tmp_path, PW))])
+    assert "unencrypted HTTP" in commands._external_access_summary()
+
+
+# ---------------------------------------------------------------------------
 # The next hub is given it in its environment, never on its command line
 # ---------------------------------------------------------------------------
 #

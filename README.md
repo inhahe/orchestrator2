@@ -295,6 +295,27 @@ file that is missing, can't be read, is empty or holds more than one line, and
 the warning says which. A blank or whitespace-only password does not count as
 one. `/status` always reports the current state and how to change it.
 
+**The connection is not encrypted.** The hub serves plain HTTP, not HTTPS.
+Reached from outside your network, the password you type, and everything on
+the page after it (your sessions, their prompts and output, and the sign-in
+cookie, which lets whoever copies it in until the password changes), cross
+the internet as plain text that anyone along the way can read: a public
+Wi-Fi, a router, an internet provider. The hub says so in its startup log
+whenever external access is on. So rather than forwarding the port on your
+router and connecting to it directly:
+
+- **Use a VPN** such as [Tailscale](https://tailscale.com) or
+  [WireGuard](https://www.wireguard.com). Your phone or laptop then reaches
+  the hub through an encrypted tunnel, and nothing outside your own devices
+  can reach it at all. With a VPN you can remove the port forward
+  altogether.
+- **A reverse proxy or tunnel that adds HTTPS** (Caddy, nginx, Cloudflare
+  Tunnel, ngrok) encrypts the connection, but needs care: the hub sees each
+  connection coming from the proxy, at `127.0.0.1` or a LAN address, and
+  lets those in **without asking for the password**. Everyone who reaches
+  the proxy would then be let straight in. Use one only with sign-in of its
+  own in front (Cloudflare Access, nginx `auth_basic`, Caddy `basic_auth`).
+
 > Earlier versions shipped a default password of `uncommon11`, used whenever
 > the flag and env var were unset. That made every install reachable from the
 > internet with a password published in the source; it has been removed.

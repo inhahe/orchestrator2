@@ -457,7 +457,8 @@ def _external_access_summary() -> str:
     if policy is None:
         return "unknown"
     if policy.enabled:
-        return "on (password required for non-LAN clients)"
+        return ("on (password required for non-LAN clients; the connection "
+                "is unencrypted HTTP)")
     if policy.warn:
         # Its first line says why there is no password.
         return "ON BUT REFUSED — " + policy.warn.split("\n", 1)[0]

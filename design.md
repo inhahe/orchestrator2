@@ -6740,6 +6740,26 @@ it and the argument after it.
 Tests: `tests/test_external_password.py`; mutation targets `extpass-config`,
 `extpass-server` and `extpass-commands`.
 
+### Remote connections are unencrypted, and the hub says so
+
+The hub serves plain HTTP; there is no TLS in it (2026-12-17: not added; the
+user has not decided on it). A remote sign-in sends the password with every
+request (Basic auth), and the cookie after it, which is derived from the
+password alone and so lets whoever copies it in until the password changes;
+everything on the page crosses the network as it is. So when external access
+is on, `build_app`'s one startup line that says so is a warning, and ends with
+`EXTERNAL_PLAIN_HTTP`: unencrypted, and use a VPN rather than a forwarded
+port. Once per start, in that line, rather than a line of its own or a
+repeat per connection. `/status` says it too. The README says it at length,
+recommending a VPN (Tailscale, WireGuard) or an HTTPS proxy or tunnel.
+
+A proxy or tunnel has a trap, which the README spells out: the middleware
+classifies a connection by its TCP peer, and a proxy's connections come from
+`127.0.0.1` or a LAN address, which pass with no password. Everyone who
+reaches the proxy is let in, unless the proxy signs them in itself.
+known-issues.md, "A reverse proxy or tunnel in front of the hub skips the
+password".
+
 ### Only a wrong password is a failed attempt
 
 The brute-force throttle counts failures *globally* (per-IP would be defeated
