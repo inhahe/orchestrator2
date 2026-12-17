@@ -170,6 +170,7 @@ const Chat = (() => {
 
   /** *el*, opened: each of its kept texts is read from its start. */
   function _readKept(el) {
+    _openedKept = _openedKept.filter(e => e !== el);
     _openedKept.push(el);
     for (const sec of el._kept) {
       if (sec.reader) continue;
@@ -227,8 +228,8 @@ const Chat = (() => {
   }
 
   // What the tab keeps of a result or an output its hub sent whole.  A hub
-  // from before 2026-12-17 sends every one whole, however long -- 60 MB, once
-  // -- and one kept whole could swell the tab on its own.  So past a page's
+  // older than this page sends every one whole, however long, and one kept
+  // whole could swell the tab on its own.  So past a page's
   // worth (the hub's text_store.PAGE_CHARS, what one answer carries; no
   // result of 87,522 measured held more than 70,075 characters) it keeps the
   // start and says what it let go of.
@@ -792,18 +793,19 @@ const Chat = (() => {
   // share (el._held), so what a trim removes is taken off exactly.
   let _heldChars = 0;
 
-  // SCROLLBACK_CHARS: the most text the list keeps.  Over it, the blocks
-  // opened longest ago let go of what they read (all but the last opened),
-  // then the oldest messages go, down to a fifth below it.
+  // SCROLLBACK_CHARS: the most text the list keeps, but for what the block
+  // being read holds (_reading).  Over it, the blocks opened longest ago let
+  // go of what they read, then the oldest messages go, down to a fifth below
+  // it -- not as far as the block being read.
   //
   // Why this number -- measured 2026-12-17 (tools/measure_tab_memory.py, in
   // headless Chromium against a scripted socket).  A character held costs the
   // renderer about 34 bytes drawn as a reply (markdown, a line break every 80
   // characters, on screen), about 25 in an opened result's <pre>, about 1 in
   // a closed block.  At the costliest, 8 M characters is some 270 MB over an
-  // empty tab's 45 MB: a tab that size is ordinary, and three of them on one
-  // session are not what ran out of memory on 2026-12-16 (1.4 GB each).  And
-  // it is far over what a session's history really holds: drawn from 10 of
+  // empty tab's 45 MB: an ordinary size for a tab, of which a user keeps
+  // several open on one session.  And it is far over what a session's
+  // history really holds: drawn from 10 of
   // this machine's largest transcripts, 500-900 messages held 0.2-0.47 M
   // characters, so a full 2,000 hold about 1 M.  So only what no ordinary
   // session draws meets it; the count trims day to day.
@@ -823,6 +825,20 @@ const Chat = (() => {
     _hold(el, el.textContent.length);
   }
 
+  /** The block opened last, still in the list: the one being read, which a
+   *  trim for the budget neither closes nor takes, nor counts what it holds
+   *  -- that grows only a page a click.  Past the count it goes like any. */
+  function _reading() {
+    const el = _openedKept[_openedKept.length - 1];
+    return el && el.isConnected ? el : null;
+  }
+
+  /** The text the budget counts: all held but by the block being read. */
+  function _counted() {
+    const reading = _reading();
+    return _heldChars - (reading ? reading._held || 0 : 0);
+  }
+
   /** The text held by *node* and the messages in it. */
   function _heldIn(node) {
     let n = node._held || 0;
@@ -839,7 +855,7 @@ const Chat = (() => {
   function _trimNow() {
     _trimPending = false;
     // What the blocks opened longest ago read goes before any message does.
-    while (_heldChars > SCROLLBACK_CHARS && _openedKept.length > 1) {
+    while (_counted() > SCROLLBACK_CHARS && _openedKept.length > 1) {
       _setOpen(_openedKept[0], false);
     }
     const kids = elMessages.children;
@@ -849,13 +865,21 @@ const Chat = (() => {
     if (_maxDomChildren && n > _maxDomChildren) {
       remove = Math.min(n - _maxDomChildren + _TRIM_BATCH, n - 1);
     }
-    // Past the count, that many; past the budget, down to a fifth under it.
-    const over = _heldChars > SCROLLBACK_CHARS;
+    // Past the count, that many; past the budget, down to a fifth under it,
+    // but not as far as the block being read.
+    let stop = n - 1;
+    let top = _reading();
+    while (top && top.parentElement !== elMessages) top = top.parentElement;
+    if (top) stop = Math.min(stop, Array.prototype.indexOf.call(kids, top) - first);
+    const over = _counted() > SCROLLBACK_CHARS;
     const target = SCROLLBACK_CHARS * (1 - _TRIM_SLACK);
-    let left = _heldChars;
+    let left = _counted();
+    let removed = 0;
     let take = 0;
-    while (take < n - 1 && (take < remove || (over && left > target))) {
-      left -= _heldIn(kids[first + take]);
+    while (take < n - 1 && (take < remove || (over && take < stop && left > target))) {
+      const held = _heldIn(kids[first + take]);
+      left -= held;
+      removed += held;
       take++;
     }
     remove = take;
@@ -873,7 +897,7 @@ const Chat = (() => {
     range.setStartBefore(kids[first]);
     range.setEndBefore(kids[first + remove]);
     range.deleteContents();
-    _heldChars = left;
+    _heldChars -= removed;
     _openedKept = _openedKept.filter(el => el.isConnected);
     _noteTrimmed(messages);
     // Removing what is above the view lowers scrollTop by as much: the browser
@@ -915,7 +939,7 @@ const Chat = (() => {
     if (_shortGapActive) return;        // gap math depends on stable children
     const tooMany = _maxDomChildren !== 0   // 0: never by count
       && elMessages.children.length > _maxDomChildren;
-    if (!tooMany && _heldChars <= SCROLLBACK_CHARS) return;
+    if (!tooMany && _counted() <= SCROLLBACK_CHARS) return;
     _trimPending = true;
     // Deliberately not a bare requestAnimationFrame: see _onNextFrame.  The cap
     // has to hold while the window is hidden, because that is when the DOM
@@ -1993,7 +2017,8 @@ const Chat = (() => {
     if (_trimNote) {
       // Older than what the list has let go of already: counted, not drawn.
       _moreAbove = 0;
-      _noteTrimmed(messages.length);
+      // A result is drawn into its call's block, not as a message.
+      _noteTrimmed(messages.filter(m => (m.type || m.role) !== 'tool_result').length);
       return;
     }
     const real = elMessages;

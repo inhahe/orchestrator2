@@ -162,14 +162,13 @@ def awaits_reply(text: str, is_error: bool) -> bool:
 # A tool's result, or a finished background task's output, goes to a tab
 # with the line that shows it only when it is short; a longer one is kept on
 # the hub (text_store, a document) and its collapsed block reads it when it is
-# opened.  Before 2026-12-17 every result went whole, and a tab kept each in
-# its block, opened or not: a tab on a busy session held hundreds of MB it
-# never showed (known-issues.md, "Tabs on one session ran out of memory").
+# opened: a tab holds of a session's output only what is open (design.md §7,
+# "A tool's output is read when its block is opened").
 #
 # The bound: of 87,522 tool results in 14 of this machine's largest
 # transcripts (2026-12-17), 77% held at most 1,000 characters, and those were
 # 19% of all their text.  So three blocks in four open at once, with no
-# request, for a fifth of the text a tab was sent before.
+# request, for a fifth of the text.
 RESULT_SENT_CHARS = 1000
 
 

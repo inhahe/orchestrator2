@@ -5014,10 +5014,22 @@ keeps that offset on the State (`State.history_results`, tool use id ->
 that one line back (`session.tool_result_text`), and takes it only if it is
 a record holding that tool use's result (a file rewritten since puts the
 offset in some other line, or in the middle of one, whose rest is no
-record) -- never a scan of the file, which can be 600 MB. The index is one entry per long result in a history the tabs were
-sent, no more than the records drawn; it keeps the transcript's path, so a
-result drawn before a context trim, which starts a new transcript, still
-reads from the old one.
+record) -- never a scan of the file, which can be 600 MB. The index is one
+entry per long result in a history the tabs were sent, no more than the
+records drawn; it keeps the transcript's path, so a result drawn before a
+context trim, which starts a new transcript, still reads from the old one.
+A result longer than a page is read again from its record for each page;
+results that long are about one in 10,000 (none of the 87,522 measured
+passed 70,075 characters: two pages), so it is not kept in the store
+meanwhile. The store keeps of a State's documents the newest
+`DOCUMENTS_KEPT_BYTES` (64 MB, oldest first out): some 18,000 results at
+the measured mean of the long ones, 3,500 characters, many times what a
+tab's 2,000 messages can still show; an older one says the hub keeps it no
+longer, and one in a reloaded history is read from the transcript again. A
+text with a lone surrogate -- half of a pair, from an output the CLI cut in
+the middle of an emoji -- is kept and sent with U+FFFD in its place
+(`text_store._well_formed`), as a browser shows one: as it was, it could be
+neither written nor answered in UTF-8. The same holds for an agent's texts.
 
 **Reading it.** `POST /api/text/page` with a document kind
 (`server._DOCUMENTS`: `result`, keyed by the tool use; `output`, by the
@@ -5093,9 +5105,16 @@ for two costs (`chat.js` `_trimNow`):
   own element (`el._held`), less what it let go. So a trim takes off
   exactly what it removed (`_heldIn`: the element's and those of the
   messages inside it, a group's). Past the budget, the blocks opened longest
-  ago close first (`_openedKept`; all but the last opened, which the reader
-  is most likely reading), then the oldest messages go, down to a fifth under
-  the budget.
+  ago close first (`_openedKept`, in the order they were opened; a block
+  closed leaves it), then the oldest messages go, down to a fifth under the
+  budget. The block opened last (`_reading`) is the one being read: the
+  budget neither closes it nor takes it, nor anything after it, and does
+  not count what it holds (`_counted`) -- that grows only by a page a click,
+  and one huge block at the bottom would otherwise take the whole list
+  with it. The count still takes it, like any message, when it is among
+  the oldest. (Review, 2026-12-17: first written, the message trim could
+  take the block being read, and an open block whose result came twice was
+  in the order twice, so the trim closed it as "opened longest ago".)
 
 One rule cannot do both: 2,000 messages of a few hundred characters hold
 little and still cost the layout; one message of 60 MB costs memory, not

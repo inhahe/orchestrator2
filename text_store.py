@@ -42,7 +42,8 @@ a kind (``/bg-agent-messages off``, and ``/clear`` an agent's), ``drop_all``
 the State's directory (its runtime's teardown), and ``clean_stale`` at the
 hub's start the directories of hubs no longer running: a hub restart keeps
 none of a session's State, so nothing reads them.  ``/clear`` keeps the
-documents: the chat it leaves on screen still opens its blocks.
+documents: the chat it leaves on screen still opens its blocks.  Of them a
+store keeps the newest ``DOCUMENTS_KEPT_BYTES``.
 
 Everything runs on one worker thread (``_IO``), in the order it is asked for:
 a read asked for after an append sees it, a delete comes after the appends
@@ -71,6 +72,7 @@ import os
 import re
 import shutil
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -102,6 +104,15 @@ _LEADING_N = re.compile(rb'\{"n": (-?\d+),')
 
 _EMPTY = {"items": [], "more": False, "cursor": 0}
 
+#: The most a State's store keeps of its documents (tool results and task
+#: outputs), in bytes on disk; past it the oldest go, and a block still
+#: showing one says the hub keeps it no longer.  A tab keeps no more than
+#: 2,000 messages; the 20,400 results longer than RESULT_SENT_CHARS of the
+#: 87,522 measured averaged 3,500 characters, so this keeps some 18,000 of
+#: the newest, many times what a tab can still show.  The same text is in
+#: the transcript: one sent with a reloaded history is read from there.
+DOCUMENTS_KEPT_BYTES = 64 * 1024 * 1024
+
 #: The kind a background agent's texts are kept as, keyed by the Agent tool
 #: use that started it (tool_manager.keep_agent_text).
 AGENT_TEXTS = "agent"
@@ -132,11 +143,15 @@ def _name(word: str) -> str:
 
 class TextStore:
     """The texts of one State, in *directory*.  *closed* once the State is
-    gone (``drop_all``): nothing is written after."""
+    gone (``drop_all``): nothing is written after.  Of its documents it keeps
+    the newest ``DOCUMENTS_KEPT_BYTES`` (``documents``: (kind, key) -> bytes
+    on disk, the oldest first; touched on ``_IO`` only)."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
         self.closed = False
+        self.documents: OrderedDict[tuple[str, str], int] = OrderedDict()
+        self.document_bytes = 0
 
     def path(self, kind: str, key: str) -> Path:
         return self.directory / _name(kind) / (_name(key) + ".jsonl")
@@ -148,6 +163,8 @@ class TextStore:
         texts of *key*."""
         if self.closed:
             return
+        if isinstance(line.get("text"), str):
+            line = {**line, "text": _well_formed(line["text"])}
         data = (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8")
         path = self.path(kind, key)
         try:
@@ -215,6 +232,12 @@ class TextStore:
                 f.write(data)
         except OSError:
             log.warning("text store: could not keep %s %s", kind, key, exc_info=True)
+            return
+        self.document_bytes += len(data) - self.documents.pop((kind, key), 0)
+        self.documents[(kind, key)] = len(data)
+        while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 1:
+            (old_kind, old_key), _size = next(iter(self.documents.items()))
+            self.drop_now(old_kind, old_key)
 
     def read_now(self, kind: str, key: str, after: int,
                  cursor: int | None) -> dict[str, Any] | None:
@@ -260,6 +283,7 @@ class TextStore:
 
     def drop_now(self, kind: str, key: str) -> None:
         """Forget the texts of *key*."""
+        self.document_bytes -= self.documents.pop((kind, key), 0)
         try:
             self.path(kind, key).unlink(missing_ok=True)
         except OSError:
@@ -267,7 +291,7 @@ class TextStore:
                         self.path(kind, key), exc_info=True)
 
     def drop_kind_now(self, kind: str) -> None:
-        """Forget every text of *kind*."""
+        """Forget every text of *kind*: a list's (``documents`` counts none)."""
         shutil.rmtree(self.directory / _name(kind), ignore_errors=True)
 
     def drop_all_now(self) -> None:
@@ -275,15 +299,35 @@ class TextStore:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
+def _well_formed(text: str) -> str:
+    """*text* as UTF-8 can carry it: a lone surrogate -- half of a pair, from
+    a ``\\ud83d`` escape the CLI cut an output in the middle of -- becomes
+    U+FFFD, as a browser shows one.  Kept or answered as it is, it could be
+    neither written nor sent (``UnicodeEncodeError``)."""
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return re.sub("[\ud800-\udfff]", "\N{REPLACEMENT CHARACTER}", text)
+    return text
+
+
+def _pages_in(text: str) -> int:
+    """How many pages the document *text* is read in: an empty one is one."""
+    return max(1, -(-len(text) // PAGE_CHARS))
+
+
+def _piece(text: str, n: int) -> dict[str, Any]:
+    """Page *n* of the document *text*: ``n``, ``text``, at most
+    ``PAGE_CHARS`` characters of it, and ``rest``, how many come after it."""
+    at = n * PAGE_CHARS
+    end = at + PAGE_CHARS
+    return {"n": n, "text": text[at:end], "rest": max(0, len(text) - end)}
+
+
 def pieces(text: str) -> list[dict[str, Any]]:
-    """*text* as the pages a document is read in: ``n`` from 0, ``text``, at
-    most ``PAGE_CHARS`` characters of it, and ``rest``, how many come after
-    it.  An empty text is one empty piece."""
-    out = []
-    for n, at in enumerate(range(0, max(len(text), 1), PAGE_CHARS)):
-        end = at + PAGE_CHARS
-        out.append({"n": n, "text": text[at:end], "rest": max(0, len(text) - end)})
-    return out
+    """*text* as the pages a document is read in (``_piece``)."""
+    text = _well_formed(text)
+    return [_piece(text, n) for n in range(_pages_in(text))]
 
 
 def page_of(text: str, after: int) -> dict[str, Any]:
@@ -292,14 +336,13 @@ def page_of(text: str, after: int) -> dict[str, Any]:
     *after*: ``items`` (that piece, or none past the end), ``more`` and
     ``rest`` (whether characters come after it, and how many), as
     ``read_now`` gives a kept one's."""
+    text = _well_formed(text)
     n = max(after + 1, 0)
-    at = n * PAGE_CHARS
-    if n and at >= len(text):
+    if n >= _pages_in(text):
         return {"items": [], "more": False, "rest": 0, "cursor": None}
-    end = at + PAGE_CHARS
-    rest = max(0, len(text) - end)
-    return {"items": [{"n": n, "text": text[at:end], "rest": rest}],
-            "more": rest > 0, "rest": rest, "cursor": None}
+    item = _piece(text, n)
+    return {"items": [item], "more": item["rest"] > 0, "rest": item["rest"],
+            "cursor": None}
 
 
 def _at_line_start(f: Any, offset: int) -> bool:

@@ -12472,8 +12472,8 @@ TEXTSTORE_MUTATIONS = [
      "        cut = buf.rfind(b\"\\n\", 0, len(buf) - 1) if pos == 0 else buf.find(b\"\\n\")\n"),
 
     ("a closed store writes all the same",
-     "        if self.closed:\n            return\n        data = (json.dumps",
-     "        data = (json.dumps"),
+     "        if self.closed:\n            return\n        if isinstance(line.get(\"text\"), str):",
+     "        if isinstance(line.get(\"text\"), str):"),
 
     ("a store dropped whole stays open",
      "        store.closed = True\n",
@@ -12688,20 +12688,44 @@ LAZYRESULTS_STORE_MUTATIONS = [
      "                            \"rest\": item.get(\"rest\", 0), \"cursor\": 0}\n"),
 
     ("a piece runs past its page",
-     "        end = at + PAGE_CHARS\n        out.append(",
-     "        end = at + PAGE_CHARS + 1\n        out.append("),
+     "    end = at + PAGE_CHARS\n    return {\"n\": n,",
+     "    end = at + PAGE_CHARS + 1\n    return {\"n\": n,"),
 
     ("a piece says the whole text comes after it",
-     "        out.append({\"n\": n, \"text\": text[at:end], \"rest\": max(0, len(text) - end)})\n",
-     "        out.append({\"n\": n, \"text\": text[at:end], \"rest\": len(text)})\n"),
+     "\"rest\": max(0, len(text) - end)}\n",
+     "\"rest\": len(text)}\n"),
 
     ("an empty text is no page",
-     "    for n, at in enumerate(range(0, max(len(text), 1), PAGE_CHARS)):\n",
-     "    for n, at in enumerate(range(0, len(text), PAGE_CHARS)):\n"),
+     "    return max(1, -(-len(text) // PAGE_CHARS))\n",
+     "    return -(-len(text) // PAGE_CHARS)\n"),
 
     ("a page past the end of one read elsewhere is the last again",
-     "    if n and at >= len(text):\n",
+     "    if n >= _pages_in(text):\n",
      "    if False:\n"),
+
+    ("a lone surrogate is kept as it is",
+     "    except UnicodeEncodeError:\n        return re.sub(",
+     "    except UnicodeEncodeError:\n        return text\n        return re.sub("),
+
+    ("an agent's text is kept with its lone surrogate",
+     "            line = {**line, \"text\": _well_formed(line[\"text\"])}\n",
+     "            pass\n"),
+
+    ("a store keeps every document",
+     "        while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 1:\n",
+     "        while False:\n"),
+
+    ("a store past its bound drops the document it has just kept",
+     "        while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 1:\n",
+     "        while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 0:\n"),
+
+    ("a document kept again stays where it was in the order",
+     "        self.document_bytes += len(data) - self.documents.pop((kind, key), 0)\n",
+     "        self.document_bytes += len(data) - self.documents.get((kind, key), 0)\n"),
+
+    ("a document dropped is still counted",
+     "        self.document_bytes -= self.documents.pop((kind, key), 0)\n",
+     ""),
 
     ("one kept elsewhere is never read there",
      "            text = elsewhere()\n",
@@ -12765,8 +12789,12 @@ LAZYRESULTS_SERVER_MUTATIONS = [
      "    if False:\n        # Read a page at a time"),
 
     ("a task's output is not given",
-     "    text_store.TASK_OUTPUTS: _kept_by_the_session,\n}\n",
-     "}\n"),
+     "    text_store.TASK_OUTPUTS: lambda _st, _key: None,\n",
+     ""),
+
+    ("a document's kind is refused",
+     "    document = isinstance(kind, str) and kind in _DOCUMENTS\n",
+     "    document = False\n"),
 ]
 
 LAZYRESULTS_READER_MUTATIONS = [
@@ -12894,32 +12922,48 @@ LAZYRESULTS_CHAT_MUTATIONS = [
 # tests/kept_results.test.js.
 SCROLLBACK_CHAT_MUTATIONS = [
     ("the list is not bounded by its text",
-     "    if (!tooMany && _heldChars <= SCROLLBACK_CHARS) return;\n",
+     "    if (!tooMany && _counted() <= SCROLLBACK_CHARS) return;\n",
      "    if (!tooMany) return;\n"),
 
     ("a trim takes nothing for the text",
-     "    while (take < n - 1 && (take < remove || (over && left > target))) {\n",
+     "    while (take < n - 1 && (take < remove || (over && take < stop && left > target))) {\n",
      "    while (take < n - 1 && take < remove) {\n"),
 
     ("a trim takes all but the newest",
-     "    while (take < n - 1 && (take < remove || (over && left > target))) {\n",
-     "    while (take < n - 1 && (take < remove || over)) {\n"),
+     "    while (take < n - 1 && (take < remove || (over && take < stop && left > target))) {\n",
+     "    while (take < n - 1 && (take < remove || (over && take < stop))) {\n"),
+
+    ("the trim for the text takes the block being read",
+     "    while (take < n - 1 && (take < remove || (over && take < stop && left > target))) {\n",
+     "    while (take < n - 1 && (take < remove || (over && left > target))) {\n"),
+
+    ("what the block being read holds counts against the budget",
+     "    return _heldChars - (reading ? reading._held || 0 : 0);\n",
+     "    return _heldChars;\n"),
 
     ("what a trim takes is not taken off",
-     "    _heldChars = left;\n",
+     "    _heldChars -= removed;\n",
      ""),
 
     ("what the blocks read is never let go of first",
-     "    while (_heldChars > SCROLLBACK_CHARS && _openedKept.length > 1) {\n",
+     "    while (_counted() > SCROLLBACK_CHARS && _openedKept.length > 1) {\n",
      "    while (false) {\n"),
 
-    ("the block opened last lets go too",
-     "    while (_heldChars > SCROLLBACK_CHARS && _openedKept.length > 1) {\n",
-     "    while (_heldChars > SCROLLBACK_CHARS && _openedKept.length > 0) {\n"),
+    ("the block being read lets go too",
+     "    while (_counted() > SCROLLBACK_CHARS && _openedKept.length > 1) {\n",
+     "    while (_counted() > SCROLLBACK_CHARS && _openedKept.length > 0) {\n"),
 
     ("the blocks opened are not kept in order",
      "    _openedKept.push(el);\n",
      "    _openedKept.unshift(el);\n"),
+
+    ("a block whose result came again is in the order twice",
+     "    _openedKept = _openedKept.filter(e => e !== el);\n    _openedKept.push(el);\n",
+     "    _openedKept.push(el);\n"),
+
+    ("a backfill counts its results as messages",
+     "      _noteTrimmed(messages.filter(m => (m.type || m.role) !== 'tool_result').length);\n",
+     "      _noteTrimmed(messages.length);\n"),
 
     ("a block closed stays in the order",
      "    _openedKept = _openedKept.filter(e => e !== el);\n    for (const sec of el._kept) {\n",

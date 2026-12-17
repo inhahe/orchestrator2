@@ -3336,16 +3336,10 @@ def render_session_markdown(jsonl: Path) -> str:
             return f" — _{ts}_"
         return ""
 
-    with jsonl.open(encoding="utf-8", errors="replace") as f:
-        for line in f:
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(rec, dict):
+    with jsonl.open("rb") as f:
+        for raw in f:
+            rec = _parsed_record(raw)
+            if rec is None:
                 continue
             if metadata["cwd"] is None and isinstance(rec.get("cwd"), str):
                 metadata["cwd"] = rec["cwd"]
@@ -3363,12 +3357,7 @@ def render_session_markdown(jsonl: Path) -> str:
                             continue
                         bt = block.get("type")
                         if bt == "tool_result":
-                            inner = block.get("content")
-                            text = (
-                                inner if isinstance(inner, str)
-                                else content_text(inner)
-                            )
-                            text = (text or "").strip() or "(empty)"
+                            text = _result_text(block) or "(empty)"
                             body.append(
                                 f"\n**Result:**\n\n```\n{text}\n```\n"
                             )

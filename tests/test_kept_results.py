@@ -172,6 +172,65 @@ def test_one_read_from_elsewhere_comes_in_the_same_pages(tmp_path):
     assert text_store.page_of(LONG, 3)["items"] == []
 
 
+# Half of a surrogate pair: what the CLI leaves when it cuts an output in the
+# middle of an emoji, and the transcript's JSON escape decodes to.
+LONE = chr(0xD83D)
+
+
+def test_a_document_with_a_lone_surrogate_is_kept_and_read(tmp_path):
+    """Review: kept as it was, it could be neither written (UTF-8 has no
+    such character) nor sent (the answer is UTF-8 too); a page shows U+FFFD
+    in its place, as a browser shows one sent over the socket."""
+    store = text_store.TextStore(tmp_path / "s")
+    text = "x" * 2000 + LONE + "y"
+
+    store.put_now(RESULT, "tu1", text)
+
+    got = store.read_now(RESULT, "tu1", -1, None)["items"][0]["text"]
+    assert got == "x" * 2000 + "\N{REPLACEMENT CHARACTER}y"
+    page = text_store.page_of(text, -1)
+    json.dumps(page, ensure_ascii=False).encode("utf-8")
+    assert page["items"][0]["text"] == got
+
+
+def test_so_does_an_agents_text(tmp_path):
+    store = text_store.TextStore(tmp_path / "s")
+
+    store.append_now(text_store.AGENT_TEXTS, "a", {"n": 1, "text": "cut" + LONE})
+
+    page = store.page_now(text_store.AGENT_TEXTS, "a", None, None)
+    assert page["items"][0]["text"] == "cut\N{REPLACEMENT CHARACTER}"
+
+
+def test_a_store_keeps_its_newest_documents_within_its_bound(tmp_path, monkeypatch):
+    """Review: every long result was kept for the State's whole life."""
+    store = text_store.TextStore(tmp_path / "s")
+    one = len(("".join(json.dumps(p, ensure_ascii=False) + "\n"
+                       for p in text_store.pieces("z" * 5000))).encode())
+    monkeypatch.setattr(text_store, "DOCUMENTS_KEPT_BYTES", one * 3)
+
+    for key in ("a", "b", "c"):
+        store.put_now(RESULT, key, "z" * 5000)
+    store.put_now(RESULT, "a", "z" * 5000)          # kept again: the newest now
+    store.put_now(OUTPUT, "d", "z" * 5000)
+
+    kept = {k for k in ("a", "b", "c") if store.read_now(RESULT, k, -1, None)}
+    assert kept == {"a", "c"}, kept
+    assert store.read_now(OUTPUT, "d", -1, None)
+    assert store.document_bytes == one * 3
+    store.drop_now(RESULT, "c")
+    assert store.document_bytes == one * 2
+
+
+def test_one_document_past_the_bound_is_still_kept(tmp_path, monkeypatch):
+    store = text_store.TextStore(tmp_path / "s")
+    monkeypatch.setattr(text_store, "DOCUMENTS_KEPT_BYTES", 100)
+
+    store.put_now(RESULT, "big", "z" * 5000)
+
+    assert store.read_now(RESULT, "big", -1, None)
+
+
 # --- through the bridge -------------------------------------------------------------
 
 def _tool_turn(tool_use_id: str, text: str, parent: str | None = None) -> list:
@@ -313,6 +372,17 @@ def test_where_it_is_is_right_in_a_transcript_read_from_its_tail(tmp_path, monke
     assert any(m["type"] == "system" and "older messages" in m["content"] for m in messages), \
         "the whole file was read"
     assert session.tool_result_text(path, _at(messages, "long"), "long") == LONG.strip()
+
+
+def test_the_export_reads_a_result_as_the_history_does(tmp_path):
+    """Review: /export had its own copy of reading a result and a line."""
+    path = _transcript(tmp_path, {"long": "  the result  "})
+    path.write_bytes(path.read_bytes() + b"not json\n")
+
+    md = session.render_session_markdown(path)
+
+    assert "**Result:**\n\n```\nthe result\n```" in md
+    assert "QUJD" not in md, "an image's data was exported"
 
 
 def test_where_each_is_stays_with_the_hub_not_the_tab(tmp_path, monkeypatch):

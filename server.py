@@ -5281,20 +5281,11 @@ def _agent_texts_of(st: Any, key: str) -> dict[str, Any] | None:
     return None if rec is None else {"count": rec["count"]}
 
 
-def _kept_by_the_session(_st: Any, _key: str) -> dict[str, Any]:
-    """A kind of document (a tool's result, a task's output): any key is the
-    session's to give -- its store is its own State's, and holds only what
-    it kept -- and whether it is kept is found when it is read."""
-    return {}
-
-
-#: The kinds of text a tab may ask for, each with what says whether a key of
-#: it is the session's to give (None: it is not), and what the answer carries
-#: besides.  A kind not here is refused.
+#: The kinds of text kept as lists (text_store.append) a tab may ask for,
+#: each with what says whether a key of it is the session's to give (None:
+#: it is not), and what the answer carries besides.
 _TEXT_KINDS: dict[str, Callable[[Any, str], dict[str, Any] | None]] = {
     text_store.AGENT_TEXTS: _agent_texts_of,
-    text_store.TOOL_RESULTS: _kept_by_the_session,
-    text_store.TASK_OUTPUTS: _kept_by_the_session,
 }
 
 
@@ -5308,9 +5299,12 @@ def _in_transcript(st: Any, key: str) -> Callable[[], str | None] | None:
     return functools.partial(tool_result_text, Path(where[0]), where[1], key)
 
 
-#: The kinds of text that are documents, each one text read from its start a
-#: page at a time (text_store.read), with where else a key of it may be read
-#: from than the store.
+#: The kinds of text kept as documents (text_store.put), each one text read
+#: from its start a page at a time (text_store.read), with where else a key
+#: of it may be read from than the store (None: nowhere).  Any key is the
+#: session's to give -- its store is its own State's, and holds only what it
+#: kept -- and whether it is kept is found when it is read.  A kind in
+#: neither table is refused.
 _DOCUMENTS: dict[str, Callable[[Any, str], Callable[[], str | None] | None]] = {
     text_store.TOOL_RESULTS: _in_transcript,
     text_store.TASK_OUTPUTS: lambda _st, _key: None,
@@ -5325,9 +5319,10 @@ def _text_asked(body: dict[str, Any]) -> tuple[Any, str, str, dict[str, Any]] | 
         return {"ok": False, "error": "not ready"}
     kind, key = body.get("kind"), body.get("key")
     known = _TEXT_KINDS.get(kind) if isinstance(kind, str) else None
-    if known is None or not isinstance(key, str) or not key:
+    document = isinstance(kind, str) and kind in _DOCUMENTS
+    if (known is None and not document) or not isinstance(key, str) or not key:
         return {"ok": False, "error": "kind and key required"}
-    about = known(st, key)
+    about = {} if document else known(st, key)
     if about is None:
         return {"ok": False, "error": "not kept"}
     return st, kind, key, about

@@ -419,22 +419,50 @@ test('a trim leaves the list a fifth under its budget, not empty', () => {
   assert(least >= budget * 0.7 && least <= budget * 0.8, `held ${least} of ${budget} at least`);
 });
 
-test('the block opened last keeps what it read past the budget; one closed is out of the order',
-     async () => {
+test('the block being read keeps what it read, and the trim stops short of it', async () => {
   const p = makePage();
   const budget = p.Chat.held().budget;
-  for (let i = 0; i < 3; i++) p.hear(said(i, Math.floor(budget / 10)));
-  for (const id of ['b', 'c']) p.hear(use(id)).hear(kept(id, budget));
+  const tenth = Math.floor(budget / 10);
+  for (let i = 0; i < 2; i++) p.hear(said(i, tenth));
+  p.hear(use('a')).hear(kept('a', budget));
+  p.toggle(p.block('a'));
+  await p.answer(page(0, 'k'.repeat(budget / 2), 0, 1));
+
+  for (let i = 2; i < 12; i++) p.hear(said(i, tenth));
+
+  assert(p.block('a') && p.shown(p.block('a')).length === budget / 2, 'the one being read went');
+  assert(p.Chat.held().trimmed === 2, `${p.Chat.held().trimmed} went, not the 2 before it`);
+});
+
+test('a block the user closed is out of the order', async () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  for (const id of ['a', 'b']) p.hear(use(id)).hear(kept(id, budget));
+  p.toggle(p.block('a'));
+  await p.answer(page(0, 'k'.repeat(budget / 2), 0, 1));
   p.toggle(p.block('b'));
-  await p.answer(page(0, 'k'.repeat(Math.floor(budget * 0.6)), 0, 1));
-  p.toggle(p.block('c'));
-  await p.answer(page(0, 'k'.repeat(Math.floor(budget * 0.05)), 0, 1));
-  p.toggle(p.block('c'));
+  await p.answer(page(0, 'k'.repeat(budget / 20), 0, 1));
+  p.toggle(p.block('b'));
 
-  p.hear(said(9, Math.floor(budget * 0.15)));
+  for (let i = 0; i < 6; i++) p.hear(said(i, Math.floor(budget / 10)));
 
-  assert(p.shown(p.block('b')).length === Math.floor(budget * 0.6), 'the one open let go');
-  assert(p.Chat.held().trimmed > 0 && p.held() <= budget, `holds ${p.held()}`);
+  assert(p.shown(p.block('a')).length === budget / 2, 'the block being read let go');
+});
+
+test('a block whose result came again is still the one being read', async () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  p.hear(use('a'));
+  p.toggle(p.block('a'));
+  p.hear(kept('a', budget));
+  await p.answer(page(0, 'k'.repeat(budget / 2), 0, 1));
+  p.hear(kept('a', budget));
+  await p.answer(page(0, 'again', 0, 1));
+
+  // Past the budget without it: it is still the only one open, being read.
+  for (let i = 0; i < 11; i++) p.hear(said(i, Math.floor(budget / 10)));
+
+  assert(p.shown(p.block('a')).startsWith('k'.repeat(budget / 2)), 'the only open block let go');
 });
 
 test('each kind of message counts the text it draws', () => {
@@ -496,10 +524,10 @@ test('what a trim takes from groups is taken off exactly', () => {
 
 test('an answer for a block trimmed away meanwhile is dropped', async () => {
   const p = makePage();
-  const budget = p.Chat.held().budget;
+  p.Chat.setMaxDomMessages(5);
   p.hear(use('t1')).hear(kept('t1'));
   p.toggle(p.block('t1'));
-  for (let i = 0; i < 25; i++) p.hear(said(i, Math.floor(budget / 10)));
+  for (let i = 0; i < 10; i++) p.hear(said(i, 10));
   assert(!p.block('t1'), 'the block is still there');
   const held = p.held();
 
@@ -511,17 +539,19 @@ test('an answer for a block trimmed away meanwhile is dropped', async () => {
 test('what it read for the blocks opened longest ago goes first', async () => {
   const p = makePage();
   const budget = p.Chat.held().budget;
-  for (const id of ['a', 'b', 'c']) {
+  const each = Math.floor(budget * 0.45);
+  for (const id of ['a', 'b', 'c', 'd']) {
     p.hear(use(id)).hear(kept(id, budget));
     p.toggle(p.block(id));
-    await p.answer(page(0, 'k'.repeat(Math.floor(budget * 0.45)), 0, 1));
+    await p.answer(page(0, 'k'.repeat(each), 0, 1));
   }
 
+  // Past the budget but for what d, being read, holds: a goes.
   assert(p.shown(p.block('a')) === '', 'the first opened still holds its text');
   assert(!p.block('a').querySelector('.tool-detail').classList.contains('open'), 'left open');
-  assert(p.shown(p.block('c')).length === Math.floor(budget * 0.45), 'the last opened let go');
+  assert(['b', 'c', 'd'].every(id => p.shown(p.block(id)).length === each), 'more let go');
   assert(p.block('a').isConnected, 'a message went before what the blocks read did');
-  assert(p.held() <= budget, `holds ${p.held()}`);
+  assert(p.held() - each <= budget, `holds ${p.held()}`);
 });
 
 test('history older than what went is not drawn, only counted', () => {
@@ -530,10 +560,12 @@ test('history older than what went is not drawn, only counted', () => {
   for (let i = 0; i < 25; i++) p.hear(said(i, Math.floor(budget / 10)));
   const trimmed = p.Chat.held().trimmed;
 
-  p.hear({ type: 'history_prepend', messages: [said(-2, 10), said(-1, 10)] });
+  p.hear({ type: 'history_prepend', messages: [
+    said(-2, 10), use('old'), { ...kept('old'), is_history: true }, said(-1, 10)] });
 
   assert(!p.el.textContent.includes('-1:'), 'drawn above the line');
-  assert(p.Chat.held().trimmed === trimmed + 2);
+  // Three messages: a result is drawn into its call's block.
+  assert(p.Chat.held().trimmed === trimmed + 3, `${p.Chat.held().trimmed - trimmed} more`);
   assert(p.el.firstElementChild.classList.contains('msg-trimmed'), 'the line is not first');
 });
 
