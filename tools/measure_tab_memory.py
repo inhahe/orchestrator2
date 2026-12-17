@@ -33,6 +33,10 @@ Scenarios (``--scenario``):
   rest as ``history_prepend``.  Reports once it is drawn, with how long that
   took, then again with the newest ``--open`` tool blocks opened -- what the
   hub keeps of their input answered in the page from the file.
+* ``screenshots`` -- ``--count`` results of one ``--image`` screenshot each
+  (made in the page, a PNG of flat panels and text), all closed; then each
+  opened in turn, its image decoded and on screen; then all closed again.
+  What an image costs the renderer, and what the budget lets a tab hold.
 
 Usage (an interpreter with ``playwright`` and ``psutil``; it runs the newest
 full Chromium Playwright has installed)::
@@ -43,6 +47,7 @@ full Chromium Playwright has installed)::
     python tools/measure_tab_memory.py --scenario chars --page db0bcd7 --count 40
     python tools/measure_tab_memory.py --dump SESSION.jsonl --rev 0031c11 --history old.json
     python tools/measure_tab_memory.py --scenario history --history old.json --page 0031c11
+    python tools/measure_tab_memory.py --scenario screenshots --count 60 --every 5
 
 ``--page`` is a git revision whose ``static/`` to load (default: the working
 tree's).  Prints a table; nothing is written but the revision's files, to a
@@ -96,6 +101,22 @@ FAKE_SOCKET = r"""
     const line = (`${made} ` + 'output of a tool, as it printed it '.repeat(3)).slice(0, 79) + '\n';
     return line.repeat(Math.ceil(n / 80)).slice(0, n);
   };
+  // The hub's images (GET /api/image), made here as blobs (__images[key],
+  // by the tool use) and put in place of the hub's address as a page sets
+  // an <img>'s src: fetched over the network, the renderer would keep each
+  // response for DevTools, as it does a page of text.
+  window.__images = {};
+  const srcOf = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+  Object.defineProperty(HTMLImageElement.prototype, 'src', {
+    configurable: true,
+    get() { return srcOf.get.call(this); },
+    set(v) {
+      const m = /^\/api\/image\?.*[?&]key=([^&]+)/.exec(v);
+      const at = m && (window.__imageBase ? window.__imageBase + v
+                                          : window.__images[decodeURIComponent(m[1])]);
+      srcOf.set.call(this, at || v);
+    },
+  });
   // The hub's pages of what it keeps (POST /api/text/page), answered here
   // rather than over the network: a browser driven over DevTools keeps the
   // bodies of the responses it saw, which is not the page's memory.
@@ -207,6 +228,35 @@ def _renderer_mb(browser: psutil.Process) -> float:
     return best / MB
 
 
+def _all_mb(browser: psutil.Process) -> tuple[float, float]:
+    """The private memory of the whole browser, and its working set: where
+    an image is decoded and drawn is not the renderer alone (the GPU process
+    rasterises, even in software), and Chromium keeps decoded images in
+    shared memory, which is no process's private memory."""
+    private = resident = 0
+    for proc in [browser] + browser.children(recursive=True):
+        try:
+            info = proc.memory_info()
+            private += info.private
+            resident += info.rss
+        except psutil.Error:
+            continue
+    return private / MB, resident / MB
+
+
+def _by_process(browser: psutil.Process) -> str:
+    """Each of the browser's processes, by type: private / working set, MB."""
+    out = []
+    for proc in [browser] + browser.children(recursive=True):
+        try:
+            kind = next((a[7:] for a in proc.cmdline() if a.startswith("--type=")), "browser")
+            info = proc.memory_info()
+            out.append(f"{kind} {info.private / MB:.0f}/{info.rss / MB:.0f}")
+        except psutil.Error:
+            continue
+    return ", ".join(out)
+
+
 def _route(static: Path):
     """The hub's files, from *static*; any other request answered ``{}``
     (the page's pages of kept texts are answered in it: FAKE_SOCKET)."""
@@ -273,8 +323,18 @@ def _messages(scenario: str, hub: str, count: int, size: int):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--scenario", choices=("incident", "results", "opened", "chars", "history"),
-                    default="incident")
+    ap.add_argument("--scenario", default="incident",
+                    choices=("incident", "results", "opened", "chars", "history", "screenshots"))
+    ap.add_argument("--over-http", action="store_true",
+                    help="screenshots: fetch the images from a server, as from a hub, "
+                         "not as blobs made in the page (the renderer then keeps each "
+                         "response for DevTools too)")
+    ap.add_argument("--linger", type=float, default=2.0,
+                    help="screenshots: seconds to wait once all are closed")
+    ap.add_argument("--by-process", action="store_true",
+                    help="say each browser process's memory at each report")
+    ap.add_argument("--image", default="1920x1080",
+                    help="screenshots: each image's width x height")
     ap.add_argument("--history", help="history: the file --dump wrote")
     ap.add_argument("--open", type=int, default=0,
                     help="history: how many of the newest tool blocks to open")
@@ -338,10 +398,130 @@ def _history(args: argparse.Namespace, page, report) -> None:
         report(f"{args.open} opened", chars)
 
 
+def _blobs(page, count: int, w: int, h: int) -> None:
+    """*count* screenshots of *w* x *h*, made in the page as PNG blobs, for
+    __images: flat panels, boxes and lines of text, each its own."""
+    page.evaluate("""async ([n, w, h]) => {
+      for (let i = 0; i < n; i++) {
+        const c = new OffscreenCanvas(w, h);
+        const g = c.getContext('2d');
+        g.fillStyle = `hsl(${i * 37 % 360}, 30%, 92%)`;
+        g.fillRect(0, 0, w, h);
+        for (let k = 0; k < 40; k++) {
+          g.fillStyle = `hsl(${(i * 37 + k * 11) % 360}, 45%, ${35 + k % 40}%)`;
+          g.fillRect((k * 97 + i * 13) % w, (k * 53) % h, 240, 48);
+        }
+        g.fillStyle = '#222';
+        g.font = '18px sans-serif';
+        for (let y = 24; y < h; y += 26) g.fillText(`shot ${i}: line ${y}, as a page might read`, 16, y);
+        __images[`shot${i}`] = URL.createObjectURL(await c.convertToBlob({ type: 'image/png' }));
+      }
+    }""", [count, w, h])
+
+
+def _image_server(w: int, h: int) -> str:
+    """A server on this machine answering GET /api/image as the hub does
+    (its own bytes, no-store), with a screenshot of *w* x *h* of its own for
+    each key, made with Pillow; its address.  Runs until the process ends."""
+    import http.server
+    import threading
+    from urllib.parse import parse_qs, urlparse
+    from PIL import Image, ImageDraw
+
+    made: dict[str, bytes] = {}
+
+    def shot(key: str) -> bytes:
+        if key not in made:
+            i = sum(key.encode())
+            img = Image.new("RGB", (w, h), ((i * 37) % 200 + 40, 220, 230))
+            draw = ImageDraw.Draw(img)
+            for k in range(40):
+                x, y = (k * 97 + i * 13) % w, (k * 53) % h
+                draw.rectangle([x, y, x + 240, y + 48], fill=((i + k * 11) % 256, 90, 140))
+            for y in range(24, h, 26):
+                draw.text((16, y), f"{key}: line {y}, as a page might read", fill=(30, 30, 30))
+            buf = io.BytesIO()
+            img.save(buf, "PNG")
+            made[key] = buf.getvalue()
+        return made[key]
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            key = (parse_qs(urlparse(self.path).query).get("key") or [""])[0]
+            body = shot(key)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return f"http://127.0.0.1:{srv.server_address[1]}"
+
+
+def _screenshots(args: argparse.Namespace, page, report, cdp) -> None:
+    """The screenshots scenario: --count results of one --image screenshot
+    each, all closed; then each opened, its image fetched, decoded and on
+    screen; then all closed again; then the browser told memory is short, as
+    the system tells it, so that it lets go of what it keeps only as a
+    cache (decoded images it may need again)."""
+    w, h = (int(v) for v in args.image.lower().split("x"))
+    if args.over_http:
+        page.evaluate("(base) => { window.__imageBase = base; }", _image_server(w, h))
+    else:
+        _blobs(page, args.count, w, h)
+    for i in range(args.count):
+        page.evaluate(f"""() => {{
+          __say({{type: 'tool_use', tool_use_id: 'shot{i}', name: 'mcp__playwright__browser_take_screenshot',
+                  input: {{}}, status: 'running', header: {{name: 'mcp__playwright__browser_take_screenshot'}}}});
+          __say({{type: 'tool_result', tool_use_id: 'shot{i}', name: 'x', is_error: false,
+                  status: 'complete', content: 'Took the viewport screenshot', size_hint: '1 line',
+                  images: [{{n: 0, type: 'image/png', bytes: 200000, width: {w}, height: {h}}}]}});
+        }}""")
+    report("closed", 0)
+    loaded = 0
+    for i in range(args.count):
+        # Opened, its image come, decoded, and on screen, as a user opens one.
+        loaded += page.evaluate(f"""async () => {{
+          const b = document.querySelector('.msg-tool[data-tool-use-id="shot{i}"]');
+          b.querySelector('.tool-header').click();
+          const img = b.querySelector('img.result-image');
+          if (!img) return 0;
+          try {{ await img.decode(); }} catch (e) {{}}
+          img.scrollIntoView();
+          await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+          return img.naturalWidth > 0 ? 1 : 0;
+        }}""")
+        if (i + 1) % args.every == 0:
+            report(f"{i + 1} opened", 0)
+    print(f"({loaded} of {args.count} images came and were decoded)")
+    page.evaluate("""() => {
+      for (const b of document.querySelectorAll('.msg-tool .tool-detail.open')) {
+        b.parentElement.querySelector('.tool-header').click();
+      }
+    }""")
+    page.wait_for_timeout(int(args.linger * 1000))
+    report("all closed", 0)
+    cdp.send("Memory.simulatePressureNotification", {"level": "critical"})
+    page.wait_for_timeout(2000)
+    report("pressure", 0)
+
+
 def _measure(args: argparse.Namespace, static: Path) -> int:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=_chromium(),
-                                     args=["--js-flags=--expose-gc", "--disable-gpu"])
+                                     args=["--js-flags=--expose-gc", "--disable-gpu"]
+                                     # The page's made-up address is not this
+                                     # machine's, whose server it then asks.
+                                     + (["--disable-features=LocalNetworkAccessChecks,"
+                                         "BlockInsecurePrivateNetworkRequests"]
+                                        if args.over_http else []))
         page = browser.new_page(viewport={"width": 1400, "height": 900})
         page.add_init_script(FAKE_SOCKET)
         page.route("http://hub.test/**", _route(static))
@@ -366,16 +546,22 @@ def _measure(args: argparse.Namespace, static: Path) -> int:
             # Every node Blink has, detached ones too: what a leak would keep.
             alive = cdp.send("Memory.getDOMCounters")["nodes"]
             held_s = f"{held / MB:8.2f}" if held is not None else "       -"
-            print(f"{label:>12} {sent / MB:10.1f} {heap:9.1f} {rend:10.1f} {nodes:8d} "
-                  f"{alive:8d} {held_s}", flush=True)
+            every, resident = _all_mb(chrome)
+            print(f"{label:>12} {sent / MB:10.1f} {heap:9.1f} {rend:10.1f} "
+                  f"{every:8.1f} {resident:8.1f} {nodes:8d} {alive:8d} {held_s}", flush=True)
+            if args.by_process:
+                print("             " + _by_process(chrome), flush=True)
             return rend
 
         print(f"scenario {args.scenario}, hub {args.hub}, page {args.page or 'working tree'}")
         print(f"{'after':>12} {'sent M ch':>10} {'heap MB':>9} {'render MB':>10} "
-              f"{'elements':>8} {'nodes':>8} {'held M ch':>8}")
+              f"{'all MB':>8} {'all ws':>8} {'elements':>8} {'nodes':>8} {'held M ch':>8}")
         report("start", 0)
-        if args.scenario == "history":
-            _history(args, page, report)
+        if args.scenario in ("history", "screenshots"):
+            if args.scenario == "history":
+                _history(args, page, report)
+            else:
+                _screenshots(args, page, report, cdp)
             browser.close()
             return 0
         sent = 0

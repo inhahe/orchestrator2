@@ -12,6 +12,7 @@ import time
 import uuid
 from typing import Any
 
+import result_images
 import text_store
 from bg_stall import stated_output_path
 from state import State, agent_unseen, humanize_size
@@ -262,15 +263,19 @@ def format_tool_result_msg(
     name: str,
     text: str,
     is_error: bool,
+    images: Any = (),
 ) -> dict[str, Any]:
     """Produce the ``tool_result`` WebSocket message for a completed tool,
     its number as ``tool_seq`` (see ``format_tool_use_msg``): its *text*
     whole if short, else kept in *state*'s text store for its block to read
-    when it is opened (``sent_result``)."""
+    when it is opened (``sent_result``).  *images*, the image blocks of its
+    content (``result_images.sources``), are kept there too, each as its
+    bytes, and the message says only what they are (``images``): a tab
+    fetches one when the block is opened (``GET /api/image``)."""
     sent = sent_result(text)
     if "kept" in sent:
         text_store.put(state, text_store.TOOL_RESULTS, tool_use_id, text)
-    return {
+    msg = {
         "type": "tool_result",
         "tool_seq": seq,
         "tool_use_id": tool_use_id,
@@ -281,6 +286,18 @@ def format_tool_result_msg(
         "status": "error" if is_error else "complete",
         "awaiting_reply": awaits_reply(text, is_error),
     }
+    shown = []
+    for n, source in enumerate(images or ()):
+        data = result_images.decoded(source)
+        about = result_images.describe(data)
+        if about is None:
+            continue
+        text_store.put_bytes(state, text_store.RESULT_IMAGES,
+                             result_images.key(tool_use_id, n), data)
+        shown.append({"n": n, **about})
+    if shown:
+        msg["images"] = shown
+    return msg
 
 
 #: How much of a finished background task's summary, or else its output, its

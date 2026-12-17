@@ -127,7 +127,8 @@ Three layers, deliberately separated:
 | `plan_usage.py` | `/usage`: fetches the account's plan limits from the usage endpoint (§6f), or says why a session billed to an API key has none (§6g) |
 | `session.py` | Session discovery, JSONL parsing, `render_session_history`, titles, trim, export |
 | `tool_manager.py` | Tool-use / tool-result rendering helpers, registries; what a finished background task's row shows of its output; what a background agent says, kept for its row; what of a tool's input and result a tab is sent, and what is kept for it to read (§7) |
-| `text_store.py` | Texts a session keeps on disk and gives a tab only when it asks: a background agent's texts, and a tool's long result, input fields and a task's output (§7, "A tool's output is read when its block is opened") |
+| `text_store.py` | Texts a session keeps on disk and gives a tab only when it asks: a background agent's texts, and a tool's long result, input fields and a task's output (§7, "A tool's output is read when its block is opened"); and the images in a tool's result, as blobs |
+| `result_images.py` | The images in a tool's result: which blocks they are, what each is (type, size, dimensions, from its bytes' header), and their bytes; only PNG, JPEG, GIF and WebP (§7, "Images in a tool's result are shown when its block is opened"). Stdlib only |
 | `theme.py` | CSS-variable theme system, `load_theme()` |
 | `auth.py` | Claude sign-in through the `claude auth` CLI: status, `/login`'s subscription or Console flow, and what its watcher compares to see it finish (§6g). The LAN-vs-external classification and the external password are in `server.py` (§9) |
 | `proc_guard.py` | Job object tying `claude.exe` children to the server's lifetime; duplicate-session detection |
@@ -5067,9 +5068,10 @@ once; a result that comes again takes the first one's place, read again.
   so their results are kept and read the same way; an agent's *verbatim
   report* (`agent_report`) is meant to be read at once and stays inline,
   bounded by the hub at 64 K characters.
-- *Images* in a result (screenshots) were never sent to a page:
-  `content_text` reads text blocks only, live and in history, and the size
-  hint counts the text alone.
+- *Images* in a result (screenshots) are not in its text: `content_text`
+  reads text blocks only, live and in history, and the size hint counts the
+  text alone. They are fetched on their own when the block opens (below,
+  "Images in a tool's result are shown when its block is opened").
 - *Copying* copies what is loaded: all of almost every result, which fits
   in one page; past it, "load more" first. *Search*: the page has no search
   of its own, and the browser's Ctrl+F never found text in a closed block
@@ -5191,6 +5193,93 @@ open before their detail is looked at. Mutation targets
 `keptinputs-bridge`, `lazydetail-chat`; `lazyresults-chat`,
 `scrollback-chat`, `bgchat`, `activity-collapse`, `lazyresults-history`
 and `lazyresults-server` re-anchored.
+
+### Images in a tool's result are shown when its block is opened
+
+A tool's result can carry images beside its text: a browser's screenshot
+(Playwright's `browser_take_screenshot`), a picture file read. They were
+never shown: the hub read a result's text only. Of 2,041 such results in
+the 14 largest transcripts (2026-12-17), each held one image: PNG or JPEG,
+162 KB at the median, 512 KB at most, most often 1280x720 or 1920x1080.
+
+**The hub** (`result_images.py`). A result's image blocks are its content's
+`{"type": "image", "source": {"type": "base64", ...}}`, live (the SDK hands
+the CLI's blocks on as dicts) and in a transcript alike (`sources`); an
+image is asked for by its place among them, `n`. A `tool_result` says what
+each is -- `images`: its `n`, `type`, `bytes`, `width` and `height`
+(`describe`, from the header of its bytes) -- and carries none of it. A
+live one's bytes are kept in the session's text store, a *blob* (kind
+`image`, key `<tool use>.<n>`, a `.bin` file, counted among the documents
+and the oldest gone past 64 MB with them); one in the history is described
+from the start of its base64 alone (`describe_source`: its size from the
+base64's length, its kind and dimensions from the first 256 K characters),
+and the result is sent with `at` as a kept one is, so the hub keeps where
+its record is (`State.history_results`). Only a PNG, JPEG, GIF or WebP is
+described or given, each known by how its bytes begin, whatever its block
+calls it (`image_type`): served from the hub's own address, anything else
+-- an SVG can carry script -- would be a page the hub vouches for.
+
+**The route.** `GET /api/image?rid=&key=&n=` answers the image as its own
+bytes, its media type the one its bytes say -- not base64 in JSON, a third
+larger and parsed twice -- from the store, else from its transcript record
+(`session.tool_result_image`), else 404. With `Cache-Control: no-store`
+(the browser keeps no copy of a screenshot once its block lets go of it, on
+disk or off), `nosniff`, and `Content-Security-Policy: default-src 'none';
+sandbox` (opened on its own, it runs nothing). A GET, so an `<img>` fetches
+it with the page's own sign-in cookie, as any request.
+
+**The page.** The result's images are kept with it (`el._tool.result.images`)
+and drawn into its part of the detail when the block opens (`_drawImages`):
+the first four, and "show N more images" for each next four
+(`_IMAGES_AT_ONCE`), as a long text grows a page a click. Each is an `<img>`
+given the width and height the hub said, so it takes its place before it
+comes (CSS `max-width: 100%; height: auto`), with its size and type as its
+tooltip. Closing the block takes each `src` away (one still on its way stops
+coming) and the elements with it. The header's size hint says how many
+images the result holds ("1 line · 1 image"). One the hub no longer keeps
+says so in its place.
+
+**Counted against the budget** as its decoded pixels, four bytes each, at
+the 34 bytes a character costs the renderer at worst (`_imageWeight`): the
+budget's 8 M characters hold some 33 1920x1080 screenshots open, the 270 MB
+it was worked out for. Weighed from the hub's dimensions when drawn, and
+again from what it turns out to be once it has come.
+
+Measured 2026-12-17 (`tools/measure_tab_memory.py --scenario screenshots
+--over-http`: 1920x1080 PNGs fetched from a local server as from a hub,
+headless Chromium with software rendering, `--by-process`):
+
+- *Closed*, 100 such results cost what their headers do: 955 elements, no
+  image fetched. The page before this showed none of them at all.
+- *Opened*, each took the browser 8-10 MB of working set (its decoded
+  pixels and its bytes), almost all of it in the renderer's shared memory,
+  not its private memory. The page's count stopped at the budget after 33
+  (8.07 M characters), the blocks opened longest ago closing as more opened:
+  elements and nodes stayed level from then on.
+- *Let go of*, an `<img>`'s decoded copy stays in Chromium's own image cache:
+  after all 100 closed, the renderer's working set stayed ~600 MB over the
+  start, and neither 45 s idle nor a critical memory-pressure signal
+  (`Memory.simulatePressureNotification`) brought it down. That cache is
+  Chromium's, and bounded by it: past some 70 images it stopped growing
+  (the renderer's private memory went on rising ~0.2 MB an image). With GPU
+  rasterising, as a desktop Chrome does, decoded images live in the GPU
+  process instead. An image drawn into a `<canvas>` through
+  `createImageBitmap` is let go of entirely when the canvas goes (measured:
+  back to the start), but costs about three times as much while shown
+  (~34 MB of working set each); known-issues.md has the trade-off.
+
+**A page and a hub of different ages.** No `HUB_HEARS` entry: a page fetches
+an image only when a result says it has one, which only a hub of this code
+says. A page from before this ignores `images`. A page of this code on a hub
+from before it is told of none, as before.
+
+Tests: `tests/test_result_images.py` (what an image is, the formats, a
+result's live images kept and described, the bridge both ways, the store's
+blobs, the history's, the route and its headers, an SVG refused),
+`tests/result_images.test.js` (the page: fetched only when opened, sized,
+counted, let go of, a few at a time, failures, history, the budget).
+Mutation targets `images-module`, `images-tools`, `images-bridge`,
+`images-store`, `images-history`, `images-server`, `images-chat`.
 
 ### The list is bounded by its text, not only by its count
 

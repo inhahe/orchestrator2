@@ -1084,7 +1084,7 @@ html, body {
   font-style: italic;
   color: var(--text-muted);
 }
-.kept-next {
+.kept-next, .image-next {
   font: inherit;
   padding: 0;
   background: none;
@@ -1092,6 +1092,17 @@ html, body {
   color: var(--accent);
   cursor: pointer;
   text-decoration: underline;
+}
+
+/* An image in a tool's result, fetched when its block opens (chat.js
+   _drawImages): at its own size, no wider than the block, its place kept
+   from its width and height before it comes. */
+.result-image {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 4px 0;
+  border: 1px solid var(--border, #444);
 }
 
 /* The line at the top of a list that let its oldest messages go

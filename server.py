@@ -49,6 +49,7 @@ from typing import Any, Callable, NamedTuple, NoReturn
 
 import bg_stall
 import limit_resume
+import result_images
 import text_store
 import wakeup_store
 from urllib.parse import quote, unquote
@@ -153,6 +154,7 @@ from session import (
     sessions_anywhere,
     sessions_titled,
     tool_input_text,
+    tool_result_image,
     tool_result_text,
     trash_session,
     write_session_title,
@@ -5396,6 +5398,47 @@ async def api_text_whole(body: dict[str, Any]) -> dict[str, Any]:
     if text is None:
         return {"ok": False, "error": "not kept"}
     return {"ok": True, "n": n, "text": text}
+
+
+def _image_in_transcript(st: Any, key: str, n: int) -> Callable[[], bytes | None] | None:
+    """Where else image *n* of the result of the tool use *key* may be read
+    from: the record of a result the history sent (``State.history_results``,
+    where it was found)."""
+    where = st.history_results.get(key)
+    if where is None:
+        return None
+    return functools.partial(tool_result_image, Path(where[0]), where[1], key, n)
+
+
+#: An image is the hub's address's to vouch for only as an image: no other
+#: use of it is sniffed, it runs nothing if opened on its own, and it is kept
+#: by no cache once its block lets go of it.
+_IMAGE_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "default-src 'none'; sandbox",
+}
+
+
+@_route("get", "/api/image", response_model=None)
+async def api_image(rid: str = "", key: str = "", n: int = -1):
+    """Image *n* of the result of the tool use *key*, in the session *rid*:
+    its own bytes, as its own media type, for the ``<img>`` a tab draws when
+    the block is opened -- not base64 in JSON, a third larger and parsed
+    twice.  Kept by the session's text store (a live result's), else read
+    from the transcript (one in the history); only a PNG, JPEG, GIF or WebP
+    is given (``result_images.image_type``).  404 for one that is not
+    kept."""
+    _rt, st, _br = _resolve_queue_rt({"rid": rid} if rid else None)
+    if st is None or not key or n < 0:
+        return Response("not kept", status_code=404, headers=_IMAGE_HEADERS)
+    data = await text_store.read_bytes(st, text_store.RESULT_IMAGES,
+                                       result_images.key(key, n),
+                                       _image_in_transcript(st, key, n))
+    kind = result_images.image_type(data)
+    if kind is None:
+        return Response("not kept", status_code=404, headers=_IMAGE_HEADERS)
+    return Response(data, media_type=kind, headers=_IMAGE_HEADERS)
 
 
 @_route("post", "/api/queue/editing")

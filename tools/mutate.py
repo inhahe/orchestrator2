@@ -12756,6 +12756,188 @@ KEPTINPUTS_BRIDGE_MUTATIONS = [
      "                                State(), name, inp, block.id, seq,\n"),
 ]
 
+# The images in a tool's result are kept on the hub, and fetched as their own
+# bytes when the block is opened.  tests/test_result_images.py.
+IMAGES_MODULE_MUTATIONS = [
+    ("what is no image is given out as one",
+     "    return None\n\n\ndef dimensions(",
+     "    return \"image/png\"\n\n\ndef dimensions("),
+
+    ("a PNG's size is read from the wrong place",
+     "            size = struct.unpack(\">II\", data[16:24])\n",
+     "            size = struct.unpack(\">II\", data[12:20])\n"),
+
+    ("a JPEG's frame is never found",
+     "        if marker in _JPEG_SOF:\n",
+     "        if False:\n"),
+
+    ("a JPEG's segments are not stepped over",
+     "        i += 2 + length\n",
+     "        i += 2\n"),
+
+    ("a lossless WebP's size is one short",
+     "        return (bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1\n",
+     "        return (bits & 0x3FFF), ((bits >> 14) & 0x3FFF)\n"),
+
+    ("an extended WebP's size is one short",
+     "        return (int.from_bytes(data[24:27], \"little\") + 1,\n",
+     "        return (int.from_bytes(data[24:27], \"little\"),\n"),
+
+    ("an image whose source is no dict takes no place",
+     "    return [b[\"source\"] if isinstance(b.get(\"source\"), dict) else {}\n"
+     "            for b in content if isinstance(b, dict) and b.get(\"type\") == \"image\"]\n",
+     "    return [b[\"source\"]\n"
+     "            for b in content if isinstance(b, dict) and b.get(\"type\") == \"image\"\n"
+     "            and isinstance(b.get(\"source\"), dict)]\n"),
+
+    ("a history decodes every image whole to say what it is",
+     "    head = data[:_SNIFF_B64]\n",
+     "    head = data\n"),
+
+    ("an image in a transcript is as big as its start",
+     "        about[\"bytes\"] = len(body) * 3 // 4\n",
+     ""),
+]
+
+IMAGES_TOOLS_MUTATIONS = [
+    ("a result's images are kept nowhere",
+     "        text_store.put_bytes(state, text_store.RESULT_IMAGES,\n"
+     "                             result_images.key(tool_use_id, n), data)\n",
+     ""),
+
+    ("the tab is not told of the images",
+     "    if shown:\n        msg[\"images\"] = shown\n",
+     ""),
+
+    ("an image's place is counted among those given only",
+     "        shown.append({\"n\": n, **about})\n",
+     "        shown.append({\"n\": len(shown), **about})\n"),
+]
+
+IMAGES_BRIDGE_MUTATIONS = [
+    ("the CLI's screenshots between turns are dropped",
+     "                            result_text, is_err,\n"
+     "                            result_images.sources(block.content),\n",
+     "                            result_text, is_err,\n"
+     "                            (),\n"),
+
+    ("a turn's screenshots are dropped",
+     "                                    result_text, is_err,\n"
+     "                                    result_images.sources(block.content),\n",
+     "                                    result_text, is_err,\n"
+     "                                    (),\n"),
+]
+
+IMAGES_STORE_MUTATIONS = [
+    ("a blob is kept as lines of JSON",
+     "        suffix = \".bin\" if kind in _BLOBS else \".jsonl\"\n",
+     "        suffix = \".jsonl\"\n"),
+
+    ("a blob is not counted among the documents",
+     "        if not self.closed:\n            self._keep_now(kind, key, data)\n",
+     "        if not self.closed:\n"
+     "            self.path(kind, key).parent.mkdir(parents=True, exist_ok=True)\n"
+     "            self.path(kind, key).write_bytes(data)\n"),
+
+    ("a store whose state is gone keeps a blob",
+     "        if not self.closed:\n            self._keep_now(kind, key, data)\n",
+     "        if True:\n            self._keep_now(kind, key, data)\n"),
+
+    ("an image not kept is read from nowhere else",
+     "        if data is None and elsewhere is not None:\n            data = elsewhere()\n",
+     ""),
+]
+
+IMAGES_HISTORY_MUTATIONS = [
+    ("the history says nothing of a result's images",
+     "                        if images:\n                            sent[\"images\"] = images\n",
+     ""),
+
+    ("a result with images is not said to be where it is",
+     "                        if \"kept\" in sent or images:\n",
+     "                        if \"kept\" in sent:\n"),
+
+    ("an image asked for by a place before the first is the last",
+     "    return result_images.decoded(sources[n]) if 0 <= n < len(sources) else None\n",
+     "    return result_images.decoded(sources[n]) if n < len(sources) else None\n"),
+]
+
+IMAGES_SERVER_MUTATIONS = [
+    ("what is no image is given out",
+     "    kind = result_images.image_type(data)\n    if kind is None:\n",
+     "    kind = result_images.image_type(data)\n    if data is None:\n"),
+
+    ("an image is kept by the browser's cache",
+     "    \"Cache-Control\": \"no-store\",\n",
+     ""),
+
+    ("an image may be sniffed as something else",
+     "    \"X-Content-Type-Options\": \"nosniff\",\n",
+     ""),
+
+    ("an image opened on its own may run what it holds",
+     "    \"Content-Security-Policy\": \"default-src 'none'; sandbox\",\n",
+     ""),
+
+    ("an image from the history is read from nowhere",
+     "                                       _image_in_transcript(st, key, n))\n",
+     "                                       None)\n"),
+
+    ("an image is looked for under another result",
+     "    return functools.partial(tool_result_image, Path(where[0]), where[1], key, n)\n",
+     "    return functools.partial(tool_result_image, Path(where[0]), where[1], key, 0)\n"),
+]
+
+IMAGES_CHAT_MUTATIONS = [
+    ("an opened block draws no image",
+     "    if (r.images.length) _drawImages(el, part, r.images);\n",
+     ""),
+
+    ("every image is drawn at once",
+     "      for (const about of images.slice(shown, shown + _IMAGES_AT_ONCE)) {\n",
+     "      for (const about of images) {\n"),
+
+    ("more images are never offered",
+     "      const left = images.length - shown;\n",
+     "      const left = 0;\n"),
+
+    ("\"show more\" shows nothing",
+     "      if (!e.target.closest('.image-next')) return;\n      next();\n",
+     "      if (!e.target.closest('.image-next')) return;\n"),
+
+    ("an image is not counted",
+     "      for (const img of x.body.querySelectorAll('img')) now += img._weight || 0;\n",
+     ""),
+
+    ("an image counts as the hub said, whatever it turns out to be",
+     "      img._weight = weight;\n      _reweigh(el);\n",
+     "      _reweigh(el);\n"),
+
+    ("a closed block's image goes on coming",
+     "    for (const img of x.body.querySelectorAll('img')) img.removeAttribute('src');\n",
+     ""),
+
+    ("an image takes no place until it comes",
+     "      img.width = about.width;\n      img.height = about.height;\n",
+     ""),
+
+    ("an image the hub no longer keeps is drawn broken",
+     "      img.replaceWith(gone);\n",
+     ""),
+
+    ("the header does not say a result has images",
+     "                    images.length ? `${images.length} image${images.length === 1 ? '' : 's'}` : '']\n",
+     "                    '']\n"),
+
+    ("what is no image the hub described is asked for",
+     "      .filter(i => i && Number.isInteger(i.n) && i.n >= 0);\n",
+     "      .filter(i => i);\n"),
+
+    ("an image is weighed as nothing",
+     "    img._weight = _imageWeight(about.width, about.height);\n",
+     "    img._weight = 0;\n"),
+]
+
 LAZYRESULTS_BRIDGE_MUTATIONS = [
     ("a task's ending is sent whole",
      "            **task_end_texts(state, cmd, summary, output),\n",
@@ -12768,8 +12950,8 @@ LAZYRESULTS_STORE_MUTATIONS = [
      "            with open(path, \"ab\") as f:\n"),
 
     ("a closed store keeps a document",
-     "        if self.closed:\n            return\n        data = \"\".join(",
-     "        data = \"\".join("),
+     "        if self.closed:\n            return\n        self._keep_now(kind, key, \"\".join(",
+     "        self._keep_now(kind, key, \"\".join("),
 
     ("a page is read from the start whatever its cursor",
      "                start = cursor\n",
@@ -12869,8 +13051,10 @@ LAZYRESULTS_SERVER_MUTATIONS = [
      "            pass\n"),
 
     ("a result from the history is not read from its transcript",
-     "    where = st.history_results.get(key)\n",
-     "    where = None\n"),
+     "    where = st.history_results.get(key)\n    if where is None:\n        return None\n"
+     "    return functools.partial(tool_result_text,",
+     "    where = None\n    if where is None:\n        return None\n"
+     "    return functools.partial(tool_result_text,"),
 
     ("a document is read as a list",
      "    if kind in _DOCUMENTS:\n        after = _sent_int(body.get(\"after\"))\n",
@@ -13151,7 +13335,7 @@ LAZYDETAIL_CHAT_MUTATIONS = [
      ""),
 
     ("a result's size in the header is not counted",
-     "          _hold(el, String(msg.size_hint).length - hintEl.textContent.length);\n",
+     "          _hold(el, hint.length - hintEl.textContent.length);\n",
      ""),
 
     ("a kept field is drawn as the hub's words for an older page",
@@ -13849,6 +14033,20 @@ TARGETS = {
                           KEPTINPUTS_BRIDGE_MUTATIONS, "pytest"),
     "lazydetail-chat": ("static/chat.js", "tests/tool_detail.test.js",
                         LAZYDETAIL_CHAT_MUTATIONS, "node"),
+    "images-module": ("result_images.py", "tests/test_result_images.py",
+                      IMAGES_MODULE_MUTATIONS, "pytest"),
+    "images-tools": ("tool_manager.py", "tests/test_result_images.py",
+                     IMAGES_TOOLS_MUTATIONS, "pytest"),
+    "images-bridge": ("sdk_bridge.py", "tests/test_result_images.py",
+                      IMAGES_BRIDGE_MUTATIONS, "pytest"),
+    "images-store": ("text_store.py", "tests/test_result_images.py",
+                     IMAGES_STORE_MUTATIONS, "pytest"),
+    "images-history": ("session.py", "tests/test_result_images.py",
+                       IMAGES_HISTORY_MUTATIONS, "pytest"),
+    "images-server": ("server.py", "tests/test_result_images.py",
+                      IMAGES_SERVER_MUTATIONS, "pytest"),
+    "images-chat": ("static/chat.js", "tests/result_images.test.js",
+                    IMAGES_CHAT_MUTATIONS, "node"),
 }
 
 

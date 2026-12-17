@@ -24,6 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
+import result_images
 from account import account_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -3025,6 +3026,16 @@ def tool_result_text(jsonl: Path, offset: int, tool_use_id: str) -> str | None:
     return None if block is None else _result_text(block)
 
 
+def tool_result_image(jsonl: Path, offset: int, tool_use_id: str, n: int) -> bytes | None:
+    """The bytes of image *n* -- its place among the image blocks
+    (``result_images.sources``) -- of the result of *tool_use_id*, read from
+    the record at byte *offset* of *jsonl*; None if it is not there
+    (``_block_at``) or holds no such image.  Blocking."""
+    block = _block_at(jsonl, offset, "tool_result", "tool_use_id", tool_use_id)
+    sources = result_images.sources(block.get("content")) if block is not None else []
+    return result_images.decoded(sources[n]) if 0 <= n < len(sources) else None
+
+
 def tool_input_text(jsonl: Path, offset: int, tool_use_id: str) -> str | None:
     """The fields of the input of the tool call *tool_use_id* that a tab is
     not sent (``sent_input``), as the hub keeps them (``kept_input``), read
@@ -3103,9 +3114,12 @@ def render_session_history(
     them by ``tool_use_id``.  A result too long to send whole is sent as
     ``tool_manager.sent_result`` says, with ``at``, the byte offset of its
     record, which the caller keeps, and does not send, for the tab to read
-    it back from on opening its block (``tool_result_text``); and a tool
-    call whose input has fields too long to send, as ``sent_input`` says,
-    with ``at`` likewise (``tool_input_text``).
+    it back from on opening its block (``tool_result_text``); a result with
+    images says what they are (``images``, ``result_images.describe_source``)
+    and is sent with ``at`` too, for a tab to fetch one by
+    (``tool_result_image``); and a tool call whose input has fields too long
+    to send, as ``sent_input`` says, with ``at`` likewise
+    (``tool_input_text``).
 
     For large JSONL files (> 2 MB), only the tail of the file is read
     to avoid blocking for seconds on 200+ MB files.
@@ -3259,7 +3273,12 @@ def render_session_history(
                         text = _result_text(block)
                         is_error = bool(block.get("is_error"))
                         sent = sent_result(text)
-                        if "kept" in sent:
+                        images = [{"n": n, **about} for n, src
+                                  in enumerate(result_images.sources(block.get("content")))
+                                  if (about := result_images.describe_source(src))]
+                        if images:
+                            sent["images"] = images
+                        if "kept" in sent or images:
                             # Read back from here when its block is opened:
                             # the hub keeps it with the history it sent.
                             sent["at"] = at

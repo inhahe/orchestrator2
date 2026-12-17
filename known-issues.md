@@ -1,5 +1,38 @@
 # Known issues / tech debt — orchestrator2
 
+## An image let go of stays in Chromium's image cache — OPEN, a trade-off for the user (2026-12-17)
+
+Images in a tool's result are shown as `<img>`s when the block opens, and
+taken away when it closes (design.md §7, "Images in a tool's result are
+shown when its block is opened"). The page then holds nothing of them, but
+Chromium keeps each decoded copy in its own image cache: measured with 100
+1920x1080 screenshots opened and closed in headless Chromium (software
+rendering), the renderer's working set stayed ~600 MB over the start, through
+45 s idle and a critical memory-pressure signal; the cache stopped growing
+past ~70 images. With GPU rasterising (a desktop Chrome), the decoded copies
+are the GPU process's instead.
+
+The page could take them out of Chromium's hands: fetch the bytes, decode
+them with `createImageBitmap`, draw them into a `<canvas>`, and empty the
+canvas on closing. Measured: all of it is let go of then (back to the
+start), but a canvas costs about three times an `<img>` while it is shown
+(~34 MB of working set for a 1920x1080 one against 8-10 MB), and puts the
+page's code where the browser's own handling of an image was. Kept as `<img>`
+for now: what is shown costs less, and what stays is a cache Chromium
+bounds and reuses. Which matters more is the user's call.
+
+## Images in a tool's result were never shown — FIXED (2026-12-17)
+
+`tool_manager.content_text` reads a result's text blocks only, so a
+screenshot (Playwright's `browser_take_screenshot`) or a picture file read
+showed nothing, live or in history. Now a result says what its images are,
+the hub keeps their bytes (a live one in the session's text store, one in
+the history in its transcript), and the block fetches them as their own
+bytes (`GET /api/image`) when it is opened, a few at a time, counted against
+the budget as their decoded pixels, and lets go of them when it is closed.
+design.md §7, "Images in a tool's result are shown when its block is
+opened"; tests `tests/test_result_images.py`, `tests/result_images.test.js`.
+
 ## Tabs on one session ran out of memory — FIXED: cause, and both hardening items settled (2026-12-16, 2026-12-17)
 
 Three tabs on "Unreal room 2" (s2) crashed with out-of-memory on 2026-12-16:

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable, Awaitable, Iterable
 
 import proc_guard
+import result_images
 
 from claude_agent_sdk import (
     AssistantMessage,
@@ -4173,6 +4174,7 @@ class SDKBridge:
                         ws_msg = format_tool_result_msg(
                             state, tool_use_id, seq, tool_name or "?",
                             result_text, is_err,
+                            result_images.sources(block.content),
                         )
                         await self.broadcast(ws_msg)
 
@@ -6905,6 +6907,7 @@ class SDKBridge:
                                 ws_msg = format_tool_result_msg(
                                     state, tool_use_id, seq, tool_name or "?",
                                     result_text, is_err,
+                                    result_images.sources(block.content),
                                 )
                                 await self.broadcast(ws_msg)
                     elif isinstance(content, str) and content.strip():

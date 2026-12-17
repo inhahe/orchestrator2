@@ -9,8 +9,9 @@ its latest text, cut to its row's three lines, and counts
 row's list reads it a page at a time.  The second is the chat: a tool's
 result, or a finished background task's output, too long to send with the
 line that shows it is kept here, and its collapsed block reads it when it is
-opened -- and so are a tool call's long input fields.  The store is
-neither's: any text of a session can be kept in it, by a *kind* of its own.
+opened -- and so are a tool call's long input fields, and the images in a
+tool's result.  The store is neither's: anything of a session can be kept in
+it, by a *kind* of its own.
 
 Layout: one directory per session State (``for_state``), under the hub's
 state directory; in it a directory per kind, and in that one JSON-lines file
@@ -25,6 +26,9 @@ is either of two shapes:
 * **one text, a document** (``put``; a tool's result): written whole at
   once, a line a page of it (``pieces``), each with ``rest``, how many
   characters come after it.
+* **a blob** (``put_bytes``; an image in a tool's result): its bytes, in a
+  ``.bin`` file, read back whole (``read_bytes``).  Counted among the
+  documents.
 
 Reading a list (``page``): the newest texts numbered below ``before`` that fit
 in ``PAGE_CHARS``, read back from the end of the file a chunk at a time, or
@@ -104,13 +108,14 @@ _LEADING_N = re.compile(rb'\{"n": (-?\d+),')
 
 _EMPTY = {"items": [], "more": False, "cursor": 0}
 
-#: The most a State's store keeps of its documents (tool results and inputs,
-#: and task outputs), in bytes on disk; past it the oldest go, and a block
-#: still showing one says the hub keeps it no longer.  A tab keeps no more than
-#: 2,000 messages; the 20,400 results longer than RESULT_SENT_CHARS of the
-#: 87,522 measured averaged 3,500 characters, so this keeps some 18,000 of
-#: the newest, many times what a tab can still show.  The same text is in
-#: the transcript: one sent with a reloaded history is read from there.
+#: The most a State's store keeps of its documents (tool results, inputs and
+#: images, and task outputs), in bytes on disk; past it the oldest go, and a
+#: block still showing one says the hub keeps it no longer.  A tab keeps no
+#: more than 2,000 messages; the 20,400 results longer than RESULT_SENT_CHARS
+#: of the 87,522 measured averaged 3,500 characters, so this keeps some
+#: 18,000 of the newest, many times what a tab can still show; or some 340
+#: screenshots at the 196 KB the 2,041 measured averaged.  The same is in the
+#: transcript: one sent with a reloaded history is read from there.
 DOCUMENTS_KEPT_BYTES = 64 * 1024 * 1024
 
 #: The kind a background agent's texts are kept as, keyed by the Agent tool
@@ -129,6 +134,14 @@ TASK_OUTPUTS = "output"
 #: The kind a tool call's long input fields are kept as, keyed by the tool
 #: use: one document, a JSON object of them (tool_manager.kept_input).
 TOOL_INPUTS = "input"
+
+#: The kind an image in a tool's result is kept as: its bytes, a *blob*
+#: (``put_bytes``), keyed by the tool use and its place among the result's
+#: images (result_images.key).
+RESULT_IMAGES = "image"
+
+#: The kinds kept as blobs, not as lines of JSON.
+_BLOBS = frozenset({RESULT_IMAGES})
 
 
 def root() -> Path:
@@ -158,7 +171,8 @@ class TextStore:
         self.document_bytes = 0
 
     def path(self, kind: str, key: str) -> Path:
-        return self.directory / _name(kind) / (_name(key) + ".jsonl")
+        suffix = ".bin" if kind in _BLOBS else ".jsonl"
+        return self.directory / _name(kind) / (_name(key) + suffix)
 
     # -- Blocking: run on _IO only ------------------------------------------
 
@@ -227,8 +241,19 @@ class TextStore:
         page of it (``pieces``)."""
         if self.closed:
             return
-        data = "".join(json.dumps(line, ensure_ascii=False) + "\n"
-                       for line in pieces(text)).encode("utf-8")
+        self._keep_now(kind, key, "".join(json.dumps(line, ensure_ascii=False) + "\n"
+                                          for line in pieces(text)).encode("utf-8"))
+
+    def put_bytes_now(self, kind: str, key: str, data: bytes) -> None:
+        """Keep *data* as the blob *key* of *kind* (one of ``_BLOBS``), in
+        place of any kept for it before: read back whole (``bytes_now``)."""
+        if not self.closed:
+            self._keep_now(kind, key, data)
+
+    def _keep_now(self, kind: str, key: str, data: bytes) -> None:
+        """Write *data* as what *key* of *kind* keeps -- a document's lines,
+        or a blob -- counted among the documents, the oldest of which go
+        past ``DOCUMENTS_KEPT_BYTES``."""
         path = self.path(kind, key)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -242,6 +267,13 @@ class TextStore:
         while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 1:
             (old_kind, old_key), _size = next(iter(self.documents.items()))
             self.drop_now(old_kind, old_key)
+
+    def bytes_now(self, kind: str, key: str) -> bytes | None:
+        """The blob *key* of *kind*, whole; None if it is not kept."""
+        try:
+            return self.path(kind, key).read_bytes()
+        except OSError:
+            return None
 
     def read_now(self, kind: str, key: str, after: int,
                  cursor: int | None) -> dict[str, Any] | None:
@@ -498,6 +530,27 @@ async def read(state: Any, kind: str, key: str, after: int, cursor: int | None,
             text = elsewhere()
             page = None if text is None else page_of(text, after)
         return page
+    return await asyncio.get_running_loop().run_in_executor(_IO, run)
+
+
+def put_bytes(state: Any, kind: str, key: str, data: bytes) -> None:
+    """Keep *data*, a blob, as *key* of *kind* for *state*."""
+    _queue(for_state(state).put_bytes_now, kind, key, data)
+
+
+async def read_bytes(state: Any, kind: str, key: str,
+                     elsewhere: Any = None) -> bytes | None:
+    """The blob *key* of *kind*, off the event loop: kept by *state*
+    (``TextStore.bytes_now``), else read by *elsewhere*, a blocking function
+    giving it or None, for one kept where it was written (a transcript).
+    None if neither has it."""
+    store = getattr(state, "text_store", None)
+
+    def run() -> bytes | None:
+        data = None if store is None else store.bytes_now(kind, key)
+        if data is None and elsewhere is not None:
+            data = elsewhere()
+        return data
     return await asyncio.get_running_loop().run_in_executor(_IO, run)
 
 

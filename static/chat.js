@@ -169,16 +169,22 @@ const Chat = (() => {
     x.built = false;
     for (const sec of el._kept || []) sec.reader = null;
     el._kept = [];
+    // An image still on its way stops coming; one drawn is let go of.
+    for (const img of x.body.querySelectorAll('img')) img.removeAttribute('src');
     x.body.replaceChildren();
     _reweigh(el);
   }
 
   /** Count again what the drawn body of the built block *el* holds, as part
    *  of what its message holds (_hold): its text, once drawn, or since a
-   *  page came. */
+   *  page came, and what its images weigh (_imageWeight). */
   function _reweigh(el) {
     const x = el._expand;
-    const now = x.built ? x.body.textContent.length : 0;
+    let now = 0;
+    if (x.built) {
+      now = x.body.textContent.length;
+      for (const img of x.body.querySelectorAll('img')) now += img._weight || 0;
+    }
     _hold(el, now - x.held);
     x.held = now;
   }
@@ -1524,6 +1530,106 @@ const Chat = (() => {
       part.appendChild(box);
       _showSent(box.querySelector('pre'), r.sent);
     }
+    if (r.images.length) _drawImages(el, part, r.images);
+  }
+
+  // --- Images in a result, fetched when their block is opened ---
+  // A tool's result can carry images -- a browser's screenshot, a picture
+  // file read.  The hub says what each is (result_images.describe: its type,
+  // its size, its width and height) and the block fetches it only while it
+  // is open, as its own bytes (GET /api/image), letting go of it when it
+  // closes.
+
+  // How many of a result's images an opening draws, and each "show more"
+  // after it: a block of many screenshots grows by a few a click, as a long
+  // text grows by a page.  No result in the 14 largest transcripts had more
+  // than one (2,041 images in 2,041 results); a tool may send more.
+  const _IMAGES_AT_ONCE = 4;
+
+  // What an image weighs against the budget, in characters: its decoded
+  // pixels, four bytes each, at what a character costs the renderer where it
+  // costs most (SCROLLBACK_CHARS).  A 1920x1080 screenshot is some 244,000
+  // characters, so the budget holds some 33 of them open.  Measured
+  // (tools/measure_tab_memory.py --scenario screenshots): each one opened
+  // took the browser 8-10 MB, its decoded pixels and its bytes.
+  const _IMAGE_BYTES_PER_CHAR = 34;
+
+  function _imageWeight(width, height) {
+    return width > 0 && height > 0 ? Math.ceil(width * height * 4 / _IMAGE_BYTES_PER_CHAR) : 0;
+  }
+
+  /** The images a tool_result *msg* says its result has, as the block keeps
+   *  them: each ``n``, its place among them, and what the hub says of it. */
+  function _imagesOf(msg) {
+    return (Array.isArray(msg.images) ? msg.images : [])
+      .filter(i => i && Number.isInteger(i.n) && i.n >= 0);
+  }
+
+  /** Draw *images*, those of the result of the tool block *el*, into *part*:
+   *  the first _IMAGES_AT_ONCE, and a button for each next few. */
+  function _drawImages(el, part, images) {
+    const box = document.createElement('div');
+    box.className = 'result-images';
+    box.innerHTML = '<div class="detail-label"></div><div class="image-list"></div>'
+      + '<div class="kept-more"></div>';
+    box.querySelector('.detail-label').textContent =
+      images.length === 1 ? 'Image' : `Images (${images.length})`;
+    part.appendChild(box);
+    const list = box.querySelector('.image-list');
+    const more = box.querySelector('.kept-more');
+    let shown = 0;
+    const next = () => {
+      for (const about of images.slice(shown, shown + _IMAGES_AT_ONCE)) {
+        list.appendChild(_image(el, about));
+      }
+      shown = Math.min(shown + _IMAGES_AT_ONCE, images.length);
+      const left = images.length - shown;
+      more.innerHTML = left
+        ? `<button type="button" class="image-next">show ${left} more image${left === 1 ? '' : 's'}</button>`
+        : '';
+    };
+    next();
+    more.addEventListener('click', (e) => {
+      if (!e.target.closest('.image-next')) return;
+      next();
+      _reweigh(el);
+    });
+  }
+
+  /** An <img> of image *about* of the result of the tool block *el*,
+   *  fetched now.  Sized as the hub says, so that it takes its place before
+   *  it comes; weighed as decoded (_imageWeight), by what it turns out to
+   *  be once it has come. */
+  function _image(el, about) {
+    const img = document.createElement('img');
+    img.className = 'result-image';
+    img.decoding = 'async';
+    img.alt = `image ${about.n + 1} of the result`;
+    const kb = about.bytes > 0 ? `, ${Math.round(about.bytes / 1024).toLocaleString('en-US')} KB` : '';
+    if (about.width > 0 && about.height > 0) {
+      img.width = about.width;
+      img.height = about.height;
+      img.title = `${about.width}×${about.height} ${String(about.type || '').replace('image/', '')}${kb}`;
+    }
+    img._weight = _imageWeight(about.width, about.height);
+    // Either, for an image its block let go of, changes nothing drawn: what
+    // is counted is what the block draws now (_reweigh).
+    img.addEventListener('load', () => {
+      const weight = _imageWeight(img.naturalWidth, img.naturalHeight);
+      if (!weight || weight === img._weight) return;
+      img._weight = weight;
+      _reweigh(el);
+    });
+    img.addEventListener('error', () => {
+      const gone = document.createElement('div');
+      gone.className = 'kept-gone';
+      gone.textContent = 'the hub no longer keeps this image';
+      img.replaceWith(gone);
+      _reweigh(el);
+    });
+    img.src = `/api/image?rid=${encodeURIComponent(Util.rid())}`
+      + `&key=${encodeURIComponent(el._tool.id)}&n=${about.n}`;
+    return img;
   }
 
   /** The result of the tool block *el* is *r* now: drawn at once if its
@@ -1558,7 +1664,7 @@ const Chat = (() => {
       iconEl.className = 'tool-status-icon asking';
       el._tool.asking = true;
       if (!_awaitingAsks.includes(el)) _awaitingAsks.push(el);
-      _setResult(el, { awaiting: true, isErr, kept: 0, sent: _sentWhole('') });
+      _setResult(el, { awaiting: true, isErr, kept: 0, images: [], sent: _sentWhole('') });
     } else if (el) {
       // Update status icon (▶ → ✓ or ✗).
       const iconEl = el.querySelector('.tool-status-icon');
@@ -1575,19 +1681,23 @@ const Chat = (() => {
         if (sumEl) sumEl.style.color = 'var(--red)';
       }
 
-      // Show size hint in the header.
-      if (msg.size_hint) {
+      // Show size hint in the header, and how many images it holds.
+      const images = _imagesOf(msg);
+      const hint = [msg.size_hint || '',
+                    images.length ? `${images.length} image${images.length === 1 ? '' : 's'}` : '']
+        .filter(Boolean).join(' · ');
+      if (hint) {
         const hintEl = el.querySelector('.tool-size-hint');
         if (hintEl) {
-          _hold(el, String(msg.size_hint).length - hintEl.textContent.length);
-          hintEl.textContent = msg.size_hint;
+          _hold(el, hint.length - hintEl.textContent.length);
+          hintEl.textContent = hint;
         }
       }
 
       // Its text, drawn when the block opens -- at once, if it is open: read
-      // then, if the hub keeps it.
+      // then, if the hub keeps it; and its images, fetched then.
       const kept = msg.kept > 0;
-      _setResult(el, { awaiting: false, isErr, kept,
+      _setResult(el, { awaiting: false, isErr, kept, images,
                        sent: _sentWhole(kept ? '' : msg.content) });
     } else {
       // Orphaned result — render minimal inline.
