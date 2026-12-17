@@ -8928,6 +8928,46 @@ def _run_launch_picker(mode: str, launch_cwd: str | None = None) -> dict | None:
 
 LAUNCH_ERROR_LOG = Path(__file__).resolve().parent / "launch-error.log"
 
+#: What a secret on the command line is written down as.
+_REDACTED = "<redacted>"
+
+
+def _is_secret_flag(arg: str) -> bool:
+    """Whether *arg* (``--flag`` or ``--flag=value``) is ``--external-password``,
+    or a prefix argparse takes for it."""
+    name = arg.split("=", 1)[0]
+    return len(name) > len("--external-") and "--external-password".startswith(name)
+
+
+def _shown_launch(argv: list[str], text: str) -> tuple[str, str]:
+    """*argv* as a command line, and *text* (what argparse said of it), as
+    they may be written down -- in launch-error.log, the --log-file, a
+    dialog: the external password's value replaced wherever it appears.  Any
+    process on the machine can read a command line; no file should keep
+    it."""
+    shown: list[str] = []
+    secrets: list[str] = []
+    hide = False
+    for arg in argv:
+        if hide:
+            secrets.append(arg)
+            shown.append(_REDACTED)
+            hide = False
+        elif _is_secret_flag(arg):
+            if "=" in arg:
+                flag, value = arg.split("=", 1)
+                secrets.append(value)
+                shown.append(f"{flag}={_REDACTED}")
+            else:
+                shown.append(arg)
+                hide = True
+        else:
+            shown.append(arg)
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, _REDACTED)
+    return " ".join(shown), text
+
 
 def _report_launch_failure(message: str, *, dialog: bool = False) -> None:
     """Make a startup argument error visible when nothing else can be.
@@ -8950,9 +8990,9 @@ def _report_launch_failure(message: str, *, dialog: bool = False) -> None:
     is exactly the case where stderr goes nowhere a human will look -- or when
     the caller says so (*dialog*), for a launch that meant to open a tab.
     """
-    text = message.strip() or "Invalid command-line arguments."
+    command, text = _shown_launch(sys.argv, message.strip() or "Invalid command-line arguments.")
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    body = f"orchestrator2 could not start.\n\n{text}\n\nCommand line:\n  {' '.join(sys.argv)}"
+    body = f"orchestrator2 could not start.\n\n{text}\n\nCommand line:\n  {command}"
     try:
         with open(LAUNCH_ERROR_LOG, "a", encoding="utf-8") as fh:
             fh.write(f"--- {stamp} ---\n{body}\n\n")
@@ -8960,7 +9000,7 @@ def _report_launch_failure(message: str, *, dialog: bool = False) -> None:
         pass
     # And in the --log-file, beside everything else this launch did.
     _file_log(logging.ERROR, "launch failed: %s\n    command line: %s",
-              text.replace("\n", "\n    "), " ".join(sys.argv))
+              text.replace("\n", "\n    "), command)
     if (dialog or _console_is_hidden()) and not os.environ.get("ORCH2_NO_DIALOG"):
         _show_error_dialog("orchestrator2 — launch failed", body)
 

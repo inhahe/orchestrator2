@@ -116,3 +116,41 @@ def test_the_dialog_cannot_block_forever():
     src = (ROOT / "server.py").read_text(encoding="utf-8")
     assert "MessageBoxTimeoutW" in src, "no bounded dialog call"
     assert "timeout_ms" in src
+
+
+# ---------------------------------------------------------------------------
+# What it writes down keeps no secret
+# ---------------------------------------------------------------------------
+
+SECRET = "hunter2-not-real"
+
+
+@pytest.mark.parametrize("given", [
+    ["--external-password", SECRET],
+    [f"--external-password={SECRET}"],
+    ["--external-pass", SECRET],                 # argparse takes a prefix too
+])
+def test_the_record_keeps_no_external_password(given):
+    """Any process on the machine can read a command line, but a file keeps
+    it: the record and the --log-file had every launch failure's password."""
+    log = server.LAUNCH_ERROR_LOG.parent / "orchestrator2-test-secret.log"
+    try:
+        p = _run(["--log-file", str(log), "--external-access", "on", *given, "--noresume"])
+        assert p.returncode == 2
+        record = server.LAUNCH_ERROR_LOG.read_text(encoding="utf-8")
+        assert "--noresume" in record and "<redacted>" in record, record
+        assert SECRET not in record, "the password went into launch-error.log"
+        assert SECRET not in log.read_text(encoding="utf-8"), "the password went into the log"
+    finally:
+        log.unlink(missing_ok=True)
+
+
+def test_nor_does_what_argparse_said_of_it():
+    command, text = server._shown_launch(
+        ["server.py", "--external-password", SECRET, "--bogus"],
+        f"unrecognized arguments: --bogus {SECRET}")
+
+    assert SECRET not in command and SECRET not in text
+    assert command == "server.py --external-password <redacted> --bogus"
+    assert server._shown_launch(["server.py", "--external-access", "on"], "x") == (
+        "server.py --external-access on", "x"), "another --external- flag was taken for it"

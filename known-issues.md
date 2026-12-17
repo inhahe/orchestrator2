@@ -21,6 +21,38 @@ page's code where the browser's own handling of an image was. Kept as `<img>`
 for now: what is shown costs less, and what stays is a cache Chromium
 bounds and reuses. Which matters more is the user's call.
 
+## A launch failure wrote the external password into the logs — FIXED; old lines remain (2026-12-17)
+
+`server._report_launch_failure` wrote the whole command line --
+`--external-password` and its value with it -- into `launch-error.log`, the
+`--log-file` and the dialog it pops. Now the value is written as
+`<redacted>` (`_shown_launch`), in the flag's `=` form and under a prefix
+argparse accepts too, and wherever argparse's message repeats it. design.md
+§10a; tests `tests/test_launch_errors.py`, mutation target `launchsecret`.
+
+Still to do, by the user: `orchestrator2.log` in the project directory (the
+running hub's `--log-file`; not tracked) holds 26 "command line:" lines
+from launch failures between them carrying the password as typed. Nothing
+was changed in it: the running hub writes to it. Scrub those lines, or
+delete the file, once that hub has stopped -- and change the password if
+the file has been anywhere but this machine.
+
+## The external password comes only from the command line or an inherited environment variable — OPEN, the user's decision (2026-12-17)
+
+`server._resolve_external_auth` takes the password from
+`--external-password`, else `ORCH2_EXTERNAL_PASSWORD`; there is no file
+option. A command-line password is readable by every local process (its
+`Win32_Process` command line), and a `--detach` launch passes it on to its
+headless child's command line, which an in-place restart passes on again.
+The environment variable is not readable that way, but the hub reads it
+with `os.environ.get` and never removes it, so every CLI it starts, and
+every command Claude runs in those sessions, inherits it (an agent's `env`
+or `set` would print it into a transcript). Options: pop it from the
+environment after reading it, as `ANTHROPIC_API_KEY` is; and take it from a
+file (`--external-password-file`, readable by the user alone), handing it
+to a detached child or a restart in its environment rather than its
+command line.
+
 ## A detached hub's command line said both --no-auto-shutdown and --auto-shutdown — FIXED (2026-12-17)
 
 The running hub's command line read `... --no-auto-shutdown ... --port 8420

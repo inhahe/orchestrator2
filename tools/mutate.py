@@ -12772,6 +12772,26 @@ LAUNCHFLAGS_MUTATIONS = [
      "        if False:\n"),
 ]
 
+# What a launch failure writes down keeps no external password.
+# tests/test_launch_errors.py.
+LAUNCHSECRET_MUTATIONS = [
+    ("a launch failure writes the command line as it was",
+     "    command, text = _shown_launch(sys.argv, message.strip() or \"Invalid command-line arguments.\")\n",
+     "    command, text = \" \".join(sys.argv), (message.strip() or \"Invalid command-line arguments.\")\n"),
+
+    ("a prefix of the flag is not taken for it",
+     "    return len(name) > len(\"--external-\") and \"--external-password\".startswith(name)\n",
+     "    return name == \"--external-password\"\n"),
+
+    ("the flag with its value attached is written as it was",
+     "                shown.append(f\"{flag}={_REDACTED}\")\n",
+     "                shown.append(arg)\n"),
+
+    ("what argparse said of the password is written as it was",
+     "            text = text.replace(secret, _REDACTED)\n",
+     "            pass\n"),
+]
+
 # The images in a tool's result are kept on the hub, and fetched as their own
 # bytes when the block is opened.  tests/test_result_images.py.
 IMAGES_MODULE_MUTATIONS = [
@@ -14065,6 +14085,8 @@ TARGETS = {
                     IMAGES_CHAT_MUTATIONS, "node"),
     "launchflags": ("server.py", "tests/test_launch_flags.py",
                     LAUNCHFLAGS_MUTATIONS, "pytest"),
+    "launchsecret": ("server.py", "tests/test_launch_errors.py",
+                     LAUNCHSECRET_MUTATIONS, "pytest"),
 }
 
 

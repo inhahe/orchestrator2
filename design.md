@@ -7071,7 +7071,12 @@ So `main()` parses through **`_parse_args_or_report()`**, which tees argparse's
 stderr into a buffer and, on a non-zero exit, calls `_report_launch_failure()`:
 append the message plus the full command line to `launch-error.log` beside
 `server.py`, and pop a dialog **only** when `_console_is_hidden()`. The
-dependency pre-flight (§4, Startup) reports through it too.
+dependency pre-flight (§4, Startup) reports through it too. The command line
+and the message are written with the external password's value replaced
+(`_shown_launch`: `--external-password X`, `=X`, or a prefix argparse takes
+for the flag; and X wherever argparse's message repeats it). Until
+2026-12-17 every launch failure wrote it into `launch-error.log`, the
+`--log-file` and the dialog.
 
 A `--detach` launch hands off to a `CREATE_NO_WINDOW` child, whose console no
 one sees. The parent captures the child's stdout **and** stderr in one temp
