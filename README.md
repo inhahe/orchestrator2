@@ -427,7 +427,10 @@ hub checks both ends of a connection, not just the phone's address: the
 range Tailscale numbers devices from, `100.64.0.0/10`, is also used by
 internet providers' carrier-grade NAT, by some hotel and mobile networks, and
 by other VPNs (NetBird, Cloudflare WARP). So the connection must also arrive
-on the address of the PC's own Tailscale interface.
+on the address of the PC's own Tailscale interface, and come from an address
+on none of the networks the PC's other interfaces are on: on a Mac, a guest
+of a Wi-Fi numbered from that range could otherwise reach the Tailscale
+address over the Wi-Fi.
 
 Either way, a device that reaches your LAN through a Tailscale *subnet
 router* (on a NAS or a router of your home network) arrives with that
@@ -438,9 +441,12 @@ Connect to the hub's port directly, as above, at the 100.x address or the
 PC's Tailscale name (the hub listens on IPv4, so a phone that tries the
 name's IPv6 address first falls back to it). Don't put the hub behind
 `tailscale serve`, and never behind `tailscale funnel`, which publishes it on
-the internet: the hub then sees connections come from `127.0.0.1`, and
-`--trust-tailscale` no longer applies to them (see *The connection is not
-encrypted*, above, on proxies).
+the internet. They pass connections on from `127.0.0.1`. In their HTTPS mode
+they say who the visitor is, so the hub asks the password of a tailnet
+device too (`--trust-tailscale` no longer applies) and refuses everyone while
+external access is off. In their TCP mode they say nothing, and every
+visitor is let in without a password, with Funnel anyone on the internet
+(see *The connection is not encrypted*, above, on proxies).
 
 ### Choosing a Claude account
 

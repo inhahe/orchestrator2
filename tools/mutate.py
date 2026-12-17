@@ -12833,11 +12833,20 @@ EXTPASS_CONFIG_MUTATIONS = [
      "    if flag is not None:\n        return flag, None, None\n",
      ""),
     ("the file flag loses to the variable",
-     '    if file_flag is None and (env_value or "").strip():\n',
-     '    if (env_value or "").strip():\n'),
+     "    if file_flag is None and env_value:\n",
+     "    if env_value:\n"),
     ("a blank variable counts as given",
-     '    if file_flag is None and (env_value or "").strip():\n',
-     "    if file_flag is None and env_value is not None:\n"),
+     "    if not (env_value or \"\").strip().strip(\"\\\"'\"):\n        env_value = None\n",
+     ""),
+    ("a variable of quotes alone is a password",
+     "    if not (env_value or \"\").strip().strip(\"\\\"'\"):\n",
+     "    if not (env_value or \"\").strip():\n"),
+    ("the next hub is not told the variables disagreed",
+     "    if file_flag is None and handed_problem:\n        return None, None, handed_problem\n",
+     ""),
+    ("the hand-off's conflict is left for every child to inherit",
+     "    handed_problem = os.environ.pop(EXTERNAL_PASSWORD_PROBLEM_ENV, None)\n",
+     "    handed_problem = os.environ.get(EXTERNAL_PASSWORD_PROBLEM_ENV)\n"),
     ("the file variable is never read",
      "    path = file_flag if file_flag is not None else env_file\n",
      '    path = file_flag if file_flag is not None else ""\n'),
@@ -12971,11 +12980,21 @@ EXTPASS_SERVER_MUTATIONS = [
      '    enabled = bool(getattr(config, "external_access", False))\n'),
 
     ("/status is not told what the hub enforces",
-     "    commands.hub_external_auth = _ext._replace(password=None)\n",
+     "    commands.hub_external_access = commands.HubExternalAccess(\n"
+     "        _ext.enabled, _ext.warn, _ext.trust_tailscale)\n",
      ""),
-    ("/status is handed the password too",
-     "    commands.hub_external_auth = _ext._replace(password=None)\n",
-     "    commands.hub_external_auth = _ext\n"),
+    ("a restart does not know what the hub enforces",
+     "    _ext = _external_auth = _resolve_external_auth(config)\n",
+     "    _ext = _resolve_external_auth(config)\n"),
+    ("the next hub is given no word of the variables' conflict",
+     "    if problem:\n        env[EXTERNAL_PASSWORD_PROBLEM_ENV] = problem\n",
+     ""),
+    ("a NUL is called just a control character",
+     '    if "\\0" in password:\n',
+     "    if False:\n"),
+    ("DEL and C1 characters are a password",
+     "    if any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 for c in password):\n",
+     "    if any(ord(c) < 32 for c in password):\n"),
 
     ("a detached child is given it on its command line",
      "    argv = _without_password_flags(argv)\n",
@@ -13038,34 +13057,41 @@ EXTPASS_COMMANDS_MUTATIONS = [
 # tests/test_trust_tailscale.py.
 TAILSCALE_SERVER_MUTATIONS = [
     ("the client's address alone is taken for proof",
-     "                and _ip_in(client[0], _TAILSCALE_NETS)\n"
-     "                and _ip_in(server[0], _TAILSCALE_NETS)\n"
-     "                and _own_tailscale_address(server[0]))\n",
-     "                and _ip_in(client[0], _TAILSCALE_NETS))\n"),
-    ("the local address alone is taken for proof",
-     "                and _ip_in(client[0], _TAILSCALE_NETS)\n"
-     "                and _ip_in(server[0], _TAILSCALE_NETS)\n"
-     "                and _own_tailscale_address(server[0]))\n",
-     "                and _ip_in(server[0], _TAILSCALE_NETS)\n"
-     "                and _own_tailscale_address(server[0]))\n"),
-    ("the local address need only be in Tailscale's range",
-     "                and _ip_in(server[0], _TAILSCALE_NETS)\n"
-     "                and _own_tailscale_address(server[0]))\n",
-     "                and _ip_in(server[0], _TAILSCALE_NETS))\n"),
+     "    return (server_ip in view.own\n"
+     "            and not any(client_ip in net for net in view.others))\n",
+     "    return True\n"),
+    ("the client need not be in Tailscale's ranges",
+     "    if not any(client_ip in net for net in _TAILSCALE_NETS):\n        return False\n",
+     ""),
+    ("the local address need not be Tailscale's own",
+     "    return (server_ip in view.own\n"
+     "            and not any(client_ip in net for net in view.others))\n",
+     "    return not any(client_ip in net for net in view.others)\n"),
+    ("a neighbour on another interface's network is trusted",
+     "    return (server_ip in view.own\n"
+     "            and not any(client_ip in net for net in view.others))\n",
+     "    return server_ip in view.own\n"),
+    ("the other interfaces' networks are never noted",
+     "                    others.append(ipaddress.ip_network(f\"{ip}/{mask}\", strict=False))\n",
+     "                    pass\n"),
+    ("an address of Tailscale's interface out of its ranges is its own",
+     "            own |= {ip for ip, _ in found\n"
+     "                    if any(ip in net for net in _TAILSCALE_NETS)}\n",
+     "            own |= {ip for ip, _ in found}\n"),
     ("an interface named for Tailscale is not taken for its",
      '        if "tailscale" in name.lower() or (\n',
      "        if (\n"),
     ("a utun with an address in Tailscale's IPv6 prefix is not taken for its",
-     '        if "tailscale" in name.lower() or (\n'
-     '                name.startswith("utun") and any(ip in _TAILSCALE_V6 for ip in ips)):\n',
-     '        if "tailscale" in name.lower():\n'),
+     '                name.startswith("utun")\n'
+     "                and any(ip in _TAILSCALE_V6 for ip, _ in found)):\n",
+     "                False):\n"),
     ("any interface an advertisement gave Tailscale's prefix is taken for its",
-     '                name.startswith("utun") and any(ip in _TAILSCALE_V6 for ip in ips)):\n',
-     "                any(ip in _TAILSCALE_V6 for ip in ips)):\n"),
+     '                name.startswith("utun")\n'
+     "                and any(ip in _TAILSCALE_V6 for ip, _ in found)):\n",
+     "                any(ip in _TAILSCALE_V6 for ip, _ in found)):\n"),
     ("every interface is taken for Tailscale's",
-     '        if "tailscale" in name.lower() or (\n'
-     '                name.startswith("utun") and any(ip in _TAILSCALE_V6 for ip in ips)):\n',
-     "        if True:\n"),
+     '        if "tailscale" in name.lower() or (\n',
+     "        if True or (\n"),
     ("a lookup that fails stops the request",
      "    except Exception as exc:\n"
      '        log.warning("--trust-tailscale: could not list the network interfaces "\n',
@@ -13109,9 +13135,9 @@ TAILSCALE_SERVER_MUTATIONS = [
      "        app, password=_ext.password,\n"),
     ("the startup does not say so",
      "    if policy.trust_tailscale:\n"
-     "        own = sorted(str(a) for a in _tailscale_interface_addresses())\n",
+     "        own = sorted(str(a) for a in _tailnet_view().own)\n",
      "    if False:\n"
-     "        own = sorted(str(a) for a in _tailscale_interface_addresses())\n"),
+     "        own = sorted(str(a) for a in _tailnet_view().own)\n"),
     ("the startup does not say when there is no Tailscale interface yet",
      "        if own:\n",
      "        if True:\n"),
@@ -13137,10 +13163,10 @@ TAILSCALE_CONFIG_MUTATIONS = [
 
 TAILSCALE_COMMANDS_MUTATIONS = [
     ("/status does not say it",
-     '           if getattr(hub_external_auth, "trust_tailscale", False) else {}),\n',
+     '           if getattr(hub_external_access, "trust_tailscale", False) else {}),\n',
      "           if False else {}),\n"),
     ("/status says it whatever the hub was told",
-     '           if getattr(hub_external_auth, "trust_tailscale", False) else {}),\n',
+     '           if getattr(hub_external_access, "trust_tailscale", False) else {}),\n',
      "           if True else {}),\n"),
 ]
 

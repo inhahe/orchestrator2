@@ -94,6 +94,7 @@ from config import (
     EXTERNAL_ACCESS_ENV,
     EXTERNAL_PASSWORD_ENV,
     EXTERNAL_PASSWORD_FILE_ENV,
+    EXTERNAL_PASSWORD_PROBLEM_ENV,
     TRUST_TAILSCALE_ENV,
     WAKEUP_DEFAULT_DELAY,
     WAKEUP_MAX_DELAY,
@@ -307,8 +308,9 @@ def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
 
     The file's path when the password came from a file, so that the new hub
     reads it afresh and a password changed in it takes effect at the next
-    restart; else the value as given; neither when none was given.  The
-    variable that did not win is removed, so that the new hub, reading them
+    restart; else the value as given; neither when none was given, or when
+    the two variables disagreed, which it is told instead.  The variable
+    that did not win is removed, so that the new hub, reading them
     in its order (config._launch_external_password), takes the one this hub
     did.
     """
@@ -317,6 +319,10 @@ def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
         env[name] = "on" if on is True else "off"
     env.pop(EXTERNAL_PASSWORD_ENV, None)
     env.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
+    env.pop(EXTERNAL_PASSWORD_PROBLEM_ENV, None)
+    problem = getattr(cfg, "external_password_problem", None)
+    if problem:
+        env[EXTERNAL_PASSWORD_PROBLEM_ENV] = problem
     path = getattr(cfg, "external_password_file", None)
     value = getattr(cfg, "external_password", None)
     if path:
@@ -3318,8 +3324,7 @@ _PRIVATE_NETS = [
 ]
 
 
-#: Tailscale's IPv6 prefix, which no other network uses: an interface with
-#: an address in it is Tailscale's, whatever the system calls it.
+#: Tailscale's IPv6 prefix, which no other network uses (_tailnet_view).
 _TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
 
 #: The addresses Tailscale gives a tailnet's devices.  100.64.0.0/10 is also
@@ -3330,21 +3335,39 @@ _TAILSCALE_NETS = [
     _TAILSCALE_V6,
 ]
 
-#: Seconds the addresses of this machine's Tailscale interfaces are taken as
-#: known before they are looked up again (_own_tailscale_address).
+
+class _TailnetView(NamedTuple):
+    """This machine's network interfaces, as ``--trust-tailscale`` reads
+    them (_tailnet_view)."""
+
+    #: The Tailscale interfaces' addresses in Tailscale's ranges.
+    own: frozenset
+    #: The networks every other interface is on, directly.
+    others: tuple
+
+
+#: Seconds a _tailnet_view is taken as current before it is looked up again
+#: (_tailnet_view_now).
 _TAILSCALE_RESCAN = 30.0
-#: (time.monotonic() of the last lookup, the addresses it found).
-_tailscale_seen: tuple[float, frozenset] = (-math.inf, frozenset())
+#: (time.monotonic() of the last lookup, what it found).
+_tailscale_seen: tuple[float, _TailnetView] = (
+    -math.inf, _TailnetView(frozenset(), ()))
+
+
+def _parse_ip(ip_str: str) -> Any:
+    """The address *ip_str* names, its IPv6 zone left off; None if it names
+    none."""
+    try:
+        return ipaddress.ip_address(ip_str.split("%")[0])
+    except ValueError:
+        return None
 
 
 def _ip_in(ip_str: str, nets: list) -> bool:
     """Whether the address *ip_str* is in one of *nets*; False if it is no
     address."""
-    try:
-        addr = ipaddress.ip_address(ip_str.split("%")[0])  # strip IPv6 zone id
-        return any(addr in net for net in nets)
-    except ValueError:
-        return False
+    addr = _parse_ip(ip_str)
+    return addr is not None and any(addr in net for net in nets)
 
 
 def _is_private_ip(ip_str: str) -> bool:
@@ -3353,70 +3376,83 @@ def _is_private_ip(ip_str: str) -> bool:
 
 
 def _is_tailnet_connection(scope: dict) -> bool:
-    """Whether the connection *scope* describes runs between two Tailscale
-    addresses: from a client at one, to this machine at its own
+    """Whether the connection *scope* describes came through Tailscale's
+    tunnel: from a client at a Tailscale address to this machine's own
     (``scope["server"]``, the local address it arrived on).
 
-    Both ends, because a client address in 100.64.0.0/10 alone could be a
-    carrier's NAT reaching the port forwarded from the internet.  And the
-    local address must be one of Tailscale's own interface's, not merely in
-    its range: a carrier or a hotel network may give the machine itself an
-    address there, as NetBird and Cloudflare WARP do, and a guest of that
-    network would otherwise be trusted.  A connection that arrived on the
-    Tailscale interface's address came through its tunnel.
+    Three checks, each closing a way in.  The client in Tailscale's ranges.
+    The local address one of Tailscale's own interface's, not merely in the
+    range: a carrier or a hotel network may give the machine itself a 100.x
+    address, as NetBird and Cloudflare WARP do, and a guest of it connecting
+    to that address would otherwise be trusted.  And the client on none of
+    the networks another interface is on: a weak-host system (macOS) takes a
+    packet for its Tailscale address in on the Wi-Fi too, from a guest of a
+    network numbered from 100.64.0.0/10, and answers it there, the guest's
+    network being the nearer route.  A client that is nobody's neighbour is
+    answered through the tunnel, so only a tailnet peer completes the
+    connection.
     """
     client, server = scope.get("client"), scope.get("server")
-    return bool(client and server
-                and _ip_in(client[0], _TAILSCALE_NETS)
-                and _ip_in(server[0], _TAILSCALE_NETS)
-                and _own_tailscale_address(server[0]))
+    client_ip = _parse_ip(client[0]) if client else None
+    server_ip = _parse_ip(server[0]) if server else None
+    if client_ip is None or server_ip is None:
+        return False
+    if not any(client_ip in net for net in _TAILSCALE_NETS):
+        return False
+    view = _tailnet_view_now()
+    return (server_ip in view.own
+            and not any(client_ip in net for net in view.others))
 
 
-def _tailscale_interface_addresses() -> frozenset:
-    """The addresses of this machine's Tailscale interfaces: those named for
-    it ("Tailscale" on Windows, "tailscale0" on Linux), or a macOS ``utun``
-    tunnel carrying an address in its IPv6 prefix.  Not those of another
-    interface numbered from 100.64.0.0/10.  The prefix counts on a ``utun``
-    alone: any device on the Wi-Fi can put an address in it on the Wi-Fi
-    interface with one router advertisement.  A lookup that fails finds
-    none, so nothing is trusted until the next one."""
-    import psutil
+def _tailnet_view() -> _TailnetView:
+    """This machine's interfaces as ``--trust-tailscale`` reads them, looked
+    up now.  Tailscale's are those named for it ("Tailscale" on Windows,
+    "tailscale0" on Linux), or a macOS ``utun`` tunnel carrying an address in
+    its IPv6 prefix, which no other network uses.  The prefix counts on a
+    ``utun`` alone: any device on the Wi-Fi can put an address in it on the
+    Wi-Fi interface with one router advertisement.  Of theirs, only the
+    addresses in Tailscale's ranges count: a link-local one is there before
+    Tailscale is up.  A lookup that fails, psutil missing included, finds
+    nothing, so nothing is trusted until the next one."""
     try:
+        import psutil
         interfaces = psutil.net_if_addrs()
     except Exception as exc:
         log.warning("--trust-tailscale: could not list the network interfaces "
                     "(%s); trusting no tailnet connection for now", exc)
-        return frozenset()
-    found: set = set()
+        return _TailnetView(frozenset(), ())
+    own: set = set()
+    others: list = []
     for name, addrs in interfaces.items():
-        ips = set()
-        for a in addrs:
-            if a.family in (_socket.AF_INET, _socket.AF_INET6):
-                with contextlib.suppress(ValueError):
-                    ips.add(ipaddress.ip_address(a.address.split("%")[0]))
+        found = [(_parse_ip(a.address), getattr(a, "netmask", None)) for a in addrs
+                 if a.family in (_socket.AF_INET, _socket.AF_INET6)]
+        found = [(ip, mask) for ip, mask in found if ip is not None]
         if "tailscale" in name.lower() or (
-                name.startswith("utun") and any(ip in _TAILSCALE_V6 for ip in ips)):
-            found |= ips
-    return frozenset(found)
+                name.startswith("utun")
+                and any(ip in _TAILSCALE_V6 for ip, _ in found)):
+            own |= {ip for ip, _ in found
+                    if any(ip in net for net in _TAILSCALE_NETS)}
+            continue
+        for ip, mask in found:
+            if mask:
+                with contextlib.suppress(ValueError):
+                    others.append(ipaddress.ip_network(f"{ip}/{mask}", strict=False))
+    return _TailnetView(frozenset(own), tuple(others))
 
 
-def _own_tailscale_address(ip_str: str) -> bool:
-    """Whether *ip_str*, the local address a connection arrived on, is one of
-    this machine's Tailscale interfaces' addresses, as looked up at most
-    _TAILSCALE_RESCAN seconds ago: Tailscale may come up, or go, while the
-    hub runs.  A lookup takes a few milliseconds (3.5-5 ms with six
-    interfaces, measured 2026-12-17), on the event loop, and is made only
-    for a connection both of whose ends are in Tailscale's ranges."""
+def _tailnet_view_now() -> _TailnetView:
+    """_tailnet_view, as looked up at most _TAILSCALE_RESCAN seconds ago:
+    Tailscale may come up, or go, while the hub runs.  A lookup takes a few
+    milliseconds (3.5-5 ms with six interfaces, measured 2026-12-17), on the
+    event loop, and is made only for a connection from a client in
+    Tailscale's ranges."""
     global _tailscale_seen
     now = time.monotonic()
-    seen_at, addresses = _tailscale_seen
+    seen_at, view = _tailscale_seen
     if now - seen_at >= _TAILSCALE_RESCAN:
-        addresses = _tailscale_interface_addresses()
-        _tailscale_seen = (now, addresses)
-    try:
-        return ipaddress.ip_address(ip_str.split("%")[0]) in addresses
-    except ValueError:
-        return False
+        view = _tailnet_view()
+        _tailscale_seen = (now, view)
+    return view
 
 
 _AUTH_COOKIE = "orch2_auth"
@@ -3868,11 +3904,13 @@ def build_app() -> Any:
         app.add_api_websocket_route(path, fn)
 
     # Wrap the app with authentication for external connections.
-    _ext = _resolve_external_auth(config)
-    # What /status reports, from this one reading, less the password, which
-    # it has no use for: commands.py cannot ask this module, which in a
-    # running hub is __main__ (see hub_external_auth).
-    commands.hub_external_auth = _ext._replace(password=None)
+    global _external_auth
+    _ext = _external_auth = _resolve_external_auth(config)
+    # What /status reports, from this one reading: commands.py cannot ask
+    # this module, which in a running hub is __main__ (see
+    # hub_external_access).
+    commands.hub_external_access = commands.HubExternalAccess(
+        _ext.enabled, _ext.warn, _ext.trust_tailscale)
     for level, line in _external_auth_report(_ext, config):
         log.log(level, "%s", line)
     app = _ExternalAuthMiddleware(
@@ -3928,6 +3966,10 @@ class ExternalAuthPolicy(NamedTuple):
     warn: str | None
     caution: str | None = None
     trust_tailscale: bool = False
+
+
+#: The policy this hub serves with (build_app); None until it serves.
+_external_auth: ExternalAuthPolicy | None = None
 
 
 def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
@@ -4049,11 +4091,13 @@ def _read_password_file(path: str) -> tuple[str | None, str]:
                       f"{'UTF-16' if utf16 else 'UTF-8'} text")
     if not password:
         return None, f"its password file {path} is empty"
+    if "\0" in password:
+        return None, (f"its password file {path} holds NUL characters "
+                      "(UTF-16 saved without a BOM?)")
     if len(password.splitlines()) > 1:
         return None, f"its password file {path} holds more than one line"
     if any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 for c in password):
-        return None, (f"its password file {path} holds control characters "
-                      "(UTF-16 saved without a BOM?)")
+        return None, f"its password file {path} holds control characters"
     return password, ""
 
 
@@ -4081,7 +4125,7 @@ def _external_auth_report(policy: ExternalAuthPolicy,
     if policy.caution:
         lines.append((logging.WARNING, f"SECURITY: {policy.caution}"))
     if policy.trust_tailscale:
-        own = sorted(str(a) for a in _tailscale_interface_addresses())
+        own = sorted(str(a) for a in _tailnet_view().own)
         if own:
             lines.append((logging.INFO,
                           "Tailscale trusted (--trust-tailscale): a connection from "
@@ -4091,7 +4135,7 @@ def _external_auth_report(policy: ExternalAuthPolicy,
         else:
             lines.append((logging.WARNING,
                           "Tailscale trusted (--trust-tailscale), but this machine "
-                          "has no Tailscale interface yet: until one comes up, a "
+                          "has no Tailscale address yet: until Tailscale is up, a "
                           "tailnet connection is an outside one"))
     return lines
 
@@ -4488,7 +4532,7 @@ async def api_restart() -> dict[str, Any]:
     # The replacement reads the password file afresh (_hand_access_over).
     # One that gives none now would have it refuse every outside connection,
     # the tab that asked for the restart perhaps among them: say so, and stay.
-    _enforced = commands.hub_external_auth
+    _enforced = _external_auth
     if (_enforced is not None and _enforced.enabled
             and getattr(config, "external_password_file", None)):
         _password, _why = _configured_password(config)

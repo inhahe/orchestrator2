@@ -73,7 +73,8 @@ def _no_external_access_settings(monkeypatch):
     environment, so the first test to parse would read the real password
     file, and the rest would find nothing."""
     for var in ("ORCH2_EXTERNAL_ACCESS", "ORCH2_EXTERNAL_PASSWORD",
-                "ORCH2_EXTERNAL_PASSWORD_FILE", "ORCH2_TRUST_TAILSCALE"):
+                "ORCH2_EXTERNAL_PASSWORD_FILE", "ORCH2_EXTERNAL_PASSWORD_PROBLEM",
+                "ORCH2_TRUST_TAILSCALE"):
         monkeypatch.delenv(var, raising=False)
 
 

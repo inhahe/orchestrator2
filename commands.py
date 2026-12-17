@@ -14,7 +14,7 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from config import (
     BELL_EVENT_NAMES,
@@ -428,7 +428,7 @@ def _cmd_status(_payload: str, state: State, config: Config) -> CommandResult:
         # Said only when on: most hubs never see a Tailscale address.
         **({"tailscale": "trusted: a Tailscale address reaching this "
                          "machine's own needs no password"}
-           if getattr(hub_external_auth, "trust_tailscale", False) else {}),
+           if getattr(hub_external_access, "trust_tailscale", False) else {}),
         "status": status,
     }
     return CommandResult(messages=[_data_msg(info, label="status")])
@@ -446,18 +446,27 @@ def _billing_summary(state: State) -> str:
     return "neither an API key nor a subscription: a cloud provider, or a token"
 
 
-#: The hub's policy for clients outside the LAN, as its middleware enforces
-#: it (``server.ExternalAuthPolicy``, its password left out): set once, by
-#: ``server.build_app``; None in a process that serves no hub.  Handed here rather than asked of
-#: ``server``: a running hub's module is ``__main__``, so ``import server``
-#: would load a second copy, with none of the hub's state, and resolving the
-#: policy again would read a password file that may have changed since.
-hub_external_auth: Any = None
+class HubExternalAccess(NamedTuple):
+    """What /status says of who may reach the hub from outside the LAN: the
+    parts of the hub's ``server.ExternalAuthPolicy`` it shows."""
+
+    enabled: bool
+    warn: str | None
+    trust_tailscale: bool
+
+
+#: The hub's, as its middleware enforces it: set once, by
+#: ``server.build_app``; None in a process that serves no hub.  Handed here
+#: rather than asked of ``server``: a running hub's module is ``__main__``, so
+#: ``import server`` would load a second copy, with none of the hub's state,
+#: and resolving the policy again would read a password file that may have
+#: changed since.
+hub_external_access: HubExternalAccess | None = None
 
 
 def _external_access_summary() -> str:
     """One line describing non-LAN reachability, with the fix when it's off."""
-    policy = hub_external_auth
+    policy = hub_external_access
     if policy is None:
         return "unknown"
     if policy.enabled:

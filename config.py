@@ -205,6 +205,10 @@ DEFAULT_PORT = 8420
 EXTERNAL_ACCESS_CHOICES = ("on", "off")
 EXTERNAL_PASSWORD_ENV = "ORCH2_EXTERNAL_PASSWORD"
 EXTERNAL_PASSWORD_FILE_ENV = "ORCH2_EXTERNAL_PASSWORD_FILE"
+#: Set by a hub for the hub it starts alone: its two variables disagreed
+#: (Config.external_password_problem), and the new hub is told so, not given
+#: either.
+EXTERNAL_PASSWORD_PROBLEM_ENV = "ORCH2_EXTERNAL_PASSWORD_PROBLEM"
 EXTERNAL_ACCESS_ENV = "ORCH2_EXTERNAL_ACCESS"
 TRUST_TAILSCALE_ENV = "ORCH2_TRUST_TAILSCALE"
 #: What an on/off environment variable says when it says on.
@@ -766,13 +770,22 @@ def _launch_external_password(
     CLI, its hooks and MCP servers, every command an agent runs -- and one
     ``env`` or ``set`` would print it into a transcript.  The file's path
     would point the way to it.  A hub this one starts is handed the one that
-    won in its own environment instead (server._hand_access_over).
+    won in its own environment instead (server._hand_access_over), or,
+    when the two disagreed, ``ORCH2_EXTERNAL_PASSWORD_PROBLEM``, consumed
+    here too.  A value of quotes alone is none: cmd's ``set VAR=""`` keeps
+    them.
     """
     env_value = os.environ.pop(EXTERNAL_PASSWORD_ENV, None)
     env_file = (os.environ.pop(EXTERNAL_PASSWORD_FILE_ENV, None) or "").strip().strip("\"'")
+    handed_problem = os.environ.pop(EXTERNAL_PASSWORD_PROBLEM_ENV, None)
     if flag is not None:
         return flag, None, None
-    if file_flag is None and (env_value or "").strip():
+    if file_flag is None and handed_problem:
+        return None, None, handed_problem
+    # cmd's `set VAR=""` keeps the quotes: a value of quotes alone is none.
+    if not (env_value or "").strip().strip("\"'"):
+        env_value = None
+    if file_flag is None and env_value:
         if env_file:
             return None, None, (
                 f"{EXTERNAL_PASSWORD_ENV} and {EXTERNAL_PASSWORD_FILE_ENV} are "

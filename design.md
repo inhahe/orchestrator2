@@ -6674,7 +6674,10 @@ take neither (review: one is surely left over, and the file was silently
 ignored): `Config.external_password_problem` says so, and
 `_configured_password` refuses outside clients with it as the reason. Not the
 launch, as for both flags: left in a user's environment, the conflict would
-stop every launch, the LAN's and joining ones too. The `Config` carries the winner and only
+stop every launch, the LAN's and joining ones too. A hub this one starts is
+told the conflict in `ORCH2_EXTERNAL_PASSWORD_PROBLEM`, not given either
+variable, so it refuses for the same reason (third review). A variable of
+quotes alone is unset: cmd's `set VAR=""` keeps them. The `Config` carries the winner and only
 it: `external_password` (the value, kept out of `repr`) or
 `external_password_file`, `~` expanded and made absolute at parse time
 against the directory the launch runs in, since the hub changes directory
@@ -6705,8 +6708,9 @@ Quotes around `ORCH2_EXTERNAL_PASSWORD_FILE`'s path are dropped: cmd's
 `set VAR="..."` keeps them.
 
 The file is read **once**, at startup (`build_app`). `/status` reports that
-reading, which `build_app` hands to `commands.hub_external_auth`, less the
-password, which `/status` has no use for. It used to
+reading, which `build_app` hands to `commands.hub_external_access`: the
+parts it shows (`HubExternalAccess`), not the policy with its password. The
+policy itself stays in `server._external_auth`, which `api_restart` reads. It used to
 resolve the policy again, through `import server` -- which in a running hub,
 whose module is `__main__`, loaded a second copy of `server.py` -- and would
 now have re-read a file that may have changed since: a password rotated in
@@ -6803,18 +6807,33 @@ port, arriving on the LAN or public address. And the local address must be
 one of the machine's own Tailscale interface's (`_own_tailscale_address`),
 not merely in the range: a carrier or a hotel network may give the machine
 itself a 100.x address, as NetBird and Cloudflare WARP do, and a guest of it
-would otherwise be trusted (review, 2026-12-17).
-`_tailscale_interface_addresses` takes an interface for Tailscale's by its
-name ("Tailscale" on Windows, "tailscale0" on Linux), or a macOS `utun`
-tunnel by an address in Tailscale's IPv6 prefix. The prefix counts on a
-`utun` alone (second review): any device on the Wi-Fi can put an address in
-it on the Wi-Fi interface with one router advertisement, which would make
-that interface, and the guest network's 100.x address on it, Tailscale's.
-It asks psutil, a few milliseconds (3.5-5 ms with six interfaces), on the
-event loop, and only for a connection whose two ends are in the ranges, at
-most every `_TAILSCALE_RESCAN` (30 s): Tailscale may come up after the hub.
-A lookup that fails finds nothing, so nothing is trusted until the next. The startup line names the addresses, or warns that there
-is no Tailscale interface yet. A scope with no `server` is not trusted.
+would otherwise be trusted (review, 2026-12-17). And the client must be on
+none of the networks the machine's other interfaces are on (third review): a
+weak-host system (macOS; Linux without Tailscale's netfilter rules) takes a
+packet for its Tailscale address in on the Wi-Fi too, and answers a guest of
+a Wi-Fi numbered from 100.64.0.0/10 there, that network being the nearer
+route. A client that is no interface's neighbour is answered through the
+tunnel, so only a tailnet peer completes the connection.
+
+`_tailnet_view` reads the interfaces through psutil into a `_TailnetView`:
+`own`, the Tailscale interfaces' addresses in Tailscale's ranges (a
+link-local one is there before Tailscale is up), and `others`, the networks
+every other interface is on, from its address and netmask. An interface is
+Tailscale's by its name ("Tailscale" on Windows, "tailscale0" on Linux), or,
+a macOS `utun` alone, by an address in Tailscale's IPv6 prefix: any device on
+the Wi-Fi can put an address in it on the Wi-Fi interface with one router
+advertisement (second review). It takes a few milliseconds (3.5-5 ms with six
+interfaces), on the event loop, only for a connection from a client in the
+ranges, at most every `_TAILSCALE_RESCAN` (30 s): Tailscale may come up after
+the hub (`_tailnet_view_now`). A lookup that fails, psutil missing included,
+finds nothing, so nothing is trusted until the next. The startup line names
+the addresses, or warns that there is no Tailscale address yet. A scope with
+no `server` is not trusted.
+
+Matching addresses is a heuristic, patched three times in review. The source
+of truth is tailscaled itself (`tailscale whois`, or its local API), which
+would also tell the owner's devices from shared ones, the reason the switch
+is off by default; that is a suggestion for the user, not built.
 
 The hub listens on IPv4 only (`_bind_port("0.0.0.0", ...)`), so the IPv6
 half of the ranges takes effect only if that changes; a phone given the PC's

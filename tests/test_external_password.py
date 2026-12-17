@@ -274,10 +274,11 @@ def test_the_mode_is_checked_only_where_it_means_something(tmp_path):
 def _built(monkeypatch, argv):
     """The policy a hub launched with *argv* serves with, as build_app hands
     it to /status."""
-    monkeypatch.setattr(commands, "hub_external_auth", None)
+    monkeypatch.setattr(commands, "hub_external_access", None)
+    monkeypatch.setattr(server, "_external_auth", None)
     monkeypatch.setattr(server, "config", parse_args(list(argv)))
     server.build_app()
-    return commands.hub_external_auth
+    return commands.hub_external_access
 
 
 def test_status_reports_the_policy_the_hub_started_with(monkeypatch, tmp_path):
@@ -285,7 +286,8 @@ def test_status_reports_the_policy_the_hub_started_with(monkeypatch, tmp_path):
     policy = _built(monkeypatch, ["--external-access", "on",
                                   "--external-password-file", str(f)])
     assert server.app.password == PW
-    assert policy.enabled and policy.password is None, "/status was given the password"
+    assert server._external_auth.password == PW, "a restart cannot check it"
+    assert policy == commands.HubExternalAccess(True, None, False)
     assert commands._external_access_summary().startswith("on ")
     # Read once: a file changed since is the next start's.
     f.unlink()
@@ -301,7 +303,8 @@ def test_status_says_why_access_is_refused(monkeypatch, tmp_path):
 
 
 def test_status_without_a_hub_does_not_guess(monkeypatch):
-    monkeypatch.setattr(commands, "hub_external_auth", None)
+    monkeypatch.setattr(commands, "hub_external_access", None)
+    monkeypatch.setattr(server, "_external_auth", None)
     assert commands._external_access_summary() == "unknown"
 
 
@@ -396,7 +399,8 @@ def _startup_log(monkeypatch, caplog, policy, argv=()):
     """What a hub launched with *argv* logs at startup when it resolves
     *policy*."""
     monkeypatch.setattr(server, "_resolve_external_auth", lambda _cfg: policy)
-    monkeypatch.setattr(commands, "hub_external_auth", None)
+    monkeypatch.setattr(commands, "hub_external_access", None)
+    monkeypatch.setattr(server, "_external_auth", None)
     monkeypatch.setattr(server, "config", parse_args(list(argv)))
     with caplog.at_level(logging.INFO, logger="orchestrator2"):
         server.build_app()
@@ -521,6 +525,7 @@ def _as_the_new_hub(monkeypatch, argv, env):
     """The policy a hub started as *argv* (interpreter first) in *env*
     serves with."""
     for name in ("ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE",
+                 "ORCH2_EXTERNAL_PASSWORD_PROBLEM",
                  "ORCH2_EXTERNAL_ACCESS", "ORCH2_TRUST_TAILSCALE"):
         if name in env:
             monkeypatch.setenv(name, env[name])
@@ -717,7 +722,7 @@ def _restart_with(monkeypatch, tmp_path, file_now, access="on"):
     f = _pw_file(tmp_path, PW)
     argv = ["server.py", "--external-access", access, "--external-password-file", str(f)]
     cfg = parse_args(argv[1:])
-    monkeypatch.setattr(commands, "hub_external_auth", server._resolve_external_auth(cfg))
+    monkeypatch.setattr(server, "_external_auth", server._resolve_external_auth(cfg))
     if file_now is None:
         f.unlink()
     else:
@@ -770,18 +775,23 @@ def test_quotes_around_the_variables_path_are_dropped(monkeypatch, tmp_path):
             "ORCH2_EXTERNAL_PASSWORD_FILE": quoted}) == (None, f)
 
 
-@pytest.mark.parametrize("content", [
-    "p\x00w\x00d\x00",                    # UTF-16 without its BOM
-    "made\x1bup",
-    "made\tup",
-], ids=["nuls", "escape", "tab"])
-def test_a_password_no_browser_can_send_is_refused(tmp_path, content):
+@pytest.mark.parametrize("content,why", [
+    ("p\x00w\x00d\x00", "NUL characters (UTF-16 saved without a BOM?)"),
+    # cmd /u's echo: UTF-16 without its BOM, and a newline after it.
+    ("p\x00w\x00\r\x00\n\x00", "NUL characters (UTF-16 saved without a BOM?)"),
+    ("made\x1bup", "control characters"),
+    ("made\tup", "control characters"),
+    ("made\x7fup", "control characters"),
+    ("made\x9bup", "control characters"),
+], ids=["nuls", "nuls-newline", "escape", "tab", "del", "c1"])
+def test_a_password_no_browser_can_send_is_refused(tmp_path, content, why):
     p = _policy(["--external-password-file", str(_pw_file(tmp_path, content))])
-    assert p.enabled is False and "control characters" in p.warn
+    assert p.enabled is False and why in p.warn, p.warn
 
 
 def test_a_switch_that_is_not_true_is_off(tmp_path):
-    """Only True turns them on: the field was once the string "off"."""
+    """Only True turns them on: a truthy non-bool, the string "off" say, must
+    not."""
     import dataclasses
     cfg = dataclasses.replace(parse_args([]), external_access="off",
                               trust_tailscale="off", external_password=PW)
@@ -790,3 +800,25 @@ def test_a_switch_that_is_not_true_is_off(tmp_path):
     env = {}
     server._hand_access_over(env, cfg)
     assert env["ORCH2_EXTERNAL_ACCESS"] == env["ORCH2_TRUST_TAILSCALE"] == "off"
+
+
+def test_a_password_variable_of_quotes_alone_is_unset(monkeypatch, tmp_path):
+    """cmd's ``set VAR=""`` leaves the quotes: no password, and no conflict
+    with the file variable."""
+    f = str(_pw_file(tmp_path, PW))
+    assert _source(monkeypatch, tmp_path, [], {
+        "ORCH2_EXTERNAL_PASSWORD": '""', "ORCH2_EXTERNAL_PASSWORD_FILE": f}) == (None, f)
+    assert _source(monkeypatch, tmp_path, [], {"ORCH2_EXTERNAL_PASSWORD": "''"}) == (None, None)
+
+
+@pytest.mark.parametrize("handoff", [_detached, _restarted], ids=["detach", "restart"])
+def test_the_next_hub_is_told_the_variables_disagreed(monkeypatch, tmp_path, handoff):
+    """Not given either, and not left to say only that none is set."""
+    child_argv, child_env = handoff(monkeypatch, AROUND[0] + AROUND[1], {
+        "ORCH2_EXTERNAL_PASSWORD": PW,
+        "ORCH2_EXTERNAL_PASSWORD_FILE": str(_pw_file(tmp_path, OTHER))})
+    assert PW not in child_env.values()
+    policy = _as_the_new_hub(monkeypatch, child_argv, child_env)
+    assert policy.password is None
+    assert "ORCH2_EXTERNAL_PASSWORD and ORCH2_EXTERNAL_PASSWORD_FILE" in policy.warn
+    assert "ORCH2_EXTERNAL_PASSWORD_PROBLEM" not in os.environ, "left for its children"
