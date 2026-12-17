@@ -184,7 +184,11 @@ The two hardening items, settled:
 Outside orchestrator2: excluding its addresses from TraceMind's site access
 on each computer removes the multiplier.
 
-## Seven display options do nothing — OPEN, awaiting the user's decision (2026-12-17)
+## Seven display options do nothing — KEPT: the user's decision (2026-12-17)
+
+Decided 2026-12-17: the user chose to keep them -- the seven options below,
+`/collapse-threshold` and `inline_all_tools` stay as they are, and the code
+is left alone. What follows is the finding as it was made.
 
 Found while looking for how the page draws tool output. These are parsed,
 stored, and read by nothing (leftovers of the terminal orchestrator this
@@ -204,8 +208,8 @@ one grew from); README.md documents most of them as if they worked:
   end).
 * `inline_all_tools` (`Config`/`State`), shown only in `/debug`.
 
-The fix is to delete them, with their README rows. It waits on a decision
-because deleting a flag makes a launch that passes it fail
+The fix proposed was to delete them, with their README rows. It waited on a
+decision because deleting a flag makes a launch that passes it fail
 (`unrecognized arguments`): if a launch script or shortcut passes one,
 they should stay accepted and be ignored, with a line in the log, instead.
 `--show-tool-output`'s idea -- results drawn open -- would now mean every
