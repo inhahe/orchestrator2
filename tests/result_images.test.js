@@ -338,7 +338,14 @@ test('an image whose size the hub did not say is shown at its size once it comes
   assert(canvas.width === 900 && canvas.height === 507, `${canvas.width}x${canvas.height}`);
   assert(canvas.style.width === '900px', canvas.style.width);
   assert(canvas._showing === fit && fit.width === 900, `shows ${canvas._showing && canvas._showing.width}`);
-  assert(p.held() === opened + weight(900, 507), `counts ${p.held() - opened} more`);
+  // And its line says the size decoding found.
+  assert(p.held() === opened + weight(900, 507) + '1920×1080 '.length,
+         `counts ${p.held() - opened} more`);
+
+  // Drawn for the width it is shown at: a list of about that width draws
+  // it no more.
+  p.setRoom(905);
+  assert(p.images.length === 1, `fetched ${p.images.length} times`);
 });
 
 test('a browser that decodes it whole regardless has it fitted from what it decoded', async () => {
@@ -358,9 +365,9 @@ test('a browser that decodes it whole regardless has it fitted from what it deco
 });
 
 test('a photo its EXIF turns is shown the right way round, not squashed into the hub\'s shape', async () => {
-  // Review, 2026-12-17: the hub reads a JPEG's size from its frame, before
-  // the EXIF turn decoding applies; decoded to that width and height, a
-  // portrait photo came out squashed into a landscape.
+  // The hub reads a JPEG's size from its frame, before the EXIF turn that
+  // decoding applies: decoded to the hub's width and height, a portrait
+  // photo would be squashed into a landscape.
   const p = makePage({ room: 800 }).hear(use('s1')).hear({ ...shots('s1', 1),
     images: [{ n: 0, type: 'image/jpeg', bytes: 9, width: 1600, height: 1200 }] });
   p.toggle(p.block('s1'));
@@ -390,8 +397,8 @@ test('one turned narrower than the room is decoded again at its own width', asyn
 });
 
 test('one closed between its decodings is let go of, its canvas not sized again', async () => {
-  // Review: the second decoding, and sizing the canvas, came before it was
-  // looked at whether the block had been closed.
+  // Whether the block was closed is looked at after each step, before
+  // another decoding or sizing the canvas.
   const p = makePage({ room: 900 }).hear(use('s1')).hear({
     ...shots('s1', 1), images: [{ n: 0, type: 'image/png', bytes: 5000 }] });
   p.toggle(p.block('s1'));
@@ -431,15 +438,110 @@ test('a list that grows much draws its images again at its new width', async () 
 
   p.setRoom(1200);
 
-  assert(p.held() === before + weight(1200, 675) - weight(640, 360),
-         `counts ${p.held() - before} more`);
-
+  // The one shown stays until the new one is.
+  assert(p.images.length === 2, `${p.images.length} fetched`);
+  assert(p.canvases('s1').length === 1 && p.canvases('s1')[0] === first && first._showing,
+         'the one shown went before the new one came');
+  await p.show(1, 1280, 720);
   const [again] = p.canvases('s1');
   assert(again !== first && first.width === 0 && first._showing === null, 'the first is kept');
-  assert(p.images.length === 2 && again.width === 1200 && again.style.width === '1200px',
-         `${p.images.length} fetched, ${again.width} wide`);
-  await p.show(1, 1280, 720);
-  assert(again._showing && again.width === 1200, `${again.width}`);
+  assert(again._showing && again.width === 1200 && again.style.width === '1200px',
+         `${again.width} shown ${again.style.width}`);
+  assert(p.held() === before + weight(1200, 675) - weight(640, 360),
+         `counts ${p.held() - before} more`);
+});
+
+test('one drawn again that cannot be shown leaves the one shown', async () => {
+  const p = makePage({ room: 640 }).hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+  const [first] = p.canvases('s1');
+  await p.show(0, 1280, 720);
+  const before = p.held();
+
+  p.setRoom(1200);
+  await p.fail(1, 404);
+
+  assert(p.canvases('s1')[0] === first && first._showing && first.width === 640, 'it went');
+  assert(!p.block('s1').querySelector('.kept-gone'), 'it says the hub no longer keeps it');
+  assert(p.held() === before, `counts ${p.held() - before}`);
+});
+
+test('one decoding turned is drawn again at the width of its turned shape', async () => {
+  // Stored 800x600, it is 600x800 shown: drawn again 700 wide, it is decoded
+  // at 600, its own width as shown -- not at 700 from the hub's size, and
+  // then again at 600.
+  const p = makePage({ room: 400 }).hear(use('s1')).hear({ ...shots('s1', 1),
+    images: [{ n: 0, type: 'image/jpeg', bytes: 9, width: 800, height: 600 }] });
+  p.toggle(p.block('s1'));
+  await p.show(0, 800, 600, true);
+  assert(p.decodes.length === 1, `decoded ${p.decodes.length} times`);
+
+  p.setRoom(700);
+  await p.show(1, 800, 600, true);
+
+  assert(p.decodes.length === 2 && p.decodes[1].opts.resizeWidth === 600,
+         JSON.stringify(p.decodes.map(d => d.opts)));
+  assert(p.canvases('s1')[0].width === 600, `${p.canvases('s1')[0].width}`);
+});
+
+test('a list that changes again before its redraw comes lets that one go', async () => {
+  const p = makePage({ room: 640 }).hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+  await p.show(0, 1280, 720);
+
+  p.setRoom(1200);
+  p.setRoom(900);
+
+  assert(p.images.length === 3 && p.images[1].signal.aborted, 'the first redraw goes on');
+  await p.show(2, 1280, 720);
+  assert(p.canvases('s1').length === 1 && p.canvases('s1')[0].width === 900,
+         `${p.canvases('s1').map(c => c.width)}`);
+});
+
+test('one drawn again whose block closed meanwhile is let go of, not put in its place', async () => {
+  const p = makePage({ room: 640 }).hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+  await p.show(0, 1280, 720);
+  p.setRoom(1200);
+  await p.serve(1, 1280, 720);
+
+  p.toggle(p.block('s1'));
+  await p.decodeAll();
+
+  assert(p.images[1].signal.aborted, 'the one drawn again went on');
+  assert(p.bitmaps.every(b => b.closed), 'a bitmap is kept');
+});
+
+test('a browser that decodes whole regardless is not drawn again for that', async () => {
+  // Its canvases are wider than the width they were drawn for: that is what
+  // a redraw goes by, else every change of the list's height would draw
+  // them again.
+  const p = makePage({ room: 640, resizes: false }).hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+  await p.show(0, 1280, 720);
+  assert(p.canvases('s1')[0].width === 1280, 'not decoded whole');
+
+  p.setRoom(650);
+
+  assert(p.images.length === 1, `fetched ${p.images.length} times`);
+});
+
+test('one decoding turned is drawn again turned, and its line says its size so', async () => {
+  const p = makePage({ room: 800 }).hear(use('s1')).hear({ ...shots('s1', 1),
+    images: [{ n: 0, type: 'image/jpeg', bytes: 9, width: 1600, height: 1200 }] });
+  p.toggle(p.block('s1'));
+  await p.show(0, 1600, 1200, true);
+  const line = () => p.block('s1').querySelector('.result-image-about span').textContent;
+  assert(line() === '1200×1600 jpeg, 0 KB', line());
+
+  p.setRoom(400);
+  await p.show(1, 1600, 1200, true);
+
+  const [again] = p.canvases('s1');
+  assert(p.decodes.length === 2 && p.decodes[1].opts.resizeWidth === 400,
+         JSON.stringify(p.decodes.map(d => d.opts)));
+  assert(again.width === 400 && again.height === 534, `${again.width}x${again.height}`);
+  assert(line() === '1200×1600 jpeg, 0 KB', line());
 });
 
 test('nor a change of less than a tenth, nor a list not laid out', async () => {
@@ -458,9 +560,12 @@ test('one drawn where nothing was laid out is drawn again once it is', () => {
   p.toggle(p.block('s1'));
   assert(p.canvases('s1')[0].width === 1280, 'not drawn at its own size');
 
+  const before = p.held();
+
   p.setRoom(500);
 
   assert(p.images.length === 2 && p.canvases('s1')[0].width === 500, `${p.canvases('s1')[0].width}`);
+  assert(p.held() === before - weight(1280, 720) + weight(500, 281), `counts ${p.held() - before}`);
 });
 
 test('a wait that ends after its block closed draws nothing', () => {
@@ -623,8 +728,8 @@ test('a result with images that comes while its block is open shows them at once
 });
 
 test('a result that comes again for an open block lets go of the images it drew', async () => {
-  // Review, 2026-12-17: drawing the result again threw its part away with
-  // the canvases in it still fetching and decoding.
+  // The part drawn again is thrown away: its canvases stop fetching and
+  // decoding with it.
   const p = makePage().hear(use('s1')).hear(shots('s1', 2));
   p.toggle(p.block('s1'));
   const [first] = p.canvases('s1');

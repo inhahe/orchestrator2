@@ -13017,13 +13017,25 @@ IMAGES_MODULE_MUTATIONS = [
      "        return data[12:16] == b\"VP8X\" and len(data) > 20 and bool(data[20] & 0x02)\n",
      "        return False\n"),
 
-    ("a GIF that moves is told still",
-     "        return any(tag in data[:_SNIFF_FIRST] for tag in _GIF_LOOPS)\n",
+    ("a GIF of one frame is told it moves",
+     "        return frames >= 2\n",
+     "        return True\n"),
+
+    ("a GIF of two frames is told still",
+     "        return frames >= 2\n",
+     "        return frames >= 3\n"),
+
+    ("a GIF known only by its start is told still, loop or not",
+     "            return any(tag in data for tag in _GIF_LOOPS)\n",
+     "            return False\n"),
+
+    ("an APNG is told still",
+     "        return _png_chunk_before_data(data, b\"acTL\")\n",
      "        return False\n"),
 
-    ("a still image is told it moves",
-     "        return any(tag in data[:_SNIFF_FIRST] for tag in _GIF_LOOPS)\n",
-     "        return True\n"),
+    ("a GIF's second frame is not looked for past its start",
+     "                or (\"width\" in about and about[\"type\"] != \"image/gif\")):\n",
+     "                or \"width\" in about):\n"),
 
     ("what moves is not said",
      "    if animated(data):\n        about[\"animated\"] = True\n",
@@ -13064,8 +13076,8 @@ IMAGES_MODULE_MUTATIONS = [
      "    for size in (_SNIFF_FIRST, _SNIFF_B64):\n",
      "    for size in (len(data),):\n"),
     ("a history decodes the most of every image to say what it is",
-     "        if about is None or \"width\" in about or len(head) == len(data):\n            break\n",
-     "        if about is None or len(head) == len(data):\n            break\n"),
+     "                or (\"width\" in about and about[\"type\"] != \"image/gif\")):\n            break\n",
+     "                ):\n            break\n"),
 
     ("an image in a transcript is as big as its start",
      "        about[\"bytes\"] = len(body) * 3 // 4\n",
@@ -13298,8 +13310,40 @@ IMAGES_CHAT_MUTATIONS = [
      ""),
 
     ("a list is drawn again at any change of width",
-     "      if (Math.abs(want.w - canvas.width) <= canvas.width * _REFIT_CHANGE) continue;\n",
+     "      if (Math.abs(want.w - canvas._drawnFor) <= canvas._drawnFor * _REFIT_CHANGE) continue;\n",
      ""),
+
+    ("a redraw goes by the width decoded, not the width drawn for",
+     "      if (Math.abs(want.w - canvas._drawnFor) <= canvas._drawnFor * _REFIT_CHANGE) continue;\n",
+     "      if (Math.abs(want.w - canvas.width) <= canvas.width * _REFIT_CHANGE) continue;\n"),
+
+    ("the width an image was drawn for is not kept",
+     "      canvas._drawnFor = want.w;\n",
+     ""),
+
+    ("an image shown goes before the one drawn again comes",
+     "      if (box.classList.contains('loading')) {\n",
+     "      if (true) {\n"),
+
+    ("the one shown is kept once the one drawn again takes its place",
+     "        old._next = null;\n        old._release();\n",
+     "        old._next = null;\n"),
+
+    ("one drawn again goes on coming for a block let go of",
+     "      job.abort();\n      if (canvas._next) canvas._next._release();\n",
+     "      job.abort();\n"),
+
+    ("a redraw goes on coming once the list changes again",
+     "      } else {\n        if (canvas._next) canvas._next._release();\n",
+     "      } else {\n"),
+
+    ("an image drawn again forgets the size decoding found",
+     "        canvas._next = _image(el, box._about, room, canvas._natural, box)\n",
+     "        canvas._next = _image(el, box._about, room, null, box)\n"),
+
+    ("its line keeps the hub's size, not the one decoding found",
+     "      line.textContent = _aboutText(about, canvas._natural);\n      canvas._weight",
+     "      canvas._weight"),
 
     ("a list not laid out is drawn again at its own size",
      "    if (!list.isConnected || !room) return;\n",
@@ -13310,8 +13354,8 @@ IMAGES_CHAT_MUTATIONS = [
      "    if (!room) return;\n"),
 
     ("what a list drawn again holds is not counted",
-     "    if (redrawn) _reweigh(el);\n",
-     ""),
+     "          .querySelector('canvas.result-image');\n      }\n    }\n    _reweigh(el);\n",
+     "          .querySelector('canvas.result-image');\n      }\n    }\n"),
 
     ("a closed block's list goes on watching its width",
      "      if (list._observer) list._observer.disconnect();\n",

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import json
 import os
 import struct
@@ -88,27 +87,67 @@ def test_what_each_format_is_and_how_big():
     assert result_images.dimensions(extended) == (1920, 1080)
 
 
-def _pillow(fmt: str, frames: int, **save) -> bytes:
-    """A real image of *frames* frames in *fmt*, made with Pillow."""
-    from PIL import Image
-    images = [Image.new("RGB", (32, 24), (40 * i, 80, 160)) for i in range(frames)]
-    buf = io.BytesIO()
-    images[0].save(buf, fmt, save_all=frames > 1, append_images=images[1:], **save)
-    return buf.getvalue()
+def _gif(frames: int, loop: bool, frame_bytes: int = 3) -> bytes:
+    """A GIF of *frames* frames of 8x8, with a looping extension if *loop*,
+    each frame's image data *frame_bytes* long (sub-blocks of 255 at most)."""
+    out = b"GIF89a" + struct.pack("<HH", 8, 8) + b"\x00\x00\x00"
+    if loop:
+        out += b"\x21\xff\x0bNETSCAPE2.0\x03\x01\x00\x00\x00"
+    for _ in range(frames):
+        out += b"\x21\xf9\x04\x00\x0a\x00\x00\x00"           # its delay
+        out += b"\x2c" + struct.pack("<HHHH", 0, 0, 8, 8) + b"\x00\x02"
+        left = frame_bytes
+        while left:
+            n = min(left, 255)
+            out += bytes([n]) + b"\x4c" * n
+            left -= n
+        out += b"\x00"
+    return out + b"\x3b"
+
+
+def _webp_extended(flags: int) -> bytes:
+    """A WebP's extended header (VP8X), its flags *flags*, of 32x24."""
+    return (b"RIFF\x00\x00\x00\x00WEBPVP8X" + struct.pack("<I", 10) + bytes([flags])
+            + b"\x00\x00\x00" + (31).to_bytes(3, "little") + (23).to_bytes(3, "little"))
+
+
+def _apng(width: int, height: int) -> bytes:
+    """A PNG with an animation control chunk (acTL) before its image data."""
+    png = _png(width, height)
+    actl = struct.pack(">I", 8) + b"acTL" + struct.pack(">II", 2, 0) + b"\x00\x00\x00\x00"
+    at = 8 + 25                                   # past the signature and IHDR
+    return png[:at] + actl + png[at:]
 
 
 def test_an_image_that_moves_says_so():
     """A page draws a decoded bitmap, one frame: it says an image that moves
-    is shown still (review, 2026-12-17)."""
-    gif = _pillow("GIF", 3, loop=0, duration=100)
-    webp = _pillow("WEBP", 3, loop=0, duration=100)
-    assert result_images.describe(gif)["animated"] is True
-    assert result_images.describe(webp)["animated"] is True
-    assert result_images.describe(webp)["width"] == 32
-    # From the start of its base64 alone, as a live one is described.
-    assert result_images.describe_source(_block(gif, "image/gif")["source"])["animated"] is True
-    for still in (_pillow("GIF", 1), _pillow("WEBP", 1), _png(7, 3), _jpeg(64, 48)):
-        assert "animated" not in result_images.describe(still)
+    is shown still."""
+    assert result_images.describe(_gif(3, loop=True))["animated"] is True
+    assert result_images.describe(_gif(2, loop=False))["animated"] is True
+    assert result_images.describe(_webp_extended(0x02))["animated"] is True
+    assert result_images.describe(_webp_extended(0x02))["width"] == 32
+    assert result_images.describe(_apng(7, 3))["animated"] is True
+    for still in (_gif(1, loop=True), _gif(1, loop=False), _webp_extended(0x10),
+                  _png(7, 3), _jpeg(64, 48)):
+        assert "animated" not in result_images.describe(still), still[:12]
+
+
+def test_a_gif_known_only_by_its_start_goes_by_its_loop():
+    """Of a GIF whose start ends inside its first frame, its frames are not
+    known: a looping extension says it moves."""
+    looping = _gif(2, loop=True, frame_bytes=5000)[:2000]
+    once = _gif(2, loop=False, frame_bytes=5000)[:2000]
+    assert result_images.animated(looping) is True
+    assert result_images.animated(once) is False
+
+
+def test_a_gifs_second_frame_is_looked_for_past_its_start():
+    """Described from its base64, a GIF is read further than other images
+    are: its second frame comes after its first one's data."""
+    gif = _gif(2, loop=False, frame_bytes=20_000)
+    assert len(base64.b64encode(gif)) > 4 * 1024
+    about = result_images.describe_source(_block(gif, "image/gif")["source"])
+    assert about["animated"] is True and about["width"] == 8
 
 
 def test_what_is_no_image_given_out_is_nothing():

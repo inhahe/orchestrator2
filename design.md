@@ -5285,10 +5285,19 @@ is a `<canvas>` (`_image`, `_showImage`):
   looked at after each step.
 - *Drawn again when its list's width changes* (`_refit`): a
   `ResizeObserver` on the list, once the width has held still
-  `_REFIT_WAIT_MS` (250 ms), draws again each image whose drawn width is
-  more than `_REFIT_CHANGE` (a tenth) off -- the window resized, a side
-  panel opened or closed, or a list not laid out when it was drawn (drawn
-  then at its own size). Its watch goes with its images.
+  `_REFIT_WAIT_MS` (250 ms), draws again each image the width it was drawn
+  for (`canvas._drawnFor`) is more than `_REFIT_CHANGE` (a tenth) off --
+  the window resized, a side panel opened or closed, or a list not laid
+  out when it was drawn (drawn then at its own size). By the width drawn
+  for, not the canvas's: a browser that decodes whole regardless has every
+  canvas wider than that, and would draw again at every change. The size
+  decoding found (`canvas._natural`: turned, or not said by the hub) goes
+  with it. One still on its way is started again at once; one shown stays
+  until the new one, drawn out of the list, is shown in its place (its
+  `_next`), and stays if that cannot be -- the hub may keep it no longer --
+  rather than turning into an error line. A second change lets go of a
+  redraw still on its way, as closing the block does. Its watch goes with
+  its images.
 - *Let go of entirely on closing* (`_releaseImages`, from `_empty`, from
   `_letGo` for one trimmed away or cleared, and from `_drawResult` for a
   result drawn again over it): its `_release` aborts a fetch on its way,
@@ -5304,11 +5313,16 @@ is a `<canvas>` (`_image`, `_showImage`):
   Chromium's own context menu on a canvas offers "Save image as" and "Copy
   image" too, of what is drawn (not checked here: headless, no context menu
   opens).
-- *One that moves* -- an animated GIF or WebP, which the hub says
-  (`result_images.animated`: a WebP's extended header's animation flag, a
-  GIF's looping extension in its first bytes) -- is shown still, its first
-  frame, as a bitmap is one, and its line says so and to open it to see it
-  move.
+- *What it is.* The line under it says its size -- the one decoding found,
+  once it has (a photo its EXIF turns is shown, and said, the right way
+  round) -- type and bytes (`_aboutText`).
+- *One that moves* -- which the hub says (`result_images.animated`: a
+  WebP's extended header's animation flag; a PNG's animation control chunk
+  before its data, an APNG; a GIF of two frames or more, counted by walking
+  its blocks, read further than other images' starts for that -- or, where
+  what was read ends first, a looping extension) -- is shown still, its
+  first frame, as a bitmap is one, and its line says so and to open it to
+  see it move.
 - *One the hub no longer keeps* (404) says so in its place; any other
   failure says it could not be shown.
 

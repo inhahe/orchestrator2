@@ -1709,35 +1709,58 @@ const Chat = (() => {
   }
 
   /** Draw again, at the width *list* (of the tool block *el*) has now, each
-   *  image in it drawn, or coming, at a width that is off by more than
-   *  _REFIT_CHANGE -- once its own size is known. */
+   *  image in it drawn for a width off by more than _REFIT_CHANGE -- once
+   *  its own size is known.  One on its way is started again at once; one
+   *  shown stays until the new one is shown in its place, and stays if that
+   *  cannot be. */
   function _refit(el, list) {
     const room = Math.max(0, list.clientWidth - 2);
     if (!list.isConnected || !room) return;
-    let redrawn = false;
     for (const box of list.querySelectorAll('.result-image-box')) {
       const canvas = box.querySelector('canvas.result-image');
       if (!canvas._natural) continue;
+      // Against the width it was drawn for, not the width decoded: a browser
+      // that decodes whole regardless has every image wider than that.
       const want = _drawnSize(canvas._natural.w, canvas._natural.h, room);
-      if (Math.abs(want.w - canvas.width) <= canvas.width * _REFIT_CHANGE) continue;
-      canvas._release();
-      box.replaceWith(_image(el, box._about, room));
-      redrawn = true;
+      if (Math.abs(want.w - canvas._drawnFor) <= canvas._drawnFor * _REFIT_CHANGE) continue;
+      if (box.classList.contains('loading')) {
+        canvas._release();
+        box.replaceWith(_image(el, box._about, room, canvas._natural));
+      } else {
+        if (canvas._next) canvas._next._release();
+        canvas._next = _image(el, box._about, room, canvas._natural, box)
+          .querySelector('canvas.result-image');
+      }
     }
-    if (redrawn) _reweigh(el);
+    _reweigh(el);
+  }
+
+  /** What the line under image *about* says of it: its size -- *natural*,
+   *  its own as shown, once known (decoding can turn a photo the hub sized
+   *  as stored) -- its type, its bytes, and whether it moves (it is shown
+   *  still, its first frame: a bitmap is one). */
+  function _aboutText(about, natural) {
+    const kb = about.bytes > 0 ? `, ${Math.round(about.bytes / 1024).toLocaleString('en-US')} KB` : '';
+    return (natural ? `${natural.w}×${natural.h} ` : '')
+      + (String(about.type || '').replace('image/', '') || 'image') + kb
+      + (about.animated === true ? ', animated: open it to see it move' : '');
   }
 
   /** Image *about* of the result of the tool block *el*, fetched now and
    *  drawn into a canvas at the size it is shown at in a place *room* CSS
    *  pixels wide (_drawnSize): the element that shows it, a link to it at
-   *  its own size, and what it is with a link to save it.  The canvas is
-   *  weighed (_imageWeight) as it will be drawn from the size the hub says,
-   *  then as it is; its _natural is its own size as shown, once known; its
-   *  _release lets go of all of it, on its way or drawn. */
-  function _image(el, about, room) {
+   *  its own size, and what it is with a link to save it.  *natural*: its
+   *  own size, if decoding has found it already (else the hub's).  With
+   *  *replacing*, an image box shown in the list, it is drawn out of the
+   *  list and takes that one's place once it is shown -- if that one is
+   *  still there; if it cannot be shown, that one stays.  The canvas is
+   *  weighed (_imageWeight) as it will be drawn, then as it is; its _natural
+   *  is its own size as shown, once known, and its _drawnFor the width it
+   *  was drawn for; its _release lets go of all of it, on its way or drawn,
+   *  and of one on its way to take its place (_next). */
+  function _image(el, about, room, natural = null, replacing = null) {
     const url = `/api/image?rid=${encodeURIComponent(Util.rid())}`
       + `&key=${encodeURIComponent(el._tool.id)}&n=${about.n}`;
-    const known = about.width > 0 && about.height > 0;
     const box = document.createElement('div');
     box.className = 'result-image-box loading';
     box._about = about;
@@ -1751,22 +1774,21 @@ const Chat = (() => {
     const save = box.querySelector('.result-image-save');
     save.href = url;
     save.download = `${el._tool.id}-${about.n + 1}.${_IMAGE_EXT[about.type] || 'png'}`;
-    const kb = about.bytes > 0 ? `, ${Math.round(about.bytes / 1024).toLocaleString('en-US')} KB` : '';
-    // An image that moves is shown still, its first frame: a bitmap is one.
-    box.querySelector('.result-image-about span').textContent =
-      (known ? `${about.width}×${about.height} ` : '')
-      + (String(about.type || '').replace('image/', '') || 'image') + kb
-      + (about.animated === true ? ', animated: open it to see it move' : '');
+    const line = box.querySelector('.result-image-about span');
     const canvas = box.querySelector('canvas');
     canvas.setAttribute('aria-label', `image ${about.n + 1} of the result`);
-    canvas._natural = known ? { w: about.width, h: about.height } : null;
-    const size = known ? _drawnSize(about.width, about.height, room) : null;
+    canvas._natural = natural
+      || (about.width > 0 && about.height > 0 ? { w: about.width, h: about.height } : null);
+    line.textContent = _aboutText(about, canvas._natural);
+    const size = canvas._natural ? _drawnSize(canvas._natural.w, canvas._natural.h, room) : null;
     // Of a size not known, no place until it comes (a canvas is 300x150).
     _sizeCanvas(canvas, size || { w: 0, h: 0, css: 0 });
+    canvas._drawnFor = size ? size.w : 0;
     canvas._weight = size ? _imageWeight(size.w, size.h) : 0;
     const job = new AbortController();
     canvas._release = () => {
       job.abort();
+      if (canvas._next) canvas._next._release();
       if (canvas._shown) canvas._shown.transferFromImageBitmap(null);
       canvas.width = 0;
       canvas.height = 0;
@@ -1774,12 +1796,24 @@ const Chat = (() => {
     };
     _showImage(canvas, url, size, room, job.signal).then(shown => {
       if (!shown) return;
+      // Drawn again: in the place of the one shown.  (One drawn again since,
+      // or whose block closed or went, was let go of with its fetch: it
+      // does not get here.)
+      if (replacing) {
+        const old = replacing.querySelector('canvas.result-image');
+        old._next = null;
+        old._release();
+        replacing.replaceWith(box);
+      }
       box.classList.remove('loading');
+      line.textContent = _aboutText(about, canvas._natural);
       canvas._weight = _imageWeight(canvas.width, canvas.height);
       _reweigh(el);
     }, err => {
       if (job.signal.aborted) return;
       canvas._release();
+      // One drawn again is out of the list until it is shown: putting this
+      // in its place puts it nowhere, and the one shown stays.
       const gone = document.createElement('div');
       gone.className = 'kept-gone';
       gone.textContent = err && err.status === 404 ? 'the hub no longer keeps this image'
@@ -1824,6 +1858,7 @@ const Chat = (() => {
       }
       // As decoded: a browser that decodes whole regardless has it shown
       // scaled.
+      canvas._drawnFor = want.w;
       _sizeCanvas(canvas, { css: want.css, w: bitmap.width, h: bitmap.height });
       const shown = canvas.getContext('bitmaprenderer');
       shown.transferFromImageBitmap(bitmap);

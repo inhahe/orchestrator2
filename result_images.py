@@ -27,8 +27,9 @@ from typing import Any
 #: decoding all of it (``describe_source``): first a little, where a PNG's,
 #: a GIF's and a WebP's dimensions are; then, for one whose dimensions were
 #: not in it, more -- a JPEG's come after its other markers, which a
-#: camera's EXIF thumbnail can push some tens of kilobytes in.  Multiples of
-#: 4, so each part decodes on its own.
+#: camera's EXIF thumbnail can push some tens of kilobytes in -- and for a
+#: GIF, whose second frame, if any, comes after its first one's data.
+#: Multiples of 4, so each part decodes on its own.
 _SNIFF_FIRST = 4 * 1024
 _SNIFF_B64 = 256 * 1024
 
@@ -153,24 +154,86 @@ def _jpeg_size(data: bytes) -> tuple[int, int] | None:
     return None
 
 
-#: The application extensions a GIF that moves carries -- a browser's
+#: The application extensions a GIF that loops carries -- a browser's
 #: (Netscape's) loop count, and the older ANIMEXTS -- right after its colour
 #: table: within the first few hundred bytes.
 _GIF_LOOPS = (b"NETSCAPE2.0", b"ANIMEXTS1.0")
 
 
 def animated(data: bytes) -> bool:
-    """Whether the image *data* says, in its start, that it moves: a WebP
-    whose extended header (VP8X) sets its animation flag, or a GIF with a
-    looping extension -- one a page shows still, as its first frame (a
-    decoded bitmap is one frame).  A GIF that plays its frames once, with
-    no such extension, is not told from a still one by its start."""
+    """Whether the image *data* -- all of it, or its start -- moves: one a
+    page shows still, as its first frame (a decoded bitmap is one frame).
+    A WebP whose extended header (VP8X) sets its animation flag; a PNG with
+    an animation control chunk (acTL, an APNG) before its image data; a GIF
+    with two frames or more -- or, for one whose start ends before that
+    says, a looping extension."""
     kind = image_type(data)
     if kind == "image/webp":
         return data[12:16] == b"VP8X" and len(data) > 20 and bool(data[20] & 0x02)
+    if kind == "image/png":
+        return _png_chunk_before_data(data, b"acTL")
     if kind == "image/gif":
-        return any(tag in data[:_SNIFF_FIRST] for tag in _GIF_LOOPS)
+        frames = _gif_frames(data)
+        if frames is None:
+            return any(tag in data for tag in _GIF_LOOPS)
+        return frames >= 2
     return False
+
+
+def _png_chunk_before_data(data: bytes, kind: bytes) -> bool:
+    """Whether the PNG *data* has a chunk of *kind* before its first image
+    data (IDAT), as far as it goes."""
+    i = 8
+    while i + 8 <= len(data):
+        (length,) = struct.unpack(">I", data[i:i + 4])
+        chunk = data[i + 4:i + 8]
+        if chunk == kind:
+            return True
+        if chunk == b"IDAT":
+            return False
+        i += 12 + length
+    return False
+
+
+def _gif_frames(data: bytes) -> int | None:
+    """How many frames the GIF *data* has, counted to two; None if *data*
+    ends before that is said (it is the start of one)."""
+    if len(data) < 13:
+        return None
+    flags = data[10]
+    i = 13 + (3 << ((flags & 7) + 1) if flags & 0x80 else 0)
+    frames = 0
+    while i < len(data):
+        block = data[i]
+        if block == 0x3B:                         # the trailer
+            return frames
+        if block == 0x21:                         # an extension: its label, its sub-blocks
+            i = _gif_past_sub_blocks(data, i + 2)
+        elif block == 0x2C:                       # a frame: its descriptor, colour table, data
+            if i + 10 > len(data):
+                return None
+            local = data[i + 9]
+            i += 10 + (3 << ((local & 7) + 1) if local & 0x80 else 0)
+            i = _gif_past_sub_blocks(data, i + 1)  # past the LZW minimum code size
+            frames += 1
+            if frames >= 2:
+                return frames
+        else:                                     # no block a GIF has: no more frames
+            return frames
+        if i is None:
+            return None
+    return None
+
+
+def _gif_past_sub_blocks(data: bytes, i: int) -> int | None:
+    """Where the sub-blocks of a GIF block starting at *i* end, past their
+    terminator; None if *data* ends first."""
+    while i < len(data):
+        size = data[i]
+        if size == 0:
+            return i + 1
+        i += size + 1
+    return None
 
 
 def describe(data: bytes | None) -> dict[str, Any] | None:
@@ -205,7 +268,10 @@ def describe_source(source: Any) -> dict[str, Any] | None:
             about = describe(base64.b64decode(head))
         except (binascii.Error, ValueError):
             return None
-        if about is None or "width" in about or len(head) == len(data):
+        # More, for a GIF too: whether it moves is told by its frames, which
+        # come after its first frame's data.
+        if (about is None or len(head) == len(data)
+                or ("width" in about and about["type"] != "image/gif")):
             break
     if about is not None:
         # Each 4 characters are 3 bytes, less what the padding stands for.
