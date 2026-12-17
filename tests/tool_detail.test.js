@@ -476,6 +476,81 @@ test('a Write\'s lines are counted alike in its header and its detail', () => {
   assert(kept === 'c.txt (120 lines)', kept);
 });
 
+// --- the side panel's row reads it from here ------------------------------------
+
+test('the side panel is given a call\'s input as its block has it', async () => {
+  const p = makePage().hear(edit('e1'));
+
+  const got = await p.win.Chat.toolInput('e1');
+
+  assert(JSON.stringify(got) === JSON.stringify(EDIT), JSON.stringify(got));
+  assert(!p.asked.length, 'an input sent whole was read from the hub');
+  assert(await p.win.Chat.toolInput('nobody') === null, 'a call this tab has no block of');
+});
+
+test('its fields the hub keeps are read whole, page after page, and laid over it', async () => {
+  const p = makePage().hear(keptEdit('e1', 6));
+
+  const reading = p.win.Chat.toolInput('e1');
+  const doc = JSON.stringify({ new_string: 'B\nC\nD.' });
+  const first = await p.answer(page(0, doc.slice(0, 10), doc.length - 10, 4));
+  assert(first.body.kind === 'input' && first.body.key === 'e1' && first.body.after === -1,
+         JSON.stringify(first.body));
+  const second = await p.answer(page(1, doc.slice(10), 0, 9));
+  assert(second.body.after === 0 && second.body.cursor === 4, JSON.stringify(second.body));
+  const got = await reading;
+
+  assert(got.new_string === 'B\nC\nD.' && got.old_string === EDIT.old_string, JSON.stringify(got));
+  assert(p.detail('e1').childNodes.length === 0, 'its block was drawn');
+});
+
+/** How the Promise *p* has settled so far: null, or ['ok', value] or
+ *  ['failed', error] -- read without waiting on it. */
+function outcome(p) {
+  const seen = { now: null };
+  p.then(v => { seen.now = ['ok', v]; }, e => { seen.now = ['failed', e]; });
+  return seen;
+}
+
+test('a whole text the hub no longer keeps is read as none', async () => {
+  const p = makePage();
+  const got = outcome(p.win.Util.readWhole('input', 'x1'));
+
+  await p.answer({ ok: false, error: 'not kept' });
+
+  assert(got.now && got.now[0] === 'ok' && got.now[1] === null, JSON.stringify(got.now));
+});
+
+test('a whole text of which a page could not be had is not read', async () => {
+  const p = makePage();
+  const got = outcome(p.win.Util.readWhole('input', 'x1'));
+  await p.answer(page(0, 'first ', 9, 4));
+
+  await p.fail();
+
+  assert(got.now && got.now[0] === 'failed', JSON.stringify(got.now));
+});
+
+test('a page that says more comes but brings nothing is not asked for again', async () => {
+  const p = makePage();
+  const got = outcome(p.win.Util.readWhole('input', 'x1'));
+
+  await p.answer({ ok: true, items: [], more: true, rest: 9, cursor: 0 });
+
+  assert(p.asked.length === 1, `asked ${p.asked.length} times`);
+  assert(got.now && got.now[0] === 'failed', JSON.stringify(got.now));
+});
+
+test('fields the hub no longer keeps stand for themselves', async () => {
+  const p = makePage().hear(keptEdit('e1'));
+
+  const reading = p.win.Chat.toolInput('e1');
+  await p.answer({ ok: false, error: 'not kept' });
+  const got = await reading;
+
+  assert(got.new_string === '(1,500 characters)', got.new_string);
+});
+
 (async () => {
   for (const [name, fn] of queue) {
     ran++;

@@ -167,7 +167,7 @@ from commands import (
     run_immediate_command,
 )
 from tool_manager import (
-    agent_texts_snapshot, format_tool_header, mark_agent_seen, unseen_in_rows,
+    agent_texts_snapshot, mark_agent_seen, unseen_in_rows,
 )
 from theme import (
     Theme,
@@ -1312,7 +1312,7 @@ async def _propagate_login_to_siblings(
             await other.broadcast({
                 "type": "status_update",
                 "status": state_to_status_dict(other.state, other.config),
-                "panels": _enrich_panels(state_to_panels_dict(other.state)),
+                "panels": state_to_panels_dict(other.state),
             })
         except Exception as exc:
             log.warning("sibling login-propagate broadcast failed: %r", exc)
@@ -1452,7 +1452,7 @@ async def _watch_login(rt: "SessionRuntime", method: str = "claudeai") -> None:
             await rt.broadcast({
                 "type": "status_update",
                 "status": state_to_status_dict(state, config),
-                "panels": _enrich_panels(state_to_panels_dict(state)),
+                "panels": state_to_panels_dict(state),
             })
             # The re-login rewrote the *shared* <config-dir>/.credentials.json,
             # so every OTHER live session on the same config dir is now
@@ -1788,18 +1788,6 @@ async def _ack_prompt(ws: WebSocket, msg: dict[str, Any],
 
 
 # ---------------------------------------------------------------------------
-# Panel enrichment — add headers to active_tools for the frontend
-# ---------------------------------------------------------------------------
-
-def _enrich_panels(panels: dict[str, Any]) -> dict[str, Any]:
-    """Add ``header`` dicts to active_tools entries for the frontend."""
-    for t in panels.get("active_tools", []):
-        if "header" not in t:
-            t["header"] = format_tool_header(t.get("name", "?"), t.get("input") or {})
-    return panels
-
-
-# ---------------------------------------------------------------------------
 # Status ticker — periodic status + panel pushes
 # ---------------------------------------------------------------------------
 
@@ -1871,7 +1859,7 @@ async def _tick_runtime(rt: SessionRuntime) -> bool:
     out = ws_channel.Outgoing({
         "type": "status_update",
         "status": state_to_status_dict(st, cfg),
-        "panels": _enrich_panels(state_to_panels_dict(st)),
+        "panels": state_to_panels_dict(st),
     })
     sig = out.text
     sent = False
@@ -2524,7 +2512,7 @@ async def _load_runtime_title(
         await rt.broadcast({
             "type": "status_update",
             "status": state_to_status_dict(st, cfg),
-            "panels": _enrich_panels(state_to_panels_dict(st)),
+            "panels": state_to_panels_dict(st),
         })
         await _push_session_list()
     except Exception:
@@ -5682,7 +5670,7 @@ async def _resume_ws(ws: WebSocket, rt: SessionRuntime,
         ws_channel.send(ws, {
             "type": "status_update",
             "status": state_to_status_dict(state, config),
-            "panels": _enrich_panels(state_to_panels_dict(state)),
+            "panels": state_to_panels_dict(state),
         })
     for msg in missed:
         ws_channel.send(ws, msg)
@@ -6235,7 +6223,7 @@ async def _send_initial_state(ws: WebSocket) -> None:
                        "epoch": rt.epoch, "seq": rt.seq, "hears": HUB_HEARS})
 
     # Status + panels.
-    panels = _enrich_panels(state_to_panels_dict(state))
+    panels = state_to_panels_dict(state)
     await send_to(ws, {
         "type": "status_update",
         "status": state_to_status_dict(state, config),
@@ -7353,7 +7341,7 @@ async def _dispatch_ws_message(ws: WebSocket, msg: dict[str, Any]) -> None:
             for m in result.messages:
                 await send_to(ws, m)
             if result.state_updates:
-                panels = _enrich_panels(state_to_panels_dict(state))
+                panels = state_to_panels_dict(state)
                 await broadcast({
                     "type": "status_update",
                     "status": state_to_status_dict(state, config),

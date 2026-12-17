@@ -12798,6 +12798,114 @@ LAUNCHSECRET_MUTATIONS = [
      "            pass\n"),
 ]
 
+# A tool's row in the side panel is sent its summary line, never its input
+# (it goes to every tab in every status update), and its detail is read from
+# the chat's block of the call when it is opened.  tests/test_panel_rows.py,
+# tests/tool_panel.test.js, tests/tool_detail.test.js.
+PANELROWS_TOOLS_MUTATIONS = [
+    ("a row is made no header",
+     "        \"header\": row_header(name, inp),\n",
+     ""),
+
+    ("a long text in a row is not cut",
+     "        return text if len(text) <= ROW_TEXT_CHARS else text[:ROW_TEXT_CHARS] + \"…\"\n",
+     "        return text\n"),
+
+    ("what is no plain number goes as it is",
+     "        if value is None or (isinstance(value, (bool, int, float)) and abs(value) < 1e15):\n",
+     "        if not isinstance(value, str):\n"),
+
+    ("a number of any length goes as it is",
+     "        if value is None or (isinstance(value, (bool, int, float)) and abs(value) < 1e15):\n",
+     "        if value is None or isinstance(value, (bool, int, float)):\n"),
+]
+
+PANELROWS_STATE_MUTATIONS = [
+    ("a running row is sent its input",
+     "            \"header\": info.get(\"header\") or {\"name\": info.get(\"name\")},\n            \"started_at\"",
+     "            \"header\": info.get(\"header\") or {\"name\": info.get(\"name\")},\n"
+     "            \"input\": info.get(\"input\"),\n            \"started_at\""),
+
+    ("a finished row is sent its input",
+     "            \"header\": info.get(\"header\") or {\"name\": info.get(\"name\")},\n            \"duration\"",
+     "            \"header\": info.get(\"header\") or {\"name\": info.get(\"name\")},\n"
+     "            \"input\": info.get(\"input\"),\n            \"duration\""),
+
+    ("a row whose record has no header is sent none",
+     "            \"header\": info.get(\"header\") or {\"name\": info.get(\"name\")},\n            \"started_at\"",
+     "            \"header\": info.get(\"header\"),\n            \"started_at\""),
+]
+
+PANELROWS_PANELS_MUTATIONS = [
+    ("a row's title is its input",
+     "                    title=\"${_esc(`${name} ${summary}`.trim())}\">\n",
+     "                    title=\"${_esc(JSON.stringify(t.input || {}).substring(0, 200))}\">\n"),
+
+    ("an opened row reads no detail",
+     "          _readToolDetail(rows.get(tid));\n",
+     ""),
+
+    ("a closed row keeps its detail",
+     "          _toolDetails.delete(tid);\n          pre.textContent = '';\n",
+     "          pre.textContent = '';\n"),
+
+    ("a detail that comes after its row closed is drawn",
+     "      if (!_expandedTools.has(tid) || _toolDetails.get(tid) !== null) return;\n",
+     ""),
+
+    ("a detail read is not kept through a rebuild",
+     "      _toolDetails.set(tid, text);\n",
+     ""),
+
+    ("the input a row came with is never used",
+     "    const inp = input || t.input;\n",
+     "    const inp = input;\n"),
+
+    ("a Bash row's detail is its input, not its command",
+     "    if (name === 'Bash' && inp && inp.command) return String(inp.command);\n",
+     ""),
+
+    ("a row the chat has no input for shows nothing",
+     "    return `${name} ${_toolSummary(t)}`.trim();\n  }\n",
+     "    return '';\n  }\n"),
+
+    ("an input that could not be read is not said to be",
+     "                  () => draw(_toolDetail(t, null) + '\\n(its input could not be read from the hub)'));\n",
+     "                  () => draw(_toolDetail(t, null)));\n"),
+]
+
+TOOLINPUT_CHAT_MUTATIONS = [
+    ("the panel is given the input as sent, its kept fields unread",
+     "    if (!t.kept) return Promise.resolve(t.input);\n",
+     "    return Promise.resolve(t.input);\n"),
+
+    ("the kept fields are not laid over what was sent",
+     "      return fields && typeof fields === 'object' ? { ...t.input, ...fields } : t.input;\n",
+     "      return t.input;\n"),
+
+    ("a call the chat has no block of throws",
+     "    if (!el || !el._tool) return Promise.resolve(null);\n    const t = el._tool;\n    if (!t.kept)",
+     "    const t = el._tool;\n    if (!t.kept)"),
+]
+
+READWHOLE_UTIL_MUTATIONS = [
+    ("only the first page is read",
+     "          if (reader.more) reader.next();\n          else resolve(got);\n",
+     "          resolve(got);\n"),
+
+    ("a text no longer kept is read as empty",
+     "        if (how === 'gone') {\n          resolve(null);\n",
+     "        if (how === 'gone') {\n          resolve('');\n"),
+
+    ("a page that could not be had is read as the end",
+     "          reject(new Error(`could not read ${kind} ${key}`));\n",
+     "          resolve(got);\n"),
+
+    ("a page that brings nothing is asked for again",
+     "        } else if (reader.more && !page.items.length) {\n",
+     "        } else if (false) {\n"),
+]
+
 # The images in a tool's result are kept on the hub, and fetched as their own
 # bytes when the block is opened.  tests/test_result_images.py.
 IMAGES_MODULE_MUTATIONS = [
@@ -14192,6 +14300,16 @@ TARGETS = {
                     LAUNCHFLAGS_MUTATIONS, "pytest"),
     "launchsecret": ("server.py", "tests/test_launch_errors.py",
                      LAUNCHSECRET_MUTATIONS, "pytest"),
+    "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
+                        PANELROWS_TOOLS_MUTATIONS, "pytest"),
+    "panelrows-state": ("state.py", "tests/test_panel_rows.py",
+                        PANELROWS_STATE_MUTATIONS, "pytest"),
+    "panelrows-panels": ("static/panels.js", "tests/tool_panel.test.js",
+                         PANELROWS_PANELS_MUTATIONS, "node"),
+    "toolinput-chat": ("static/chat.js", "tests/tool_detail.test.js",
+                       TOOLINPUT_CHAT_MUTATIONS, "node"),
+    "readwhole-util": ("static/util.js", "tests/tool_detail.test.js",
+                       READWHOLE_UTIL_MUTATIONS, "node"),
 }
 
 

@@ -177,15 +177,18 @@ let the log's place come from the environment (say
 `ORCH2_LAUNCH_ERROR_LOG`), and have the tests point it, and the servers they
 start, at `tmp_path`.
 
-## The side panel sends a running tool's whole input every time it is sent — OPEN (2026-12-17)
+## The side panel sent a running tool's whole input every time it was sent — FIXED (2026-12-17)
 
-`state.state_to_panels_dict` puts each running tool's `input`, and each
-just-finished one's, whole into every panel broadcast, and `panels.js` shows
-it (`_toolDetail`, the title attribute). A tool block's input is now sent
-bounded (`tool_manager.sent_input`), but a long Write or an agent's prompt
-still goes whole to every tab, again on every panel update while it runs.
-The fix: send the panel `sent_input`'s version, and let its detail say how
-long a kept field is (or read it, as the chat's block does).
+`state.state_to_panels_dict` put each running tool's `input`, and each
+just-finished one's, whole into every panel broadcast -- every two seconds
+while anything runs -- and `panels.js` showed it (`_toolDetail`, the title
+attribute): a long Write or an agent's prompt went whole to every tab on
+every tick (six calls of 1 M characters made each update 9.5 M). Now a row
+is sent its header alone, each text in it cut to 200 characters
+(`tool_manager.row_header`), and its detail is read from the chat's block of
+the call when the row is opened (`Chat.toolInput`). design.md §7, "A tool's
+row in the side panel is its summary line"; tests
+`tests/test_panel_rows.py`, `tests/tool_panel.test.js`.
 
 ## The first JS suite of a full run can take minutes on a busy D: — runner FIXED; the slowness FIXED (2026-12-17)
 

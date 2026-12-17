@@ -133,6 +133,11 @@ const Panels = (() => {
   // tool_use_ids whose detail is currently expanded inline.  Persisted across
   // the frequent status_update re-renders so an open tool stays open.
   const _expandedTools = new Set();
+  // The detail of each open row: its text once read (_readToolDetail), null
+  // while it is read.  A row is sent its summary line only, never its input
+  // (state.py state_to_panels_dict): the detail is read from the chat's
+  // block of the call when the row opens, and let go of when it closes.
+  const _toolDetails = new Map();
   let _lastToolsSig = null;
 
   function _renderTools(tools) {
@@ -143,6 +148,7 @@ const Panels = (() => {
 
     if (tools.length === 0) {
       _expandedTools.clear();
+      _toolDetails.clear();
       _setHTML(elToolsBody, '<div class="panel-empty">No active tools</div>');
       _lastToolsSig = '';
       return;
@@ -151,7 +157,10 @@ const Panels = (() => {
     // Drop expanded ids for tools that have disappeared.
     const liveIds = new Set(tools.map(t => t.tool_use_id || ''));
     for (const id of [..._expandedTools]) {
-      if (!liveIds.has(id)) _expandedTools.delete(id);
+      if (!liveIds.has(id)) {
+        _expandedTools.delete(id);
+        _toolDetails.delete(id);
+      }
     }
 
     // Skip rebuilding when nothing material changed (see _renderBg for the
@@ -162,6 +171,7 @@ const Panels = (() => {
     if (sig === _lastToolsSig) return;
     _lastToolsSig = sig;
 
+    const rows = new Map();
     let html = '';
     for (const t of tools) {
       const statusCls = t.status || 'running';
@@ -171,9 +181,9 @@ const Panels = (() => {
       const summary = _toolSummary(t);
       const dur = _ranFor(t);
       const tid = t.tool_use_id || '';
-      const detail = _toolDetail(t);
-      const expandable = !!detail;
+      const expandable = !!tid;
       const open = expandable && _expandedTools.has(tid);
+      if (expandable) rows.set(tid, t);
 
       const itemCls = statusCls
         + (expandable ? ' expandable' : '')
@@ -183,13 +193,14 @@ const Panels = (() => {
         : '';
 
       html += `<div class="panel-item ${itemCls}" data-tool-id="${_esc(tid)}"
-                    title="${_esc(JSON.stringify(t.input || {}).substring(0, 200))}">
+                    title="${_esc(`${name} ${summary}`.trim())}">
         <span class="item-icon">${icon}</span>
         <span class="item-name">${_esc(name)} ${_esc(summary)}</span>
         <span class="item-time">${_esc(dur)}</span>
         ${caret}
       </div>`;
       if (expandable) {
+        const detail = open ? (_toolDetails.get(tid) ?? 'loading\u2026') : '';
         html += `<div class="panel-item-detail${open ? ' open' : ''}" data-tool-detail="${_esc(tid)}"><pre>${_esc(detail)}</pre></div>`;
       }
     }
@@ -209,21 +220,53 @@ const Panels = (() => {
         el.classList.toggle('expanded', nowOpen);
         const caret = el.querySelector('.item-caret');
         if (caret) caret.textContent = nowOpen ? '\u25BC' : '\u25B6';
-        if (nowOpen) _expandedTools.add(tid);
-        else _expandedTools.delete(tid);
+        const pre = detail.querySelector('pre');
+        if (nowOpen) {
+          _expandedTools.add(tid);
+          pre.textContent = 'loading\u2026';
+          _readToolDetail(rows.get(tid));
+        } else {
+          _expandedTools.delete(tid);
+          _toolDetails.delete(tid);
+          pre.textContent = '';
+        }
       });
     });
   }
 
-  /** Full inline detail for a tool: the command for Bash, else its input. */
-  function _toolDetail(t) {
-    const inp = t.input;
+  /** Read the detail of the tool row *t*, just opened, and draw it into the
+   *  row if that is still open: the call's input, from the chat's block of
+   *  it (Chat.toolInput) -- or, from a hub older than this page, the input
+   *  its row was sent with.  A rebuild of the panel meanwhile draws
+   *  "loading…" in its place until it comes. */
+  function _readToolDetail(t) {
+    const tid = t.tool_use_id;
+    _toolDetails.set(tid, null);
+    const draw = (text) => {
+      // Closed since: whatever was read is no row's.
+      if (!_expandedTools.has(tid) || _toolDetails.get(tid) !== null) return;
+      _toolDetails.set(tid, text);
+      const pre = elToolsBody.querySelector(
+        '.panel-item-detail' + _sel('data-tool-detail', tid) + ' pre');
+      if (pre) pre.textContent = text;
+    };
+    const fromChat = typeof Chat !== 'undefined' && Chat.toolInput
+      ? Chat.toolInput(tid) : Promise.resolve(null);
+    fromChat.then(input => draw(_toolDetail(t, input)),
+                  () => draw(_toolDetail(t, null) + '\n(its input could not be read from the hub)'));
+  }
+
+  /** The inline detail of the tool row *t*, from its *input* (null: none to
+   *  hand): the command for Bash, else the input; failing both, the row's
+   *  own line. */
+  function _toolDetail(t, input) {
+    const inp = input || t.input;
     const name = t.name || (t.header && t.header.name) || '';
     if (name === 'Bash' && inp && inp.command) return String(inp.command);
     if (inp && typeof inp === 'object' && Object.keys(inp).length) {
       try { return JSON.stringify(inp, null, 2); } catch (e) { /* fall through */ }
     }
-    return _toolSummary(t);
+    return `${name} ${_toolSummary(t)}`.trim();
   }
 
   function _toolSummary(t) {

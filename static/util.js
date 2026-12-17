@@ -245,6 +245,30 @@ const Util = (() => {
     });
   };
 
+  /** The whole of a text the hub keeps (a TextReader's *kind* and *key*),
+   *  read from its start page after page: a Promise of it, or of null if
+   *  the hub keeps it no longer; rejected if a page could not be read. */
+  function readWhole(kind, key) {
+    return new Promise((resolve, reject) => {
+      let got = '';
+      new TextReader(kind, key, (reader, how, page) => {
+        if (how === 'gone') {
+          resolve(null);
+        } else if (how === 'failed') {
+          reject(new Error(`could not read ${kind} ${key}`));
+        } else if (reader.more && !page.items.length) {
+          // More is said to come, after a page that brought none: asking
+          // again would ask for the same page for ever.
+          reject(new Error(`no progress reading ${kind} ${key}`));
+        } else {
+          got += page.items.map(i => i.text).join('');
+          if (reader.more) reader.next();
+          else resolve(got);
+        }
+      }).next();
+    });
+  }
+
   return { formatDuration, STATE_COLOUR_VARS, restsIdle, stateColourVar, knowsState,
-           rid, postJSON, TextPager, TextReader };
+           rid, postJSON, TextPager, TextReader, readWhole };
 })();

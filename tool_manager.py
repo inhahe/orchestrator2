@@ -116,6 +116,32 @@ def format_tool_header(name: str, inp: dict[str, Any]) -> dict[str, Any]:
     return header
 
 
+# A tool call's row in the side panel goes to every tab in every status update
+# -- every two seconds while anything runs, as a running session's clock
+# changes the snapshot (server._tick_runtime) -- so it carries what the row
+# draws, its summary line, and not the call's input: that reaches a tab once,
+# with the call's block in the chat (sent_input), and the row's detail is read
+# from there when the row is opened.  The summary is the header the block
+# shows (format_tool_header), each text in it at most this long.
+ROW_TEXT_CHARS = 200
+
+
+def row_header(name: str, inp: Any) -> dict[str, Any]:
+    """The header a side panel's row of a call of the tool *name* is sent,
+    *inp* its input as the model wrote it: ``format_tool_header``'s, each
+    text in it cut to ``ROW_TEXT_CHARS`` (an ellipsis says so), and any
+    value that is not a plain number written as text and cut the same --
+    so that a row's size does not follow its input's."""
+    def cut(value: Any) -> Any:
+        if value is None or (isinstance(value, (bool, int, float)) and abs(value) < 1e15):
+            return value
+        text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False,
+                                                                default=str)
+        return text if len(text) <= ROW_TEXT_CHARS else text[:ROW_TEXT_CHARS] + "…"
+    header = format_tool_header(name, inp if isinstance(inp, dict) else {})
+    return {key: cut(value) for key, value in header.items()}
+
+
 def format_tool_use_msg(
     state: State,
     name: str,
@@ -369,6 +395,8 @@ def register_tool_use(
     state.active_tools[tool_use_id] = {
         "name": name,
         "input": inp,
+        # What its row in the side panel is sent (row_header), made once.
+        "header": row_header(name, inp),
         "started_at": started,
         "seq": seq,
         "parent_id": parent_id,

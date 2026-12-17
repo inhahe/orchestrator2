@@ -1380,15 +1380,17 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
 def state_to_panels_dict(state: State) -> dict[str, Any]:
     """Produce the JSON-serialisable blob for the three side panels."""
 
-    # Active (foreground) tools — filter to Bash for the Bash Commands panel;
-    # send all for the generic Tasks panel.
+    # Active (foreground) tools.  A row is what it draws, its summary line
+    # (tool_manager.row_header), never the tool's input: this goes to every
+    # tab in every status update, and the input reaches a tab once, with the
+    # call's block in the chat.
     active_tools_list = []
     for tool_id, info in state.active_tools.items():
         active_tools_list.append({
             "tool_use_id": tool_id,
             "seq": info.get("seq"),
             "name": info.get("name"),
-            "input": info.get("input"),
+            "header": info.get("header") or {"name": info.get("name")},
             "started_at": info.get("started_at"),
             "is_background": info.get("is_background", False),
         })
@@ -1431,7 +1433,7 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
             "tool_use_id": tool_id,
             "seq": info.get("seq"),
             "name": info.get("name"),
-            "input": info.get("input"),
+            "header": info.get("header") or {"name": info.get("name")},
             "duration": info.get("duration"),
             "is_error": info.get("is_error", False),
         })

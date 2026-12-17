@@ -5341,6 +5341,52 @@ Mutation targets `images-module`, `images-tools`, `images-bridge`,
 `tools/measure_tab_memory.py --scenario screenshots` drives either page:
 it waits for an `<img>` to decode, or a canvas's box to stop loading.
 
+### A tool's row in the side panel is its summary line
+
+The panels go to every tab in every status update (`state_to_panels_dict`,
+sent by `server._tick_runtime` whenever the snapshot changes -- every two
+seconds while anything runs, as a running session's clock changes it). A
+running or just-finished tool's row carried the call's whole input, so a
+long Write's content or an agent's prompt went to every tab again on every
+tick for as long as it ran: with six calls of 1 M characters running, each
+update was 9.5 M characters.
+
+**The hub** sends a row what it draws and no more: its `tool_use_id`, `seq`,
+`name`, times, and `header` -- the header its block in the chat shows
+(`format_tool_header`), each text in it cut to `ROW_TEXT_CHARS` (200) with an
+ellipsis, and any value that is not a plain number written as text and cut
+the same (`tool_manager.row_header`). It is made once, when the call is
+registered (`register_tool_use`), and kept on its record; a record with none
+is sent `{"name": ...}`. The update a tab is sent is then the same length
+for an input of 10 K characters as of 1 M (pinned by
+`tests/test_panel_rows.py`, through `_tick_runtime`). Every sender of the
+panels gets the header now: `server._enrich_panels`, which made it from the
+input for some of them, is gone.
+
+**The page** (`panels.js` `_renderTools`) draws the row from its header --
+its title the same line, no longer the input's JSON. Opening a row reads its
+detail (`_readToolDetail`): the call's input from the chat's block of it
+(`Chat.toolInput`), which had the input once, with the call (`sent_input`),
+and reads the fields the hub keeps of it whole (`Util.readWhole`, kind
+`input`) -- the block's own on-open path. "loading…" stands in its place
+meanwhile, through a rebuild of the panel too; closing the row lets go of
+it, and a read that comes after it closed is drawn nowhere. The detail is
+the command for Bash, else the input's JSON; failing that (a call the chat
+has no block of), the row's own line, and a read that failed says so.
+
+**A page and a hub of different ages.** A hub from before this sends each
+row its `input` (and a `header` to some): this page uses that input where
+the chat has no block. A page from before this on a hub of this code draws
+the row's line, and as its detail the same line.
+
+Tests: `tests/test_panel_rows.py` (the update's size, the row's line, the
+cut, a finished row, a record without a header), `tests/tool_panel.test.js`
+(the row, its detail read on opening, through a rebuild, let go of, a read
+too late, a failure, an older hub), `tests/tool_detail.test.js`
+(`Chat.toolInput` and `Util.readWhole`). Mutation targets
+`panelrows-tools`, `panelrows-state`, `panelrows-panels`,
+`toolinput-chat`, `readwhole-util`.
+
 ### The list is bounded by its text, not only by its count
 
 The chat's list (`#messages`) is trimmed from its oldest end by two rules,

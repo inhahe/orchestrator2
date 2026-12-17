@@ -62,7 +62,6 @@ def _stub_serialisers(monkeypatch):
     monkeypatch.setattr(server, "state_to_status_dict",
                         lambda st, cfg: dict(box))
     monkeypatch.setattr(server, "state_to_panels_dict", lambda st: {})
-    monkeypatch.setattr(server, "_enrich_panels", lambda p: p)
     return box
 
 
@@ -112,7 +111,6 @@ def test_a_change_in_the_panels_blob_also_broadcasts(monkeypatch):
     monkeypatch.setattr(server, "state_to_status_dict", lambda st, cfg: {})
     monkeypatch.setattr(server, "state_to_panels_dict",
                         lambda st: {"todos": list(todos)})
-    monkeypatch.setattr(server, "_enrich_panels", lambda p: p)
 
     async def go():
         await server._tick_runtime(rt)
