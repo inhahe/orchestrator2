@@ -5377,6 +5377,8 @@ meanwhile, through a rebuild of the panel too; closing the row lets go of
 it, and a read that comes after it closed is drawn nowhere. The detail is
 the command for Bash, else the input's JSON; failing that (a call the chat
 has no block of), the row's own line, and a read that failed says so.
+`Panels.held()` says how many details (and whole background commands,
+below) the open rows hold: none for a closed row, which the tests check.
 
 **A page and a hub of different ages.** A hub from before this sends each
 row its `input` (and a `header` to some): this page uses that input where

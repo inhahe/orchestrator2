@@ -66,6 +66,7 @@ function makePage({ chat = true } = {}) {
   Panels.init();
   const page = {
     win, reads, posts, answers,
+    held() { return Panels.held(); },
     show(active, completed = []) {
       Panels.update({ active_tools: active, completed_tools: completed });
       return page;
@@ -165,8 +166,10 @@ test('closing a row lets go of its detail; opened again, it is read again', asyn
   p.click('w1');
   await p.answer({ content: 'first' });
 
+  assert(p.held().toolDetails === 1, JSON.stringify(p.held()));
   p.click('w1');
   assert(p.detail('w1').textContent === '', 'a closed row keeps its detail');
+  assert(p.held().toolDetails === 0, `a closed row holds ${JSON.stringify(p.held())}`);
   p.click('w1');
 
   assert(p.reads.length === 1, 'not read again');
@@ -274,6 +277,7 @@ test('the whole stays through a rebuild, and goes when the row closes', async ()
 
   p.clickBg('k1');
   assert(p.bgCommand('k1') === `${START}… (500 more characters)`, p.bgCommand('k1').slice(-40));
+  assert(p.held().bgCommands === 0, `a closed row holds ${JSON.stringify(p.held())}`);
 });
 
 test('a whole that comes after its row closed is drawn nowhere', async () => {

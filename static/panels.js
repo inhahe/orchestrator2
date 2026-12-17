@@ -1768,6 +1768,13 @@ const Panels = (() => {
     });
   }
 
+  /** What the panels hold of what their open rows read from the hub: how
+   *  many tool details, and whole background commands (read, or being
+   *  read).  A closed row holds none. */
+  function held() {
+    return { toolDetails: _toolDetails.size, bgCommands: _bgCommands.size };
+  }
+
   return { init, update, updateQueue, setBusy, agentTexts, agentText,
-           agentDismissed, hubHears };
+           agentDismissed, hubHears, held };
 })();
