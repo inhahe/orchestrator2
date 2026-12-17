@@ -476,6 +476,21 @@ test('a Write\'s lines are counted alike in its header and its detail', () => {
   assert(kept === 'c.txt (120 lines)', kept);
 });
 
+test('fields read whole for a block trimmed away are read no further', async () => {
+  // A whole read asks for page after page: for a block no longer in the
+  // list, the next page is not asked for, and nothing is drawn.
+  const p = makePage();
+  p.win.Chat.setMaxDomMessages(5);
+  p.hear(keptEdit('e1', 6));
+  p.toggle(p.block('e1'));
+  for (let i = 0; i < 10; i++) p.hear({ type: 'assistant_text', delta: false, content: `m${i}` });
+  assert(!p.block('e1'), 'the block is still there');
+
+  await p.answer(page(0, '{"new_st', 9, 4));
+
+  assert(p.asked.length === 1, `asked ${p.asked.length} times for a block gone`);
+});
+
 // --- a whole text, read page after page (Util.readWhole: the side panels) ----
 
 test('a whole text is read from its start, page after page', async () => {

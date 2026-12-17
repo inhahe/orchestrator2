@@ -473,20 +473,45 @@ test('a block the user closed is out of the order', async () => {
   assert(p.shown(p.block('a')).length === budget / 2, 'the block being read let go');
 });
 
-test('a reply trimmed away while it streams counts nothing when it ends', () => {
-  // Review, 2026-12-17: a system message does not end the stream, so a
-  // count trim can take the reply streaming above it; its end then weighed
-  // an element no longer in the list.
+test('a reply still streaming is not trimmed away, nor what came after it', () => {
+  // A system message does not end the stream: a trim past the count must
+  // stop short of the reply, or what streams on into it is seen by nobody.
   const p = makePage();
   p.Chat.setMaxDomMessages(5);
+  p.hear(said(0, 10)).hear(said(1, 10));
   p.hear({ type: 'assistant_text', delta: true, content: 's'.repeat(50000) });
   for (let i = 0; i < 10; i++) p.hear({ type: 'system_msg', content: `note ${i}` });
-  assert(p.Chat.held().trimmed > 0, 'nothing was trimmed');
-  const held = p.held();
+  assert(p.Chat.held().trimmed === 2, `${p.Chat.held().trimmed} went, not the 2 before it`);
+  const before = p.held();
 
+  p.hear({ type: 'assistant_text', delta: true, content: 't'.repeat(10) });
   p.hear({ type: 'turn_end', status: 'success' });
 
-  assert(p.held() - held < 1000, `took ${p.held() - held} characters for a reply gone`);
+  const reply = p.el.querySelector('.msg-assistant');
+  assert(reply && reply.textContent === 's'.repeat(50000) + 't'.repeat(10), 'the reply went');
+  assert(p.held() - before >= 50010 && p.held() - before < 50100,
+         `counted ${p.held() - before} for it`);
+});
+
+test('a question trimmed away, answered, counts nothing for it', () => {
+  // Its answer draws its block again: one no longer in the list must not
+  // take off, or add, what the trim already took off whole (_gone).
+  const p = makePage();
+  p.Chat.setMaxDomMessages(3);
+  p.hear({ type: 'tool_use', tool_use_id: 'q1', name: 'AskUserQuestion', status: 'running',
+           input: { questions: [{ question: 'Which one?', header: 'Pick', multiSelect: false,
+                                  options: [{ label: 'A', description: 'a' }] }] } });
+  p.hear({ type: 'tool_result', tool_use_id: 'q1', is_error: true, awaiting_reply: true,
+           content: "AskUserQuestion isn't supported in this interface, so it was not run." });
+  for (let i = 0; i < 6; i++) p.hear({ type: 'system_msg', content: `note ${i}` });
+  assert(!p.block('q1'), 'the question is still there');
+
+  p.hear({ type: 'user_message', content: 'A' });
+
+  // What the list counts is what it holds: its messages, all of them text.
+  const shown = [...p.el.children].filter(c => !c.classList.contains('msg-trimmed'))
+    .reduce((n, c) => n + c.textContent.length, 0);
+  assert(p.held() === shown, `counts ${p.held()} for ${shown} shown`);
 });
 
 test('so the block opened before a closed one is still the one opened last', () => {

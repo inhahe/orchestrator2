@@ -5159,11 +5159,11 @@ not: left open near the top, it would stop the trim there (review,
 2026-12-17). The budget closes the others oldest first, but for the one
 opened last. And a message trimmed away, or cleared, counts nothing more
 (`_letGo`: `el._gone`, which `_hold` heeds): a page or an image still on its
-way for it added back what the trim had taken off (review), and so did the
-end of a reply streamed into it -- a system message does not end the
-stream, so a count trim can take the reply above it -- or an answer to a
-question in it (review, 2026-12-17). Its images stop coming besides
-(`_releaseImages`), as do those of a result drawn again over them.
+way for it added back what the trim had taken off (review), and so did an
+answer to a question it asked (review, 2026-12-17). Its images stop coming
+besides (`_releaseImages`), as do those of a result drawn again over them,
+and a page read whole for a block no longer in the list asks for no more
+(`_onKeptPage`). A reply still streaming is never trimmed (next section).
 
 **The hub.** An input's field longer than `tool_manager.INPUT_SENT_CHARS`
 (1,000 characters: a string's own, else its JSON's -- a long list of todos)
@@ -5459,6 +5459,10 @@ for two costs (`chat.js` `_trimNow`):
 - **How many** (`--max-dom-messages`, default 2,000; 0 turns it off): a
   forced layout is O(elements), some dozens a message; at 2,000 a layout
   measured 12 ms. It removes a batch of 400 past the cap.
+- Neither takes a reply still streaming (`_streamingEl`), nor what came
+  after it: a system message does not end the stream, and what streams on
+  into a reply taken away would be drawn into an element nobody sees
+  (review, 2026-12-17).
 - **How much text** (`SCROLLBACK_CHARS`, 8,000,000 characters; always on).
   The page counts what each message drew (`_weigh`: its `textContent`'s
   length, once drawn; a streamed reply when it ends; a `/btw` answer as it

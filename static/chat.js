@@ -897,8 +897,8 @@ const Chat = (() => {
    *  (negative: let go of). */
   function _hold(el, n) {
     // One trimmed away or cleared was taken off whole (_gone): whatever
-    // still comes for it -- the end of a reply streamed into it, an answer
-    // to a question in it, a page -- counts for nothing.
+    // still comes for it -- an answer to a question it asked, an image or a
+    // page on its way -- counts for nothing.
     if (!n || el._gone) return;
     el._held = (el._held || 0) + n;
     _heldChars += n;
@@ -974,12 +974,19 @@ const Chat = (() => {
     let top = _reading();
     while (top && top.parentElement !== elMessages) top = top.parentElement;
     if (top) stop = Math.min(stop, Array.prototype.indexOf.call(kids, top) - first);
+    // Neither ever takes a reply still streaming, nor what came after it: a
+    // system message does not end the stream, and what streams on into a
+    // reply taken away is seen by nobody.
+    let last = n - 1;
+    if (_streamingEl && _streamingEl.parentElement === elMessages) {
+      last = Math.min(last, Array.prototype.indexOf.call(kids, _streamingEl) - first);
+    }
     const over = _counted() > SCROLLBACK_CHARS;
     const target = SCROLLBACK_CHARS * (1 - _TRIM_SLACK);
     let left = _counted();
     let removed = 0;
     let take = 0;
-    while (take < n - 1 && (take < remove || (over && take < stop && left > target))) {
+    while (take < last && (take < remove || (over && take < stop && left > target))) {
       const held = _heldIn(kids[first + take]);
       left -= held;
       removed += held;
@@ -1027,11 +1034,12 @@ const Chat = (() => {
   }
 
   /** *node*, a child of the list, is going: what it held is taken off the
-   *  count with it, so it and the messages in it count nothing more
-   *  (_hold), and its images stop coming, or are let go of. */
+   *  count with it, so it counts nothing more (_hold), and its images stop
+   *  coming, or are let go of.  (A message inside it -- a tool block in a
+   *  group -- is reached only by its images and its pages, which stop, or
+   *  look whether it is still in the list, on their own.) */
   function _letGo(node) {
     node._gone = true;
-    for (const m of node.querySelectorAll('.msg')) m._gone = true;
     _releaseImages(node);
   }
 
