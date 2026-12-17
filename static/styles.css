@@ -397,6 +397,27 @@ html, body {
 .panel-item:hover .bg-dismiss-btn { opacity: 1; }
 .bg-dismiss-btn:hover { color: var(--text); border-color: var(--text-dim); }
 .bg-dismiss-btn:disabled { opacity: 0.4; cursor: default; }
+/* Every finished row at once, in the background panel's title, just before
+   its count: it takes the count's place at the right, so that the count
+   stays in line with the other panels'. */
+.bg-dismiss-all-btn {
+  margin-left: auto;
+  font: inherit;
+  font-size: 10px;
+  font-weight: normal;
+  text-transform: none;
+  letter-spacing: normal;
+  line-height: 1;
+  padding: 2px 5px;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+.bg-dismiss-all-btn:not([hidden]) + .panel-count { margin-left: 0; }
+.bg-dismiss-all-btn:hover { color: var(--text); border-color: var(--text-dim); }
+.bg-dismiss-all-btn:disabled { opacity: 0.4; cursor: default; }
 
 .panel-item.running  .item-icon { color: var(--icon-running); }
 .panel-item.complete .item-icon { color: var(--icon-complete); }

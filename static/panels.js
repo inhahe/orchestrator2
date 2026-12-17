@@ -8,6 +8,10 @@
 const Panels = (() => {
   let elToolsBody, elToolsCount;
   let elBgBody, elBgCount;
+  // Beside the background panel's count: dismisses every finished row.
+  let elBgDismissAll = null;
+  // Whether the hub can take that (`dismiss_finished` in its panels).
+  let _hubDismissesAll = false;
   let elQueueSection, elQueueBody, elQueueCount;
   let elTodosBody, elTodosCount;
   let _busy = false;
@@ -28,6 +32,7 @@ const Panels = (() => {
     elQueueCount = document.getElementById('panel-queue-count');
     elTodosBody  = document.getElementById('panel-todos-body');
     elTodosCount = document.getElementById('panel-todos-count');
+    elBgDismissAll = _makeDismissAll();
 
     // Toggle panel collapse on title click.
     document.querySelectorAll('.panel-title').forEach(el => {
@@ -54,6 +59,7 @@ const Panels = (() => {
 
     // Merge running + grace-period completed bg tasks.
     if (panels.background_tasks != null || panels.completed_bg != null) {
+      _hubDismissesAll = panels.dismiss_finished === true;
       const running = (panels.background_tasks || []).map(t => ({
         ...t, status: 'running'
       }));
@@ -294,6 +300,67 @@ const Panels = (() => {
     _renderBg(_lastBgTasks);
   }
 
+  /** The ``seq`` of the row drawn for task *taskId*, which names the start
+   *  of the task it shows; null if it has none. */
+  function _seqOf(taskId) {
+    const t = _lastBgTasks.find(x => (x.task_id || '') === taskId);
+    return t && typeof t.seq === 'number' ? t.seq : null;
+  }
+
+  /** Make the control that dismisses every finished row, hidden, just
+   *  before the background panel's count: in its title, as the page has
+   *  it, where the count stays in line with the other panels'.  Its click
+   *  is not the title's, which folds the panel. */
+  function _makeDismissAll() {
+    if (!elBgCount || !elBgCount.parentNode) return null;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'bg-dismiss-all-btn';
+    btn.hidden = true;
+    btn.textContent = 'dismiss finished';
+    btn.title = 'Dismiss every finished task shown here, and what its agent '
+      + 'said, in every tab. Running tasks stay.';
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      _dismissFinished(btn);
+    });
+    elBgCount.parentNode.insertBefore(btn, elBgCount);
+    return btn;
+  }
+
+  /** Offer the control while the panel shows a finished row (*any*) and
+   *  the hub can take it.  Written only when it changes: the ticker
+   *  redraws every few seconds. */
+  function _offerDismissAll(any) {
+    if (!elBgDismissAll) return;
+    const hide = !(any && _hubDismissesAll);
+    if (elBgDismissAll.hidden !== hide) elBgDismissAll.hidden = hide;
+    if (hide && elBgDismissAll.disabled) elBgDismissAll.disabled = false;
+  }
+
+  /** Ask the hub to dismiss the finished rows this tab shows, each by its
+   *  task and seq, in one request.  These, not whatever has finished when
+   *  the hub gets it: a task that ends meanwhile has a row, and a report,
+   *  the user has not seen.  The hub's answer is the rows going, in every
+   *  tab (bg_agent_dismissed each); its reply only frees the control. */
+  function _dismissFinished(btn) {
+    const rows = _lastBgTasks
+      .filter(t => t.status !== 'running' && t.task_id)
+      .map(t => ({ task_id: t.task_id, seq: typeof t.seq === 'number' ? t.seq : null }));
+    if (!rows.length) return;
+    btn.disabled = true;
+    fetch('/api/bg/dismiss-finished', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({rows, rid: _rid()}),
+    }).then(r => r.json()).then(() => {
+      btn.disabled = false;
+    }).catch(err => {
+      console.error('bg dismiss-finished error:', err);
+      btn.disabled = false;
+    });
+  }
+
   /** The row drawn for the agent that tool use *key* started, or null. */
   function _taskOfAgent(key) {
     return _lastBgTasks.find(t => t.tool_use_id === key) || null;
@@ -366,6 +433,7 @@ const Panels = (() => {
     const running = tasks.filter(t => t.status === 'running');
     _setText(elBgCount, String(running.length));
     elBgCount.classList.toggle('active', running.length > 0);
+    _offerDismissAll(running.length < tasks.length);
 
     if (tasks.length === 0) {
       _expandedBg.clear();
@@ -524,10 +592,12 @@ const Panels = (() => {
         if (!bid) return;
         btn.disabled = true;
         // The hub's answer is the row going, from every tab on the session.
+        // Its seq names this ending of the task: one that has ended again
+        // since is left (a hub older than this ignores it).
         fetch('/api/bg/dismiss', {
           method: 'POST',
           headers: {'Content-Type': 'application/json'},
-          body: JSON.stringify({task_id: bid, rid: _rid()}),
+          body: JSON.stringify({task_id: bid, seq: _seqOf(bid), rid: _rid()}),
         }).then(r => r.json()).then(res => {
           if (!res || !res.ok) btn.disabled = false;
         }).catch(err => {

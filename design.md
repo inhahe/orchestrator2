@@ -2538,6 +2538,31 @@ these go with it. A page offers the ✕ only on a row the hub says it keeps: a
 page newer than its hub sees no `kept`, and its hub has no route to dismiss
 with.
 
+**Every finished row at once.** The panel's title offers *dismiss finished*
+(`.bg-dismiss-all-btn`, made by `panels.js` just before the count, so the
+counts of the panels stay in line; its click is not the title's, which folds
+the panel) while the panel shows a finished row, kept or still in its grace,
+and the hub says it can take it (`dismiss_finished` in the panels). One
+request, `POST /api/bg/dismiss-finished`, names the finished rows the tab
+shows, each by task and `seq`; the hub dismisses them as the ✕ does, through
+the same state (`SDKBridge.dismiss_bg_rows`, which the ✕'s route uses too):
+one `bg_agent_dismissed` per row, so every tab drops it and a resuming tab is
+replayed it, then the panels once. **Which rows: those the tab saw, not
+whatever has finished when the hub handles the request.** A task that ends
+between the click and the hub has a row the user never saw, and an agent's
+report with it; dismissed unseen, the report would be lost from the panel
+without having been read. A running task is never dismissed: a task that has
+started again under its old id since is running, and one that has ended again
+since is another ending, with another `seq` (`register_bg_task` gives each
+start its own), so it is left too -- the ✕ sends its row's `seq` for the
+same reason, and a page older than that sends none, which dismisses
+whichever ending the task has. The rows are decided at once, before anything
+is sent, so the tabs see them go together. The control is not offered to a
+hub without the flag, which has no route for it. Tests:
+`tests/test_bg_dismiss_finished.py`, `tests/bg_panel.test.js`; mutation
+targets `bgdismiss-tools`, `bgdismiss-bridge`, `bgdismiss-server`,
+`bgdismiss-state`, `bgdismiss-panel`.
+
 **Never with the panels.** The status ticker serialises the panels every two
 seconds (`state_to_panels_dict`), an agent's row among them; the texts are
 not in it, or every tick would send them all again. A tab that attaches is

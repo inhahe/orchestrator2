@@ -11536,8 +11536,8 @@ BGKEPT_MUTATIONS = [
      ""),
 
     ("a task with no finished row is dismissed all the same",
-     "    if entry is None:\n        return None\n    ended = state.current_turn_bg.get(task_id)\n",
-     "    if entry is None:\n        return \"\"\n    ended = state.current_turn_bg.get(task_id)\n"),
+     "    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n        return None\n",
+     "    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n        return \"\"\n"),
 
     ("a running agent is ranked with a kept row",
      "        return 2\n    if any(",
@@ -11608,7 +11608,7 @@ BGKEPT_STATE_MUTATIONS = [
 
 BGKEPT_SERVER_MUTATIONS = [
     ("a tab's dismissal is never made",
-     "    if not await br.dismiss_bg_row(task_id):\n",
+     "    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get(\"seq\")))]):\n",
      "    if False:\n"),
 
     ("a dismissal the hub could not make is reported made",
@@ -11617,9 +11617,9 @@ BGKEPT_SERVER_MUTATIONS = [
 
     ("a dismissal that names no task is passed on",
      "        return {\"ok\": False, \"error\": \"task_id required\"}\n"
-     "    if not await br.dismiss_bg_row(task_id):\n",
+     "    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get(\"seq\")))]):\n",
      "        pass\n"
-     "    if not await br.dismiss_bg_row(task_id):\n"),
+     "    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get(\"seq\")))]):\n"),
 ]
 
 BGKEPT_BRIDGE_MUTATIONS = [
@@ -11640,16 +11640,16 @@ BGKEPT_BRIDGE_MUTATIONS = [
      "        if False:\n            await self.broadcast("),
 
     ("the panels come a tick after a dismissal",
-     "        await self._tell_dismissed({\"task_id\": task_id, \"agent\": agent})\n        await self._broadcast_panels()\n",
-     "        await self._tell_dismissed({\"task_id\": task_id, \"agent\": agent})\n"),
+     "        if gone:\n            await self._broadcast_panels()\n        return len(gone)\n",
+     "        return len(gone)\n"),
 
     ("the panels come a tick after a row went to make room",
      "                f\"said, and another needed the room.\"))\n        await self._broadcast_panels()\n",
      "                f\"said, and another needed the room.\"))\n"),
 
     ("a dismissal from a tab takes nothing off the panel",
-     "        agent = dismiss_bg_row(self.state, task_id)\n",
-     "        agent = \"\"\n"),
+     "                if (agent := dismiss_bg_row(self.state, task_id, seq)) is not None]\n",
+     "                if (agent := \"\") is not None]\n"),
 
     ("a reconnect drops the kept rows",
      "            if not bg_row_kept(self.state, row):\n"
@@ -11722,6 +11722,142 @@ BGKEPT_PAGE_MUTATIONS = [
     ("a row dismissed in another tab stays in this one",
      "    if (type === 'bg_agent_dismissed') {\n      Panels.agentDismissed(msg);\n      return;\n    }\n",
      ""),
+]
+
+# Every finished row of the background panel dismissed at once: the rows the
+# tab showed, each by task and seq, never a running one.
+BGDISMISS_TOOLS_MUTATIONS = [
+    ("a row that ended again since is dismissed",
+     "    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n",
+     "    if entry is None:\n"),
+
+    ("a row named with its seq is never dismissed",
+     "    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n",
+     "    if entry is None or seq is not None:\n"),
+]
+
+BGDISMISS_BRIDGE_MUTATIONS = [
+    ("the panels are sent though nothing went",
+     "        if gone:\n            await self._broadcast_panels()\n",
+     "        await self._broadcast_panels()\n"),
+
+    ("the panels go before the tabs are told which rows went",
+     "        for task_id, agent in gone:\n"
+     "            await self._tell_dismissed({\"task_id\": task_id, \"agent\": agent})\n"
+     "        if gone:\n            await self._broadcast_panels()\n",
+     "        if gone:\n            await self._broadcast_panels()\n"
+     "        for task_id, agent in gone:\n"
+     "            await self._tell_dismissed({\"task_id\": task_id, \"agent\": agent})\n"),
+
+    ("only the first row named goes",
+     "        gone = [(task_id, agent) for task_id, seq in rows\n",
+     "        gone = [(task_id, agent) for task_id, seq in list(rows)[:1]\n"),
+
+    ("how many went is not said",
+     "        return len(gone)\n",
+     "        return 0\n"),
+]
+
+BGDISMISS_SERVER_MUTATIONS = [
+    ("a request without rows is taken",
+     "    if not isinstance(rows, list):\n        return {\"ok\": False, \"error\": \"rows required\"}\n",
+     "    if False:\n        return {\"ok\": False, \"error\": \"rows required\"}\n"),
+
+    ("a hub not ready is asked anyway",
+     "        return {\"ok\": False, \"error\": \"not ready\"}\n    rows = body.get(\"rows\")\n",
+     "        pass\n    rows = body.get(\"rows\")\n"),
+
+    ("a task id is passed on with its spaces",
+     "    named = [(row[\"task_id\"].strip(), _row_seq(row.get(\"seq\"))) for row in rows\n",
+     "    named = [(row[\"task_id\"], _row_seq(row.get(\"seq\"))) for row in rows\n"),
+
+    ("a blank task id is passed on",
+     "             and row[\"task_id\"].strip()]\n",
+     "             ]\n"),
+
+    ("the rows go without their seq",
+     "    named = [(row[\"task_id\"].strip(), _row_seq(row.get(\"seq\"))) for row in rows\n",
+     "    named = [(row[\"task_id\"].strip(), None) for row in rows\n"),
+
+    ("a seq that is no number is passed on",
+     "    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None\n",
+     "    return seq\n"),
+
+    ("true is taken for seq 1",
+     "    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None\n",
+     "    return seq if isinstance(seq, int) else None\n"),
+
+    ("the ✕ drops its seq",
+     "    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get(\"seq\")))]):\n",
+     "    if not await br.dismiss_bg_rows([(task_id, None)]):\n"),
+
+    ("how many went is not said",
+     "    return {\"ok\": True, \"dismissed\": await br.dismiss_bg_rows(named)}\n",
+     "    await br.dismiss_bg_rows(named)\n    return {\"ok\": True, \"dismissed\": 0}\n"),
+]
+
+BGDISMISS_STATE_MUTATIONS = [
+    ("the panels do not say the hub can dismiss them all",
+     "        \"dismiss_finished\": True,\n",
+     ""),
+]
+
+BGDISMISS_PANEL_MUTATIONS = [
+    ("the hub's word is not read",
+     "      _hubDismissesAll = panels.dismiss_finished === true;\n",
+     ""),
+
+    ("it is offered to a hub that cannot take it",
+     "    const hide = !(any && _hubDismissesAll);\n",
+     "    const hide = !any;\n"),
+
+    ("it is offered with nothing finished",
+     "    const hide = !(any && _hubDismissesAll);\n",
+     "    const hide = !_hubDismissesAll;\n"),
+
+    ("it is not offered again when the rows change",
+     "    _offerDismissAll(running.length < tasks.length);\n",
+     ""),
+
+    ("a running row is sent",
+     "      .filter(t => t.status !== 'running' && t.task_id)\n",
+     "      .filter(t => t.task_id)\n"),
+
+    ("the rows go without their seq",
+     "      .map(t => ({ task_id: t.task_id, seq: typeof t.seq === 'number' ? t.seq : null }));\n",
+     "      .map(t => ({ task_id: t.task_id, seq: null }));\n"),
+
+    ("the hub is not asked",
+     "    fetch('/api/bg/dismiss-finished', {\n",
+     "    fetch('/api/bg/nothing', {\n"),
+
+    ("it can be sent twice",
+     "    btn.disabled = true;\n    fetch('/api/bg/dismiss-finished', {\n",
+     "    fetch('/api/bg/dismiss-finished', {\n"),
+
+    ("it stays disabled once the hub has answered",
+     "    }).then(r => r.json()).then(() => {\n      btn.disabled = false;\n",
+     "    }).then(r => r.json()).then(() => {\n"),
+
+    ("it stays disabled after a failed request",
+     "      console.error('bg dismiss-finished error:', err);\n      btn.disabled = false;\n",
+     "      console.error('bg dismiss-finished error:', err);\n"),
+
+    ("offered again, it is still disabled",
+     "    if (hide && elBgDismissAll.disabled) elBgDismissAll.disabled = false;\n",
+     ""),
+
+    ("its click folds the panel",
+     "      e.stopPropagation();\n      _dismissFinished(btn);\n",
+     "      _dismissFinished(btn);\n"),
+
+    ("it sits after the count, out of line with the others",
+     "    elBgCount.parentNode.insertBefore(btn, elBgCount);\n",
+     "    elBgCount.parentNode.insertBefore(btn, elBgCount.nextSibling);\n"),
+
+    ("the ✕ sends no seq",
+     "          body: JSON.stringify({task_id: bid, seq: _seqOf(bid), rid: _rid()}),\n",
+     "          body: JSON.stringify({task_id: bid, rid: _rid()}),\n"),
 ]
 
 # How long a finished tool stays on its panel: PANEL_GRACE_S from its start.
@@ -12293,6 +12429,16 @@ TARGETS = {
                     BGKEPT_PAGE_MUTATIONS, "node"),
     "panelgrace": ("tool_manager.py", "tests/test_panel_grace.py",
                    PANELGRACE_MUTATIONS, "pytest"),
+    "bgdismiss-tools": ("tool_manager.py", "tests/test_bg_dismiss_finished.py",
+                        BGDISMISS_TOOLS_MUTATIONS, "pytest"),
+    "bgdismiss-bridge": ("sdk_bridge.py", "tests/test_bg_dismiss_finished.py",
+                         BGDISMISS_BRIDGE_MUTATIONS, "pytest"),
+    "bgdismiss-server": ("server.py", "tests/test_bg_dismiss_finished.py",
+                         BGDISMISS_SERVER_MUTATIONS, "pytest"),
+    "bgdismiss-state": ("state.py", "tests/test_bg_dismiss_finished.py",
+                        BGDISMISS_STATE_MUTATIONS, "pytest"),
+    "bgdismiss-panel": ("static/panels.js", "tests/bg_panel.test.js",
+                        BGDISMISS_PANEL_MUTATIONS, "node"),
 }
 
 

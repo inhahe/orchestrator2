@@ -5091,16 +5091,44 @@ async def api_bg_dismiss(body: dict[str, Any]) -> dict[str, Any]:
     """Take a finished background agent's row off the panel, with what the
     agent said: kept for the user until they dismiss it.  For the session,
     not the tab: every tab on it drops the row, and a tab that attaches
-    later never sees it (SDKBridge.dismiss_bg_row)."""
+    later never sees it (SDKBridge.dismiss_bg_rows).  ``seq``, if given, is
+    the row's as the tab showed it: a task that has ended again since is
+    another ending, and is left."""
     rt, st, br = _resolve_queue_rt(body)
     if st is None or br is None:
         return {"ok": False, "error": "not ready"}
     task_id = (body.get("task_id") or "").strip()
     if not task_id:
         return {"ok": False, "error": "task_id required"}
-    if not await br.dismiss_bg_row(task_id):
+    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get("seq")))]):
         return {"ok": False, "error": "no such finished task"}
     return {"ok": True}
+
+
+@_route("post", "/api/bg/dismiss-finished")
+async def api_bg_dismiss_finished(body: dict[str, Any]) -> dict[str, Any]:
+    """Take every finished row a tab showed off the background panel, kept
+    or still in its grace, with what their agents said: ``rows``, each
+    ``{"task_id", "seq"}``, as the tab drew them when the user asked.  The
+    rows the tab saw, not whatever has finished by now: a task that ends
+    between the click and this has a row, and a report, the user has not
+    seen.  A running task is never dismissed.  For the session, as one row
+    is (``api_bg_dismiss``).  Answers how many went."""
+    rt, st, br = _resolve_queue_rt(body)
+    if st is None or br is None:
+        return {"ok": False, "error": "not ready"}
+    rows = body.get("rows")
+    if not isinstance(rows, list):
+        return {"ok": False, "error": "rows required"}
+    named = [(row["task_id"].strip(), _row_seq(row.get("seq"))) for row in rows
+             if isinstance(row, dict) and isinstance(row.get("task_id"), str)
+             and row["task_id"].strip()]
+    return {"ok": True, "dismissed": await br.dismiss_bg_rows(named)}
+
+
+def _row_seq(seq: Any) -> int | None:
+    """A background row's ``seq`` as a tab sent it, or None for none."""
+    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None
 
 
 @_route("post", "/api/queue/editing")

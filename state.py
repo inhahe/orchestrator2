@@ -1392,6 +1392,10 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
         "background_tasks": bg_tasks_list,
         "completed_tools": completed_tools_list,
         "completed_bg": completed_bg_list,
+        # This hub dismisses every finished row a tab shows at once
+        # (/api/bg/dismiss-finished): a page offers it only to a hub that
+        # says so.
+        "dismiss_finished": True,
         "todos": todos_list,
         "queued_prompts": queue_list,
     }

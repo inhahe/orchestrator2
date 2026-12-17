@@ -437,18 +437,22 @@ def show_ended_agent_row(state: State, agent: str) -> None:
             _show_finished(state, task_id, entry)
 
 
-def dismiss_bg_row(state: State, task_id: str) -> str | None:
+def dismiss_bg_row(state: State, task_id: str, seq: int | None = None) -> str | None:
     """Take the finished row of task *task_id* off the background panel, on
     the user's say-so, and with it what its agent said: kept for the row, and
-    for nothing once it is gone.  Returns the agent's tool use ("" for a task
-    that was no agent), or None, doing nothing, when *task_id* has no
-    finished row -- a running task is stopped, not dismissed.  Marked on the
+    for nothing once it is gone.  *seq*: the row's ``seq`` as the user was
+    shown it, which names that ending of the task -- each start of a task
+    has its own (``register_bg_task``) -- or None for whichever it is now.
+    Returns the agent's tool use ("" for a task that was no agent), or None,
+    doing nothing, when *task_id* has no finished row, or one that ended
+    again since -- a running task is stopped, not dismissed.  Marked on the
     task's record of its end, so a text that comes after does not put the
     row back (show_ended_agent_row); an agent that starts again under the
     id has a new record."""
-    entry = state.completed_panel_bg.pop(task_id, None)
-    if entry is None:
+    entry = state.completed_panel_bg.get(task_id)
+    if entry is None or (seq is not None and entry.get("seq") != seq):
         return None
+    del state.completed_panel_bg[task_id]
     ended = state.current_turn_bg.get(task_id)
     if ended is not None:
         ended["dismissed"] = True

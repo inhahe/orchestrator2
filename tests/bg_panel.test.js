@@ -45,8 +45,15 @@ const IDS = [
   'panel-todos-count',
 ];
 
-function makePage() {
-  const body = IDS.map((id) => `<div id="${id}"></div>`).join('');
+/** A page with the panels' elements.  *titled*: the background panel's count
+ *  sits in its title, as index.html has it, whose click folds the panel. */
+function makePage({ titled = false } = {}) {
+  let body = IDS.filter((id) => !(titled && id.startsWith('panel-bg-')))
+    .map((id) => `<div id="${id}"></div>`).join('');
+  if (titled) {
+    body += '<h3 class="panel-title" data-panel="bg">Background '
+      + '<span id="panel-bg-count"></span></h3><div id="panel-bg-body"></div>';
+  }
   const dom = new JSDOM(`<!doctype html><html><body>${body}</body></html>`,
                         { url: 'http://localhost:8420/?rid=s7',
                           runScripts: 'outside-only', pretendToBeVisual: false });
@@ -514,6 +521,83 @@ test('dismissed, the row goes, and what its agent said', () => {
   assert(!said(p, 'a1'), 'what it said came back with it');
 });
 
+test('a row\'s ✕ names the ending it dismisses', () => {
+  // One that ended, started again and ended again since is another ending,
+  // with another seq: the hub leaves it.
+  const p = makePage().show([], [{ ...KEPT, seq: 3 }]);
+  dismissBtn(p, 'a1').click();
+  assert(p.posts[0].body.seq === 3, JSON.stringify(p.posts[0].body));
+});
+
+// --- Dismissing every finished row at once ----------------------------------
+//
+// Beside the panel's count, offered only while the panel has a finished row
+// and the hub can dismiss them all (`dismiss_finished` in its panels): one
+// request with the finished rows this tab shows, each by task and seq.  A
+// task that finishes after the click -- whose row, and report, the user has
+// not seen -- stays; a running row is never sent.
+
+const ALL = { dismiss_finished: true };
+const GRACED = { task_id: 'b2', name: 'build', task_type: 'local_bash',
+                 status: 'completed', duration: 4, seq: 5 };
+
+function dismissAll(p) {
+  return p.win.document.querySelector('.bg-dismiss-all-btn');
+}
+
+test('every finished row can be dismissed at once, in one request', () => {
+  const p = makePage().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED], ALL);
+  const btn = dismissAll(p);
+  assert(btn && !btn.hidden, 'no way to dismiss them all');
+  btn.click();
+  assert(p.posts.length === 1 && p.posts[0].url === '/api/bg/dismiss-finished',
+         JSON.stringify(p.posts));
+  const body = p.posts[0].body;
+  assert(body.rid === 's7', `sent for session ${body.rid}`);
+  assert(JSON.stringify(body.rows)
+         === JSON.stringify([{ task_id: 'a1', seq: 3 }, { task_id: 'b2', seq: 5 }]),
+         `sent ${JSON.stringify(body.rows)}: a running row, or not the ones shown`);
+  assert(btn.disabled, 'it can be sent twice');
+  assert(p.asked.length === 0, 'asked first: nothing running is lost');
+});
+
+test('it is offered only with something finished to dismiss', () => {
+  const p = makePage().show([SHELL], [], ALL);
+  assert(dismissAll(p).hidden, 'offered with only a running task');
+  p.show([SHELL], [GRACED], ALL);
+  assert(!dismissAll(p).hidden, 'not offered with a finished row');
+  p.show([], [], ALL);
+  assert(dismissAll(p).hidden, 'still offered on an empty panel');
+});
+
+test('a hub that cannot dismiss them all is offered nothing', () => {
+  const p = makePage().show([], [{ ...KEPT, seq: 3 }]);
+  assert(dismissAll(p).hidden, 'offered against a hub without the route');
+});
+
+test('once the rows have gone, it is not offered', () => {
+  const p = makePage().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED], ALL);
+  dismissAll(p).click();
+  p.Panels.agentDismissed({ type: 'bg_agent_dismissed', task_id: 'a1', agent: AGENT_TU });
+  assert(!dismissAll(p).hidden, 'gone with a row still finished');
+  p.Panels.agentDismissed({ type: 'bg_agent_dismissed', task_id: 'b2', agent: '' });
+  assert(dismissAll(p).hidden, 'offered with nothing finished left');
+  p.show([SHELL], [GRACED], ALL);
+  assert(!dismissAll(p).disabled, 'offered again, it cannot be used');
+});
+
+test('it sits in the panel\'s title, before the count, and does not fold it', () => {
+  const p = makePage({ titled: true }).show([], [GRACED], ALL);
+  const btn = dismissAll(p);
+  const count = p.win.document.getElementById('panel-bg-count');
+  assert(btn.parentElement === count.parentElement && btn.nextElementSibling === count,
+         'not before the count: the counts of the panels no longer line up');
+  btn.click();
+  const body = p.win.document.getElementById('panel-bg-body');
+  assert(!body.classList.contains('hidden'), 'the click folded the panel too');
+  assert(p.posts.length === 1, 'nothing was sent');
+});
+
 test('a shell task\'s command and nothing else is in its detail', () => {
   const p = makePage().show([SHELL]);
   p.row('b1').click();
@@ -546,6 +630,30 @@ async function testAsync(name, fn) {
     btn.click();
     for (let i = 0; i < 5; i++) await Promise.resolve();
     assert(!btn.disabled, 'left disabled, with the row still there');
+  });
+
+  await testAsync('dismissing them all can be done again once the hub answers', async () => {
+    // Nothing gone (each row ended again, or went, before the hub had it):
+    // the rows stay and so does the way to dismiss them.
+    const p = makePage().show([], [GRACED], ALL);
+    p.win.fetch = (url, opts) => {
+      p.posts.push({ url, body: JSON.parse(opts.body) });
+      return Promise.resolve({ json: () => Promise.resolve({ ok: true, dismissed: 0 }) });
+    };
+    const btn = dismissAll(p);
+    btn.click();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert(!btn.disabled, 'left disabled, with the rows still there');
+  });
+
+  await testAsync('and after a request that failed', async () => {
+    const p = makePage().show([], [GRACED], ALL);
+    p.win.fetch = () => Promise.reject(new Error('the hub is gone'));
+    p.win.console.error = () => {};
+    const btn = dismissAll(p);
+    btn.click();
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert(!btn.disabled, 'left disabled after a failed request');
   });
 
   console.log(`\n${ran - failures}/${ran} passed`);

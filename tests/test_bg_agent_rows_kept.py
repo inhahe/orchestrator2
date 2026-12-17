@@ -148,7 +148,7 @@ def test_a_text_after_a_dismissal_does_not_bring_it_back():
     br, st, sent = _bridge()
     asyncio.run(_send(br, _launch(), _started(), _launched(), _says("one")))
     asyncio.run(_send(br, _updated("a1")))
-    assert asyncio.run(br.dismiss_bg_row("a1")) is True
+    assert asyncio.run(br.dismiss_bg_rows([("a1", None)])) == 1
 
     asyncio.run(_send(br, _says("and one more thing")))
 
@@ -213,22 +213,23 @@ def test_a_dismissal_reaches_every_tab():
     _agent(st)
     complete_bg_task(st, "a1", "completed")
 
-    assert asyncio.run(br.dismiss_bg_row("a1")) is True
+    assert asyncio.run(br.dismiss_bg_rows([("a1", None)])) == 1
 
     told = [m for m in sent if m.get("type") == "bg_agent_dismissed"]
     assert told == [{"type": "bg_agent_dismissed", "task_id": "a1", "agent": AGENT_TU}]
     panels = [m["panels"] for m in sent if m.get("type") == "status_update"]
     assert panels and panels[-1]["completed_bg"] == []
-    assert not asyncio.run(br.dismiss_bg_row("a1")), "dismissed twice"
+    assert not asyncio.run(br.dismiss_bg_rows([("a1", None)])), "dismissed twice"
 
 
 def test_the_hub_dismisses_it_for_a_tab(monkeypatch):
     seen = []
 
     class _Br:
-        async def dismiss_bg_row(self, task_id):
+        async def dismiss_bg_rows(self, rows):
+            [(task_id, _seq)] = rows
             seen.append(task_id)
-            return task_id == "a1"
+            return int(task_id == "a1")
 
     monkeypatch.setattr(server, "_resolve_queue_rt",
                         lambda body: (None, State(), _Br()))

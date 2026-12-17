@@ -21,7 +21,7 @@ import traceback
 from collections import OrderedDict, deque
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Callable, Awaitable
+from typing import Any, Callable, Awaitable, Iterable
 
 import proc_guard
 
@@ -3890,16 +3890,22 @@ class SDKBridge:
                 f"said, and another needed the room."))
         await self._broadcast_panels()
 
-    async def dismiss_bg_row(self, task_id: str) -> bool:
-        """Take the finished row of task *task_id* off every tab's
-        background panel, with what its agent said: the user dismissed it
-        (``POST /api/bg/dismiss``).  False when it has no finished row."""
-        agent = dismiss_bg_row(self.state, task_id)
-        if agent is None:
-            return False
-        await self._tell_dismissed({"task_id": task_id, "agent": agent})
-        await self._broadcast_panels()
-        return True
+    async def dismiss_bg_rows(self, rows: Iterable[tuple[str, int | None]]) -> int:
+        """Take finished rows off every tab's background panel, with what
+        their agents said: the user dismissed them (``POST /api/bg/dismiss``,
+        one; ``/api/bg/dismiss-finished``, every finished row a tab showed).
+        *rows*: each row's task id and the ``seq`` the tab was shown it with,
+        or None for whichever ending the task has now.  A task with no
+        finished row by now, or one that ended again since, is left: what
+        goes is what the user saw.  Decided at once, before anything is
+        sent.  Returns how many went."""
+        gone = [(task_id, agent) for task_id, seq in rows
+                if (agent := dismiss_bg_row(self.state, task_id, seq)) is not None]
+        for task_id, agent in gone:
+            await self._tell_dismissed({"task_id": task_id, "agent": agent})
+        if gone:
+            await self._broadcast_panels()
+        return len(gone)
 
     async def _tell_dismissed(self, row: dict[str, Any],
                               note: str | None = None) -> None:
