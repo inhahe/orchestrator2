@@ -12985,6 +12985,10 @@ BGROWS_PANEL_MUTATIONS = [
 # What a side panel's opened row reads is made from the session's state.
 # tests/test_panel_rows.py.
 PANELREADS_SERVER_MUTATIONS = [
+    ("a call the panel shows no longer is given as nothing",
+     "            lambda: text_store.page_of(made(), -1 if after is None else after))\n        if page is None:\n            return {\"ok\": False, \"error\": \"not kept\"}\n",
+     "            lambda: text_store.page_of(made(), -1 if after is None else after))\n        if page is None:\n            page = {\"items\": [], \"more\": False}\n"),
+
     ("an input's JSON is made again for each page",
      "        if \"input_json\" not in info:\n            info[\"input_json\"] = json.dumps(",
      "        if True:\n            info[\"input_json\"] = json.dumps("),
@@ -13483,16 +13487,16 @@ LAZYRESULTS_SERVER_MUTATIONS = [
      "    text_store.TOOL_RESULTS: lambda _st, _key: None,\n"),
 
     ("a document is read as a list",
-     "    if kind in _DOCUMENTS:\n        after = _sent_int(body.get(\"after\"))\n",
-     "    if False:\n        after = _sent_int(body.get(\"after\"))\n"),
+     "    elif kind in _DOCUMENTS:\n        after = _sent_int(body.get(\"after\"))\n",
+     "    elif False:\n        after = _sent_int(body.get(\"after\"))\n"),
 
     ("a document's first page is its second",
      "-1 if after is None else after,",
      "0 if after is None else after,"),
 
     ("what nothing keeps is given as nothing",
-     "        if page is None:\n            return {\"ok\": False, \"error\": \"not kept\"}\n",
-     "        if page is None:\n            page = {\"items\": []}\n"),
+     "                                     _DOCUMENTS[kind](st, key))\n        if page is None:\n            return {\"ok\": False, \"error\": \"not kept\"}\n",
+     "                                     _DOCUMENTS[kind](st, key))\n        if page is None:\n            page = {\"items\": []}\n"),
 
     ("a document is given whole",
      "    if kind in _DOCUMENTS:\n        # Read a page at a time",
