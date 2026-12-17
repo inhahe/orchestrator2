@@ -39,15 +39,39 @@ Open, awaiting the user's decision:
 Outside orchestrator2: excluding its addresses from TraceMind's site access
 on each computer removes the multiplier.
 
-## Two small traps found with the tab crash — OPEN (2026-12-16)
+## Two small traps found with the tab crash — FIXED (2026-12-16)
 
-* `tool_manager.summarize_tool_result`'s doc comment says "Extract and
-  truncate", but the function does not truncate.
-* `bg_started`, `bg_complete`, `tool_use` and `tool_result` carry a field
-  named `seq` (the task's number) that `session_runtime._record` overwrites
-  with the stream's sequence number. Harmless today, but whoever reads
-  `seq` on one of those messages gets the wrong number. Renaming the
-  message field (e.g. `task_seq`) is the fix.
+* `tool_manager.summarize_tool_result`'s doc comment said "Extract and
+  truncate", but the function does not truncate. Its callers do not want it
+  to: the live chat is sent the whole result. The comment now says it is the
+  whole text, and that a caller that keeps or sends it bounds it itself --
+  which two do not (next entry).
+* `bg_started`, `bg_complete`, `tool_use` and `tool_result` carried a field
+  named `seq` (the task's or tool call's number) that `session_runtime._record`
+  overwrites with the stream's sequence number. Nothing read it, so nothing
+  was wrong yet; and the background panel's rows, which "dismiss finished"
+  and a row's ✕ name by task and `seq`, come inside the panels snapshot,
+  which `_record` neither numbers nor reaches into, so the dismissals were
+  never affected. But the page's stream check (`app.js`) reads every
+  message's `seq` as its place in the stream: one of these sent unnumbered
+  (the hub-wide `broadcast`, which a bridge falls back to when the hub has
+  no primary session) would have been dropped as already had, or moved the
+  place a resume starts from to a task's number. Renamed `tool_seq` and
+  `task_seq`; no page read the old field. Tests: `tests/test_task_seq.py`;
+  mutation targets `taskseq-tools`, `taskseq-bridge`.
+
+## Every tool result is kept whole in the hub's memory, to read one path from — OPEN (2026-12-16)
+
+`State.tool_history` (the last 200 tool calls) and
+`SDKBridge._bg_agent_tool_uses` (up to `BG_AGENT_TOOL_USES_KEPT`, 256, of the
+background agents' command calls) keep each call's whole `result_text`: a
+`Read` of a large file, a build's output, a page's HTML. The only reader is
+`_bg_task_history` -> `stated_output_path`, which wants the output file a
+background launch's result names. So a session can hold hundreds of MB of
+results it never reads again. The fix: keep `stated_output_path(result_text)`
+(or nothing) on the record instead of the text, and read that where
+`result_text` is read now. Found while answering the "Extract and truncate"
+comment above; fixed after the batch it was found in.
 
 ## Limit records from before the per-session store are still read for model, effort, thinking and bell — OPEN, until 2026-12-25
 

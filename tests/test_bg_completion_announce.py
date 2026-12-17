@@ -91,7 +91,7 @@ def test_a_task_we_never_saw_start_is_still_reported(tmp_path):
     assert done[0]["task_id"] == "bgl8jatjt"
     assert done[0]["status"] == "completed"
     # Nothing to look them up from, but the notification's own fields survive.
-    assert done[0]["name"] is None and done[0]["seq"] is None
+    assert done[0]["name"] is None and done[0]["task_seq"] is None
     assert "Find light area usage" in done[0]["summary"]
 
 

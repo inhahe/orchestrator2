@@ -117,10 +117,13 @@ def format_tool_use_msg(
     *,
     is_background: bool = False,
 ) -> dict[str, Any]:
-    """Produce the full ``tool_use`` WebSocket message for a new tool call."""
+    """Produce the full ``tool_use`` WebSocket message for a new tool call.
+    *seq* is the tool call's number (``register_tool_use``), sent as
+    ``tool_seq``: a broadcast's ``seq`` is its place in the session's stream
+    (``session_runtime._record`` sets it), which a tab resumes from."""
     return {
         "type": "tool_use",
-        "seq": seq,
+        "tool_seq": seq,
         "tool_use_id": tool_use_id,
         "name": name,
         "input": inp,
@@ -161,10 +164,11 @@ def format_tool_result_msg(
     text: str,
     is_error: bool,
 ) -> dict[str, Any]:
-    """Produce the ``tool_result`` WebSocket message for a completed tool."""
+    """Produce the ``tool_result`` WebSocket message for a completed tool,
+    its number as ``tool_seq`` (see ``format_tool_use_msg``)."""
     return {
         "type": "tool_result",
-        "seq": seq,
+        "tool_seq": seq,
         "tool_use_id": tool_use_id,
         "name": name,
         "is_error": is_error,
@@ -759,10 +763,11 @@ def content_text(content: Any) -> str:
 
 
 def summarize_tool_result(result_content: Any) -> str:
-    """Extract and truncate tool result text from an SDK ToolResultBlock.
+    """The text of a tool result, whole: an SDK ToolResultBlock's, or a
+    plain string.  Nothing is cut but trailing whitespace; a caller that
+    keeps or sends it bounds it itself.
 
-    Accepts either an SDK block (with ``.content``) or a plain string; the
-    block's content is read by :func:`content_text`.
+    The block's content is read by :func:`content_text`.
     """
     if isinstance(result_content, str):
         text = result_content

@@ -12202,6 +12202,27 @@ DISMISSCONFIRM_PANEL_MUTATIONS = [
      "    elBgDismissAllAsk.querySelector('.bg-dismiss-all-yes').focus();\n"),
 ]
 
+# A tool call's or task's number is not the stream's seq (session_runtime).
+TASKSEQ_TOOLS_MUTATIONS = [
+    ("a tool call's number goes as the stream's, which numbers it over",
+     "        \"type\": \"tool_use\",\n        \"tool_seq\": seq,\n",
+     "        \"type\": \"tool_use\",\n        \"seq\": seq,\n"),
+
+    ("a tool result's number goes as the stream's",
+     "        \"type\": \"tool_result\",\n        \"tool_seq\": seq,\n",
+     "        \"type\": \"tool_result\",\n        \"seq\": seq,\n"),
+]
+
+TASKSEQ_BRIDGE_MUTATIONS = [
+    ("a finished task's number goes as the stream's",
+     "            \"task_seq\": (entry or {}).get(\"seq\"),\n",
+     "            \"seq\": (entry or {}).get(\"seq\"),\n"),
+
+    ("a started task's number goes as the stream's",
+     "                \"task_seq\": seq,\n",
+     "                \"seq\": seq,\n"),
+]
+
 # How long a finished tool stays on its panel: PANEL_GRACE_S from its start.
 PANELGRACE_MUTATIONS = [
     ("a completed tool is not shown finished at all",
@@ -12796,6 +12817,10 @@ TARGETS = {
                            OWNSETTINGS_CONFIG_MUTATIONS, "pytest"),
     "dismissconfirm-panel": ("static/panels.js", "tests/bg_panel.test.js",
                              DISMISSCONFIRM_PANEL_MUTATIONS, "node"),
+    "taskseq-tools": ("tool_manager.py", "tests/test_task_seq.py",
+                      TASKSEQ_TOOLS_MUTATIONS, "pytest"),
+    "taskseq-bridge": ("sdk_bridge.py", "tests/test_task_seq.py",
+                       TASKSEQ_BRIDGE_MUTATIONS, "pytest"),
 }
 
 

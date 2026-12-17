@@ -6012,7 +6012,8 @@ class SDKBridge:
         await self.broadcast({
             "type": "bg_complete",
             "task_id": task_id,
-            "seq": (entry or {}).get("seq"),
+            # The task's number; "seq" is the message's place in the stream.
+            "task_seq": (entry or {}).get("seq"),
             "name": (entry or {}).get("name"),
             "status": status,
             "summary": model_summary,
@@ -6245,7 +6246,8 @@ class SDKBridge:
             self._save_bg_tasks()
             data = {
                 "task_id": task_id,
-                "seq": seq,
+                # The task's number; "seq" is the message's place in the stream.
+                "task_seq": seq,
                 "name": name,
                 "task_type": task_type,
                 "command": cmd,
