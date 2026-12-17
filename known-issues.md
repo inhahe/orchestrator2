@@ -1,5 +1,54 @@
 # Known issues / tech debt — orchestrator2
 
+## Tabs on one session ran out of memory — cause FIXED, two hardening items OPEN (2026-12-16)
+
+Three tabs on "Unreal room 2" (s2) crashed with out-of-memory on 2026-12-16:
+two on this machine (07:12, 19:44) and one on 192.168.1.186 (12:21), which
+took the lobby tab with it. A hub started before `28cc4d1` sent every tab
+the whole output file of each background agent that finished (`bg_complete`):
+107 of them to s2 between 00:18 and 19:21, 1.18 GB in all, the largest 60 MB
+of transcript with base64 screenshots. The page keeps each as text in a
+collapsed `.tool-detail` block, and stays under its 2,000-message trim, so a
+long-lived s2 tab held 670-740 M characters. What then ran out was not
+orchestrator2's code: the TraceMind browser extension reads the whole page's
+text (`innerText`, a clone run through Readability, four regex replaces) on
+load, hide and unload before cutting it to 50,000 characters. Chrome's own
+crash dumps show its `sanitizeText` in the failing stack (07:12) and the
+`textContent` getter failing a 1.15 GB allocation with 14.7 GB committed
+(19:44). Measured with a scripted fake socket: the old and the current page
+both grow to 1.4 GB on the old hub's messages; the current page against the
+current hub's capped messages (`read_task_output`) stays at 140-170 MB over
+80,000 messages, with no other leak. So the cause is fixed by `28cc4d1` once
+the hub is restarted and the tabs reloaded; reloading against the old hub
+does nothing.
+
+Open, awaiting the user's decision:
+
+* **The page bounds how many messages it keeps, not how much text.**
+  `chat.js` `_addBgComplete` and `_addToolResult` put a result's whole text
+  in a collapsed block. Building a block's contents only when it is first
+  opened, and capping the text a block holds, would keep one huge result
+  (from a future hub bug, or a tool that really returns that much) from
+  swelling a tab again.
+* **The lobby and the session tabs it opens share one renderer.**
+  `lobby.js` `_openInTab` / `_focusOrOpen` call `window.open(url, name)`
+  without `noopener`, so Chrome runs both in one process and one crash
+  takes both. `noopener` would separate them, but `window.open('', name)`
+  could then no longer find and focus a session's open tab.
+
+Outside orchestrator2: excluding its addresses from TraceMind's site access
+on each computer removes the multiplier.
+
+## Two small traps found with the tab crash — OPEN (2026-12-16)
+
+* `tool_manager.summarize_tool_result`'s doc comment says "Extract and
+  truncate", but the function does not truncate.
+* `bg_started`, `bg_complete`, `tool_use` and `tool_result` carry a field
+  named `seq` (the task's number) that `session_runtime._record` overwrites
+  with the stream's sequence number. Harmless today, but whoever reads
+  `seq` on one of those messages gets the wrong number. Renaming the
+  message field (e.g. `task_seq`) is the fix.
+
 ## Limit records from before the per-session store are still read for model, effort and thinking — OPEN, until 2026-12-25
 
 A session's own model, effort and thinking are kept by its id now
