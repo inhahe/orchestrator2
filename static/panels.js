@@ -288,7 +288,48 @@ const Panels = (() => {
   // task_ids whose command detail is currently expanded inline.  Persisted
   // across the frequent status_update re-renders so an open task stays open.
   const _expandedBg = new Set();
+  // The whole command of each open row whose row came with its start only
+  // (``command_chars``, state.py _row_command): its text once read
+  // (_readBgCommand), null while it is read; let go of when it closes.
+  const _bgCommands = new Map();
   let _lastBgSig = null;
+
+  /** What the detail of the background row *t* shows of its command short
+   *  of the whole: the command as the row came with it, and, for one sent
+   *  cut, how much more there is -- and *why* (if anything) it is not shown. */
+  function _shownCommand(t, why) {
+    const cmd = t.command || '';
+    const more = (t.command_chars || 0) - cmd.length;
+    if (!(more > 0)) return cmd;
+    return `${cmd}… (${more.toLocaleString('en-US')} more characters${why ? `: ${why}` : ''})`;
+  }
+
+  /** Read the whole command of the background row *t*, just opened, if its
+   *  row came with its start only: what the hub keeps of the input of the
+   *  call that started it (kind ``input``, read whole), drawn into the row
+   *  if that is still open. */
+  function _readBgCommand(t) {
+    const tid = t.task_id || '';
+    if (!((t.command_chars || 0) > (t.command || '').length) || !t.tool_use_id) return;
+    const show = (text) => {
+      const pre = elBgBody.querySelector(
+        '.panel-item-detail' + _sel('data-bg-detail', tid) + ' pre');
+      if (pre) pre.textContent = text;
+    };
+    _bgCommands.set(tid, null);
+    show(_shownCommand(t, 'loading…'));
+    const draw = (text) => {
+      // Closed since: whatever was read is no row's.
+      if (!_expandedBg.has(tid) || _bgCommands.get(tid) !== null) return;
+      _bgCommands.set(tid, text);
+      show(text);
+    };
+    Util.readWhole('input', t.tool_use_id).then(doc => {
+      let whole = null;
+      try { whole = doc === null ? null : JSON.parse(doc).command; } catch (_) { /* none */ }
+      draw(typeof whole === 'string' ? whole : _shownCommand(t, 'the hub no longer keeps the rest'));
+    }, () => draw(_shownCommand(t, 'the rest could not be read from the hub')));
+  }
   // The rows last drawn: a background agent's new text is written into its
   // row between status updates.
   let _lastBgTasks = [];
@@ -1055,6 +1096,7 @@ const Panels = (() => {
 
     if (tasks.length === 0) {
       _expandedBg.clear();
+      _bgCommands.clear();
       if (_seenObserver) _seenObserver.disconnect();
       _inSight.clear();
       _setHTML(elBgBody, '<div class="panel-empty">No background tasks</div>');
@@ -1065,7 +1107,10 @@ const Panels = (() => {
     // Drop expanded ids for tasks that have disappeared.
     const liveIds = new Set(tasks.map(t => t.task_id || ''));
     for (const id of [..._expandedBg]) {
-      if (!liveIds.has(id)) _expandedBg.delete(id);
+      if (!liveIds.has(id)) {
+        _expandedBg.delete(id);
+        _bgCommands.delete(id);
+      }
     }
 
     // Skip rebuilding when the task set/commands are unchanged — status_update
@@ -1173,8 +1218,10 @@ const Panels = (() => {
           + `${open ? ' hidden' : ''}></div>`;
       }
       if (cmd || agent) {
+        const whole = open ? _bgCommands.get(tid) : null;
         html += `<div class="panel-item-detail${open ? ' open' : ''}" data-bg-detail="${_esc(tid)}">`
-          + (cmd ? `<pre>${_esc(cmd)}</pre>` : '')
+          + (cmd ? `<pre>${_esc(typeof whole === 'string' ? whole
+                                : _shownCommand(t, open ? 'loading…' : ''))}</pre>` : '')
           + (agent ? `<div class="agent-log" data-agent-log="${_esc(tid)}"${agentAttr}></div>` : '')
           + '</div>';
       }
@@ -1247,14 +1294,23 @@ const Panels = (() => {
         el.classList.toggle('expanded', nowOpen);
         const caret = el.querySelector('.item-caret');
         if (caret) caret.textContent = nowOpen ? '\u25BC' : '\u25B6';
-        if (nowOpen) _expandedBg.add(bid);
-        else _expandedBg.delete(bid);
+        const task = _lastBgTasks.find(t => (t.task_id || '') === bid);
+        if (nowOpen) {
+          _expandedBg.add(bid);
+          if (task) _readBgCommand(task);
+        } else {
+          _expandedBg.delete(bid);
+          // A whole command read for it goes; what the row came with stays.
+          if (_bgCommands.delete(bid) && task) {
+            const pre = detail.querySelector('pre');
+            if (pre) pre.textContent = _shownCommand(task, '');
+          }
+        }
         // Its latest text is the list's last: one or the other.
         const saidEl = elBgBody.querySelector('.panel-item-said' + _sel('data-bg-said', bid));
         if (saidEl) saidEl.hidden = nowOpen;
         // What the agent has said, drawn now that it is read.
         const log = detail.querySelector('.agent-log');
-        const task = _lastBgTasks.find(t => (t.task_id || '') === bid);
         const rec = task && _agentTexts.get(task.tool_use_id);
         if (nowOpen && log && rec) _openLog(task.tool_use_id, rec, log);
         else _closeLog(rec, log);

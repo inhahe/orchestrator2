@@ -12915,6 +12915,61 @@ READWHOLE_UTIL_MUTATIONS = [
      "        } else if (false) {\n"),
 ]
 
+# A background task's row is sent its command cut, with its length, and the
+# row reads the whole when it is opened.  tests/test_panel_rows.py,
+# tests/tool_panel.test.js.
+BGROWS_STATE_MUTATIONS = [
+    ("a long command goes whole",
+     "    if not isinstance(command, str) or len(command) <= ROW_COMMAND_CHARS:\n",
+     "    if True:\n"),
+
+    ("a cut command does not say how long it is",
+     "    return {\"command\": command[:ROW_COMMAND_CHARS], \"command_chars\": len(command)}\n",
+     "    return {\"command\": command[:ROW_COMMAND_CHARS]}\n"),
+
+    ("a running task's row is sent its whole command",
+     "            **_row_command(info.get(\"command\")),\n            \"stalled\"",
+     "            \"command\": info.get(\"command\"),\n            \"stalled\""),
+
+    ("a finished task's row is sent its whole command",
+     "            **_row_command(info.get(\"command\")),\n            # What a background agent said",
+     "            \"command\": info.get(\"command\"),\n            # What a background agent said"),
+]
+
+BGROWS_PANEL_MUTATIONS = [
+    ("an opened row reads no command",
+     "          if (task) _readBgCommand(task);\n",
+     ""),
+
+    ("a command sent whole is read too",
+     "    if (!((t.command_chars || 0) > (t.command || '').length) || !t.tool_use_id) return;\n",
+     "    if (!t.tool_use_id) return;\n"),
+
+    ("a cut command does not say how much more there is",
+     "    if (!(more > 0)) return cmd;\n",
+     "    return cmd;\n"),
+
+    ("the whole is not taken from what the hub keeps",
+     "      try { whole = doc === null ? null : JSON.parse(doc).command; } catch (_) { /* none */ }\n",
+     ""),
+
+    ("a command that could not be read does not say so",
+     "    }, () => draw(_shownCommand(t, 'the rest could not be read from the hub')));\n",
+     "    }, () => draw(_shownCommand(t, '')));\n"),
+
+    ("a whole that comes after its row closed is drawn",
+     "      if (!_expandedBg.has(tid) || _bgCommands.get(tid) !== null) return;\n",
+     ""),
+
+    ("the whole read is lost in a rebuild",
+     "          + (cmd ? `<pre>${_esc(typeof whole === 'string' ? whole\n",
+     "          + (cmd ? `<pre>${_esc(false ? whole\n"),
+
+    ("a closed row keeps the whole",
+     "          if (_bgCommands.delete(bid) && task) {\n",
+     "          if (false) {\n"),
+]
+
 # The images in a tool's result are kept on the hub, and fetched as their own
 # bytes when the block is opened.  tests/test_result_images.py.
 IMAGES_MODULE_MUTATIONS = [
@@ -14322,6 +14377,10 @@ TARGETS = {
                        TOOLINPUT_CHAT_MUTATIONS, "node"),
     "readwhole-util": ("static/util.js", "tests/tool_detail.test.js",
                        READWHOLE_UTIL_MUTATIONS, "node"),
+    "bgrows-state": ("state.py", "tests/test_panel_rows.py",
+                     BGROWS_STATE_MUTATIONS, "pytest"),
+    "bgrows-panel": ("static/panels.js", "tests/tool_panel.test.js",
+                     BGROWS_PANEL_MUTATIONS, "node"),
 }
 
 

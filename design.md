@@ -5379,13 +5379,30 @@ row its `input` (and a `header` to some): this page uses that input where
 the chat has no block. A page from before this on a hub of this code draws
 the row's line, and as its detail the same line.
 
-Tests: `tests/test_panel_rows.py` (the update's size, the row's line, the
-cut, a finished row, a record without a header), `tests/tool_panel.test.js`
-(the row, its detail read on opening, through a rebuild, let go of, a read
-too late, a failure, an older hub), `tests/tool_detail.test.js`
-(`Chat.toolInput` and `Util.readWhole`). Mutation targets
-`panelrows-tools`, `panelrows-state`, `panelrows-panels`,
-`toolinput-chat`, `readwhole-util`.
+**A background task's row** carried its whole Bash command the same way,
+for as long as the task ran -- minutes, hours -- and in a finished agent's
+row while it is kept. Now a command goes with its row whole up to
+`ROW_COMMAND_CHARS` (1,000); a longer one goes cut, with `command_chars`,
+its whole length (`state._row_command`). The bound is
+`tool_manager.INPUT_SENT_CHARS` (a test holds them equal), so a command a
+row cuts is one the hub keeps of its call's input; opening the row reads it
+from there (`panels.js` `_readBgCommand`: `Util.readWhole`, kind `input`,
+the call's `tool_use_id`), independent of the chat's block, which may have
+been trimmed away long before the task ends. Until then, and closed again,
+the detail shows the start and "… (N more characters)", with why where it
+could not be had. The `bg_started`/`bg_complete` messages, sent once each,
+still carry it whole. A hub from before this sends it whole, which this
+page shows as it is.
+
+Tests: `tests/test_panel_rows.py` (the update's size for a tool's input and
+for a task's command, running and finished, the row's line, the cut, a
+record without a header, the two bounds equal), `tests/tool_panel.test.js`
+(the tool row, its detail read on opening, through a rebuild, let go of, a
+read too late, a failure, an older hub; a task's command cut, read whole on
+opening, through a rebuild, let go of, too late, not kept, not sent cut),
+`tests/tool_detail.test.js` (`Chat.toolInput` and `Util.readWhole`).
+Mutation targets `panelrows-tools`, `panelrows-state`, `panelrows-panels`,
+`toolinput-chat`, `readwhole-util`, `bgrows-state`, `bgrows-panel`.
 
 ### The list is bounded by its text, not only by its count
 

@@ -1377,6 +1377,24 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
 # Panel serialisation (for the frontend side panels)
 # ---------------------------------------------------------------------------
 
+# A background task's command goes with its row whole up to this long.  The
+# panels go to every tab in every status update, for as long as the task
+# runs (and a finished agent's row while it is kept), so a longer command is
+# sent cut, with its length: the rest is what the hub keeps of the call's
+# input -- a field longer than tool_manager.INPUT_SENT_CHARS, the same bound
+# (a test holds them equal) -- and the row reads it when it is opened.
+ROW_COMMAND_CHARS = 1000
+
+
+def _row_command(command: Any) -> dict[str, Any]:
+    """The fields of a background task's row that carry its *command* (the
+    whole Bash command, or None): ``command``, whole if it is short enough,
+    else its start with ``command_chars``, its whole length."""
+    if not isinstance(command, str) or len(command) <= ROW_COMMAND_CHARS:
+        return {"command": command}
+    return {"command": command[:ROW_COMMAND_CHARS], "command_chars": len(command)}
+
+
 def state_to_panels_dict(state: State) -> dict[str, Any]:
     """Produce the JSON-serialisable blob for the three side panels."""
 
@@ -1409,7 +1427,7 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
             "task_type": info.get("task_type"),
             "started_at": info.get("started_at"),
             "tool_use_id": info.get("tool_use_id"),
-            "command": info.get("command"),
+            **_row_command(info.get("command")),
             "stalled": bg_stall.stall_state(info, now=_mono) == bg_stall.STALLED,
             "stall_note": bg_stall.describe_stall(info, now=_mono),
             # How its ✕ stops it: killing the process tree we identified, or
@@ -1455,7 +1473,7 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
             "name": info.get("name"),
             "status": info.get("status"),
             "duration": info.get("duration"),
-            "command": info.get("command"),
+            **_row_command(info.get("command")),
             # What a background agent said stays in its row once it ends:
             # its texts are kept under the tool use that started it.
             "tool_use_id": info.get("tool_use_id"),

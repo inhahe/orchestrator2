@@ -229,6 +229,18 @@ test checks a failed launch there leaves the real record as it was
 (design.md §10a). The other tests that fail a launch already pointed
 `server.LAUNCH_ERROR_LOG` at `tmp_path` in-process.
 
+## A background task's row sent its whole command in every update — FIXED (2026-12-17)
+
+Found beside the next entry: `state_to_panels_dict` put each background
+task's `command` -- the whole Bash command that started it -- into its row,
+running or finished, so a long one went to every tab in every status update
+for as long as the task ran (minutes to hours), and in a finished agent's
+row for as long as the row was kept. Now a command longer than 1,000
+characters goes cut, with its length, and opening the row reads the whole
+from what the hub keeps of the call's input (a field that long is always
+kept). design.md §7, "A tool's row in the side panel is its summary line";
+tests `tests/test_panel_rows.py`, `tests/tool_panel.test.js`.
+
 ## The side panel sent a running tool's whole input every time it was sent — FIXED (2026-12-17)
 
 `state.state_to_panels_dict` put each running tool's `input`, and each

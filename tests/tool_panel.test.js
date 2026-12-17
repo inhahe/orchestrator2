@@ -43,7 +43,16 @@ function makePage({ chat = true } = {}) {
   const dom = new JSDOM(`<!doctype html><html><body>${body}</body></html>`,
                         { url: 'http://localhost:8420/?rid=s7', runScripts: 'outside-only' });
   const win = dom.window;
-  win.fetch = () => Promise.resolve({ json: () => Promise.resolve({ ok: true }) });
+  // The hub: each request recorded, and answered by `answers[url]` (a
+  // function of its body), or {ok: true}.
+  const posts = [];
+  const answers = {};
+  win.fetch = (url, opts) => {
+    const req = JSON.parse(opts.body);
+    posts.push({ url, body: req });
+    const answer = answers[url] ? answers[url](req) : { ok: true };
+    return Promise.resolve({ json: () => Promise.resolve(answer) });
+  };
   const reads = [];
   if (chat) {
     win.Chat = {
@@ -56,9 +65,24 @@ function makePage({ chat = true } = {}) {
   const Panels = win.__Panels;
   Panels.init();
   const page = {
-    win, reads,
+    win, reads, posts, answers,
     show(active, completed = []) {
       Panels.update({ active_tools: active, completed_tools: completed });
+      return page;
+    },
+    showBg(running, completed = []) {
+      Panels.update({ background_tasks: running, completed_bg: completed });
+      return page;
+    },
+    bgRow(id) {
+      return win.document.querySelector(`#panel-bg-body .panel-item[data-bg-id="${id}"]`);
+    },
+    bgCommand(id) {
+      return win.document.querySelector(
+        `#panel-bg-body .panel-item-detail[data-bg-detail="${id}"] pre`).textContent;
+    },
+    clickBg(id) {
+      page.bgRow(id).dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       return page;
     },
     row(id) {
@@ -196,6 +220,113 @@ test('a finished row opens the same way', async () => {
   await p.answer({ content: 'done' });
 
   assert(JSON.parse(p.detail('w1').textContent).content === 'done');
+});
+
+// --- a background task's command -----------------------------------------------
+// A background shell task's row is sent its command whole up to 1,000
+// characters; a longer one comes cut, with its length (state.py
+// _row_command), and opening the row reads the whole from what the hub keeps
+// of the input of the call that started it.
+
+const START = 'for f in *; do echo $f; done # ' + 'c'.repeat(969);
+const WHOLE = START + 'd'.repeat(500);
+const LONG = { task_id: 'k1', name: 'Loop', task_type: 'local_bash', stop_with: 'process',
+               tool_use_id: 'u1', command: START, command_chars: WHOLE.length };
+
+/** The hub's answer to a read of what it keeps of call *key*'s input. */
+function keptInput(fields) {
+  return { ok: true, items: [{ n: 0, text: JSON.stringify(fields), rest: 0 }],
+           more: false, rest: 0, cursor: 1 };
+}
+
+test('a command sent cut shows its start, and how much more there is', () => {
+  const p = makePage().showBg([LONG]);
+
+  assert(p.bgCommand('k1') === `${START}… (500 more characters)`, p.bgCommand('k1').slice(-40));
+  assert(!p.posts.length, 'read while closed');
+});
+
+test('opening its row reads the whole from what the hub keeps of its input', async () => {
+  const p = makePage();
+  p.answers['/api/text/page'] = () => keptInput({ command: WHOLE });
+  p.showBg([LONG]);
+
+  p.clickBg('k1');
+  assert(/loading…\)$/.test(p.bgCommand('k1')), p.bgCommand('k1').slice(-40));
+  await settle();
+
+  const asked = p.posts[0];
+  assert(asked.url === '/api/text/page' && asked.body.kind === 'input' && asked.body.key === 'u1',
+         JSON.stringify(asked));
+  assert(p.bgCommand('k1') === WHOLE, p.bgCommand('k1').slice(-40));
+});
+
+test('the whole stays through a rebuild, and goes when the row closes', async () => {
+  const p = makePage();
+  p.answers['/api/text/page'] = () => keptInput({ command: WHOLE });
+  p.showBg([LONG]);
+  p.clickBg('k1');
+  await settle();
+
+  p.showBg([{ ...LONG, stall_note: 'no output for 20m' }]);
+  assert(p.bgCommand('k1') === WHOLE, 'lost in the rebuild');
+  assert(p.posts.length === 1, 'read again');
+
+  p.clickBg('k1');
+  assert(p.bgCommand('k1') === `${START}… (500 more characters)`, p.bgCommand('k1').slice(-40));
+});
+
+test('a whole that comes after its row closed is drawn nowhere', async () => {
+  const p = makePage();
+  p.answers['/api/text/page'] = () => keptInput({ command: WHOLE });
+  p.showBg([LONG]);
+
+  p.clickBg('k1');
+  p.clickBg('k1');
+  await settle();
+
+  assert(p.bgCommand('k1') === `${START}… (500 more characters)`, p.bgCommand('k1').slice(-40));
+});
+
+test('what the hub no longer keeps, or could not give, is said', async () => {
+  const p = makePage();
+  p.answers['/api/text/page'] = () => ({ ok: false, error: 'not kept' });
+  p.showBg([LONG]);
+  p.clickBg('k1');
+  await settle();
+  assert(/500 more characters: the hub no longer keeps the rest\)$/.test(p.bgCommand('k1')),
+         p.bgCommand('k1').slice(-60));
+
+  const q = makePage();
+  q.answers['/api/text/page'] = () => ({ ok: false, error: 'down' });
+  q.showBg([LONG]);
+  q.clickBg('k1');
+  await settle();
+  assert(/500 more characters: the rest could not be read from the hub\)$/.test(q.bgCommand('k1')),
+         q.bgCommand('k1').slice(-60));
+});
+
+test('a command sent whole is not read, nor one from an older hub', async () => {
+  const p = makePage().showBg([{ ...LONG, command: 'make all', command_chars: undefined },
+                               { ...LONG, task_id: 'k2', command: WHOLE, command_chars: undefined }]);
+
+  p.clickBg('k1');
+  p.clickBg('k2');
+  await settle();
+
+  assert(!p.posts.length, 'read');
+  assert(p.bgCommand('k1') === 'make all' && p.bgCommand('k2') === WHOLE);
+});
+
+test('a finished row\'s command is read the same way', async () => {
+  const p = makePage();
+  p.answers['/api/text/page'] = () => keptInput({ command: WHOLE });
+  p.showBg([], [{ ...LONG, status: 'completed', duration: 3 }]);
+
+  p.clickBg('k1');
+  await settle();
+
+  assert(p.bgCommand('k1') === WHOLE, p.bgCommand('k1').slice(-40));
 });
 
 (async () => {
