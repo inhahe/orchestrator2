@@ -92,3 +92,15 @@ def test_a_restart_of_a_hub_launched_before_this_says_only_the_users_choice(monk
 
     assert parse_args(again).auto_shutdown is False
     assert "--auto-shutdown" not in again and "--no-auto-shutdown" in again
+
+
+@pytest.mark.parametrize("flags,expected", [
+    (["--open"], True),          # review: --open turned it on, and is not passed on
+    (["--auto-shutdown"], True),
+    ([], False),
+])
+def test_a_restart_keeps_what_the_hub_resolved(monkeypatch, flags, expected):
+    again = _restarted(monkeypatch, ["server.py", *flags])
+
+    assert parse_args(again).auto_shutdown is expected, again
+    assert again.count("--auto-shutdown") == (1 if expected else 0), again

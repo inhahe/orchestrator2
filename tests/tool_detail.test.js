@@ -335,6 +335,11 @@ test('one the hub no longer keeps says so', async () => {
 
   assert(/no longer keeps/.test(p.detail('e1').textContent), p.detail('e1').textContent);
   assert(!p.block('e1').querySelector('.kept-next'), 'offers to try again');
+  // Review: what the tab has of the input is still drawn.
+  assert(p.detail('e1').textContent.includes('a.py'), 'the file it edits is not drawn');
+  assert(side(p.block('e1'), 'right').join('|') === '(1,500 characters)',
+         side(p.block('e1'), 'right').join('|'));
+  assert(!p.block('e1')._kept.length, 'the place it was read into stays');
 });
 
 test('one that could not be had is asked for again from where it stopped', async () => {
@@ -430,10 +435,45 @@ test('what the blocks opened longest ago drew goes first, past the budget', () =
   }
   for (const id of ['a', 'b', 'c', 'd']) p.toggle(p.block(id));
 
-  assert(!p.detail('a').classList.contains('open') && p.detail('a').childNodes.length === 0,
-         'the first opened still holds its detail');
-  assert(['b', 'c', 'd'].every(id => p.detail(id).textContent.includes(content)), 'more let go');
+  // None reads from the hub, so none is spared as the one being read (but
+  // the one opened last): each opening let the one before it go.
+  assert(['a', 'b', 'c'].every(id => !p.detail(id).classList.contains('open')
+                                     && !p.detail(id).childNodes.length),
+         'one opened before still holds its detail');
+  assert(p.detail('d').textContent.includes(content), 'the one opened last let go');
   assert(p.block('a').isConnected, 'a message went before what the blocks drew did');
+});
+
+test('a block left open that reads nothing from the hub does not stop the trim', () => {
+  const p = makePage();
+  const budget = p.win.Chat.held().budget;
+  p.hear(edit('top')).hear(result('top', 'ok'));
+  p.toggle(p.block('top'));
+
+  for (let i = 0; i < 25; i++) {
+    p.hear({ type: 'assistant_text', delta: false, content: `${i}:` + 'w'.repeat(budget / 10) });
+  }
+
+  assert(!p.block('top'), 'the trim stopped at it');
+  assert(p.held() <= budget, `holds ${p.held()} of ${budget}`);
+});
+
+test('a Write\'s lines are counted alike in its header and its detail', () => {
+  const p = makePage().hear({ type: 'tool_use', tool_use_id: 'w1', name: 'Write',
+                              input: { file_path: 'b.txt', content: 'a\nb\n' },
+                              status: 'running', header: { name: 'Write' } });
+  const header = p.block('w1').querySelector('.tool-summary').textContent;
+  p.toggle(p.block('w1'));
+
+  assert(header === 'b.txt (2 lines)', header);
+  assert(p.detail('w1').textContent.includes('Content (2 lines)'), p.detail('w1').textContent);
+
+  // One whose content the hub keeps is counted by the hub.
+  p.hear({ type: 'tool_use', tool_use_id: 'w2', name: 'Write', status: 'running',
+           input: { file_path: 'c.txt', content: '[9,000 characters, kept by the hub: reload]' },
+           input_kept: { content: 9000 }, header: { name: 'Write', line_count: 120 } });
+  const kept = p.block('w2').querySelector('.tool-summary').textContent;
+  assert(kept === 'c.txt (120 lines)', kept);
 });
 
 (async () => {

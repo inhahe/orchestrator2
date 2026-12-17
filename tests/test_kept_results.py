@@ -217,9 +217,9 @@ def test_a_store_keeps_its_newest_documents_within_its_bound(tmp_path, monkeypat
     kept = {k for k in ("a", "b", "c") if store.read_now(RESULT, k, -1, None)}
     assert kept == {"a", "c"}, kept
     assert store.read_now(OUTPUT, "d", -1, None)
-    assert store.document_bytes == one * 3
+    assert store.documents.bytes == one * 3
     store.drop_now(RESULT, "c")
-    assert store.document_bytes == one * 2
+    assert store.documents.bytes == one * 2
 
 
 def test_one_document_past_the_bound_is_still_kept(tmp_path, monkeypatch):

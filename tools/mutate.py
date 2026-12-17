@@ -7405,8 +7405,8 @@ ACTIVITY_COLLAPSE_MUTATIONS = [
      "      return;\n"),
 
     ("the same result again says it twice",
-     "  function _drawResult(el, part) {\n    part.replaceChildren();\n",
-     "  function _drawResult(el, part) {\n"),
+     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n    part.replaceChildren();\n",
+     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n"),
 
     ("a question answered still waits",
      "    _collapseActivity();\n"
@@ -12730,16 +12730,16 @@ KEPTINPUTS_SERVER_MUTATIONS = [
      "            where = state.history_results\n"),
 
     ("an input is read from nowhere but the store",
-     "    text_store.TOOL_INPUTS: _input_in_transcript,\n",
+     "    text_store.TOOL_INPUTS: functools.partial(_in_transcript, \"history_inputs\",\n                                              tool_input_text),\n",
      "    text_store.TOOL_INPUTS: lambda _st, _key: None,\n"),
 
     ("a tab may not ask for an input",
-     "    text_store.TOOL_INPUTS: _input_in_transcript,\n",
+     "    text_store.TOOL_INPUTS: functools.partial(_in_transcript, \"history_inputs\",\n                                              tool_input_text),\n",
      ""),
 
     ("an input is looked for among the results",
-     "    where = st.history_inputs.get(key)\n",
-     "    where = st.history_results.get(key)\n"),
+     "    text_store.TOOL_INPUTS: functools.partial(_in_transcript, \"history_inputs\",\n",
+     "    text_store.TOOL_INPUTS: functools.partial(_in_transcript, \"history_results\",\n"),
 ]
 
 KEPTINPUTS_BRIDGE_MUTATIONS = [
@@ -12768,8 +12768,11 @@ LAUNCHFLAGS_MUTATIONS = [
      ""),
 
     ("a restart passes on both flags of an older child",
-     "        if a == \"--auto-shutdown\" and \"--no-auto-shutdown\" in argv:\n",
-     "        if False:\n"),
+     "        if a == \"--auto-shutdown\":\n            i += 1\n            continue\n",
+     ""),
+    ("a restart forgets what --open turned on",
+     "    if config is not None and config.auto_shutdown:\n        child.append(\"--auto-shutdown\")\n",
+     ""),
 ]
 
 # What a launch failure writes down keeps no external password.
@@ -12780,8 +12783,11 @@ LAUNCHSECRET_MUTATIONS = [
      "    command, text = \" \".join(sys.argv), (message.strip() or \"Invalid command-line arguments.\")\n"),
 
     ("a prefix of the flag is not taken for it",
-     "    return len(name) > len(\"--external-\") and \"--external-password\".startswith(name)\n",
-     "    return name == \"--external-password\"\n"),
+     "    return \"passw\" in name or (len(name) > len(\"--external-\")\n                               and \"--external-password\".startswith(name))\n",
+     "    return \"passw\" in name\n"),
+    ("a mistyped flag is not taken for it",
+     "    return \"passw\" in name or (len(name) > len(\"--external-\")\n",
+     "    return (len(name) > len(\"--external-\")\n"),
 
     ("the flag with its value attached is written as it was",
      "                shown.append(f\"{flag}={_REDACTED}\")\n",
@@ -12827,8 +12833,11 @@ IMAGES_MODULE_MUTATIONS = [
      "            and isinstance(b.get(\"source\"), dict)]\n"),
 
     ("a history decodes every image whole to say what it is",
-     "    head = data[:_SNIFF_B64]\n",
-     "    head = data\n"),
+     "    for size in (_SNIFF_FIRST, _SNIFF_B64):\n",
+     "    for size in (len(data),):\n"),
+    ("a history decodes the most of every image to say what it is",
+     "        if about is None or \"width\" in about or len(head) == len(data):\n            break\n",
+     "        if about is None or len(head) == len(data):\n            break\n"),
 
     ("an image in a transcript is as big as its start",
      "        about[\"bytes\"] = len(body) * 3 // 4\n",
@@ -12837,8 +12846,7 @@ IMAGES_MODULE_MUTATIONS = [
 
 IMAGES_TOOLS_MUTATIONS = [
     ("a result's images are kept nowhere",
-     "        text_store.put_bytes(state, text_store.RESULT_IMAGES,\n"
-     "                             result_images.key(tool_use_id, n), data)\n",
+     "        text_store.put_bytes(state, text_store.RESULT_IMAGES,\n                             result_images.key(tool_use_id, n),\n                             functools.partial(result_images.decoded, source))\n",
      ""),
 
     ("the tab is not told of the images",
@@ -12869,15 +12877,19 @@ IMAGES_STORE_MUTATIONS = [
      "        suffix = \".bin\" if kind in _BLOBS else \".jsonl\"\n",
      "        suffix = \".jsonl\"\n"),
 
-    ("a blob is not counted among the documents",
-     "        if not self.closed:\n            self._keep_now(kind, key, data)\n",
-     "        if not self.closed:\n"
-     "            self.path(kind, key).parent.mkdir(parents=True, exist_ok=True)\n"
-     "            self.path(kind, key).write_bytes(data)\n"),
+    ("a blob is counted with the texts",
+     "        ledger = self.blobs if kind in _BLOBS else self.documents\n        ledger.bytes += ",
+     "        ledger = self.documents\n        ledger.bytes += "),
+    ("a blob dropped is still counted",
+     "        ledger = self.blobs if kind in _BLOBS else self.documents\n        ledger.bytes -= ",
+     "        ledger = self.documents\n        ledger.bytes -= "),
+    ("a blob made on the store's thread is never made",
+     "        if callable(data):\n            data = data()\n",
+     ""),
 
     ("a store whose state is gone keeps a blob",
-     "        if not self.closed:\n            self._keep_now(kind, key, data)\n",
-     "        if True:\n            self._keep_now(kind, key, data)\n"),
+     "        if self.closed:\n            return\n        if callable(data):\n",
+     "        if callable(data):\n"),
 
     ("an image not kept is read from nowhere else",
      "        if data is None and elsewhere is not None:\n            data = elsewhere()\n",
@@ -12916,12 +12928,12 @@ IMAGES_SERVER_MUTATIONS = [
      ""),
 
     ("an image from the history is read from nowhere",
-     "                                       _image_in_transcript(st, key, n))\n",
+     "                                       _in_transcript(\"history_results\", tool_result_image,\n                                                      st, key, n))\n",
      "                                       None)\n"),
 
     ("an image is looked for under another result",
-     "    return functools.partial(tool_result_image, Path(where[0]), where[1], key, n)\n",
-     "    return functools.partial(tool_result_image, Path(where[0]), where[1], key, 0)\n"),
+     "                                                      st, key, n))\n",
+     "                                                      st, key, 0))\n"),
 ]
 
 IMAGES_CHAT_MUTATIONS = [
@@ -13030,19 +13042,19 @@ LAZYRESULTS_STORE_MUTATIONS = [
      "            pass\n"),
 
     ("a store keeps every document",
-     "        while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 1:\n",
+     "        while ledger.bytes > bound and len(ledger.entries) > 1:\n",
      "        while False:\n"),
 
     ("a store past its bound drops the document it has just kept",
-     "        while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 1:\n",
-     "        while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 0:\n"),
+     "        while ledger.bytes > bound and len(ledger.entries) > 1:\n",
+     "        while ledger.bytes > bound and len(ledger.entries) > 0:\n"),
 
     ("a document kept again stays where it was in the order",
-     "        self.document_bytes += len(data) - self.documents.pop((kind, key), 0)\n",
-     "        self.document_bytes += len(data) - self.documents.get((kind, key), 0)\n"),
+     "        ledger.bytes += len(data) - ledger.entries.pop((kind, key), 0)\n",
+     "        ledger.bytes += len(data) - ledger.entries.get((kind, key), 0)\n"),
 
     ("a document dropped is still counted",
-     "        self.document_bytes -= self.documents.pop((kind, key), 0)\n",
+     "        ledger.bytes -= ledger.entries.pop((kind, key), 0)\n",
      ""),
 
     ("one kept elsewhere is never read there",
@@ -13087,10 +13099,8 @@ LAZYRESULTS_SERVER_MUTATIONS = [
      "            pass\n"),
 
     ("a result from the history is not read from its transcript",
-     "    where = st.history_results.get(key)\n    if where is None:\n        return None\n"
-     "    return functools.partial(tool_result_text,",
-     "    where = None\n    if where is None:\n        return None\n"
-     "    return functools.partial(tool_result_text,"),
+     "    text_store.TOOL_RESULTS: functools.partial(_in_transcript, \"history_results\",\n                                               tool_result_text),\n",
+     "    text_store.TOOL_RESULTS: lambda _st, _key: None,\n"),
 
     ("a document is read as a list",
      "    if kind in _DOCUMENTS:\n        after = _sent_int(body.get(\"after\"))\n",
@@ -13166,8 +13176,8 @@ LAZYRESULTS_READER_MUTATIONS = [
 
 LAZYRESULTS_CHAT_MUTATIONS = [
     ("a kept result is not read",
-     "    if (r.kept) {\n",
-     "    if (false) {\n"),
+     "               r.kept ? ['result', t.id] : null);\n",
+     "               null);\n"),
 
     ("a kept result keeps the words for an older page",
      "                       sent: _sentWhole(kept ? '' : msg.content) });\n",
@@ -13192,6 +13202,10 @@ LAZYRESULTS_CHAT_MUTATIONS = [
     ("an answer for a block closed since is taken",
      "    if (sec.reader !== reader || !sec.el.isConnected) return;\n",
      "    if (!sec.el.isConnected) return;\n"),
+
+    ("what was read into a result replaced is still a section of the block",
+     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n",
+     ""),
 
     ("what a closed block was reading goes on being read",
      "    for (const sec of el._kept || []) sec.reader = null;\n",
@@ -13270,12 +13284,30 @@ SCROLLBACK_CHAT_MUTATIONS = [
      ""),
 
     ("what the blocks read is never let go of first",
-     "    while (_counted() > SCROLLBACK_CHARS && _opened.length > 1) {\n",
-     "    while (false) {\n"),
+     "      if (!keep.includes(el)) _setOpen(el, false);\n",
+     ""),
 
     ("the block being read lets go too",
-     "    while (_counted() > SCROLLBACK_CHARS && _opened.length > 1) {\n",
-     "    while (_counted() > SCROLLBACK_CHARS && _opened.length > 0) {\n"),
+     "    const keep = [_reading(), _opened[_opened.length - 1]];\n",
+     "    const keep = [_opened[_opened.length - 1]];\n"),
+    ("the block opened last lets go too",
+     "    const keep = [_reading(), _opened[_opened.length - 1]];\n",
+     "    const keep = [_reading()];\n"),
+    ("any block opened is the one being read",
+     "      if (el.isConnected && ((el._kept && el._kept.length)\n                             || el._expand.body.querySelector('.result-images'))) return el;\n",
+     "      if (el.isConnected) return el;\n"),
+    ("a block of images is not one being read",
+     "                             || el._expand.body.querySelector('.result-images'))) return el;\n",
+     "                             )) return el;\n"),
+    ("a block trimmed away still counts what comes for it",
+     "    if (!n || el._gone) return;\n",
+     "    if (!n) return;\n"),
+    ("an image of a block trimmed away goes on coming",
+     "    for (const img of node.querySelectorAll('img')) img.removeAttribute('src');\n",
+     ""),
+    ("a view cleared still counts what comes for it",
+     "    for (const node of elMessages.children) _letGo(node);\n",
+     ""),
 
     ("the blocks opened are not kept in order",
      "        _opened.push(el);\n",
@@ -13395,12 +13427,21 @@ LAZYDETAIL_CHAT_MUTATIONS = [
      "      if (false) {\n"),
 
     ("the place a whole text was read into stays",
-     "        sec.el._kept = sec.el._kept.filter(s => s !== sec);\n",
+     "    sec.el._kept = sec.el._kept.filter(s => s !== sec);\n",
      ""),
+    ("an input the hub keeps no longer draws nothing of it",
+     "    } else if (how === 'gone' && sec.whole) {\n",
+     "    } else if (false) {\n"),
+    ("an input the hub keeps no longer draws only that",
+     "        draw(t.input);\n        const gone = document.createElement('div');\n",
+     "        const gone = document.createElement('div');\n"),
+    ("a Write's lines are counted from its first break",
+     "    return text.split(/\\r\\n|\\r|\\n/).length - (/[\\r\\n]$/.test(text) ? 1 : 0);\n",
+     "    return text.split(/\\r\\n|\\r|\\n/).length;\n"),
 
     ("a result that comes again is drawn beside the first",
-     "  function _drawResult(el, part) {\n    part.replaceChildren();\n",
-     "  function _drawResult(el, part) {\n"),
+     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n    part.replaceChildren();\n",
+     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n"),
 
     ("a result that comes while it is open waits for it to open again",
      "    t.result = r;\n    _redrawResult(el);\n",

@@ -129,6 +129,7 @@ SECRET = "hunter2-not-real"
     ["--external-password", SECRET],
     [f"--external-password={SECRET}"],
     ["--external-pass", SECRET],                 # argparse takes a prefix too
+    ["--external-passwrd", SECRET],              # review: mistyped, it fails the launch
 ])
 def test_the_record_keeps_no_external_password(given):
     """Any process on the machine can read a command line, but a file keeps

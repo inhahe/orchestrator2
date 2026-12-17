@@ -202,6 +202,19 @@ test('a result that comes again takes the place of the first, read once', async 
   await p.answer(page(0, 'again', 0, 6));
   assert(p.shown(p.block('t1')) === 'again', p.shown(p.block('t1')));
   assert(p.block('t1').querySelectorAll('.kept-text').length === 1, 'drawn twice');
+  assert(p.block('t1')._kept.length === 1, 'the first is still read into');
+});
+
+test('the first, still on its way when the second comes, is read into nothing', async () => {
+  const p = makePage().hear(use('t1'));
+  p.toggle(p.block('t1'));
+  p.hear(kept('t1'));
+  p.hear(kept('t1'));
+
+  await p.answer(page(0, 'late', 4, 5));
+
+  assert(p.block('t1')._kept.length === 1, `${p.block('t1')._kept.length} read into`);
+  assert(p.more(p.block('t1')) === 'loading…', p.more(p.block('t1')));
 });
 
 test('one the hub no longer keeps says so', async () => {

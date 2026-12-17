@@ -6,6 +6,7 @@ produces the structured dicts that the WebSocket broadcasts.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import time
@@ -288,12 +289,14 @@ def format_tool_result_msg(
     }
     shown = []
     for n, source in enumerate(images or ()):
-        data = result_images.decoded(source)
-        about = result_images.describe(data)
+        # Said from the start of it; decoded whole on the store's thread,
+        # off the event loop.
+        about = result_images.describe_source(source)
         if about is None:
             continue
         text_store.put_bytes(state, text_store.RESULT_IMAGES,
-                             result_images.key(tool_use_id, n), data)
+                             result_images.key(tool_use_id, n),
+                             functools.partial(result_images.decoded, source))
         shown.append({"n": n, **about})
     if shown:
         msg["images"] = shown

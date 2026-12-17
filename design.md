@@ -5143,8 +5143,19 @@ open at once, as before, but is not among the blocks the user opened
 message box" line is drawn from `el._tool.asking`. A closed block holds its
 header and what it keeps, which counts toward the budget (`_keep`,
 `el._keeps`), and a drawn detail counts while it is drawn (`_reweigh`, after
-every change to it). A Write's header takes its line count from the hub's
-header (`line_count`) now, kept or not, so the two cannot disagree.
+every change to it). A Write's lines are counted as the hub counts them
+(`_lineCount`, Python's `splitlines`), in its header and in its detail
+alike: the hub's `line_count` when the content is kept.
+
+Of the blocks opened, the one *being read* -- which the budget neither
+closes nor counts, nor trims past (next section) -- is the last opened that
+reads from the hub as the user clicks: a kept text, a page at a time, or
+images, a few at a time (`_reading`). One that holds only what it drew is
+not: left open near the top, it would stop the trim there (review,
+2026-12-17). The budget closes the others oldest first, but for the one
+opened last. And a message trimmed away, or cleared, counts nothing more
+(`_letGo`: `el._gone`, which `_hold` heeds): a page or an image still on its
+way for it added back what the trim had taken off (review).
 
 **The hub.** An input's field longer than `tool_manager.INPUT_SENT_CHARS`
 (1,000 characters: a string's own, else its JSON's -- a long list of todos)
@@ -5172,7 +5183,9 @@ with a *whole* callback asks for each page as soon as the one before it
 comes, says "loading…" meanwhile, and on the last parses the JSON, lays it
 over the input as sent and draws the detail as from a whole input: an
 Edit's diff needs both its texts. A page that fails says so and resumes
-from where it stopped; one the hub no longer keeps says that. Whole is
+from where it stopped. One the hub no longer keeps is drawn from what the
+tab has, the kept fields reading "(N characters)", and says so under it.
+Whole is
 bounded: an input is what the model wrote in one reply. The longest field
 in the 111,392 calls was a Write's content of 51,744 characters, one page.
 
@@ -5206,15 +5219,18 @@ the 14 largest transcripts (2026-12-17), each held one image: PNG or JPEG,
 `{"type": "image", "source": {"type": "base64", ...}}`, live (the SDK hands
 the CLI's blocks on as dicts) and in a transcript alike (`sources`); an
 image is asked for by its place among them, `n`. A `tool_result` says what
-each is -- `images`: its `n`, `type`, `bytes`, `width` and `height`
-(`describe`, from the header of its bytes) -- and carries none of it. A
-live one's bytes are kept in the session's text store, a *blob* (kind
-`image`, key `<tool use>.<n>`, a `.bin` file, counted among the documents
-and the oldest gone past 64 MB with them); one in the history is described
-from the start of its base64 alone (`describe_source`: its size from the
-base64's length, its kind and dimensions from the first 256 K characters),
-and the result is sent with `at` as a kept one is, so the hub keeps where
-its record is (`State.history_results`). Only a PNG, JPEG, GIF or WebP is
+each is -- `images`: its `n`, `type`, `bytes`, `width` and `height` -- and
+carries none of it. Each is described from the start of its base64 alone
+(`describe_source`: its size from the base64's length, its kind and
+dimensions from its first 4 K characters, or 256 K for a JPEG whose frame
+comes after a camera's EXIF). A live one's bytes are kept in the session's
+text store, a *blob* (kind `image`, key `<tool use>.<n>`, a `.bin` file),
+decoded on the store's thread, off the event loop; blobs are counted apart
+from the texts, the newest 128 MB kept (`BLOBS_KEPT_BYTES`), so that a
+session of screenshots never pushes a kept text out (review: counted
+together, 340 screenshots took all 64 MB). One in the history stays in
+its transcript: the result is sent with `at` as a kept one is, so the hub
+keeps where its record is (`State.history_results`). Only a PNG, JPEG, GIF or WebP is
 described or given, each known by how its bytes begin, whatever its block
 calls it (`image_type`): served from the hub's own address, anything else
 -- an SVG can carry script -- would be a page the hub vouches for.
@@ -5300,15 +5316,19 @@ for two costs (`chat.js` `_trimNow`):
   exactly what it removed (`_heldIn`: the element's and those of the
   messages inside it, a group's). Past the budget, the blocks opened longest
   ago close first (`_opened`, in the order they were opened; a block
-  closed leaves it), then the oldest messages go, down to a fifth under the
-  budget. The block opened last (`_reading`) is the one being read: the
-  budget neither closes it nor takes it, nor anything after it, and does
-  not count what it holds (`_counted`) -- that grows only by a page a click,
-  and one huge block at the bottom would otherwise take the whole list
-  with it. The count still takes it, like any message, when it is among
-  the oldest. (Review, 2026-12-17: first written, the message trim could
-  take the block being read, and an open block whose result came twice was
-  in the order twice, so the trim closed it as "opened longest ago".)
+  closed leaves it; never the one opened last), then the oldest messages
+  go, down to a fifth under the budget. The block opened last of those that
+  read from the hub (`_reading`: a kept text, or images) is the one being
+  read: the budget neither closes it nor takes it, nor anything after it,
+  and does not count what it holds (`_counted`) -- that grows only by a page
+  a click, and one huge block at the bottom would otherwise take the whole
+  list with it. The count still takes it, like any message, when it is
+  among the oldest. (Review, 2026-12-17: first written, the message trim
+  could take the block being read, and an open block whose result came
+  twice was in the order twice, so the trim closed it as "opened longest
+  ago". Then, once every tool block was drawn on opening, any block opened
+  last was taken for the one being read, and a small one near the top
+  stopped the trim.)
 
 One rule cannot do both: 2,000 messages of a few hundred characters hold
 little and still cost the layout; one message of 60 MB costs memory, not
@@ -6967,8 +6987,9 @@ ignores it either way (`node_modules/`). **Don't run `npm install` in the
 project:** npm does not install through a junction -- it removes it
 ("Removing non-directory") and makes a real folder on D: in its place.
 `python tools/npm_install.py` runs npm where the junction points, with the
-project's `package.json` and lock copied there (the lock brought back if npm
-changed it), and remakes the junction if it is missing or npm replaced it.
+project's `package.json` and lock copied there (each brought back if npm
+changed it: npm rewrote the lock's stale name the first time), and remakes
+the junction if it is missing, points elsewhere, or npm replaced it.
 On a machine without the junction a plain `npm install` still works, on the
 project's own drive.
 
@@ -7073,10 +7094,12 @@ append the message plus the full command line to `launch-error.log` beside
 `server.py`, and pop a dialog **only** when `_console_is_hidden()`. The
 dependency pre-flight (§4, Startup) reports through it too. The command line
 and the message are written with the external password's value replaced
-(`_shown_launch`: `--external-password X`, `=X`, or a prefix argparse takes
-for the flag; and X wherever argparse's message repeats it). Until
-2026-12-17 every launch failure wrote it into `launch-error.log`, the
-`--log-file` and the dialog.
+(`_shown_launch`: `--external-password X`, `=X`, a prefix argparse takes
+for the flag, or a flag with "passw" in it -- a mistyped one is what fails
+the launch; and X wherever argparse's message repeats it), and so is what
+a `--detach` child said before it died (below). Until 2026-12-17 every
+launch failure wrote it into `launch-error.log`, the `--log-file` and the
+dialog.
 
 A `--detach` launch hands off to a `CREATE_NO_WINDOW` child, whose console no
 one sees. The parent captures the child's stdout **and** stderr in one temp
@@ -7105,9 +7128,12 @@ the launch resolved it on (`--detach` turns it on unless
 said, so a hub started with `--detach --no-auto-shutdown` ran with both on
 its line. It did what the user asked -- `parse_args` lets
 `--no-auto-shutdown` win -- but the line said two things. An in-place
-restart (`api_restart`) passes the flags on, and drops a child's
-`--auto-shutdown` that its `--no-auto-shutdown` overrides, so a hub started
-before this says only the user's choice after its next restart. Tests:
+restart (`api_restart`) passes the flags on but `--auto-shutdown`, which it
+says again only if the hub resolved it on: `--open` and `--detach`, which
+turn it on, are not passed on (review, 2026-12-17: a hub launched with
+`--open` lost its auto-shutdown on its first restart), and an older
+`--detach` child's line carries it beside the user's `--no-auto-shutdown`,
+which that child's next restart then says alone. Tests:
 `tests/test_launch_flags.py`; mutation target `launchflags`.
 
 `_console_is_hidden()` is deliberately narrower than `not _console_is_visible()`

@@ -24,9 +24,12 @@ import struct
 from typing import Any
 
 #: How much of an image's base64 is decoded to say what it is, without
-#: decoding all of it (``describe_source``): a JPEG's dimensions come after
-#: its other markers, which a camera's EXIF thumbnail can push some tens of
-#: kilobytes in.  A multiple of 4, so the part decodes on its own.
+#: decoding all of it (``describe_source``): first a little, where a PNG's,
+#: a GIF's and a WebP's dimensions are; then, for one whose dimensions were
+#: not in it, more -- a JPEG's come after its other markers, which a
+#: camera's EXIF thumbnail can push some tens of kilobytes in.  Multiples of
+#: 4, so each part decodes on its own.
+_SNIFF_FIRST = 4 * 1024
 _SNIFF_B64 = 256 * 1024
 
 #: JPEG start-of-frame markers, which carry its dimensions: C0-CF but for
@@ -172,12 +175,15 @@ def describe_source(source: Any) -> dict[str, Any] | None:
     data = _base64_of(source)
     if data is None:
         return None
-    head = data[:_SNIFF_B64]
-    try:
-        start = base64.b64decode(head)
-    except (binascii.Error, ValueError):
-        return None
-    about = describe(start)
+    about = None
+    for size in (_SNIFF_FIRST, _SNIFF_B64):
+        head = data[:size]
+        try:
+            about = describe(base64.b64decode(head))
+        except (binascii.Error, ValueError):
+            return None
+        if about is None or "width" in about or len(head) == len(data):
+            break
     if about is not None:
         # Each 4 characters are 3 bytes, less what the padding stands for.
         body = data.rstrip("=")

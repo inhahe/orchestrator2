@@ -27,8 +27,8 @@ is either of two shapes:
   once, a line a page of it (``pieces``), each with ``rest``, how many
   characters come after it.
 * **a blob** (``put_bytes``; an image in a tool's result): its bytes, in a
-  ``.bin`` file, read back whole (``read_bytes``).  Counted among the
-  documents.
+  ``.bin`` file, read back whole (``read_bytes``).  Counted apart from the
+  documents, within a bound of their own.
 
 Reading a list (``page``): the newest texts numbered below ``before`` that fit
 in ``PAGE_CHARS``, read back from the end of the file a chunk at a time, or
@@ -47,7 +47,8 @@ the State's directory (its runtime's teardown), and ``clean_stale`` at the
 hub's start the directories of hubs no longer running: a hub restart keeps
 none of a session's State, so nothing reads them.  ``/clear`` keeps the
 documents: the chat it leaves on screen still opens its blocks.  Of them a
-store keeps the newest ``DOCUMENTS_KEPT_BYTES``.
+store keeps the newest ``DOCUMENTS_KEPT_BYTES``, and of its blobs the newest
+``BLOBS_KEPT_BYTES``.
 
 Everything runs on one worker thread (``_IO``), in the order it is asked for:
 a read asked for after an append sees it, a delete comes after the appends
@@ -108,15 +109,20 @@ _LEADING_N = re.compile(rb'\{"n": (-?\d+),')
 
 _EMPTY = {"items": [], "more": False, "cursor": 0}
 
-#: The most a State's store keeps of its documents (tool results, inputs and
-#: images, and task outputs), in bytes on disk; past it the oldest go, and a
-#: block still showing one says the hub keeps it no longer.  A tab keeps no
-#: more than 2,000 messages; the 20,400 results longer than RESULT_SENT_CHARS
-#: of the 87,522 measured averaged 3,500 characters, so this keeps some
-#: 18,000 of the newest, many times what a tab can still show; or some 340
-#: screenshots at the 196 KB the 2,041 measured averaged.  The same is in the
-#: transcript: one sent with a reloaded history is read from there.
+#: The most a State's store keeps of its documents (tool results and inputs,
+#: and task outputs), in bytes on disk; past it the oldest go, and a block
+#: still showing one says the hub keeps it no longer.  A tab keeps no more
+#: than 2,000 messages; the 20,400 results longer than RESULT_SENT_CHARS of
+#: the 87,522 measured averaged 3,500 characters, so this keeps some 18,000
+#: of the newest, many times what a tab can still show.  The same text is in
+#: the transcript: one sent with a reloaded history is read from there.
 DOCUMENTS_KEPT_BYTES = 64 * 1024 * 1024
+
+#: The same for its blobs, the images in tool results, counted apart so that
+#: a session that takes many screenshots never pushes a text out (review,
+#: 2026-12-17: counted together, 340 screenshots took all 64 MB).  At the
+#: 196 KB the 2,041 measured averaged, some 680 of the newest.
+BLOBS_KEPT_BYTES = 128 * 1024 * 1024
 
 #: The kind a background agent's texts are kept as, keyed by the Agent tool
 #: use that started it (tool_manager.keep_agent_text).
@@ -158,17 +164,28 @@ def _name(word: str) -> str:
     return re.sub(r"[^A-Za-z0-9_-]", "_", word) or "_"
 
 
+class _Ledger:
+    """What a store keeps of one sort, by (kind, key), the oldest first, and
+    how many bytes on disk in all; the newest *bound* bytes are kept."""
+
+    def __init__(self, bound: str) -> None:
+        self.entries: OrderedDict[tuple[str, str], int] = OrderedDict()
+        self.bytes = 0
+        self.bound = bound              # the name of the module's constant
+
+
 class TextStore:
     """The texts of one State, in *directory*.  *closed* once the State is
     gone (``drop_all``): nothing is written after.  Of its documents it keeps
-    the newest ``DOCUMENTS_KEPT_BYTES`` (``documents``: (kind, key) -> bytes
-    on disk, the oldest first; touched on ``_IO`` only)."""
+    the newest ``DOCUMENTS_KEPT_BYTES``, and of its blobs the newest
+    ``BLOBS_KEPT_BYTES``, each counted apart so that screenshots never push a
+    text out (``documents``, ``blobs``; touched on ``_IO`` only)."""
 
     def __init__(self, directory: Path) -> None:
         self.directory = directory
         self.closed = False
-        self.documents: OrderedDict[tuple[str, str], int] = OrderedDict()
-        self.document_bytes = 0
+        self.documents = _Ledger("DOCUMENTS_KEPT_BYTES")
+        self.blobs = _Ledger("BLOBS_KEPT_BYTES")
 
     def path(self, kind: str, key: str) -> Path:
         suffix = ".bin" if kind in _BLOBS else ".jsonl"
@@ -244,16 +261,22 @@ class TextStore:
         self._keep_now(kind, key, "".join(json.dumps(line, ensure_ascii=False) + "\n"
                                           for line in pieces(text)).encode("utf-8"))
 
-    def put_bytes_now(self, kind: str, key: str, data: bytes) -> None:
+    def put_bytes_now(self, kind: str, key: str, data: Any) -> None:
         """Keep *data* as the blob *key* of *kind* (one of ``_BLOBS``), in
-        place of any kept for it before: read back whole (``bytes_now``)."""
-        if not self.closed:
+        place of any kept for it before: read back whole (``bytes_now``).
+        *data* is the bytes, or what makes them (None: nothing to keep) --
+        an image's decoding, done here rather than on the event loop."""
+        if self.closed:
+            return
+        if callable(data):
+            data = data()
+        if data is not None:
             self._keep_now(kind, key, data)
 
     def _keep_now(self, kind: str, key: str, data: bytes) -> None:
         """Write *data* as what *key* of *kind* keeps -- a document's lines,
-        or a blob -- counted among the documents, the oldest of which go
-        past ``DOCUMENTS_KEPT_BYTES``."""
+        or a blob -- counted in its ledger, the oldest of which go past its
+        bound."""
         path = self.path(kind, key)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -262,10 +285,12 @@ class TextStore:
         except OSError:
             log.warning("text store: could not keep %s %s", kind, key, exc_info=True)
             return
-        self.document_bytes += len(data) - self.documents.pop((kind, key), 0)
-        self.documents[(kind, key)] = len(data)
-        while self.document_bytes > DOCUMENTS_KEPT_BYTES and len(self.documents) > 1:
-            (old_kind, old_key), _size = next(iter(self.documents.items()))
+        ledger = self.blobs if kind in _BLOBS else self.documents
+        ledger.bytes += len(data) - ledger.entries.pop((kind, key), 0)
+        ledger.entries[(kind, key)] = len(data)
+        bound = globals()[ledger.bound]
+        while ledger.bytes > bound and len(ledger.entries) > 1:
+            (old_kind, old_key), _size = next(iter(ledger.entries.items()))
             self.drop_now(old_kind, old_key)
 
     def bytes_now(self, kind: str, key: str) -> bytes | None:
@@ -319,7 +344,8 @@ class TextStore:
 
     def drop_now(self, kind: str, key: str) -> None:
         """Forget the texts of *key*."""
-        self.document_bytes -= self.documents.pop((kind, key), 0)
+        ledger = self.blobs if kind in _BLOBS else self.documents
+        ledger.bytes -= ledger.entries.pop((kind, key), 0)
         try:
             self.path(kind, key).unlink(missing_ok=True)
         except OSError:
@@ -533,8 +559,9 @@ async def read(state: Any, kind: str, key: str, after: int, cursor: int | None,
     return await asyncio.get_running_loop().run_in_executor(_IO, run)
 
 
-def put_bytes(state: Any, kind: str, key: str, data: bytes) -> None:
-    """Keep *data*, a blob, as *key* of *kind* for *state*."""
+def put_bytes(state: Any, kind: str, key: str, data: Any) -> None:
+    """Keep *data*, a blob, as *key* of *kind* for *state*: its bytes, or
+    what makes them, run on the store's thread (``TextStore.put_bytes_now``)."""
     _queue(for_state(state).put_bytes_now, kind, key, data)
 
 

@@ -4249,9 +4249,10 @@ async def api_restart() -> dict[str, Any]:
                  "--skip-auto-login", "--no-continue", "--continue"):
             i += 1
             continue
-        # The user's --no-auto-shutdown wins over the --auto-shutdown a
-        # --detach launch gave its child before 2026-12-17: one of them goes.
-        if a == "--auto-shutdown" and "--no-auto-shutdown" in argv:
+        # Said again below as this hub resolved it: --open and --detach, which
+        # turned it on, are not passed on, and an older --detach child's line
+        # carries it beside the user's --no-auto-shutdown.
+        if a == "--auto-shutdown":
             i += 1
             continue
         if a == "--port":
@@ -4299,6 +4300,8 @@ async def api_restart() -> dict[str, Any]:
     # (_turn_on_confirm_close never turns it off).
     if config is not None and config.confirm_close and "--confirm-close" not in child:
         child.append("--confirm-close")
+    if config is not None and config.auto_shutdown:
+        child.append("--auto-shutdown")
     child.extend(["--port", str(port), "--skip-auto-login", "--wait-port"])
     # Resume exactly the current primary session on the fresh process.
     if sid:
@@ -5297,24 +5300,18 @@ _TEXT_KINDS: dict[str, Callable[[Any, str], dict[str, Any] | None]] = {
 }
 
 
-def _in_transcript(st: Any, key: str) -> Callable[[], str | None] | None:
-    """Where else the tool result *key* may be read from: a result the
-    history sent as too long to send whole is in the session's transcript,
-    where the history found it (``State.history_results``)."""
-    where = st.history_results.get(key)
+def _in_transcript(table: str, reader: Callable[..., Any], st: Any, key: str,
+                   *more: Any) -> Callable[[], Any] | None:
+    """Where else what a tab asks for of the tool use *key* -- a long result,
+    a call's long input fields, an image -- may be read from: the record the
+    history found it in, in the session's transcript (``State.<table>``:
+    ``history_results`` or ``history_inputs``), by *reader*, a session
+    function taking the transcript, the record's offset, *key* and *more*.
+    None for what no history the tabs were sent had."""
+    where = getattr(st, table).get(key)
     if where is None:
         return None
-    return functools.partial(tool_result_text, Path(where[0]), where[1], key)
-
-
-def _input_in_transcript(st: Any, key: str) -> Callable[[], str | None] | None:
-    """Where else the kept input fields of the tool call *key* may be read
-    from: in the session's transcript, for one the history sent
-    (``State.history_inputs``)."""
-    where = st.history_inputs.get(key)
-    if where is None:
-        return None
-    return functools.partial(tool_input_text, Path(where[0]), where[1], key)
+    return functools.partial(reader, Path(where[0]), where[1], key, *more)
 
 
 #: The kinds of text kept as documents (text_store.put), each one text read
@@ -5324,8 +5321,10 @@ def _input_in_transcript(st: Any, key: str) -> Callable[[], str | None] | None:
 #: kept -- and whether it is kept is found when it is read.  A kind in
 #: neither table is refused.
 _DOCUMENTS: dict[str, Callable[[Any, str], Callable[[], str | None] | None]] = {
-    text_store.TOOL_RESULTS: _in_transcript,
-    text_store.TOOL_INPUTS: _input_in_transcript,
+    text_store.TOOL_RESULTS: functools.partial(_in_transcript, "history_results",
+                                               tool_result_text),
+    text_store.TOOL_INPUTS: functools.partial(_in_transcript, "history_inputs",
+                                              tool_input_text),
     text_store.TASK_OUTPUTS: lambda _st, _key: None,
 }
 
@@ -5405,16 +5404,6 @@ async def api_text_whole(body: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "n": n, "text": text}
 
 
-def _image_in_transcript(st: Any, key: str, n: int) -> Callable[[], bytes | None] | None:
-    """Where else image *n* of the result of the tool use *key* may be read
-    from: the record of a result the history sent (``State.history_results``,
-    where it was found)."""
-    where = st.history_results.get(key)
-    if where is None:
-        return None
-    return functools.partial(tool_result_image, Path(where[0]), where[1], key, n)
-
-
 #: An image is the hub's address's to vouch for only as an image: no other
 #: use of it is sniffed, it runs nothing if opened on its own, and it is kept
 #: by no cache once its block lets go of it.
@@ -5439,7 +5428,8 @@ async def api_image(rid: str = "", key: str = "", n: int = -1):
         return Response("not kept", status_code=404, headers=_IMAGE_HEADERS)
     data = await text_store.read_bytes(st, text_store.RESULT_IMAGES,
                                        result_images.key(key, n),
-                                       _image_in_transcript(st, key, n))
+                                       _in_transcript("history_results", tool_result_image,
+                                                      st, key, n))
     kind = result_images.image_type(data)
     if kind is None:
         return Response("not kept", status_code=404, headers=_IMAGE_HEADERS)
@@ -8934,9 +8924,14 @@ _REDACTED = "<redacted>"
 
 def _is_secret_flag(arg: str) -> bool:
     """Whether *arg* (``--flag`` or ``--flag=value``) is ``--external-password``,
-    or a prefix argparse takes for it."""
-    name = arg.split("=", 1)[0]
-    return len(name) > len("--external-") and "--external-password".startswith(name)
+    a prefix argparse takes for it, or a flag that looks meant for it: one
+    mistyped (``--external-passwrd``) fails the launch, and is written down
+    then."""
+    name = arg.split("=", 1)[0].lower()
+    if not name.startswith("--"):
+        return False
+    return "passw" in name or (len(name) > len("--external-")
+                               and "--external-password".startswith(name))
 
 
 def _shown_launch(argv: list[str], text: str) -> tuple[str, str]:
@@ -9366,6 +9361,9 @@ def main() -> None:
                     err = Path(err_path).read_text(errors="replace").strip()
                 except OSError:     # it got as far as serving and released it
                     err = ""
+                # Its command line holds this one's flags: what it said of
+                # them is written down as _report_launch_failure writes them.
+                err = _shown_launch(sys.argv, err)[1]
                 print(f"Failed to start (exit {rc}):", file=sys.stderr)
                 if err:
                     for line in err.splitlines()[-20:]:

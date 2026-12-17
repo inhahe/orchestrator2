@@ -253,19 +253,25 @@ const Chat = (() => {
           _reweigh(sec.el);
           return;
         }
-        // Read: the section gives way to what is drawn from it.
-        const got = sec.got;
-        sec.got = '';
-        sec.reader = null;
-        sec.el._kept = sec.el._kept.filter(s => s !== sec);
-        sec.whole(got);
+        _wholeRead(sec, sec.got);
       } else if (text) {
         sec.pre.append(text);
       }
+    } else if (how === 'gone' && sec.whole) {
+      _wholeRead(sec, null);
     }
     _setKeptMore(sec);
     _reweigh(sec.el);
     _scrollToBottom();
+  }
+
+  /** The text *sec* reads whole is *text*, all of it -- or null, the hub
+   *  keeps it no longer: the section gives way to what is drawn from it. */
+  function _wholeRead(sec, text) {
+    sec.got = '';
+    sec.reader = null;
+    sec.el._kept = sec.el._kept.filter(s => s !== sec);
+    sec.whole(text);
   }
 
   /** Under a kept text: what is still to read, or why it cannot be. */
@@ -621,6 +627,7 @@ const Chat = (() => {
       cancelAnimationFrame(_streamRenderRaf);
       _streamRenderRaf = null;
     }
+    for (const node of elMessages.children) _letGo(node);
     elMessages.innerHTML = '';
     _streamingEl = null;
     _streamingText = '';
@@ -889,7 +896,9 @@ const Chat = (() => {
   /** Count *n* more characters of text held by the message element *el*
    *  (negative: let go of). */
   function _hold(el, n) {
-    if (!n) return;
+    // One trimmed away or cleared was taken off whole (_gone): an image or a
+    // page that still comes for it counts for nothing.
+    if (!n || el._gone) return;
     el._held = (el._held || 0) + n;
     _heldChars += n;
   }
@@ -911,8 +920,16 @@ const Chat = (() => {
    *  trim for the budget neither closes nor takes, nor counts what it holds
    *  -- that grows only a page a click.  Past the count it goes like any. */
   function _reading() {
-    const el = _opened[_opened.length - 1];
-    return el && el.isConnected ? el : null;
+    // Of those that read from the hub as the user clicks -- a text a page at
+    // a time, images a few at a time: one that holds only what it drew is
+    // not exempt, or a small block left open near the top would stop the
+    // trim there (review, 2026-12-17).
+    for (let i = _opened.length - 1; i >= 0; i--) {
+      const el = _opened[i];
+      if (el.isConnected && ((el._kept && el._kept.length)
+                             || el._expand.body.querySelector('.result-images'))) return el;
+    }
+    return null;
   }
 
   /** The text the budget counts: all held but by the block being read. */
@@ -936,9 +953,12 @@ const Chat = (() => {
   // against a list that is already under the cap and delete live messages.
   function _trimNow() {
     _trimPending = false;
-    // What the blocks opened longest ago read goes before any message does.
-    while (_counted() > SCROLLBACK_CHARS && _opened.length > 1) {
-      _setOpen(_opened[0], false);
+    // What the blocks opened longest ago drew goes before any message does:
+    // not the one being read, nor the one opened last.
+    const keep = [_reading(), _opened[_opened.length - 1]];
+    for (const el of _opened.slice()) {
+      if (_counted() <= SCROLLBACK_CHARS) break;
+      if (!keep.includes(el)) _setOpen(el, false);
     }
     const kids = elMessages.children;
     const first = _trimNote && kids[0] === _trimNote ? 1 : 0;
@@ -970,6 +990,7 @@ const Chat = (() => {
     for (let i = 0; i < remove; i++) {
       const node = kids[first + i];
       _forgetToolBlocks(node);
+      _letGo(node);
       messages += node.querySelectorAll('.msg').length + (node.matches('.msg') ? 1 : 0);
     }
     // One range deletion, not `remove` separate removeChild calls.  Under the
@@ -1002,6 +1023,15 @@ const Chat = (() => {
     _trimNote.textContent = `${_trimmed.toLocaleString('en-US')} earlier `
       + `message${_trimmed === 1 ? ' is' : 's are'} no longer shown, to keep this tab's `
       + 'memory bounded. /export saves the whole conversation as markdown.';
+  }
+
+  /** *node*, a child of the list, is going: what it held is taken off the
+   *  count with it, so it and the messages in it count nothing more
+   *  (_hold), and an image still coming for it stops. */
+  function _letGo(node) {
+    node._gone = true;
+    for (const m of node.querySelectorAll('.msg')) m._gone = true;
+    for (const img of node.querySelectorAll('img')) img.removeAttribute('src');
   }
 
   // Let go of the tool blocks in *node*, which is being trimmed away.  Kept in
@@ -1496,6 +1526,15 @@ const Chat = (() => {
       return;
     }
     _keptSection(el, part, '', '', 'input', t.id, (text) => {
+      if (text === null) {
+        // What the tab has of it, the kept fields standing for themselves.
+        draw(t.input);
+        const gone = document.createElement('div');
+        gone.className = 'kept-gone';
+        gone.textContent = 'the hub no longer keeps the fields shown as "(N characters)"';
+        part.appendChild(gone);
+        return;
+      }
       let fields = null;
       try { fields = JSON.parse(text); } catch (_) { /* drawn from what was sent */ }
       draw(fields && typeof fields === 'object' ? { ...t.input, ...fields } : t.input);
@@ -1507,6 +1546,8 @@ const Chat = (() => {
    *  or the place a text it keeps is read into -- or, for a question asked
    *  and waiting (awaiting_reply), where to answer it. */
   function _drawResult(el, part) {
+    // What was read into it before is no section of the block's any more.
+    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));
     part.replaceChildren();
     const t = el._tool;
     const r = t.result;
@@ -1520,15 +1561,9 @@ const Chat = (() => {
       part.appendChild(hint);
       return;
     }
-    const label = `Result${r.isErr ? ' (error)' : ''}`;
-    if (r.kept) {
-      _keptSection(el, part, label, '', 'result', t.id);
-    } else if (r.sent.text) {
-      const box = document.createElement('div');
-      box.innerHTML = `<div class="detail-label"></div><pre></pre>`;
-      box.querySelector('.detail-label').textContent = label;
-      part.appendChild(box);
-      _showSent(box.querySelector('pre'), r.sent);
+    if (r.kept || r.sent.text) {
+      _section(el, part, `Result${r.isErr ? ' (error)' : ''}`, '', r.sent, true,
+               r.kept ? ['result', t.id] : null);
     }
     if (r.images.length) _drawImages(el, part, r.images);
   }
@@ -2436,7 +2471,7 @@ const Chat = (() => {
     if (h.name === 'Edit')  return `<span class="sum-path">${_esc(inp.file_path || '')}</span>`;
     if (h.name === 'Write') {
       const lines = typeof h.line_count === 'number' ? h.line_count
-        : (inp.content || '').split('\n').length;
+        : _lineCount(inp.content || '');
       return `<span class="sum-path">${_esc(inp.file_path || '')}</span> <span class="sum-dim">(${lines} lines)</span>`;
     }
     if (h.name === 'Read')  return _readSummary(inp);
@@ -2460,6 +2495,14 @@ const Chat = (() => {
              (first ? ` <span class="sum-cmd">${_esc(first)}</span>` : '');
     }
     return '';
+  }
+
+  /** How many lines *text* has, as the hub counts a Write's (Python's
+   *  splitlines, its `line_count`): none in an empty text, and a last line
+   *  break ends a line rather than starting another. */
+  function _lineCount(text) {
+    if (!text) return 0;
+    return text.split(/\r\n|\r|\n/).length - (/[\r\n]$/.test(text) ? 1 : 0);
   }
 
   /** Bash: show command if single-line; multi-line → size hint.  A command
@@ -2520,7 +2563,7 @@ const Chat = (() => {
     } else if (name === 'Write') {
       html += `<div class="detail-label">File</div>
                <div class="detail-field">${_esc(input.file_path || '')}</div>`;
-      html += `<div class="detail-label">Content (${(input.content || '').split('\n').length} lines)</div>
+      html += `<div class="detail-label">Content (${_lineCount(input.content || '')} lines)</div>
                <pre>${_esc(input.content || '')}</pre>`;
     } else if (name === 'Read') {
       html += `<div class="detail-label">File</div>

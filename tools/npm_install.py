@@ -43,14 +43,19 @@ def main(argv: list[str]) -> int:
     code = subprocess.call([npm, "install", "--no-audit", "--no-fund", *argv], cwd=where)
     if code:
         return code
-    lock = (where / "package-lock.json").read_bytes()
-    if lock != (ROOT / "package-lock.json").read_bytes():
-        (ROOT / "package-lock.json").write_bytes(lock)
-        print("package-lock.json changed: copied back to the project")
+    # What npm changed (a package added: both) is the project's.
+    for name in ("package.json", "package-lock.json"):
+        data = (where / name).read_bytes()
+        if data != (ROOT / name).read_bytes():
+            (ROOT / name).write_bytes(data)
+            print(f"{name} changed: copied back to the project")
     link, target = ROOT / "node_modules", where / "node_modules"
     if os.path.isjunction(link):
-        return 0
-    if link.is_dir():
+        if os.path.normcase(os.readlink(link)).endswith(os.path.normcase(str(target))):
+            return 0
+        print(f"{link} points elsewhere ({os.readlink(link)}): pointing it here")
+        os.rmdir(link)                  # the junction alone, not what it points to
+    elif link.is_dir():
         print(f"{link} is a folder, not the junction: deleting it")
         shutil.rmtree(link)
     elif link.exists():

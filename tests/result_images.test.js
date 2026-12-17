@@ -152,6 +152,58 @@ test('one that comes after its block was closed counts for nothing', () => {
   assert(p.held() === before, `counts ${p.held() - before}`);
 });
 
+test('a block of images opened is the one being read, though another opened since', () => {
+  const p = makePage();
+  const budget = p.win.Chat.held().budget;
+  for (let i = 0; i < 3; i++) {
+    p.hear({ type: 'assistant_text', delta: false, content: `${i}:` + 'w'.repeat(budget / 10) });
+  }
+  p.hear(use('x')).hear({ ...shots('x', 1),
+                          images: [{ n: 0, type: 'image/png', bytes: 9, width: 4000, height: 3000 }] });
+  p.toggle(p.block('x'));
+  p.hear({ type: 'tool_use', tool_use_id: 'y', name: 'Read', input: { file_path: 'a' },
+           status: 'running', header: { name: 'Read' } });
+  p.toggle(p.block('y'));
+
+  for (let i = 3; i < 12; i++) {
+    p.hear({ type: 'assistant_text', delta: false, content: `${i}:` + 'w'.repeat(budget / 10) });
+  }
+
+  assert(p.block('x') && p.imgs('x').length === 1, 'the block being read let go of its image');
+  assert(p.win.Chat.held().trimmed === 3, `${p.win.Chat.held().trimmed} went, not the 3 before it`);
+});
+
+test('one that comes for a block trimmed away meanwhile counts for nothing', () => {
+  // Review: the trim took off what the block held, and the image, coming
+  // after, added its weight back for an element no longer in the list.
+  const p = makePage();
+  p.win.Chat.setMaxDomMessages(5);
+  p.hear(use('s1')).hear({ ...shots('s1', 1), images: [{ n: 0, type: 'image/jpeg', bytes: 9 }] });
+  p.toggle(p.block('s1'));
+  const img = p.imgs('s1')[0];
+  for (let i = 0; i < 10; i++) p.hear({ type: 'assistant_text', delta: false, content: `m${i}` });
+  assert(!p.block('s1'), 'the block is still there');
+  const held = p.held();
+
+  p.came(img, 1920, 1080);
+  img.dispatchEvent(new p.win.Event('error'));
+
+  assert(p.held() === held, `counts ${p.held() - held} for a block gone`);
+  assert(!img.getAttribute('src'), 'an image of a block gone goes on coming');
+});
+
+test('nor one for a view cleared meanwhile', () => {
+  const p = makePage().hear(use('s1')).hear({
+    ...shots('s1', 1), images: [{ n: 0, type: 'image/jpeg', bytes: 9 }] });
+  p.toggle(p.block('s1'));
+  const img = p.imgs('s1')[0];
+
+  p.hear({ type: 'clear_screen' });
+  p.came(img, 1920, 1080);
+
+  assert(p.held() === 0, `counts ${p.held()} in an empty view`);
+});
+
 test('one the hub no longer keeps says so', () => {
   const p = makePage().hear(use('s1')).hear(shots('s1', 1));
   p.toggle(p.block('s1'));

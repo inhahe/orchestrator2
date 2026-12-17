@@ -107,21 +107,27 @@ def test_an_images_place_counts_every_image_block():
     assert result_images.sources("text only") == []
 
 
-def test_one_in_a_transcript_is_described_from_its_start_alone(monkeypatch):
+@pytest.mark.parametrize("data,reads", [
+    (_png(300, 200, seed=5), 1),
+    # A JPEG's frame comes after its EXIF: more is read, once.
+    (_jpeg(640, 480), 2),
+])
+def test_one_in_a_transcript_is_described_from_its_start_alone(monkeypatch, data, reads):
     """Its size comes from its base64's length; its kind and dimensions from
-    the start of it: the history does not decode every screenshot it sends."""
-    data = _png(300, 200, seed=5)
+    the start of it: the history does not decode every screenshot it sends,
+    and reads a little first."""
     source = _block(data)["source"]
     decoded = []
     real = base64.b64decode
     monkeypatch.setattr(result_images.base64, "b64decode",
                         lambda s, *a, **k: decoded.append(len(s)) or real(s, *a, **k))
-    monkeypatch.setattr(result_images, "_SNIFF_B64", 64)
+    monkeypatch.setattr(result_images, "_SNIFF_FIRST", 64)
+    monkeypatch.setattr(result_images, "_SNIFF_B64", 8192)
 
     about = result_images.describe_source(source)
 
     assert about == result_images.describe(data)
-    assert decoded == [64], decoded
+    assert len(decoded) == reads and decoded[0] == 64, decoded
 
 
 # --- live -------------------------------------------------------------------------
@@ -191,19 +197,34 @@ def test_so_is_one_in_a_turn_the_session_was_prompted_for():
 
 # --- the store --------------------------------------------------------------------
 
-def test_a_blob_is_kept_among_the_documents_within_their_bound(tmp_path, monkeypatch):
+def test_blobs_are_kept_within_a_bound_of_their_own(tmp_path, monkeypatch):
+    """Review: counted with the texts, 340 screenshots pushed every kept
+    result and input out of the store."""
     store = text_store.TextStore(tmp_path / "s")
     monkeypatch.setattr(text_store, "DOCUMENTS_KEPT_BYTES", 2500)
+    monkeypatch.setattr(text_store, "BLOBS_KEPT_BYTES", 1500)
 
-    store.put_bytes_now(IMAGES, "a.0", b"a" * 1000)
     store.put_now(text_store.TOOL_RESULTS, "b", "b" * 1000)
-    store.put_bytes_now(IMAGES, "c.0", b"c" * 1000)
+    for key in ("a.0", "c.0", "d.0"):
+        store.put_bytes_now(IMAGES, key, key[0].encode() * 1000)
 
+    assert store.read_now(text_store.TOOL_RESULTS, "b", -1, None), "an image pushed a text out"
     assert store.bytes_now(IMAGES, "a.0") is None, "the oldest was kept past the bound"
-    assert store.bytes_now(IMAGES, "c.0") == b"c" * 1000
-    assert store.path(IMAGES, "c.0").suffix == ".bin"
-    store.drop_now(IMAGES, "c.0")
-    assert not store.path(IMAGES, "c.0").exists()
+    assert store.bytes_now(IMAGES, "c.0") is None
+    assert store.bytes_now(IMAGES, "d.0") == b"d" * 1000
+    assert store.blobs.bytes == 1000 and store.path(IMAGES, "d.0").suffix == ".bin"
+    store.drop_now(IMAGES, "d.0")
+    assert not store.path(IMAGES, "d.0").exists() and store.blobs.bytes == 0
+
+
+def test_a_blob_is_decoded_on_the_stores_thread(tmp_path):
+    store = text_store.TextStore(tmp_path / "s")
+
+    store.put_bytes_now(IMAGES, "a.0", lambda: b"decoded")
+    store.put_bytes_now(IMAGES, "b.0", lambda: None)
+
+    assert store.bytes_now(IMAGES, "a.0") == b"decoded"
+    assert store.bytes_now(IMAGES, "b.0") is None and store.blobs.bytes == len(b"decoded")
 
 
 def test_a_store_whose_state_is_gone_keeps_no_blob(tmp_path):
