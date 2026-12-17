@@ -685,7 +685,7 @@ def test_a_result_arriving_before_task_started_is_read_from_the_history(
     st.session_id = SID
     st.tool_history.append({
         "tool_use_id": "tu-1", "name": "Bash", "input": {"command": "build"},
-        "result_text": _stated(out_file)})
+        "stated_output": str(out_file)})
     started = TaskStartedMessage(
         subtype="task_started", data={}, task_id="b1", description="a build",
         uuid="u", session_id=SID, tool_use_id="tu-1", task_type="local_bash")
@@ -695,18 +695,53 @@ def test_a_result_arriving_before_task_started_is_read_from_the_history(
     assert st.background_tasks["b1"]["output_path"] == str(out_file)
 
 
+def test_the_history_keeps_the_path_a_result_states_not_the_result(tmp_path):
+    """Found 2026-12-16: the last 200 tool calls' whole results -- a file
+    read, a build's output -- were kept, and only this path was ever read
+    from them."""
+    from tool_manager import complete_tool, register_tool_use
+    br, st = _bridge_with(None)
+    out_file = tmp_path / "tasks" / "b1.output"
+    register_tool_use(st, "tu-big", "Read", {"file_path": "x"})
+    complete_tool(st, "tu-big", "a line of the file\n" * 50_000, False)
+    register_tool_use(st, "tu-bg", "Bash", {"command": "build"})
+    complete_tool(st, "tu-bg", _stated(out_file), False)
+
+    big, bg = list(st.tool_history)[-2:]
+    assert big["stated_output"] is None and bg["stated_output"] == str(out_file)
+    assert not any("a line of the file" in str(v) for h in st.tool_history
+                   for v in h.values()), "the result is kept"
+
+
+def test_an_agents_command_keeps_the_path_its_result_states_not_the_result(tmp_path):
+    from claude_agent_sdk.types import (
+        AssistantMessage, ToolResultBlock, ToolUseBlock, UserMessage)
+    br, st = _bridge_with(None)
+    out_file = tmp_path / "tasks" / "b2.output"
+    br._take_background_agent_message(AssistantMessage(
+        content=[ToolUseBlock("tu-job", "Bash", {"command": "make"})], model="m",
+        parent_tool_use_id="tu-agent"))
+    br._take_background_agent_message(UserMessage(
+        content=[ToolResultBlock("tu-job", _stated(out_file, "b2") + "x" * 100_000, None)],
+        parent_tool_use_id="tu-agent"))
+
+    rec = br._bg_agent_tool_uses["tu-job"]
+    assert rec["stated_output"] == str(out_file)
+    assert "x" * 1000 not in str(rec), "the result is kept"
+
+
 def test_the_history_lookup_takes_the_record_its_result_was_written_to():
     """complete_tool writes a result into the newest record for a tool use;
     the lookup must read that one, not an older duplicate without it."""
     br, st = _bridge_with(None)
     st.tool_history.append({"tool_use_id": "tu-1", "input": {"command": "c"},
-                            "result_text": None})
+                            "stated_output": None})
     st.tool_history.append({"tool_use_id": "tu-1", "input": {"command": "c"},
-                            "result_text": "the result"})
+                            "stated_output": "C:/t/b1.output"})
 
     hist = br._bg_task_history({"tool_use_id": "tu-1"})
 
-    assert hist["result_text"] == "the result"
+    assert hist["stated_output"] == "C:/t/b1.output"
 
 
 def test_an_agents_launch_result_does_not_end_its_row():

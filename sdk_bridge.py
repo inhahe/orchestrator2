@@ -1127,8 +1127,9 @@ class SDKBridge:
         # is a background agent's (_from_background_agent).
         self._tool_uses_running: set[str] = set()
         # A background agent's tool uses, newest last, at most
-        # BG_AGENT_TOOL_USES_KEPT: their name, input and result, for the
-        # background jobs the agent starts (_bg_task_history).
+        # BG_AGENT_TOOL_USES_KEPT: their name, input and the output file their
+        # result stated, for the background jobs the agent starts
+        # (_bg_task_history).
         self._bg_agent_tool_uses: OrderedDict[str, dict[str, Any]] = OrderedDict()
         # The parent tool uses whose subagent messages have been said in the
         # log to be taken out of the stream (_take_background_agent_message).
@@ -3831,7 +3832,7 @@ class SDKBridge:
                     self._bg_agent_tool_uses[block.id] = {
                         "tool_use_id": block.id, "name": block.name,
                         "input": {"command": inp["command"]},
-                        "result_text": None,
+                        "stated_output": None,
                     }
             while len(self._bg_agent_tool_uses) > BG_AGENT_TOOL_USES_KEPT:
                 self._bg_agent_tool_uses.popitem(last=False)
@@ -3840,9 +3841,9 @@ class SDKBridge:
                 if isinstance(block, ToolResultBlock):
                     rec = self._bg_agent_tool_uses.get(block.tool_use_id)
                     if rec is not None:
-                        rec["result_text"] = summarize_tool_result(block)
-                        note_stated_output(state, block.tool_use_id,
-                                           rec["result_text"])
+                        result = summarize_tool_result(block)
+                        rec["stated_output"] = stated_output_path(result)
+                        note_stated_output(state, block.tool_use_id, result)
         parent = msg.parent_tool_use_id
         if parent in self._bg_agent_parents_logged:
             return
@@ -6222,8 +6223,7 @@ class SDKBridge:
             # first; otherwise complete_tool records it when it comes.
             if entry and entry.get("output_path") is None:
                 hist = self._bg_task_history(entry)
-                entry["output_path"] = stated_output_path(
-                    (hist or {}).get("result_text"))
+                entry["output_path"] = (hist or {}).get("stated_output")
             # One more task that would be lost if this process died now.
             self._save_bg_tasks()
             data = {
@@ -6446,7 +6446,8 @@ class SDKBridge:
 
     def _bg_task_history(self, entry: dict) -> dict | None:
         """The record of the tool call that started a background task (its
-        input, and its ``result_text`` once it returned): the session's tool
+        input, and once it returned the output file its result stated,
+        ``stated_output``): the session's tool
         history, or a background agent's tool uses for a job the agent
         started.  None when it has none or it has aged out of either."""
         tuid = entry.get("tool_use_id")

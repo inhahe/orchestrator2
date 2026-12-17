@@ -2505,8 +2505,7 @@ BGSTALL_MUTATIONS = [
 BGSTALLPROBE_MUTATIONS = [
     ("the path a result that came before task_started states is ignored, so "
      "such a task is searched for, and blind under a root the hub cannot see",
-     '                entry["output_path"] = stated_output_path(\n'
-     '                    (hist or {}).get("result_text"))',
+     '                entry["output_path"] = (hist or {}).get("stated_output")',
      '                entry["output_path"] = None'),
 
     ("the history lookup takes the oldest record for a tool use, not the one "
@@ -10063,8 +10062,7 @@ BGAGENT_MUTATIONS = [
      "        return None\n"),
 
     ("a job a background agent starts has no output file stated",
-     "                        note_stated_output(state, block.tool_use_id,\n"
-     "                                           rec[\"result_text\"])\n",
+     "                        note_stated_output(state, block.tool_use_id, result)\n",
      ""),
 
     ("a background agent's tool uses are kept without bound",
@@ -12546,6 +12544,19 @@ TEXTSTORE_SERVER_MUTATIONS = [
      ""),
 ]
 
+# A tool call's record keeps the output file its result states, not the result.
+KEPTRESULTS_TOOLS_MUTATIONS = [
+    ("the history keeps every result whole",
+     "            h[\"stated_output\"] = stated_output_path(result_text)\n",
+     "            h[\"stated_output\"] = result_text\n"),
+]
+
+KEPTRESULTS_BRIDGE_MUTATIONS = [
+    ("an agent's command keeps its result whole",
+     "                        rec[\"stated_output\"] = stated_output_path(result)\n",
+     "                        rec[\"stated_output\"] = result\n"),
+]
+
 # How long a finished tool stays on its panel: PANEL_GRACE_S from its start.
 PANELGRACE_MUTATIONS = [
     ("a completed tool is not shown finished at all",
@@ -13155,6 +13166,10 @@ TARGETS = {
                  TEXTSTORE_MUTATIONS, "pytest"),
     "textstore-server": ("server.py", "tests/test_text_store.py",
                         TEXTSTORE_SERVER_MUTATIONS, "pytest"),
+    "keptresults-tools": ("tool_manager.py", "tests/test_bg_stall.py",
+                          KEPTRESULTS_TOOLS_MUTATIONS, "pytest"),
+    "keptresults-bridge": ("sdk_bridge.py", "tests/test_bg_stall.py",
+                           KEPTRESULTS_BRIDGE_MUTATIONS, "pytest"),
 }
 
 

@@ -229,13 +229,16 @@ def register_tool_use(
         })
         parent["current_sub_id"] = tool_use_id
 
+    # Of its result, only the output file it states, if any: what a
+    # background task's row needs (stated_output_path).  The whole result --
+    # a file read, a build's output -- would be kept for nothing.
     state.tool_history.append({
         "seq": seq,
         "tool_use_id": tool_use_id,
         "name": name,
         "input": inp,
         "started_at": started,
-        "result_text": None,
+        "stated_output": None,
         "is_error": None,
         "ended_at": None,
     })
@@ -307,7 +310,7 @@ def complete_tool(
     # Update history ring buffer.
     for h in reversed(state.tool_history):
         if h["tool_use_id"] == tool_use_id:
-            h["result_text"] = result_text
+            h["stated_output"] = stated_output_path(result_text)
             h["is_error"] = is_error
             h["ended_at"] = time.monotonic()
             break

@@ -2498,7 +2498,10 @@ are taken out is logged once ("taking the messages of a subagent whose tool
 use is over (under …)").
 
 **Its command-running tool uses are still kept** (`_take_background_agent_message`,
-at most `BG_AGENT_TOOL_USES_KEPT`, the command and its result only): a
+at most `BG_AGENT_TOOL_USES_KEPT`, the command and the output file its result
+states only -- not the result, as the session's own tool history keeps no
+result either (`stated_output`; until 2026-12-16 both kept every result
+whole, a file read or a build's output, to read that one path from it): a
 background job the agent starts -- a dev server, a build -- is a row of the
 session's background panel, reported on the session's stream, naming the
 agent's own Bash tool use (measured against 2.1.321), and the row's command

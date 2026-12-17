@@ -78,18 +78,19 @@ a background agent says, in its row"; tests in
 `tests/test_text_store.py`, `tests/test_bg_agent_texts.py`,
 `tests/test_bg_agent_rows_kept.py`, `tests/bg_panel.test.js`.
 
-## Every tool result is kept whole in the hub's memory, to read one path from — OPEN (2026-12-16)
+## Every tool result was kept whole in the hub's memory, to read one path from — FIXED (2026-12-16)
 
 `State.tool_history` (the last 200 tool calls) and
 `SDKBridge._bg_agent_tool_uses` (up to `BG_AGENT_TOOL_USES_KEPT`, 256, of the
-background agents' command calls) keep each call's whole `result_text`: a
-`Read` of a large file, a build's output, a page's HTML. The only reader is
+background agents' command calls) kept each call's whole `result_text`: a
+`Read` of a large file, a build's output, a page's HTML. The only reader was
 `_bg_task_history` -> `stated_output_path`, which wants the output file a
-background launch's result names. So a session can hold hundreds of MB of
-results it never reads again. The fix: keep `stated_output_path(result_text)`
-(or nothing) on the record instead of the text, and read that where
-`result_text` is read now. Found while answering the "Extract and truncate"
-comment above; fixed after the batch it was found in.
+background launch's result names. So a session could hold hundreds of MB of
+results it never read again. Now each record keeps `stated_output`, that path
+or None, taken from the result as it comes, and the task's row reads it from
+there. Found while answering the "Extract and truncate" comment above. Tests
+in `tests/test_bg_stall.py` (failing before the fix); mutation targets
+`keptresults-tools`, `keptresults-bridge`.
 
 ## Limit records from before the per-session store are still read for model, effort, thinking and bell — OPEN, until 2026-12-25
 
