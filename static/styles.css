@@ -291,7 +291,10 @@ html, body {
 .panel-item-said {
   font-size: 11px;
   color: var(--text);
-  padding: 0 6px 4px 24px;
+  /* Its space below as a margin: a clipped box shows its padding, and a
+     padding there showed the top of a fourth line under the three. */
+  padding: 0 6px 0 24px;
+  margin-bottom: 4px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -325,6 +328,20 @@ html, body {
   font-style: italic;
 }
 .agent-log-head:empty { display: none; }
+/* "load earlier" at the head of an agent's list, "show the rest" under a
+   text longer than a page: what the hub gives on asking. */
+.agent-earlier, .agent-rest {
+  font: inherit;
+  font-size: 10px;
+  font-style: italic;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+}
+.agent-earlier:disabled, .agent-rest:disabled { color: var(--text-muted); cursor: default; }
 .panel-item.stalled .item-icon { opacity: 0.45; }
 .panel-item.stalled .item-name { color: var(--text-muted); }
 /* /btw — a side exchange answered in a fork of the conversation.
@@ -399,29 +416,44 @@ html, body {
 .bg-dismiss-btn:disabled { opacity: 0.4; cursor: default; }
 /* Every finished row at once, in the background panel's title, just before
    its count: it takes the count's place at the right, so that the count
-   stays in line with the other panels'.  Its button turns into the question
-   "Dismiss N finished? Yes / No" in the same place. */
+   stays in line with the other panels'.  When something its rows' agents
+   said has never been on screen, its button turns into the question
+   "Dismiss N finished? M unread messages from K agents  Yes / No" in the same
+   place; a row's ✕ likewise, in the row (.bg-row-ask). */
 .bg-dismiss-all {
   margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
 }
 .bg-dismiss-all[hidden], .bg-dismiss-all-ask[hidden] { display: none; }
 .bg-dismiss-all:not([hidden]) + .panel-count { margin-left: 0; }
-.bg-dismiss-all-ask {
+/* A question wraps rather than push the panel wider than the sidebar, or
+   squeeze a row's name to nothing. */
+.bg-ask {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 4px;
+  min-width: 0;
 }
-.bg-dismiss-all-q {
+.bg-ask-answers { display: inline-flex; gap: 4px; white-space: nowrap; }
+.panel-item:has(.bg-row-ask) .item-time { display: none; }
+.panel-item:has(.bg-row-ask) .item-name { min-width: 5em; }
+.bg-ask-q {
+  min-width: 0;
+  text-align: right;
+  white-space: normal;
   font-size: 10px;
   font-weight: normal;
+  font-style: normal;
   text-transform: none;
   letter-spacing: normal;
   color: var(--text);
 }
-.bg-dismiss-all-btn, .bg-dismiss-all-yes, .bg-dismiss-all-no {
+.bg-dismiss-all-btn, .bg-ask-yes, .bg-ask-no {
   font: inherit;
   font-size: 10px;
   font-weight: normal;
@@ -435,10 +467,10 @@ html, body {
   color: var(--text-muted);
   cursor: pointer;
 }
-.bg-dismiss-all-btn:hover, .bg-dismiss-all-yes:hover, .bg-dismiss-all-no:hover {
+.bg-dismiss-all-btn:hover, .bg-ask-yes:hover, .bg-ask-no:hover {
   color: var(--text); border-color: var(--text-dim);
 }
-.bg-dismiss-all-yes:hover { color: var(--danger, #e06c75); border-color: var(--danger, #e06c75); }
+.bg-ask-yes:hover { color: var(--danger, #e06c75); border-color: var(--danger, #e06c75); }
 .bg-dismiss-all-btn:disabled { opacity: 0.4; cursor: default; }
 
 .panel-item.running  .item-icon { color: var(--icon-running); }

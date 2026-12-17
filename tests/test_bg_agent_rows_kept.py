@@ -11,10 +11,11 @@ dismisses it: for the session, so every tab drops it, and a reload does not
 bring it back (``POST /api/bg/dismiss``).  A row that said nothing goes with
 its grace, as before.
 
-The hub keeps what at most ``BG_AGENTS_WITH_TEXTS`` agents said, for every
-tab that attaches: past that, the one whose loss shows least goes -- an agent
-shown in no row, then one that has only made tool calls, then the oldest
-kept row, dismissed with a note in the chat, and a running agent's last.
+Until 2026-12-16 the hub kept what at most 16 agents said, and past that
+dismissed the oldest kept row itself, with a note in the chat: a row "kept
+until dismissed" could go behind the user's back.  Now nothing but the user
+dismisses a kept row: the hub keeps in memory only what each row draws, and
+what the agent said whole on disk (text_store), which goes with the row.
 Never in the status ticker's snapshot: a kept row carries ``kept``, never the
 texts.
 """
@@ -30,6 +31,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                          # noqa: E402
+import text_store                                      # noqa: E402
 import tool_manager                                    # noqa: E402
 from cli_stream import send as _send, updated as _updated  # noqa: E402
 from config import parse_args                          # noqa: E402
@@ -239,144 +241,64 @@ def test_the_hub_dismisses_it_for_a_tab(monkeypatch):
     assert seen == ["a1", "zz"]
 
 
-# --- bounded: what goes when the hub keeps too many -------------------------------
+# --- no bound: only the user dismisses a kept row ----------------------------------
 
-def test_what_no_row_shows_goes_before_a_kept_row(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    st = State()
-    _agent(st, "a1", "kept")
-    complete_bg_task(st, "a1", "completed")
-    keep_agent_text(st, "rowless", "said in no row")
-    keep_agent_text(st, "new", "hello")
-
-    assert list(st.bg_agent_texts) == ["kept", "new"]
-    assert "a1" in _finished(st)
-
-
-def test_tool_calls_alone_go_before_a_kept_row(monkeypatch):
-    """A running agent that has not spoken yet loses only its count of
-    tool calls; a kept row would lose all it said."""
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    st = State()
-    _agent(st, "a1", "kept")
-    complete_bg_task(st, "a1", "completed")
-    _agent(st, "a2", "quiet", said=None)
-    note_agent_tool_use(st, "quiet")
-    keep_agent_text(st, "new", "hello")
-
-    assert list(st.bg_agent_texts) == ["kept", "new"]
-
-
-def test_a_new_agents_tool_calls_do_not_push_out_a_kept_row(monkeypatch):
-    """Review: a newcomer's first tool call is only a count; a kept row is
-    what its agent said.  The count is not kept."""
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 1)
-    st = State()
-    _agent(st, "a1", "kept")
-    complete_bg_task(st, "a1", "completed")
-    _agent(st, "a2", "new", said=None)
-    dismissed: list[dict] = []
-    note_agent_tool_use(st, "new", dismissed)
-
-    assert list(st.bg_agent_texts) == ["kept"] and dismissed == []
-    assert "a1" in _finished(st)
-
-
-def test_but_they_push_out_what_no_row_shows(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 1)
-    st = State()
-    keep_agent_text(st, "rowless", "said in no row")
-    _agent(st, "a2", "new", said=None)
-    note_agent_tool_use(st, "new")
-
-    assert list(st.bg_agent_texts) == ["new"]
-
-
-def test_a_running_agent_goes_last(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    st = State()
-    _agent(st, "a1", "running")
-    _agent(st, "a2", "kept")
-    complete_bg_task(st, "a2", "completed")
-    dismissed: list[dict] = []
-    keep_agent_text(st, "new", "hello", dismissed)
-
-    assert list(st.bg_agent_texts) == ["running", "new"]
-    assert dismissed == [{"task_id": "a2", "agent": "kept", "name": "agent a2"}]
-    assert "a2" not in st.completed_panel_bg
-
-
-def test_what_no_row_shows_goes_before_tool_calls(monkeypatch):
-    """Even one heard from since: what no row shows costs nothing."""
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    st = State()
-    _agent(st, "a1", "quiet", said=None)
-    note_agent_tool_use(st, "quiet")
-    keep_agent_text(st, "rowless", "said in no row")
-    keep_agent_text(st, "new", "hello")
-
-    assert list(st.bg_agent_texts) == ["quiet", "new"]
-
-
-def test_the_one_heard_from_longest_ago_goes_first(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    st = State()
-    _agent(st, "a1", "old")
-    _agent(st, "a2", "older")
-    complete_bg_task(st, "a1", "completed")
-    complete_bg_task(st, "a2", "completed")
-    keep_agent_text(st, "older", "spoke again")
-    keep_agent_text(st, "new", "hello")
-
-    assert list(st.bg_agent_texts) == ["older", "new"]
-
-
-def test_a_row_in_its_grace_is_left_to_it(monkeypatch):
-    """Its agent said nothing, so the row was not kept for it: dropping the
-    count of its tool calls leaves its grace as it was."""
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    st = State()
-    _agent(st, "a1", "kept")
-    complete_bg_task(st, "a1", "completed")
-    _agent(st, "a2", "graced", ran=1.0, said=None)
-    note_agent_tool_use(st, "graced")
-    complete_bg_task(st, "a2", "completed")
-    dismissed: list[dict] = []
-    keep_agent_text(st, "new", "hello", dismissed)
-
-    assert "graced" not in st.bg_agent_texts and dismissed == []
-    assert "a2" in st.completed_panel_bg
-
-
-def test_a_kept_row_that_has_to_go_is_dismissed_with_a_note(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 1)
+def test_no_kept_row_is_given_up_for_another():
     br, st, sent = _bridge()
-    _agent(st, "a1", "kept")
-    complete_bg_task(st, "a1", "completed")
+    for i in range(20):                                    # the old bound was 16
+        _agent(st, f"k{i}", f"toolu_k{i}")
+        complete_bg_task(st, f"k{i}", "completed")
     asyncio.run(_send(br, _launch("toolu_new"), _started("a2", "toolu_new"),
                       _launched("toolu_new"), _says("hello", "toolu_new")))
 
-    assert [m for m in sent if m.get("type") == "bg_agent_dismissed"] == [
-        {"type": "bg_agent_dismissed", "task_id": "a1", "agent": "kept"}]
-    notes = [m["data"].get("message", "") for m in sent if m.get("type") == "system_msg"]
-    assert any("“agent a1”" in n and "at most 1 agent said" in n for n in notes), notes
-    assert "a1" not in _finished(st)
-    panels = [m["panels"] for m in sent if m.get("type") == "status_update"]
-    assert panels and "a1" not in [r["task_id"] for r in panels[-1]["completed_bg"]],         "the tabs keep the row until the next tick"
+    rows = _finished(st)
+    assert all(rows[f"k{i}"]["kept"] for i in range(20)), "a kept row went"
+    assert not [m for m in sent if m.get("type") == "bg_agent_dismissed"]
+    assert not [m for m in sent if "off the panel" in json.dumps(m)]
 
 
-def test_a_nameless_one_is_not_named_by_a_placeholder(monkeypatch):
-    """Review: the note read “a background agent” as if it were a name."""
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 1)
-    br, st, sent = _bridge()
-    _agent(st, "a1", "kept")
-    st.background_tasks["a1"]["name"] = ""
+def test_a_dismissed_rows_texts_go_from_disk_too():
+    st = State()
+    _agent(st)
     complete_bg_task(st, "a1", "completed")
-    asyncio.run(_send(br, _launch("toolu_new"), _started("a2", "toolu_new"),
-                      _launched("toolu_new"), _says("hello", "toolu_new")))
 
-    notes = [m["data"].get("message", "") for m in sent if m.get("type") == "system_msg"]
-    assert any(n.startswith("A finished background agent was taken off") for n in notes), notes
+    assert dismiss_bg_row(st, "a1") == AGENT_TU
+    text_store.flush()
+    assert not st.text_store.path(text_store.AGENT_TEXTS, AGENT_TU).exists()
+
+
+def test_a_silent_agents_count_goes_with_its_row():
+    """It said nothing, so its row was not kept: its record, a count of
+    tool calls, goes when the row does, and nothing is left of it."""
+    st = State()
+    _agent(st, said=None)
+    note_agent_tool_use(st, AGENT_TU)
+    complete_bg_task(st, "a1", "completed")
+
+    assert _finished(st) == {}
+    assert AGENT_TU not in st.bg_agent_texts
+
+
+def test_but_not_while_it_runs_under_another_task():
+    st = State()
+    _agent(st, said=None)
+    note_agent_tool_use(st, AGENT_TU)
+    complete_bg_task(st, "a1", "completed")
+    register_bg_task(st, "a9", "local_agent", "again", tool_use_id=AGENT_TU)
+
+    state_to_panels_dict(st)
+
+    assert st.bg_agent_texts[AGENT_TU]["tools"] == 1
+
+
+def test_one_still_in_its_grace_keeps_its_count():
+    st = State()
+    _agent(st, ran=1.0, said=None)
+    note_agent_tool_use(st, AGENT_TU)
+    complete_bg_task(st, "a1", "completed")
+
+    assert "a1" in _finished(st)
+    assert st.bg_agent_texts[AGENT_TU]["tools"] == 1
 
 
 # --- reconnect, /clear ------------------------------------------------------------
@@ -426,6 +348,9 @@ def test_clear_drops_them_and_tells_the_tabs():
 
     assert st.completed_panel_bg == {} and st.bg_agent_texts == {}
     assert {"type": "bg_agent_texts", "agents": {}} in sent
+    text_store.flush()
+    assert not st.text_store.path(text_store.AGENT_TEXTS, AGENT_TU).exists(), \
+        "what the agents said is still on disk"
 
 
 def test_show_ended_agent_row_needs_an_ended_task():

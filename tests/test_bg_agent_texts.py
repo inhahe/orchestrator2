@@ -4,10 +4,13 @@ The CLI streams a background agent's messages on the session's own stream,
 each naming the Agent tool use that started it (``parent_tool_use_id``), and
 the hub takes them out of the session's turns (test_background_agent_stream).
 Its row in the background panel showed only the CLI's one-line description of
-its current step.  Now its text messages are sent to the tabs word for word,
-one message per text, and a bounded copy is kept for a tab that attaches
-later -- never with the panel snapshot the status ticker sends every two
-seconds, or each tick would send all of it again.
+its current step.  Now each text message of its is sent to the tabs as its row
+shows it -- cut to the row's three lines -- one message per text, and kept
+whole on disk (text_store) for the row's list, which a tab loads when it is
+opened (test_text_store.py).  In memory the hub keeps of each agent only its
+latest, as the row shows it, and counts: what a tab that attaches is sent, a
+message an agent.  Never with the panel snapshot the status ticker sends every
+two seconds, or each tick would send all of it again.
 
 Measured against the bundled CLI 2.1.321 on 2026-12-16 (a probe in a scratch
 directory): each message of an agent's carries one block -- a thinking block
@@ -47,8 +50,10 @@ from state import (                                    # noqa: E402
     State, init_state_from_config, set_session_option, state_to_panels_dict,
     state_to_status_dict,
 )
+import text_store                                      # noqa: E402
 from tool_manager import (                             # noqa: E402
-    agent_texts_snapshot, keep_agent_text, note_agent_tool_use,
+    agent_texts_snapshot, forget_agent_texts, keep_agent_text, note_agent_tool_use,
+    said_preview,
 )
 
 AGENT_TU = "toolu_agent"
@@ -130,8 +135,10 @@ def test_what_an_agent_says_goes_to_the_tabs_word_for_word():
     texts = _texts(sent)
     assert [m["text"] for m in texts] == [said.strip()]
     assert texts[0]["agent"] == AGENT_TU and texts[0]["n"] == 1
-    assert texts[0]["cut"] == 0 and texts[0]["first"] == 1
-    assert texts[0]["dropped"] == 0
+    assert texts[0]["cut"] == 0 and texts[0]["count"] == 1
+    # For a page from before the store, which keeps what it is sent from
+    # `first` on: the latest alone.
+    assert texts[0]["first"] == 1 and texts[0]["dropped"] == 0
 
 
 def test_each_text_is_a_message_of_its_own_numbered_in_order():
@@ -215,13 +222,18 @@ def test_off_nothing_is_sent_or_kept():
 
 
 def test_what_is_kept_is_what_a_tab_attaching_later_is_sent():
+    """Its latest, as its row shows it, and how many it said; the rest is on
+    disk, for its list."""
     br, state, sent = _bridge()
     _launch_and_say(br, _says("one"), _calls(1), _says("two"))
 
-    snap = agent_texts_snapshot(state.bg_agent_texts)
-    assert snap == {AGENT_TU: {"first": 1, "dropped": 0, "items": [
-        {"n": 1, "text": "one", "tools": 0, "cut": 0},
-        {"n": 2, "text": "two", "tools": 1, "cut": 0}]}}
+    assert agent_texts_snapshot(state.bg_agent_texts) == [
+        {"agent": AGENT_TU, "n": 2, "k": 2, "text": "two", "tools": 1, "cut": 0,
+         "count": 2, "first": 2, "dropped": 1}]
+    text_store.flush()
+    page = state.text_store.page_now(text_store.AGENT_TEXTS, AGENT_TU, None, None)
+    assert [(i["n"], i["k"], i["text"], i["tools"]) for i in page["items"]] == [
+        (1, 1, "one", 0), (2, 2, "two", 1)]
 
 
 def test_an_agent_with_no_task_is_not_kept():
@@ -260,87 +272,106 @@ def test_clear_drops_them():
     assert not state.bg_agent_texts
 
 
-# --- bounds -------------------------------------------------------------------
+# --- what is kept, and where ---------------------------------------------------
+#
+# Until 2026-12-16 the hub kept each agent's newest 200 texts within 64 KB,
+# each cut at 16,000 characters, for at most 16 agents -- past that, kept
+# rows were dismissed behind the user's back.  Now nothing is given up: every
+# text is kept whole on disk, and in memory only what the row's line shows.
 
-def test_a_very_long_message_is_cut_and_says_by_how_much():
+def test_every_text_is_kept_whole_and_its_row_gets_what_its_line_shows():
     st = State()
-    long = "x" * (tool_manager.BG_AGENT_TEXT_MAX_CHARS + 1234)
+    long = "x" * (text_store.PAGE_CHARS * 2 + 1234)
     said = keep_agent_text(st, AGENT_TU, long)
 
-    assert len(said["text"]) == tool_manager.BG_AGENT_TEXT_MAX_CHARS
-    assert said["cut"] == 1234
-    assert st.bg_agent_texts[AGENT_TU]["items"][0]["text"] == said["text"]
+    assert said["text"] == long[:tool_manager.SAID_PREVIEW_CHARS]
+    assert said["cut"] == len(long) - tool_manager.SAID_PREVIEW_CHARS
+    assert st.bg_agent_texts[AGENT_TU]["last"]["text"] == said["text"]
+    text_store.flush()
+    assert st.text_store.whole_now(text_store.AGENT_TEXTS, AGENT_TU, said["n"]) == long
 
 
-def test_an_agent_keeps_only_so_many_messages(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENT_TEXTS_KEPT", 3)
+def test_no_agent_is_given_up_for_another():
     st = State()
-    for i in range(5):
-        said = keep_agent_text(st, AGENT_TU, f"t{i}")
+    for i in range(40):                    # the old bound was 16
+        keep_agent_text(st, f"agent{i}", f"said {i}")
 
-    assert [i["text"] for i in st.bg_agent_texts[AGENT_TU]["items"]] == ["t2", "t3", "t4"]
-    assert said["n"] == 5 and said["first"] == 3 and said["dropped"] == 2
+    assert len(st.bg_agent_texts) == 40
+    assert len(agent_texts_snapshot(st.bg_agent_texts)) == 40
 
 
-def test_an_agent_keeps_only_so_many_bytes(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENT_TEXT_BYTES", 10)
+def test_nor_an_agents_early_texts_for_its_later_ones():
     st = State()
-    keep_agent_text(st, AGENT_TU, "aaaa")
-    keep_agent_text(st, AGENT_TU, "bbbb")
-    said = keep_agent_text(st, AGENT_TU, "ééé")   # 6 bytes
+    for i in range(300):                   # the old bound was 200
+        keep_agent_text(st, AGENT_TU, f"text {i}")
 
-    rec = st.bg_agent_texts[AGENT_TU]
-    assert [i["text"] for i in rec["items"]] == ["bbbb", "ééé"]
-    assert rec["bytes"] == 10
-    assert said["first"] == 2 and said["dropped"] == 1
-
-
-def test_the_newest_message_is_kept_whatever_its_size(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENT_TEXT_BYTES", 10)
-    st = State()
-    keep_agent_text(st, AGENT_TU, "short")
-    said = keep_agent_text(st, AGENT_TU, "a good deal longer than ten")
-
-    assert [i["text"] for i in st.bg_agent_texts[AGENT_TU]["items"]] == [
-        "a good deal longer than ten"]
-    assert said["first"] == 2
+    assert st.bg_agent_texts[AGENT_TU]["count"] == 300
+    text_store.flush()
+    page = st.text_store.page_now(text_store.AGENT_TEXTS, AGENT_TU, 2, None)
+    assert [i["text"] for i in page["items"]] == ["text 0"]
 
 
-def test_only_the_agents_heard_from_last_are_kept(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
-    st = State()
-    keep_agent_text(st, "a", "1")
-    keep_agent_text(st, "b", "2")
-    keep_agent_text(st, "a", "3")        # a is heard from again
-    keep_agent_text(st, "c", "4")
-
-    assert list(st.bg_agent_texts) == ["a", "c"]
+def test_the_rows_line_is_its_first_three_lines():
+    lines = "one\ntwo\nthree\nfour\nfive"
+    assert said_preview(lines) == "one\ntwo\nthree"
+    assert said_preview("one\ntwo\nthree") == "one\ntwo\nthree"
+    assert said_preview("one\ntwo\nthree\n") == "one\ntwo\nthree"
+    assert said_preview("") == ""
 
 
-def test_an_agent_kept_already_takes_no_room(monkeypatch):
-    """Heard from again with the bound reached, it pushes out nobody."""
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 3)
-    st = State()
-    for agent in "abc":
-        keep_agent_text(st, agent, "x")
-    keep_agent_text(st, "b", "again")
-
-    assert list(st.bg_agent_texts) == ["a", "c", "b"]
+def test_and_no_more_than_three_lines_can_hold():
+    n = tool_manager.SAID_PREVIEW_CHARS
+    assert said_preview("y" * (n + 50)) == "y" * n
+    wide = "y" * (n - 10) + "\n" + "z" * 40 + "\nthird"
+    assert said_preview(wide) == wide[:n]
 
 
-def test_an_agent_dropped_and_heard_from_again_goes_on_numbering():
+def _css_rule(css: str, selector: str) -> str:
+    """The declarations of the first rule of *selector* alone."""
+    import re
+    m = re.search(r"(?m)^" + re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert m, f"no rule for {selector}"
+    return m.group(1)
+
+
+def _px(decls: str, prop: str) -> list[int]:
+    import re
+    m = re.search(r"(?m)^\s*" + re.escape(prop) + r"\s*:\s*([^;]+);", decls)
+    assert m, f"no {prop}"
+    return [int(v) for v in re.findall(r"(\d+)(?:px)?", m.group(1))]
+
+
+def test_what_three_lines_can_hold_is_read_from_the_stylesheet():
+    """The bound is the line under the row as styles.css draws it: change
+    the sidebar, the padding, the font or the clamp, and it follows."""
+    css = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            "static", "styles.css"), encoding="utf-8").read()
+    sidebar = _css_rule(css, "#sidebar")
+    body = _css_rule(css, ".panel-body")
+    said = _css_rule(css, ".panel-item-said")
+    assert _px(sidebar, "max-width") == [tool_manager.SIDEBAR_MAX_PX]
+    _top, body_side, *_ = _px(body, "padding")
+    _t, right, _b, left = _px(said, "padding")
+    assert tool_manager.SAID_INSET_PX == 2 * body_side + left + right
+    assert _px(said, "font-size") == [tool_manager.SAID_FONT_PX]
+    assert _px(said, "-webkit-line-clamp") == [tool_manager.SAID_LINES]
+    assert _px(said, "line-clamp") == [tool_manager.SAID_LINES]
+
+
+def test_an_agent_dismissed_and_heard_from_again_goes_on_numbering():
     """Review: its texts were numbered from 0 again, and a tab that still
     had its old ones took the new ones for texts it had, and dropped them."""
-    import tool_manager as tm
     st = State()
     old = [keep_agent_text(st, "a", f"old {i}")["n"] for i in range(3)]
-    for i in range(tm.BG_AGENTS_WITH_TEXTS):
-        keep_agent_text(st, f"other{i}", "x")
+    forget_agent_texts(st, "a")
     assert "a" not in st.bg_agent_texts
     new = keep_agent_text(st, "a", "Found the bug")
 
     assert new["n"] > max(old)
-    assert new["first"] == new["n"]
+    assert new["count"] == 1
+    text_store.flush()
+    page = st.text_store.page_now(text_store.AGENT_TEXTS, "a", None, None)
+    assert [i["text"] for i in page["items"]] == ["Found the bug"], "its old texts came back"
 
 
 def test_texts_go_on_numbering_when_turned_off_and_on():
@@ -354,22 +385,29 @@ def test_texts_go_on_numbering_when_turned_off_and_on():
     assert keep_agent_text(st, "a", "two")["n"] > first
 
 
+def test_turned_off_what_was_kept_on_disk_goes_too():
+    st = State()
+    keep_agent_text(st, "a", "one")
+    set_session_option(st, "bg_agent_messages", False)
+
+    text_store.flush()
+    assert st.text_store.page_now(text_store.AGENT_TEXTS, "a", None, None)["items"] == []
+
+
 def test_an_agent_that_has_said_nothing_is_not_sent():
     st = State()
     note_agent_tool_use(st, AGENT_TU)
 
-    assert agent_texts_snapshot(st.bg_agent_texts) == {}
+    assert agent_texts_snapshot(st.bg_agent_texts) == []
 
 
-def test_a_tool_call_counts_as_hearing_from_the_agent(monkeypatch):
-    monkeypatch.setattr(tool_manager, "BG_AGENTS_WITH_TEXTS", 2)
+def test_its_tool_calls_are_counted_for_its_next_text():
     st = State()
-    keep_agent_text(st, "a", "1")
-    keep_agent_text(st, "b", "2")
-    note_agent_tool_use(st, "a")
-    keep_agent_text(st, "c", "3")
+    note_agent_tool_use(st, AGENT_TU)
+    note_agent_tool_use(st, AGENT_TU)
 
-    assert list(st.bg_agent_texts) == ["a", "c"]
+    assert keep_agent_text(st, AGENT_TU, "found it")["tools"] == 2
+    assert keep_agent_text(st, AGENT_TU, "fixed it")["tools"] == 0
 
 
 # --- never with the panels ----------------------------------------------------
@@ -428,16 +466,36 @@ def _attach(monkeypatch, st) -> list[dict]:
 
 
 def test_a_tab_that_attaches_is_sent_what_was_kept(monkeypatch):
+    """Nothing first, so that it drops another session's; then each agent's
+    latest, a message each, after the panels they belong to."""
     st = init_state_from_config(parse_args([]))
     keep_agent_text(st, AGENT_TU, "one")
+    keep_agent_text(st, AGENT_TU, "two")
+    keep_agent_text(st, "toolu_other", "three")
     got = _attach(monkeypatch, st)
 
     types_ = [m["type"] for m in got]
-    assert "bg_agent_texts" in types_
-    # After the panels it belongs to.
     assert types_.index("bg_agent_texts") > types_.index("status_update")
-    snap = got[types_.index("bg_agent_texts")]
-    assert snap["agents"][AGENT_TU]["items"][0]["text"] == "one"
+    assert got[types_.index("bg_agent_texts")]["agents"] == {}
+    texts = [m for m in got if m["type"] == "bg_agent_text"]
+    assert [(m["agent"], m["text"], m["count"]) for m in texts] == [
+        (AGENT_TU, "two", 2), ("toolu_other", "three", 1)]
+    assert types_.index("bg_agent_text") > types_.index("bg_agent_texts")
+
+
+def test_no_message_a_tab_attaching_is_sent_grows_with_the_agents(monkeypatch):
+    """The lesson of the 60 MB message: neither how many agents there are,
+    nor how much they said, makes any one message bigger."""
+    st = init_state_from_config(parse_args([]))
+    for i in range(30):
+        for _ in range(5):
+            keep_agent_text(st, f"toolu_{i}", "a long report " * 500)
+    got = _attach(monkeypatch, st)
+
+    texts = [m for m in got if m["type"].startswith("bg_agent_text")]
+    assert len(texts) == 31
+    biggest = max(len(json.dumps(m)) for m in texts)
+    assert biggest < tool_manager.SAID_PREVIEW_CHARS + 300, biggest
 
 
 def test_a_tab_is_sent_none_when_there_are_none(monkeypatch):

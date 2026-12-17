@@ -15,6 +15,7 @@ import re
 import time
 
 import bg_stall
+import text_store
 from collections import deque
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -819,13 +820,18 @@ class State:
     # is shown in its row of the background panel.  /bg-agent-messages
     # changes it.
     bg_agent_messages: bool = SESSION_OPTIONS["bg_agent_messages"]
-    # What they said, kept for their rows (tool_manager.keep_agent_text):
-    # by the tool use that started each agent, the agent heard from last at
-    # the end.  Sent to a tab when it attaches, never with the panels.
+    # What they said, as their rows show it (tool_manager.keep_agent_text):
+    # by the tool use that started each agent, its latest text cut to its
+    # row's line, and counts; every text whole is in text_store.  Sent to a
+    # tab when it attaches, never with the panels.
     bg_agent_texts: dict[str, dict[str, Any]] = field(default_factory=dict)
     # The number of the last text kept there: each gets the next, so none is
     # given twice in the session.
     bg_agent_text_seq: int = 0
+    # Where texts too long to keep in memory are kept for this session, on
+    # disk (text_store.for_state): made when first needed, and dropped with
+    # the session's runtime.
+    text_store: Any = None
     # --verbatim-agent-reports, for this session: each report a background
     # agent makes is shown in the chat word for word.  /verbatim-agent-reports
     # changes it.
@@ -1069,7 +1075,14 @@ def bg_row_kept(state: State, info: dict[str, Any]) -> bool:
     (--bg-agent-messages).  Rows that said nothing go after their grace, as
     every finished row did."""
     rec = state.bg_agent_texts.get(info.get("tool_use_id") or "")
-    return bool(rec and rec["items"])
+    return bool(rec and rec["count"])
+
+
+def agent_unseen(rec: dict[str, Any]) -> int:
+    """How many of the texts of an agent's record *rec* (of
+    ``State.bg_agent_texts``) have never been on screen in a tab in sight
+    (``tool_manager.mark_agent_seen``)."""
+    return rec["count"] - sum(hi - lo + 1 for lo, hi in rec["seen"])
 
 
 def set_session_option(state: State, name: str, on: bool) -> None:
@@ -1082,6 +1095,7 @@ def set_session_option(state: State, name: str, on: bool) -> None:
     setattr(state, name, on)
     if name == "bg_agent_messages" and not on:
         state.bg_agent_texts.clear()
+        text_store.drop_kind(state, text_store.AGENT_TEXTS)
 
 
 # ---------------------------------------------------------------------------
@@ -1420,6 +1434,7 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
     expired_bg = []
     for task_id, info in state.completed_panel_bg.items():
         kept = bg_row_kept(state, info)
+        said = state.bg_agent_texts.get(info.get("tool_use_id") or "")
         if now > info.get("grace_end", 0) and not kept:
             expired_bg.append(task_id)
             continue
@@ -1437,9 +1452,19 @@ def state_to_panels_dict(state: State) -> dict[str, Any]:
             # offers to dismiss only a row that says so: a hub older than it
             # keeps no row, and has nothing to dismiss one with.
             "kept": kept,
+            # How many of them have never been on screen: dismissing the row
+            # asks first if any, as it would throw them away unread.
+            "unseen": agent_unseen(said) if said else 0,
         })
     for tid in expired_bg:
-        state.completed_panel_bg.pop(tid, None)
+        gone = state.completed_panel_bg.pop(tid, None) or {}
+        # Its agent said nothing (else the row would be kept): its record,
+        # a count of tool calls, goes with its row.  One running again under
+        # the tool use has a row of its own, and keeps it.
+        agent = gone.get("tool_use_id")
+        if agent and not any(t.get("tool_use_id") == agent
+                             for t in state.background_tasks.values()):
+            state.bg_agent_texts.pop(agent, None)
 
     # Todos
     todos_list = []

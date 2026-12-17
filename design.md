@@ -701,8 +701,10 @@ directory, because the SDK never sees a name it could print.
 
 `_attach_ws(ws, rt)` detaches from any previous runtime (arming that one's idle
 timer if it's now viewer-less), binds the socket, then `_send_initial_state()`
-sends, in order: `attached` → `status_update` → `bg_agent_texts` (what the
-background agents said, §6) → `completion_list` → `clear_screen` → `history`.
+sends, in order: `attached` → `status_update` → `bg_agent_texts` (empty) and
+one `bg_agent_text` per background agent, its latest as its row shows it (§6)
+→ `completion_list` → `clear_screen` → `history`.  When a runtime is torn down
+its State's text store goes with it (`text_store.drop_all`, §6).
 
 ### Teardown
 
@@ -2538,33 +2540,41 @@ launched is reported as one of the session's (a `task_started` naming its own
 Agent tool use, with `parent_task_id`; its end goes to the session, not to the
 agent that launched it), so its texts go to a row of its own.
 
-The hub keeps a copy for a tab that attaches later (`State.bg_agent_texts`,
-`tool_manager.keep_agent_text`), bounded, because each tab is sent all of it
-when it attaches (§5: nothing broadcast may be unbounded): a text is cut at
-`BG_AGENT_TEXT_MAX_CHARS` (16,000, `cut` saying how many characters went); an
-agent keeps its newest `BG_AGENT_TEXTS_KEPT` (200) within `BG_AGENT_TEXT_BYTES`
-(64 KB of UTF-8), always its newest; and `BG_AGENTS_WITH_TEXTS` (16) agents
-are kept at most, so a tab that attaches is sent a megabyte at the most. Past
-that, the one whose loss shows least goes (`tool_manager._loss`), and of those
-the one heard from longest ago: an agent shown in no row; then one that has
-only made tool calls since its row came (its next text undercounts them);
-then the finished row kept for what its agent said (below), which goes with
-it -- every tab is told (`bg_agent_dismissed`) and the chat says so; a running
-agent's last. Each text is numbered (`n`) across the session's
-agents (`State.bg_agent_text_seq`), never twice -- not when an agent's record
-is dropped and made again, nor after the option is turned off and on, either
-of which, numbered per agent from 0, had a tab take the new texts for ones it
-had and drop them. Each carries `first`, the oldest of the agent's still
-kept, and `dropped`, how many went before it, so a tab drops what the hub
-dropped without knowing the bounds. The copy is keyed by the agent's tool
-use, not its row, and outlives the row: an agent that stops to wait on a job
-of its own ends, its row going after its grace period, and starts again
-under the same task id and tool use when the job is done. Only an agent with
+**What is sent, and what is kept where.** A tab is sent of each text what
+the row's line shows (`tool_manager.said_preview`): its first three lines, and
+no more characters than three lines of the sidebar at its widest can hold --
+`SAID_PREVIEW_CHARS`, 300, worked out from `styles.css` (the sidebar's
+`max-width`, the panel body's and the line's padding, the line's 11px
+monospace font, whose characters are never narrower than half the font size,
+and its three-line clamp; `tests/test_bg_agent_texts.py` reads each from the
+stylesheet, so the two cannot drift apart) -- with `cut`, the characters left
+out, and `k`, its number among the agent's own. The hub keeps in memory only
+that, the agent's latest (`State.bg_agent_texts`: `last`, `count`, `tools`,
+`seen`), and every text whole on disk, in the session's text store (below,
+"Texts given on asking"), which a row's list reads a page at a time when it
+is opened. So nothing bounds how many agents or texts are kept: none is
+given up for another. Until 2026-12-16 the hub kept each agent's newest 200
+texts within 64 KB, each cut at 16,000 characters, for at most 16 agents,
+and sent all of it to every tab that attached; past 16 it dismissed the
+oldest kept row itself, with a note in the chat -- a row "kept until
+dismissed" went behind the user's back. Each text is numbered (`n`) across
+the session's agents (`State.bg_agent_text_seq`), never twice -- not when an
+agent's record is dropped and made again, nor after the option is turned off
+and on, either of which, numbered per agent from 0, had a tab take the new
+texts for ones it had and drop them. `first` and `dropped` are still sent,
+for a page from before the store, which keeps what it is sent from `first`
+on and says `dropped` earlier ones are not kept: it is sent the latest alone
+(`first` its own `n`), and shows that and the count. The record is keyed by
+the agent's tool use, not its row, and lives while the panel has a row for
+the agent: an agent that stops to wait on a job of its own ends and starts
+again under the same task id and tool use, its finished row kept if it said
+anything; one that said nothing has a record only of its tool calls, which
+goes when its finished row does (`state_to_panels_dict`). Only an agent with
 a task of its own, running or ended, is kept: a foreground agent that a
 background agent runs comes as a background agent's too (no turn of the
 session's tracks its tool use) and has no row unless the CLI reported it a
-task, and would only push out agents that have one. `/clear` drops the copy,
-and tells the tabs to drop theirs (an empty `bg_agent_texts`).
+task. `/clear` drops them, in memory and on disk (`forget_agent_texts`), and
+tells the tabs to drop theirs (an empty `bg_agent_texts`).
 
 **A finished agent that said something keeps its row until it is
 dismissed.** A finished row goes at the end of its grace period,
@@ -2581,10 +2591,8 @@ the session's, not the tab's: the hub's state, so every tab drops the row
 (`bg_agent_dismissed`, then the panels at once), a tab that attaches or
 reloads never sees it, and a tab that resumes is replayed the dismissal -- a
 row kept per tab would come back on every reload, and two tabs would disagree.
-Where rows meet the bounds above: a kept row's texts go only when every other
-agent kept has a row of its own, and then the row goes with them, said; a new
-agent's first tool calls, a mere count, push out no kept row
-(`note_agent_tool_use`). A text that comes after its agent's end puts its row
+Nothing but the user dismisses a kept row: no bound makes room by it.
+A text that comes after its agent's end puts its row
 back (`show_ended_agent_row`) -- unless the user dismissed it, which is marked
 on the task's record of its end; an agent that starts again under its old
 task id loses its finished row, running again (`register_bg_task`). A
@@ -2605,25 +2613,46 @@ and the hub says it can take it: `dismiss-finished` in `HUB_HEARS`, which
 `attached` carries (`Panels.hubHears`) -- said once, not in every snapshot
 of the panels the ticker sends.
 
-**It asks first, on the button itself.** Asked for 2026-12-16: a
-confirmation, with no threshold ("ask above N rows" is a number to guess
-at and to remember) and nothing timed (a question that takes itself back,
-or an undo that expires, acts on its own). The first click turns the button
-into "Dismiss N finished? Yes / No" (`_armDismissAll`), N the finished rows it
-would dismiss, every time, however few; only Yes sends. The question is taken
-back (`_disarmDismissAll`) by No, Escape, a press anywhere outside it -- the
-two document listeners are added when it is asked and removed when it is
-taken back, so an idle tab pays nothing -- and by the set of finished rows
-changing while it is asked (`_offerDismissAll`, which every drawing of the
-panel goes through, compares them by task and `seq` with what it counted):
-the question would then not say what Yes does. The second click of a double
-click (`detail` > 1) is no answer, as it began on the button the question
-took the place of; the keyboard goes to No. No modal: it asks where the user
-is looking and blocks nothing else. A row's own ✕ does not ask: it dismisses
-exactly the row clicked. Considered and not taken: an undo, which needs the
-hub to keep what was dismissed until something ends the undo -- a timer, or
-a rule about what ends it -- and is the harder thing to explain. Tests in
-`tests/bg_panel.test.js`; mutation target `dismissconfirm-panel`.
+**It asks first, in its own place, when something would be lost unread.**
+Asked for 2026-12-16: a confirmation, with no threshold ("ask above N rows" is
+a number to guess at and to remember) and nothing timed (a question that
+takes itself back, or an undo that expires, acts on its own); and then, at the
+user's suggestion, only when the dismissal would throw away something an
+agent said that has never been on screen (below, "What has been on screen").
+So a finished row whose agent said nothing unread goes at the first click of
+its ✕, and *dismiss finished* goes at once when none of its rows' agents did;
+otherwise what was clicked turns into the question (`_ask`), which says what
+would be lost: "Dismiss 3 finished? 7 unread messages from 2 agents" in the
+panel's title, "Dismiss? 2 unread messages" in the row, Yes / No. Only Yes
+sends. The question is taken back (`_stopAsking`) by No, Escape, a press
+anywhere outside it -- the two document listeners are added when it is asked
+and removed when it is taken back, so an idle tab pays nothing -- and by what
+it asked about changing: the set of finished rows it counted, or its row
+ending again (`_offerDismissAll`, which every drawing of the panel goes
+through, compares them by task and `seq` with what it counted); the question
+would then not say what Yes does. What is read meanwhile, in this tab or
+another, only changes the count it says. A row's question survives the panel
+being drawn again. The second click of a double click (`detail` > 1) is no
+answer, as it began on the button the question took the place of; the
+keyboard goes to No. No modal: it asks where the user is looking and blocks
+nothing else. Considered and not taken: an undo, which needs the hub to keep
+what was dismissed until something ends the undo -- a timer, or a rule about
+what ends it -- and is the harder thing to explain.
+
+The hub decides too, on what it knows (`server._unread_refusal`,
+`tool_manager.unseen_in_rows`): a page that asks first sends `confirmed`,
+false until the user said Yes, and a dismissal not confirmed that would throw
+away unseen texts is refused, with how many and of how many agents
+(`{"error": "unseen", "unseen", "agents"}`), which the page then asks with --
+the rows the tab drew may be a tick behind. The page waits, before deciding,
+for what it has seen to be told (`_afterSeenTold`), so a text read a moment
+ago does not ask. A page from before this sends no `confirmed`, and is
+dismissed for as it always was. A hub that does not keep what was seen
+(`seen` not in `HUB_HEARS`) cannot say: the page then asks before every
+*dismiss finished*, as the first version of this did, and a row's ✕ is one
+click, as before. Tests in `tests/bg_panel.test.js` and
+`tests/test_text_store.py`; mutation targets `dismissconfirm-panel`,
+`textstore-server`.
 
 One request, `POST /api/bg/dismiss-finished`, names the finished rows the tab
 shows, each by task and `seq`; the hub dismisses them as the ✕ does, through
@@ -2643,8 +2672,8 @@ whichever ending the task has. What a click names is what is drawn: a row's
 a task that started and ended again between two updates is drawn again. The
 rows are decided at once, before anything is sent, so the tabs see them go
 together; each is its own `bg_agent_dismissed`, which a page open from before
-this change understands too, and N is small -- at most 16 kept rows, and
-those still in their 10 s grace. The control is not offered to a hub that
+this change understands too: a message a row, each as small as the rows the
+panels already carry. The control is not offered to a hub that
 does not hear it, which has no route for it. Tests:
 `tests/test_bg_dismiss_finished.py`, `tests/bg_panel.test.js`,
 `tests/bg_agent_texts.test.js`; mutation targets `bgdismiss-tools`,
@@ -2652,28 +2681,111 @@ does not hear it, which has no route for it. Tests:
 
 **Never with the panels.** The status ticker serialises the panels every two
 seconds (`state_to_panels_dict`), an agent's row among them; the texts are
-not in it, or every tick would send them all again. A tab that attaches is
-sent them once, `bg_agent_texts` after the `status_update` (§4, "Tab
-attach"), empty when there are none, so that a tab that showed another
-session drops that one's; then each new text, numbered in the session's
-stream, so a tab that resumes is replayed what it missed. A finished row
-carries its `tool_use_id` too, so its texts stay in it while it is shown, and
-whether it is `kept` -- a flag, never the texts.
+not in it, or every tick would send them again. A tab that attaches is sent,
+after the `status_update` (§4, "Tab attach"), an empty `bg_agent_texts`, so
+that a tab that showed another session drops that one's, then one
+`bg_agent_text` an agent, its latest as its row shows it: no message grows
+with how many agents there are or how much they said -- the lesson of the
+60 MB `bg_complete`. Then each new text, numbered in the session's stream, so
+a tab that resumes is replayed what it missed. A finished row carries its
+`tool_use_id` too, so its texts stay in it while it is shown, whether it is
+`kept`, and `unseen`, how many of its agent's texts have never been on screen
+-- numbers, never the texts.
 
 `panels.js` writes a new text into its row in place (`_patchAgentText`): the
-latest under the row (`.panel-item-said`, cut to three lines by CSS), and
-appended to the list of all of them when that is open (`.agent-log`, drawn
-only when opened). The line under the row stands in for the list: it is
+latest under the row (`.panel-item-said`, cut to three lines by CSS, "…"
+after it when the hub cut it), and appended to the row's list when that is
+open (`.agent-log`). The line under the row stands in for the list: it is
 `hidden` while the list is open, whose last item it is -- reported 2026-12-16,
 the latest showed twice -- and kept up to date meanwhile, for when it closes.
 Only an agent's first text rebuilds the panel, to give its row the line and
-the list. A kept row's ✕ (`.bg-dismiss-btn`) is always in sight, quietly; the
-tab keeps what `AGENTS_KEPT` (32) agents said, twice the hub's, and drops an
-agent's on `bg_agent_dismissed` (`Panels.agentDismissed`). `app.js` routes both messages to `Panels`, past the
-chat (whose history hold would keep them back), and drops this tab's copy when
-it attaches anywhere but where it resumes; `status.js` drops it when the
-status says the option is off. A page newer than its hub hears neither message
-and shows the rows as before; an older page drops them as unknown.
+the list. The list is loaded when it is opened (`_openLog`, a
+`Util.TextPager`, below): the newest page, then "load earlier (N more)" at
+its head, from where the last page stopped; a text said while it is open is
+added, and read whole if it came cut; a text longer than a page shows its
+start and "show the rest"; a page that could not be had says so and can be
+asked for again. Closing the list lets go of what it loaded (`_closeLog`): a
+tab holds of each agent only its row's line until a list is opened. A kept
+row's ✕ (`.bg-dismiss-btn`) is always in sight, quietly. The tab keeps what
+an agent said while the panel has a row for it (`_renderBg`), as the hub
+does, and drops it on `bg_agent_dismissed` (`Panels.agentDismissed`):
+before, it kept what 32 agents said, twice the hub's old 16. `app.js` routes
+both messages to `Panels`, past the chat (whose history hold would keep them
+back), and drops this tab's copy when it attaches anywhere but where it
+resumes; `status.js` drops it when the status says the option is off. From a
+hub that does not keep the texts on disk (`agent-texts` not in `HUB_HEARS`),
+the page keeps all it is sent, as before, and its list draws from that; a
+page newer than a hub with no texts at all hears neither message and shows
+the rows as before; an older page drops them as unknown.
+
+**Texts given on asking (`text_store.py`).** What a tab is sent as things
+happen stays small; what the user opens is asked for then. The store is the
+session State's, on disk: `<hub account>/orchestrator2/texts/<pid>-<id>/`, a
+directory a *kind* (`agent` for an agent's texts), a JSON-lines file a *key*
+(the agent's tool use), a line a text (`n`, `k`, `text`, `tools`). Every read,
+write and delete runs on one worker thread (`_IO`), in the order asked: a
+page asked for after an append sees it, a delete comes after the appends
+before it, and none of it holds up the event loop. A page
+(`POST /api/text/page`: `kind`, `key`, and for an earlier one `before`, the
+oldest `n` the tab has, and `cursor`) is the newest texts below `before` that
+fit in `PAGE_CHARS` (64 K characters), read back from the end of the file a
+chunk at a time -- or from `cursor`, where the page before stopped, so a page
+costs what it holds, not what was said after it; a cursor that is not at a
+line's start is not used. `PAGE_CHARS` is a transport bound, not a retention
+one: what one answer holds, so it is parsed and drawn without a pause, and
+several times what the open list (at most 40% of the window's height) shows at
+once, so a second page is seldom needed; it decides how often "load earlier"
+is clicked, never what is kept. A single text longer than a page comes cut,
+saying by how much, and `POST /api/text/whole` (`kind`, `key`, `n`) gives it
+whole -- as long as a model's reply can be, on the user's asking. Each is one
+answer to one request, never a broadcast, and a key is given only if the
+kind says it is the session's (`server._TEXT_KINDS`: an agent's only while
+the session keeps its record). Its lifetime is the State's: a key's file
+goes with its dismissed row, a kind with `/clear` and with
+`/bg-agent-messages off`, the directory with its runtime's teardown and when
+the hub's own tab moves to another session (`_reconfigure`); and at the hub's
+start (`text_store.clean_stale`), the directories of hubs no longer running,
+as a hub restart keeps none of a session's State. The page's side is
+`Util.TextPager` (`static/util.js`): one list of one kind and key -- its
+loaded run of texts, oldest first; `loadNewest`, `loadEarlier`, `loadWhole`;
+`add` for a text said meanwhile, which a page coming later does not double;
+`release`. Built to be reused: a tool result's full output, loaded when its
+collapsed block is opened, is another kind with its own key -- a line kept
+for it as it comes, its own entry in `_TEXT_KINDS`, and a `TextPager` per
+opened block.
+
+Why the hub's own file and not the CLI's transcript of the agent, measured
+against Claude Code 2.1.321 on 2026-12-16: the CLI keeps each subagent's
+transcript at `<account>/projects/<cwd>/<session id>/subagents/agent-<task
+id>.jsonl`, beside a `.meta.json` naming the Agent tool use that started it,
+and the task's temporary `output_file` is a hard link to it; it outlives the
+session and the temporary file. But it is the CLI's storage, laid out as one
+version lays it out (an older `.meta.json` names no tool use); it is mostly
+tool results -- one agent's ran to 6.6 MB, of screenshots -- so a page of an
+agent's words would mean reading megabytes back; and its records are not
+numbered as the hub numbers what a tab was sent, so a page could not be told
+from what the tab has. The store holds exactly what the row showed, numbered
+as the tab has it.
+
+**What has been on screen.** A text counts as seen once it has been on
+screen -- in its row's line or in its row's open list -- in a tab that was
+itself in sight (`document.visibilityState`): at any moment, not now, as a
+row shows only its latest and a text read and scrolled past is read. An
+`IntersectionObserver` watches the lines and the list's items; in sight at
+all is seen -- no dwell time, no share of it in view. A line whose text is
+replaced in place while on screen sees the new one (the observer says
+nothing then); what is on screen while the tab is out of sight is seen when
+it comes back into sight. A line's latest seen says nothing of the texts
+before it: seen is kept per text, by `k`, the text's number among its
+agent's own, as ranges (`[[3, 6], [10, 10]]`: texts are only appended, so a
+few ranges cover them). The page tells the hub (`POST /api/bg/seen`, by agent,
+batched in a microtask, each text once), which keeps it for the session
+(`tool_manager.mark_agent_seen`), so a text read in another tab, or on the
+other computer, counts; the panels go out again when that changed anything,
+and every row says how many of its agent's texts are still `unseen`
+(`state.agent_unseen`). A text never loaded into the page is unseen. Tests:
+`tests/bg_panel.test.js`, `tests/test_text_store.py`; mutation targets
+`seen-panel`, `seen-bridge`.
 
 The option is per session (`State.bg_agent_messages`), one of
 `config.SESSION_OPTIONS`, a session's own on/off options, which share their
@@ -2691,12 +2803,13 @@ does not keep them, as it keeps none of a session's State.
 update, every tab's.
 
 Tests: `tests/test_bg_agent_texts.py`, `tests/test_bg_agent_rows_kept.py`,
-`tests/bg_panel.test.js`, `tests/bg_agent_texts.test.js` (the whole page);
-mutation targets `bgtexts`, `bgtexts-bridge`, `bgtexts-state`,
-`bgtexts-config`, `bgtexts-cmd`, `bgtexts-server`, `bgtexts-panel`,
-`bgtexts-page`, `bgtexts-statusjs`, and for the kept rows `bgkept`,
-`bgkept-state`, `bgkept-server`, `bgkept-bridge`, `bgkept-panel`,
-`bgkept-page`.
+`tests/test_text_store.py`, `tests/bg_panel.test.js`,
+`tests/bg_agent_texts.test.js` (the whole page); mutation targets `bgtexts`,
+`bgtexts-bridge`, `bgtexts-state`, `bgtexts-config`, `bgtexts-cmd`,
+`bgtexts-server`, `bgtexts-panel`, `bgtexts-page`, `bgtexts-statusjs`, for
+the kept rows `bgkept`, `bgkept-state`, `bgkept-server`, `bgkept-bridge`,
+`bgkept-panel`, `bgkept-page`, and for the store `textstore`,
+`textstore-server`, `pager`.
 
 #### A background agent's report, word for word (`--verbatim-agent-reports`)
 

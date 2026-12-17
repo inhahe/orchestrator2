@@ -11,8 +11,9 @@ import os
 import time
 from typing import Any
 
+import text_store
 from bg_stall import stated_output_path
-from state import State, bg_row_kept, humanize_size
+from state import State, agent_unseen, humanize_size
 
 # How the Agent tool's result begins when it launched the agent into the
 # background and returned at once, rather than running it to its end.
@@ -462,7 +463,7 @@ def dismiss_bg_row(state: State, task_id: str, seq: int | None = None) -> str | 
         ended["dismissed"] = True
     agent = entry.get("tool_use_id") or ""
     if agent:
-        state.bg_agent_texts.pop(agent, None)
+        forget_agent_texts(state, agent)
     return agent
 
 
@@ -604,134 +605,153 @@ def _assistant_message(raw: bytes) -> dict[str, Any] | None:
 # What a background agent says, kept for its row (--bg-agent-messages)
 # ---------------------------------------------------------------------------
 
-# Each tab on the session is sent all of what is kept when it attaches, and
-# one message per new text while it watches, so all of it is bounded.  One
-# message is cut beyond BG_AGENT_TEXT_MAX_CHARS; an agent keeps its newest
-# BG_AGENT_TEXTS_KEPT messages within BG_AGENT_TEXT_BYTES of UTF-8 text; and
-# BG_AGENTS_WITH_TEXTS agents are kept, at most -- what a tab is sent when it
-# attaches is a megabyte at the most.  Beyond that, the one whose loss shows
-# least goes (_loss): a finished agent's row, kept for what it said, only
-# when every other has a row of its own.
-BG_AGENT_TEXT_MAX_CHARS = 16_000
-BG_AGENT_TEXTS_KEPT = 200
-BG_AGENT_TEXT_BYTES = 64 * 1024
-BG_AGENTS_WITH_TEXTS = 16
+# The hub keeps in memory, for each agent, only what its row draws -- its
+# latest text, cut to the line under the row (said_preview), and counts -- and
+# every text whole in the session's text store (text_store.AGENT_TEXTS),
+# which a row's list reads a page at a time when it is opened.  So a row is
+# never given up to make room for another, and kept until it is dismissed,
+# while what a tab is sent, live or when it attaches, is a preview a text.
+
+# What the line under an agent's row (.panel-item-said) can show: styles.css
+# draws it in at most SAID_LINES lines (its line clamp) as wide as the sidebar
+# at its widest (#sidebar's max-width) less the panel body's padding on each
+# side and the line's own, in SAID_FONT_PX monospace, whose characters are
+# never narrower than half the font size.  tests/test_bg_agent_texts.py reads
+# each from the stylesheet, so they cannot drift apart.
+SAID_LINES = 3
+SIDEBAR_MAX_PX = 600
+SAID_INSET_PX = 2 * 10 + 24 + 6
+SAID_FONT_PX = 11
+SAID_PREVIEW_CHARS = SAID_LINES * (SIDEBAR_MAX_PX - SAID_INSET_PX) * 2 // SAID_FONT_PX
 
 
-def _agent_rank(state: State, agent: str) -> int:
-    """Where what the background agent that tool use *agent* started said is
-    shown, as a rank: 0, in no row (its task's row has gone); 1, in its
-    finished row, kept for it until the user dismisses it; 2, in its running
-    row."""
-    if any(t.get("tool_use_id") == agent for t in state.background_tasks.values()):
-        return 2
-    if any(t.get("tool_use_id") == agent for t in state.completed_panel_bg.values()):
-        return 1
-    return 0
+def said_preview(text: str) -> str:
+    """What the line under an agent's row can show of *text*: its first
+    ``SAID_LINES`` lines, and no more than ``SAID_PREVIEW_CHARS`` characters
+    of them."""
+    end = -1
+    for _ in range(SAID_LINES):
+        end = text.find("\n", end + 1)
+        if end < 0:
+            return text[:SAID_PREVIEW_CHARS]
+    return text[:min(end, SAID_PREVIEW_CHARS)]
 
 
-def _loss(state: State, agent: str) -> int:
-    """What dropping what *agent* said would cost, as a rank: 0, nothing
-    shown (no row has it); 1, the count of its tool calls since it last
-    spoke, which its next text would then undercount (it has said nothing
-    since its row came); 2, its finished row, kept for what it said, which
-    goes with it; 3, what its running row shows."""
-    rank = _agent_rank(state, agent)
-    if not rank:
-        return 0
-    if not state.bg_agent_texts[agent]["items"]:
-        return 1
-    return rank + 1
-
-
-def _agent_record(state: State, agent: str,
-                  dismissed: list[dict[str, Any]] | None) -> dict[str, Any]:
-    """The record of what *agent* said, made if there is none, and moved to
-    the end of ``state.bg_agent_texts``, the agents heard from last.  Beyond
-    ``BG_AGENTS_WITH_TEXTS`` others go, the one whose loss shows least
-    first (``_loss``), and of those the one heard from longest ago.  A
-    finished row kept for what its agent said goes with it, onto
-    *dismissed* (``task_id``, ``agent``, ``name``), for the caller to tell
-    the tabs."""
-    texts = state.bg_agent_texts
-    rec = texts.pop(agent, None)
+def _agent_record(state: State, agent: str) -> dict[str, Any]:
+    """The record of what the agent that tool use *agent* started said, made
+    if there is none: ``last``, its latest text as its row shows it (None
+    until it says something); ``count``, how many it has said, its texts
+    being numbered ``k`` 1 to ``count`` among its own; ``tools``, its tool
+    calls since the last; ``seen``, which of its texts have been on screen,
+    as ``[first k, last k]`` ranges (``mark_agent_seen``)."""
+    rec = state.bg_agent_texts.get(agent)
     if rec is None:
-        # tools: its tool calls since its last text; bytes: the UTF-8 size of
-        # the texts in items; dropped: how many of its texts went to keep it
-        # within bounds.
-        rec = {"items": [], "tools": 0, "bytes": 0, "dropped": 0}
-    while len(texts) >= BG_AGENTS_WITH_TEXTS:
-        # The first of the cheapest, in the order heard from.
-        gone = min(texts, key=lambda a: _loss(state, a))
-        if not texts.pop(gone)["items"]:
-            continue
-        # Its finished row was kept for what it said: dismissed with it.  One
-        # still in its grace period (it has said nothing) is left to it.
-        for task_id, row in list(state.completed_panel_bg.items()):
-            if row.get("tool_use_id") == gone:
-                del state.completed_panel_bg[task_id]
-                if dismissed is not None:
-                    dismissed.append({"task_id": task_id, "agent": gone,
-                                      "name": row.get("name") or ""})
-    texts[agent] = rec
+        rec = state.bg_agent_texts[agent] = {"last": None, "count": 0, "tools": 0,
+                                             "seen": []}
     return rec
 
 
-def note_agent_tool_use(state: State, agent: str,
-                        dismissed: list[dict[str, Any]] | None = None) -> None:
+def note_agent_tool_use(state: State, agent: str) -> None:
     """Count a tool call of the background agent *agent* (the tool use that
-    started it): its next text says how many came before it.  *dismissed*:
-    see ``_agent_record``.  Not for an agent with no record when the bound is
-    reached and nothing kept is cheaper to lose than its count would be
-    (``_loss`` 1): a kept row's words are not given up for a number."""
-    texts = state.bg_agent_texts
-    if (agent not in texts and len(texts) >= BG_AGENTS_WITH_TEXTS
-            and min(_loss(state, a) for a in texts) > 1):
-        return
-    _agent_record(state, agent, dismissed)["tools"] += 1
+    started it): its next text says how many came before it."""
+    _agent_record(state, agent)["tools"] += 1
 
 
-def keep_agent_text(state: State, agent: str, text: str,
-                    dismissed: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def said_message(agent: str, rec: dict[str, Any]) -> dict[str, Any]:
+    """What a tab is sent of the agent *agent*'s record *rec* (a
+    ``bg_agent_text``, but its type): its latest text, as its row shows it --
+    ``n``, ``text``, ``cut`` (the characters left out), ``tools`` -- and
+    ``count``, how many it has said.  ``first`` and ``dropped`` are for a page
+    from before the store, which keeps the texts it is sent from ``first``
+    on, and says ``dropped`` earlier ones are not kept: it is sent the latest
+    alone, and cannot load the rest."""
+    last = rec["last"]
+    return {"agent": agent, **last, "count": rec["count"],
+            "first": last["n"], "dropped": rec["count"] - 1}
+
+
+def keep_agent_text(state: State, agent: str, text: str) -> dict[str, Any]:
     """Keep *text*, said by the background agent that tool use *agent*
-    started, in ``state.bg_agent_texts``, and return what the tabs are sent
-    of it: the agent; the text's number ``n``, which orders all the texts of
-    the session's agents and is never given twice -- not when an agent's
-    record is dropped and made again, nor after the option is turned off and
-    on, so a tab never takes a new text for one it has; ``text`` itself, cut
-    to ``BG_AGENT_TEXT_MAX_CHARS`` with ``cut`` the characters left out;
-    ``tools``, the tool calls the agent made since its text before; and
-    ``first``, the number of the oldest of its texts still kept, and
-    ``dropped``, how many of its texts went to keep it within bounds -- a
-    tab drops those too.  *dismissed* gets the finished rows that went to
-    make room for it (``_agent_record``)."""
-    rec = _agent_record(state, agent, dismissed)
+    started: whole in the session's text store, and as its row shows it in
+    ``state.bg_agent_texts``.  Returns what the tabs are sent of it
+    (``said_message``), numbered ``n`` -- across the texts of all the
+    session's agents, never twice: not when an agent's record is dropped and
+    made again, nor after the option is turned off and on, so a tab never
+    takes a new text for one it has."""
+    rec = _agent_record(state, agent)
     state.bg_agent_text_seq += 1
-    cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)
-    item = {"n": state.bg_agent_text_seq, "text": text[:BG_AGENT_TEXT_MAX_CHARS],
-            "tools": rec["tools"], "cut": cut}
+    n = state.bg_agent_text_seq
+    k = rec["count"] + 1
+    text_store.append(state, text_store.AGENT_TEXTS, agent,
+                      {"n": n, "k": k, "text": text, "tools": rec["tools"]})
+    preview = said_preview(text)
+    rec["last"] = {"n": n, "k": k, "text": preview, "tools": rec["tools"],
+                   "cut": len(text) - len(preview)}
+    rec["count"] = k
     rec["tools"] = 0
-    rec["items"].append(item)
-    rec["bytes"] += len(item["text"].encode("utf-8"))
-    items = rec["items"]
-    # The newest is always kept: it alone fits, being cut to a quarter of
-    # the bytes at the most.
-    while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT
-                              or rec["bytes"] > BG_AGENT_TEXT_BYTES):
-        rec["bytes"] -= len(items.pop(0)["text"].encode("utf-8"))
-        rec["dropped"] += 1
-    return {"agent": agent, **item, "first": items[0]["n"],
-            "dropped": rec["dropped"]}
+    return said_message(agent, rec)
 
 
-def agent_texts_snapshot(texts: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """All that *texts* keeps, as a tab is sent it when it attaches: for
-    each agent that has said anything, its texts (``n``, ``text``, ``cut``,
-    ``tools``, as ``keep_agent_text`` sends them), ``first``, the number of
-    the oldest of them, and ``dropped``, how many went before it."""
-    return {agent: {"items": [dict(i) for i in rec["items"]],
-                    "first": rec["items"][0]["n"], "dropped": rec["dropped"]}
-            for agent, rec in texts.items() if rec["items"]}
+def agent_texts_snapshot(texts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """What a tab that attaches is sent of *texts*: for each agent that has
+    said anything, its ``said_message`` -- one message each, so that none
+    grows with how many agents there are."""
+    return [said_message(agent, rec) for agent, rec in texts.items() if rec["last"]]
+
+
+def mark_agent_seen(state: State, agent: str, ranges: list[Any]) -> bool:
+    """Note that the texts *ranges* of the agent *agent* -- ``[first k, last
+    k]`` each, as a tab reports them -- have been on screen, in its row's
+    line or its list, in a tab that was itself in sight.  Kept per session,
+    whichever tab or computer saw them, and merged into as few ranges as
+    cover them; what is outside the agent's texts, or no range, is left
+    out.  Returns whether anything is newly seen."""
+    rec = state.bg_agent_texts.get(agent)
+    if rec is None:
+        return False
+    spans = sorted([list(r) for r in rec["seen"]] + [
+        [max(1, lo), min(rec["count"], hi)] for lo, hi in
+        (r for r in ranges if isinstance(r, (list, tuple)) and len(r) == 2
+         and all(isinstance(v, int) and not isinstance(v, bool) for v in r))
+        if max(1, lo) <= min(rec["count"], hi)])
+    merged: list[list[int]] = []
+    for lo, hi in spans:
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    changed = merged != rec["seen"]
+    rec["seen"] = merged
+    return changed
+
+
+def unseen_in_rows(state: State, rows: Any) -> tuple[int, int]:
+    """Of the finished rows *rows* -- (task id, seq) each, as a dismissal
+    names them -- the texts their agents said that have never been on
+    screen, and how many agents said them: what dismissing them would throw
+    away unread.  A row it would not dismiss (``dismiss_bg_row``) counts
+    nothing."""
+    texts = agents = 0
+    for task_id, seq in rows:
+        entry = state.completed_panel_bg.get(task_id)
+        if entry is None or (seq is not None and entry.get("seq") != seq):
+            continue
+        rec = state.bg_agent_texts.get(entry.get("tool_use_id") or "")
+        unseen = agent_unseen(rec) if rec else 0
+        if unseen:
+            texts += unseen
+            agents += 1
+    return texts, agents
+
+
+def forget_agent_texts(state: State, agent: str | None = None) -> None:
+    """Forget what the agent *agent* said -- every agent's, for None -- in
+    memory and on disk: its row was dismissed, or the session cleared."""
+    if agent is None:
+        state.bg_agent_texts.clear()
+        text_store.drop_kind(state, text_store.AGENT_TEXTS)
+    elif state.bg_agent_texts.pop(agent, None) is not None:
+        text_store.drop(state, text_store.AGENT_TEXTS, agent)
 
 
 # ---------------------------------------------------------------------------

@@ -60,12 +60,42 @@ function makePage({ titled = false } = {}) {
   const win = dom.window;
   const posts = [];
   const asked = [];
+  // The hub: what it answers each route with (a function of the request's
+  // body), {ok: true} for one not given.
+  const answers = {};
   win.fetch = (url, opts) => {
-    posts.push({ url, body: JSON.parse(opts.body) });
-    return Promise.resolve({ json: () => Promise.resolve({ ok: true }) });
+    const body = JSON.parse(opts.body);
+    posts.push({ url, body });
+    const answer = answers[url] ? answers[url](body) : { ok: true };
+    return Promise.resolve({ json: () => Promise.resolve(answer) });
   };
+  // What is on screen, as an IntersectionObserver would say it; and whether
+  // the tab is in sight.
+  const watched = new Set();
+  let observed = null;
+  win.IntersectionObserver = class {
+    constructor(cb) { observed = cb; }
+    observe(el) { watched.add(el); }
+    unobserve(el) { watched.delete(el); }
+    disconnect() { watched.clear(); }
+  };
+  let visibility = 'visible';
+  Object.defineProperty(win.document, 'visibilityState',
+                        { get: () => visibility, configurable: true });
   const page = {
-    win, posts, asked, answer: true,
+    win, posts, asked, answers, watched, answer: true,
+    /** *el* comes on screen (or, *on* false, goes off it). */
+    onScreen(el, on = true) {
+      observed([{ target: el, isIntersecting: on }]);
+      return this;
+    },
+    /** The tab goes out of sight, or comes back into it. */
+    inSight(on) {
+      visibility = on ? 'visible' : 'hidden';
+      win.document.dispatchEvent(new win.Event('visibilitychange'));
+      return this;
+    },
+    sent(url) { return posts.filter(p => p.url === url).map(p => p.body); },
     show(tasks, completed, more) {
       this.Panels.update({ background_tasks: tasks, completed_bg: completed || [],
                            ...more });
@@ -80,7 +110,8 @@ function makePage({ titled = false } = {}) {
     },
   };
   win.confirm = (text) => { asked.push(text); return page.answer; };
-  win.eval(UTIL_JS + '\n' + PANELS_JS + '\n;globalThis.__Panels = Panels;');
+  win.eval(UTIL_JS + '\n' + PANELS_JS
+           + '\n;globalThis.__Panels = Panels; globalThis.__Util = Util;');
   page.Panels = win.__Panels;
   page.Panels.init();
   return page;
@@ -169,8 +200,8 @@ test('stopping an agent asks first, then asks the hub for it, in this session', 
          `asked: ${JSON.stringify(p.asked)}`);
   assert(p.posts.length === 1, `${p.posts.length} requests`);
   assert(p.posts[0].url === '/api/bg/kill', p.posts[0].url);
-  assert(p.posts[0].body.task_id === 'a1' && p.posts[0].body.rid === 's7',
-         JSON.stringify(p.posts[0].body));
+  assert(p.posts[0].body.task_id === 'a1' && p.posts[0].body.rid === 's7'
+         && !('confirmed' in p.posts[0].body), JSON.stringify(p.posts[0].body));
 });
 
 test('a stop the user declines is not sent', () => {
@@ -489,8 +520,8 @@ test('a finished row kept for what its agent said can be dismissed', () => {
   assert(btn, 'no way to dismiss it');
   btn.click();
   assert(p.posts.length === 1 && p.posts[0].url === '/api/bg/dismiss', JSON.stringify(p.posts));
-  assert(p.posts[0].body.task_id === 'a1' && p.posts[0].body.rid === 's7',
-         JSON.stringify(p.posts[0].body));
+  assert(p.posts[0].body.task_id === 'a1' && p.posts[0].body.rid === 's7'
+         && !('confirmed' in p.posts[0].body), JSON.stringify(p.posts[0].body));
   assert(btn.disabled, 'it can be sent twice');
   assert(!p.row('a1').classList.contains('expanded'), 'the click opened the row too');
   assert(p.asked.length === 0, 'asked first: nothing running is lost');
@@ -530,6 +561,10 @@ test('a row\'s ✕ names the ending it dismisses', () => {
 });
 
 // --- Dismissing every finished row at once ----------------------------------
+//
+// (A hub that does not keep which texts were seen: the page asks before
+// every dismissal of them all, and a row's ✕ is one click.  Below, under "A
+// hub that keeps what agents said on disk", one that does.)
 //
 // Beside the panel's count, offered only while the panel has a finished row
 // and the hub can dismiss them all ('dismiss-finished' in what it said it
@@ -582,6 +617,7 @@ test('every finished row can be dismissed at once, in one request', () => {
          === JSON.stringify([{ task_id: 'a1', seq: 3 }, { task_id: 'b2', seq: 5 }]),
          `sent ${JSON.stringify(body.rows)}: a running row, or not the ones shown`);
   assert(btn.disabled, 'it can be sent twice');
+  assert(!('confirmed' in body), 'a hub that does not keep what was seen is told it');
   assert(!btn.hidden && question(p).hidden, 'the question stays after its answer');
   assert(p.asked.length === 0, 'asked in a browser dialog');
 });
@@ -772,7 +808,407 @@ async function testAsync(name, fn) {
   }
 }
 
+// --- A hub that keeps what agents said on disk, and what was seen ------------
+//
+// ('agent-texts' and 'seen' among what it hears.)  It sends each text as the
+// row's line shows it, cut to three lines; the row's list loads them whole
+// from it when opened, a page at a time (POST /api/text/page), and lets them
+// go when closed.  What has been on screen in a tab in sight is told to it
+// (POST /api/bg/seen); a finished row is dismissed at once when everything
+// its agent said has been seen, and asks first, saying what would be lost,
+// when something has not.
+
+const HEARS = ['visibility', 'dismiss-finished', 'agent-texts', 'seen'];
+
+function onANewHub(opts) {
+  const p = makePage(opts);
+  p.Panels.hubHears(HEARS);
+  return p;
+}
+
+async function settle() {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+}
+
+function said3(n, k, t, more) {
+  return { ...text(n, t), k, count: k, ...more };
+}
+
+/** The hub's pages of an agent's texts: *all* [{n, k, text}], oldest first,
+ *  *size* to a page. */
+function pages(p, all, size) {
+  p.answers['/api/text/page'] = (body) => {
+    const older = all.filter(i => body.before === undefined || i.n < body.before);
+    const items = older.slice(-size).map(i => ({ tools: 0, cut: 0, ...i }));
+    return { ok: true, items, more: older.length > items.length, cursor: items.length
+             ? 100 * items[0].n : 0, count: all.length };
+  };
+}
+
+const TEXTS = [1, 2, 3, 4, 5].map(k => ({ n: 10 + k, k, text: `text ${k}` }));
+const KEPT_UNSEEN = (unseen) => ({ ...KEPT, seq: 3, unseen });
+
+async function tests2() {
+  await testAsync('a closed row loads nothing', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    await settle();
+    assert(p.sent('/api/text/page').length === 0, 'loaded with nobody reading');
+    assert(said(p, 'a1').textContent === 'text 5', said(p, 'a1').textContent);
+  });
+
+  await testAsync('a line cut to its three lines says so', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.Panels.agentText(said3(15, 5, 'the start', { cut: 900 }));
+    assert(said(p, 'a1').textContent === 'the start…', said(p, 'a1').textContent);
+  });
+
+  await testAsync('opening the row loads its newest page, and earlier ones on asking', async () => {
+    const p = onANewHub().show([SAYING]);
+    pages(p, TEXTS, 2);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.row('a1').click();
+    await settle();
+    const asked = p.sent('/api/text/page');
+    assert(asked.length === 1 && asked[0].kind === 'agent' && asked[0].key === AGENT_TU
+           && asked[0].rid === 's7' && asked[0].before === undefined, JSON.stringify(asked));
+    assert(JSON.stringify(logTexts(p, 'a1')) === '["text 4","text 5"]',
+           JSON.stringify(logTexts(p, 'a1')));
+    const earlier = log(p, 'a1').querySelector('.agent-earlier');
+    assert(earlier && earlier.textContent.includes('3 more'),
+           earlier ? earlier.textContent : 'no way to load earlier');
+    earlier.click();
+    await settle();
+    const second = p.sent('/api/text/page')[1];
+    assert(second.before === 14 && second.cursor === 1400, JSON.stringify(second));
+    assert(JSON.stringify(logTexts(p, 'a1')) === '["text 2","text 3","text 4","text 5"]',
+           JSON.stringify(logTexts(p, 'a1')));
+  });
+
+  await testAsync('closing the row lets go of what it loaded', async () => {
+    const p = onANewHub().show([SAYING]);
+    pages(p, TEXTS, 5);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.row('a1').click();
+    await settle();
+    p.row('a1').click();                         // closed
+    assert(!log(p, 'a1').querySelector('.agent-said'), 'still drawn');
+    p.Panels.agentText(said3(16, 6, 'text 6'));
+    await settle();
+    assert(p.sent('/api/text/page').length === 1, 'loaded while closed');
+    p.row('a1').click();
+    await settle();
+    assert(p.sent('/api/text/page').length === 2, 'opened again, not loaded again');
+  });
+
+  await testAsync('an open list takes what is said meanwhile, read whole if it came cut', async () => {
+    const p = onANewHub().show([SAYING]);
+    pages(p, TEXTS, 5);
+    p.answers['/api/text/whole'] = (b) => ({ ok: true, n: b.n, text: 'all of text 6' });
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.row('a1').click();
+    await settle();
+    p.Panels.agentText(said3(16, 6, 'all of', { cut: 7 }));
+    await settle();
+    const whole = p.sent('/api/text/whole');
+    assert(whole.length === 1 && whole[0].n === 16 && whole[0].key === AGENT_TU,
+           JSON.stringify(whole));
+    assert(logTexts(p, 'a1').slice(-1)[0] === 'all of text 6',
+           JSON.stringify(logTexts(p, 'a1')));
+    assert(logTexts(p, 'a1').length === 6, 'a text twice, or one lost');
+  });
+
+  await testAsync('a text said while the page was coming is not lost, nor doubled', async () => {
+    const p = onANewHub().show([SAYING]);
+    let reply;
+    p.answers['/api/text/page'] = () => reply;
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    // The page is read after text 6 is kept, and comes after the tab has it.
+    reply = { ok: true, items: [...TEXTS, { n: 16, k: 6, text: 'text 6' }]
+                .map(i => ({ ...i, tools: 0, cut: 0 })), more: false, cursor: 0, count: 6 };
+    p.row('a1').click();                         // asked; its answer comes later
+    p.Panels.agentText(said3(16, 6, 'text 6'));
+    p.Panels.agentText(said3(17, 7, 'text 7'));
+    await settle();
+    assert(JSON.stringify(logTexts(p, 'a1').slice(-3)) === '["text 5","text 6","text 7"]',
+           JSON.stringify(logTexts(p, 'a1')));
+    assert(logTexts(p, 'a1').length === 7, JSON.stringify(logTexts(p, 'a1')));
+  });
+
+  await testAsync('a text longer than a page is shown in part, the rest on asking', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.answers['/api/text/page'] = () => ({ ok: true, more: false, cursor: 0, count: 1,
+      items: [{ n: 15, k: 1, text: 'the start', tools: 0, cut: 5000 }] });
+    p.answers['/api/text/whole'] = () => ({ ok: true, n: 15, text: 'the whole report' });
+    p.Panels.agentText(said3(15, 1, 'the start', { cut: 5000 }));
+    p.row('a1').click();
+    await settle();
+    const rest = log(p, 'a1').querySelector('.agent-rest');
+    assert(rest && rest.textContent.includes('5,000'), rest ? rest.textContent : 'no way');
+    const whole = p.sent('/api/text/whole').length;
+    rest.click();
+    await settle();
+    assert(p.sent('/api/text/whole').length === whole + 1, 'not asked');
+    assert(logTexts(p, 'a1')[0] === 'the whole report', JSON.stringify(logTexts(p, 'a1')));
+  });
+
+  await testAsync('a page that cannot be had says so, and can be asked for again', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.answers['/api/text/page'] = () => ({ ok: false, error: 'not kept' });
+    p.Panels.agentText(said3(15, 1, 'one'));
+    p.row('a1').click();
+    await settle();
+    const retry = log(p, 'a1').querySelector('.agent-earlier');
+    assert(retry && /try again/.test(retry.textContent), retry ? retry.textContent : 'nothing');
+    pages(p, [{ n: 15, k: 1, text: 'one' }], 5);
+    retry.click();
+    await settle();
+    assert(JSON.stringify(logTexts(p, 'a1')) === '["one"]', JSON.stringify(logTexts(p, 'a1')));
+  });
+
+  // What has been on screen.
+
+  await testAsync('a line on screen in a tab in sight is seen: its text, not those before it', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.onScreen(said(p, 'a1'));
+    await settle();
+    const seen = p.sent('/api/bg/seen');
+    assert(seen.length === 1 && JSON.stringify(seen[0].seen) === JSON.stringify({ [AGENT_TU]: [[5, 5]] })
+           && seen[0].rid === 's7', JSON.stringify(seen));
+  });
+
+  await testAsync('not while the tab is out of sight; when it comes back', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.inSight(false);
+    p.onScreen(said(p, 'a1'));
+    await settle();
+    assert(p.sent('/api/bg/seen').length === 0, 'seen out of sight');
+    p.inSight(true);
+    await settle();
+    assert(p.sent('/api/bg/seen').length === 1, 'not seen once back in sight');
+  });
+
+  await testAsync('a new latest on a line on screen is seen', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.onScreen(said(p, 'a1'));
+    await settle();
+    p.Panels.agentText(said3(16, 6, 'text 6'));
+    await settle();
+    const last = p.sent('/api/bg/seen').slice(-1)[0];
+    assert(JSON.stringify(last.seen) === JSON.stringify({ [AGENT_TU]: [[6, 6]] }),
+           JSON.stringify(p.sent('/api/bg/seen')));
+  });
+
+  await testAsync('one gone off screen is not seen by what replaces it', async () => {
+    const p = onANewHub().show([SAYING]);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.onScreen(said(p, 'a1')).onScreen(said(p, 'a1'), false);
+    await settle();
+    p.Panels.agentText(said3(16, 6, 'text 6'));
+    await settle();
+    assert(p.sent('/api/bg/seen').length === 1, JSON.stringify(p.sent('/api/bg/seen')));
+  });
+
+  await testAsync('the items of an open list on screen are seen, each', async () => {
+    const p = onANewHub().show([SAYING]);
+    pages(p, TEXTS, 5);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.row('a1').click();
+    await settle();
+    const items = log(p, 'a1').querySelectorAll('.agent-said-item');
+    assert(items.length === 5 && [...items].every(i => p.watched.has(i)), 'not watched');
+    p.onScreen(items[1]).onScreen(items[2]);
+    await settle();
+    const seen = p.sent('/api/bg/seen');
+    assert(seen.length === 1 && JSON.stringify(seen[0].seen[AGENT_TU]) === '[[2,3]]',
+           JSON.stringify(seen));
+    p.onScreen(items[2]);
+    await settle();
+    assert(p.sent('/api/bg/seen').length === 1, 'told twice');
+  });
+
+  await testAsync('a line hidden while its list is open is not seen', async () => {
+    const p = onANewHub().show([SAYING]);
+    pages(p, TEXTS, 5);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.row('a1').click();
+    await settle();
+    p.onScreen(said(p, 'a1'));
+    await settle();
+    assert(p.sent('/api/bg/seen').length === 0, JSON.stringify(p.sent('/api/bg/seen')));
+  });
+
+  await testAsync('a list takes a text once, and keeps nothing once let go', async () => {
+    const p = onANewHub();
+    const pager = new p.win.__Util.TextPager('agent', 'toolu_x');
+    assert(pager.add({ n: 3, text: 'a' }) && !pager.add({ n: 3, text: 'a' })
+           && !pager.add({ n: 2, text: 'b' }), 'taken twice, or out of order');
+    pager.release();
+    assert(pager.items.length === 0 && !pager.add({ n: 9, text: 'c' }), 'kept after release');
+  });
+
+  await testAsync('a hub that does not keep it is told nothing', async () => {
+    const p = makePage().show([SAYING]);
+    p.Panels.hubHears(['dismiss-finished', 'agent-texts']);
+    p.Panels.agentText(said3(15, 5, 'text 5'));
+    p.onScreen(said(p, 'a1'));
+    await settle();
+    assert(p.sent('/api/bg/seen').length === 0, 'told');
+  });
+
+  // Dismissing: at once when all was seen, asking first when not.
+
+  await testAsync('a row whose agent said nothing unseen is dismissed at once', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(0)]);
+    dismissBtn(p, 'a1').click();
+    await settle();
+    const sent = p.sent('/api/bg/dismiss');
+    assert(sent.length === 1 && sent[0].confirmed === false && sent[0].seq === 3,
+           JSON.stringify(sent));
+  });
+
+  await testAsync('one with unseen texts asks first, in its ✕\'s place, saying how many', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(3)]);
+    dismissBtn(p, 'a1').click();
+    await settle();
+    assert(p.sent('/api/bg/dismiss').length === 0, 'dismissed without asking');
+    const q = p.win.document.querySelector('.bg-row-ask[data-bg-ask="a1"]');
+    assert(q && q.textContent.includes('Dismiss? 3 unread messages'), q ? q.textContent : 'no question');
+    assert(!p.row('a1').classList.contains('expanded'), 'the click opened the row');
+    q.querySelector('.bg-row-yes').click();
+    await settle();
+    const sent = p.sent('/api/bg/dismiss');
+    assert(sent.length === 1 && sent[0].confirmed === true, JSON.stringify(sent));
+  });
+
+  await testAsync('the second click of a double click on the ✕ is no answer', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(2)]);
+    dismissBtn(p, 'a1').click();
+    await settle();
+    p.win.document.querySelector('.bg-row-yes').dispatchEvent(
+      new p.win.MouseEvent('click', { bubbles: true, detail: 2 }));
+    await settle();
+    assert(p.sent('/api/bg/dismiss').length === 0, 'a double click dismissed it');
+  });
+
+  await testAsync('No takes the row\'s question back, and its ✕ is there again', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(1)]);
+    dismissBtn(p, 'a1').click();
+    await settle();
+    p.win.document.querySelector('.bg-row-no').click();
+    assert(!p.win.document.querySelector('.bg-row-ask'), 'still asking');
+    assert(dismissBtn(p, 'a1'), 'no ✕');
+    assert(p.sent('/api/bg/dismiss').length === 0, 'No dismissed it');
+    dismissBtn(p, 'a1').click();
+    await settle();
+    assert(p.win.document.querySelector('.bg-row-ask'), 'cannot be asked again');
+  });
+
+  await testAsync('so do Escape and a click elsewhere', async () => {
+    const p = onANewHub().show([SHELL], [KEPT_UNSEEN(1)]);
+    dismissBtn(p, 'a1').click();
+    await settle();
+    p.win.document.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Escape' }));
+    assert(!p.win.document.querySelector('.bg-row-ask'), 'Escape left it');
+    dismissBtn(p, 'a1').click();
+    await settle();
+    p.row('b1').dispatchEvent(new p.win.MouseEvent('pointerdown', { bubbles: true }));
+    assert(!p.win.document.querySelector('.bg-row-ask'), 'a click elsewhere left it');
+    assert(p.sent('/api/bg/dismiss').length === 0, 'dismissed');
+  });
+
+  await testAsync('the row ending again takes it back', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(1)]);
+    dismissBtn(p, 'a1').click();
+    await settle();
+    p.show([], [{ ...KEPT_UNSEEN(1), seq: 9 }]);
+    assert(!p.win.document.querySelector('.bg-row-ask'), 'still asking about another ending');
+  });
+
+  await testAsync('a rebuilt panel keeps the question, a tick that changes nothing too', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(2)]);
+    dismissBtn(p, 'a1').click();
+    await settle();
+    p.show([], [KEPT_UNSEEN(2)]);
+    p.show([SHELL], [KEPT_UNSEEN(2)]);           // rebuilt
+    const q = p.win.document.querySelector('.bg-row-ask[data-bg-ask="a1"]');
+    assert(q && q.textContent.includes('2 unread'), 'the question went with a rebuild');
+    q.querySelector('.bg-row-yes').click();
+    await settle();
+    assert(p.sent('/api/bg/dismiss').length === 1, 'its Yes does nothing after a rebuild');
+  });
+
+  await testAsync('dismissing them all goes at once when nothing is unseen', async () => {
+    const p = onANewHub().show([SHELL], [KEPT_UNSEEN(0), GRACED]);
+    allBtn(p).click();
+    await settle();
+    const sent = p.sent('/api/bg/dismiss-finished');
+    assert(sent.length === 1 && sent[0].confirmed === false && sent[0].rows.length === 2,
+           JSON.stringify(sent));
+    assert(!asking(p), 'asked');
+  });
+
+  await testAsync('and asks, saying what would be lost, when something is', async () => {
+    const two = { ...KEPT_UNSEEN(4), task_id: 'a2', tool_use_id: 'toolu_two', seq: 4 };
+    const p = onANewHub().show([SHELL], [KEPT_UNSEEN(3), two, GRACED]);
+    allBtn(p).click();
+    await settle();
+    assert(p.sent('/api/bg/dismiss-finished').length === 0, 'dismissed without asking');
+    assert(question(p).textContent.includes('Dismiss 3 finished? 7 unread messages from 2 agents'),
+           question(p).textContent);
+    answer(p, 'yes');
+    await settle();
+    const sent = p.sent('/api/bg/dismiss-finished');
+    assert(sent.length === 1 && sent[0].confirmed === true, JSON.stringify(sent));
+  });
+
+  await testAsync('what is read meanwhile, here or elsewhere, changes what it says', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(3)]);
+    allBtn(p).click();
+    await settle();
+    p.show([], [KEPT_UNSEEN(1)]);                // read in another tab
+    assert(asking(p), 'the question went');
+    assert(question(p).textContent.includes('1 unread message from 1 agent'),
+           question(p).textContent);
+  });
+
+  await testAsync('the hub knowing of more unseen than the rows said asks', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(0)]);
+    p.answers['/api/bg/dismiss-finished'] = () => ({ ok: false, error: 'unseen',
+                                                     unseen: 2, agents: 1 });
+    allBtn(p).click();
+    await settle();
+    assert(asking(p), 'not asked');
+    assert(question(p).textContent.includes('2 unread messages from 1 agent'),
+           question(p).textContent);
+    p.answers['/api/bg/dismiss'] = () => ({ ok: false, error: 'unseen', unseen: 1, agents: 1 });
+    answer(p, 'no');
+    dismissBtn(p, 'a1').click();
+    await settle();
+    const q = p.win.document.querySelector('.bg-row-ask');
+    assert(q && q.textContent.includes('1 unread message'), q ? q.textContent : 'not asked');
+  });
+
+  await testAsync('a dismissal waits for what was seen to be told first', async () => {
+    const p = onANewHub().show([], [KEPT_UNSEEN(1)]);
+    p.answers['/api/bg/seen'] = () => ({ ok: true, unseen: { [AGENT_TU]: 0 } });
+    p.Panels.agentText(said3(15, 1, 'the only one'));
+    p.onScreen(said(p, 'a1'));                   // seen, being told
+    dismissBtn(p, 'a1').click();
+    await settle();
+    assert(JSON.stringify(p.posts.map(x => x.url)) === '["/api/bg/seen","/api/bg/dismiss"]',
+           JSON.stringify(p.posts.map(x => x.url)));
+    assert(p.sent('/api/bg/dismiss')[0].confirmed === false, 'asked about a text just read');
+    assert(!p.win.document.querySelector('.bg-row-ask'), 'asked about a text just read');
+  });
+}
+
 (async () => {
+  await tests2();
+
   await testAsync('a dismissal the hub refuses can be tried again', async () => {
     const p = makePage().show([], [KEPT]);
     p.Panels.agentText(text(0, 'Done.'));

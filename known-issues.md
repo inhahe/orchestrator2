@@ -60,6 +60,24 @@ on each computer removes the multiplier.
   `task_seq`; no page read the old field. Tests: `tests/test_task_seq.py`;
   mutation targets `taskseq-tools`, `taskseq-bridge`.
 
+## A background agent's row "kept until dismissed" could be dismissed by the hub — FIXED (2026-12-16)
+
+The hub kept what at most 16 background agents said (each agent's newest 200
+texts within 64 KB, each cut at 16,000 characters), because every tab that
+attached was sent all of it. Past 16 it made room by dismissing the oldest
+finished row kept for what its agent said, with a note in the chat -- so a
+row promised to stay until the user dismissed it could go behind their back,
+its report with it. Now the hub keeps in memory only what each row draws (its
+latest text cut to the row's three lines, and counts) and every text whole on
+disk in the session's text store (`text_store.py`), which a row's list loads
+a page at a time when opened; a tab that attaches is sent one small message
+an agent. No count bounds what is kept, and only the user dismisses a kept
+row. The bounds that remain are derived and said: the row's preview from the
+stylesheet, a page (64 K characters) as a transport chunk. design.md §6, "What
+a background agent says, in its row"; tests in
+`tests/test_text_store.py`, `tests/test_bg_agent_texts.py`,
+`tests/test_bg_agent_rows_kept.py`, `tests/bg_panel.test.js`.
+
 ## Every tool result is kept whole in the hub's memory, to read one path from — OPEN (2026-12-16)
 
 `State.tool_history` (the last 200 tool calls) and

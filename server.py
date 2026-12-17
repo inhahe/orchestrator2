@@ -45,10 +45,11 @@ import time
 from collections import OrderedDict, deque
 from html import escape as html_escape
 from pathlib import Path
-from typing import Any, NamedTuple, NoReturn
+from typing import Any, Callable, NamedTuple, NoReturn
 
 import bg_stall
 import limit_resume
+import text_store
 import wakeup_store
 from urllib.parse import quote, unquote
 
@@ -160,7 +161,7 @@ from commands import (
     get_command_completions,
     run_immediate_command,
 )
-from tool_manager import agent_texts_snapshot, format_tool_header
+from tool_manager import agent_texts_snapshot, format_tool_header, unseen_in_rows
 from theme import (
     Theme,
     load_theme,
@@ -2152,6 +2153,11 @@ async def lifespan(app: FastAPI):
         asyncio.create_task(_deferred_bridge_startup(start=True),
                             name="deferred-bridge")
 
+    # The texts the hubs before this one kept for their sessions' States,
+    # none of which a restart keeps (text_store).
+    asyncio.create_task(asyncio.to_thread(text_store.clean_stale),
+                        name="text-store-clean")
+
     _server_ready.set()
     yield
 
@@ -2873,6 +2879,8 @@ async def _teardown_runtime(rt: SessionRuntime, *, force: bool = False,
     # Opened again while the hub runs, the session keeps its key.
     _remember_session_key(rt)
     runtimes.pop(rt.rid, None)
+    # What it kept on disk was for its State, which goes with it.
+    text_store.drop_all(rt.state)
     # Remembered once, above.  A bridge still stopping would otherwise record
     # the key again with the id its last result carries, after a launch
     # without a key had made the hub forget it.
@@ -2968,8 +2976,14 @@ _mobile_ws: set[Any] = set()
 #: "unknown message type" in the chat, and requests an older one has no
 #: route for; the page sends them only if listed in ``attached``.
 #: ``dismiss-finished``: ``POST /api/bg/dismiss-finished``, which the page's
-#: background panel offers only on a hub that takes it.
-HUB_HEARS = ["visibility", "leaving", "dismiss-finished"]
+#: background panel offers only on a hub that takes it.  ``agent-texts``:
+#: the hub sends a background agent's texts as its row shows them, and gives
+#: them whole on asking (``POST /api/text/page`` and ``/api/text/whole``, kind
+#: ``agent``); a page keeps all it is sent from a hub that does not.
+#: ``seen``: the hub keeps which of an agent's texts have been on screen
+#: (``POST /api/bg/seen``), and refuses a dismissal that would throw away
+#: unseen ones unless told it is confirmed.
+HUB_HEARS = ["visibility", "leaving", "dismiss-finished", "agent-texts", "seen"]
 
 #: Sockets whose page says "leaving" when it really goes (closed, reloaded,
 #: navigated away).  Declared by ``?bye=1`` on the connection URL, so it is
@@ -4039,6 +4053,8 @@ async def _reconfigure(
     config = dataclasses.replace(config, **overrides)
 
     # --- Reinitialise state + bridge ---
+    # The State left goes, and what it kept on disk with it.
+    text_store.drop_all(state)
     state = init_state_from_config(config)
     if _picker_mode:
         _launch_settings_to_state(config, state)
@@ -5158,7 +5174,11 @@ async def api_bg_dismiss(body: dict[str, Any]) -> dict[str, Any]:
     task_id = (body.get("task_id") or "").strip()
     if not task_id:
         return {"ok": False, "error": "task_id required"}
-    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get("seq")))]):
+    rows = [(task_id, _sent_int(body.get("seq")))]
+    unread = _unread_refusal(st, rows, body)
+    if unread:
+        return unread
+    if not await br.dismiss_bg_rows(rows):
         return {"ok": False, "error": "no such finished task"}
     return {"ok": True}
 
@@ -5178,15 +5198,132 @@ async def api_bg_dismiss_finished(body: dict[str, Any]) -> dict[str, Any]:
     rows = body.get("rows")
     if not isinstance(rows, list):
         return {"ok": False, "error": "rows required"}
-    named = [(row["task_id"].strip(), _row_seq(row.get("seq"))) for row in rows
+    named = [(row["task_id"].strip(), _sent_int(row.get("seq"))) for row in rows
              if isinstance(row, dict) and isinstance(row.get("task_id"), str)
              and row["task_id"].strip()]
+    unread = _unread_refusal(st, named, body)
+    if unread:
+        return unread
     return {"ok": True, "dismissed": await br.dismiss_bg_rows(named)}
 
 
-def _row_seq(seq: Any) -> int | None:
-    """A background row's ``seq`` as a tab sent it, or None for none."""
-    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None
+def _unread_refusal(st: Any, rows: list[tuple[str, int | None]],
+                    body: dict[str, Any]) -> dict[str, Any] | None:
+    """The answer refusing a dismissal of *rows* that would throw away texts
+    their agents said that were never on screen (``unseen_in_rows``), unless
+    the user said to (``confirmed`` true); None to go ahead.  A page that
+    asks first sends ``confirmed`` false until the user has said yes, and is
+    answered how many and of how many agents, to ask with.  One from before
+    this sends nothing, and dismisses as it always did."""
+    if body.get("confirmed") is not False:
+        return None
+    texts, agents = unseen_in_rows(st, rows)
+    if not texts:
+        return None
+    return {"ok": False, "error": "unseen", "unseen": texts, "agents": agents}
+
+
+@_route("post", "/api/bg/seen")
+async def api_bg_seen(body: dict[str, Any]) -> dict[str, Any]:
+    """What a tab has had on screen of what background agents said, while
+    it was in sight: ``seen``, by agent (its tool use), ranges ``[first k,
+    last k]`` of its texts, numbered among its own.  For the session, so a
+    text read in one tab, or on another computer, is read: dismissing a row
+    asks first only while its agent said something never seen.  Answers
+    ``unseen``, how many are left unseen, by agent."""
+    rt, st, br = _resolve_queue_rt(body)
+    if st is None or br is None:
+        return {"ok": False, "error": "not ready"}
+    seen = body.get("seen")
+    if not isinstance(seen, dict):
+        return {"ok": False, "error": "seen required"}
+    named = {agent: ranges for agent, ranges in seen.items()
+             if isinstance(agent, str) and isinstance(ranges, list)}
+    return {"ok": True, "unseen": await br.mark_texts_seen(named)}
+
+
+def _sent_int(value: Any) -> int | None:
+    """A whole number a tab sent -- a background row's ``seq``, a text's
+    ``n``, a page's ``cursor`` -- or None for none, or for anything else."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+# -- Texts kept on disk, given on asking (text_store) --------------------------
+#
+# A tab is sent, as things happen and when it attaches, only what is drawn at
+# once; what the user opens is asked for then, a page at a time, from the
+# session's text store.  Two routes serve every kind: a page, and one text
+# whole.  Each answer is one request's, never a broadcast, and at most a page
+# of text, or the one text asked for.
+
+
+def _agent_texts_of(st: Any, key: str) -> dict[str, Any] | None:
+    """Whether *st* keeps texts of the background agent *key* (the tool use
+    that started it), and what an answer says of it besides the texts: how
+    many it said.  None for one it does not: dismissed, cleared, or never
+    this session's."""
+    rec = st.bg_agent_texts.get(key)
+    return None if rec is None else {"count": rec["count"]}
+
+
+#: The kinds of text a tab may ask for, each with what says whether a key of
+#: it is the session's to give (None: it is not), and what the answer carries
+#: besides.  A kind not here is refused.
+_TEXT_KINDS: dict[str, Callable[[Any, str], dict[str, Any] | None]] = {
+    text_store.AGENT_TEXTS: _agent_texts_of,
+}
+
+
+def _text_asked(body: dict[str, Any]) -> tuple[Any, str, str, dict[str, Any]] | dict[str, Any]:
+    """(state, kind, key, what the kind says of it) for a request for texts
+    of a session, or the answer refusing it."""
+    _rt, st, _br = _resolve_queue_rt(body)
+    if st is None:
+        return {"ok": False, "error": "not ready"}
+    kind, key = body.get("kind"), body.get("key")
+    known = _TEXT_KINDS.get(kind) if isinstance(kind, str) else None
+    if known is None or not isinstance(key, str) or not key:
+        return {"ok": False, "error": "kind and key required"}
+    about = known(st, key)
+    if about is None:
+        return {"ok": False, "error": "not kept"}
+    return st, kind, key, about
+
+
+@_route("post", "/api/text/page")
+async def api_text_page(body: dict[str, Any]) -> dict[str, Any]:
+    """A page of the texts a session keeps on disk of one thing (text_store),
+    for a tab that opens it: ``kind`` (``agent``, a background agent's, for
+    its row's list) and ``key`` (the agent's tool use); for an earlier page,
+    ``before``, the oldest ``n`` the tab has, and ``cursor``, as the page
+    before said.  Answers ``items`` -- oldest first, each with ``n``,
+    ``text``, ``cut`` (characters left out of a text longer than a page) and
+    what else its kind keeps -- ``more`` (whether there are earlier ones),
+    ``cursor``, and what the kind says besides (an agent's ``count``)."""
+    asked = _text_asked(body)
+    if isinstance(asked, dict):
+        return asked
+    st, kind, key, about = asked
+    page = await text_store.page(st, kind, key, _sent_int(body.get("before")),
+                                 _sent_int(body.get("cursor")))
+    return {"ok": True, **about, **page}
+
+
+@_route("post", "/api/text/whole")
+async def api_text_whole(body: dict[str, Any]) -> dict[str, Any]:
+    """One text a session keeps on disk, whole -- ``kind``, ``key`` and its
+    ``n`` -- for a tab that was sent it cut and asks for the rest.  Its size
+    is what was said in it: one message of an agent's, as long as a model's
+    reply can be."""
+    asked = _text_asked(body)
+    if isinstance(asked, dict):
+        return asked
+    st, kind, key, _about = asked
+    n = _sent_int(body.get("n"))
+    text = None if n is None else await text_store.whole(st, kind, key, n)
+    if text is None:
+        return {"ok": False, "error": "not kept"}
+    return {"ok": True, "n": n, "text": text}
 
 
 @_route("post", "/api/queue/editing")
@@ -5986,12 +6123,15 @@ async def _send_initial_state(ws: WebSocket) -> None:
         "status": state_to_status_dict(state, config),
         "panels": panels,
     })
-    # What the background agents have said, for their rows: kept by the hub,
-    # sent once here and then a text at a time, never with the panels the
-    # ticker sends (--bg-agent-messages).  Sent empty too, so that a tab that
-    # showed another session drops that one's.
-    await send_to(ws, {"type": "bg_agent_texts",
-                       "agents": agent_texts_snapshot(state.bg_agent_texts)})
+    # What the background agents have said, for their rows (--bg-agent-
+    # messages): first nothing, so that a tab that showed another session
+    # drops that one's; then each agent's latest, as its row shows it, a
+    # message each -- none grows with how many agents there are, nor with
+    # how much they said, which a row's list loads on asking.  Never with the
+    # panels the ticker sends.
+    await send_to(ws, {"type": "bg_agent_texts", "agents": {}})
+    for said in agent_texts_snapshot(state.bg_agent_texts):
+        await send_to(ws, {"type": "bg_agent_text", **said})
 
     # Tab-completions.
     await send_to(ws, {

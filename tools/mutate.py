@@ -3803,8 +3803,8 @@ ASLEEP_SERVER_MUTATIONS = [
      ""),
 
     ("the hub never says it hears visibility, so no page sends it",
-     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\"]",
-     "HUB_HEARS = [\"leaving\", \"dismiss-finished\"]"),
+     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\", \"agent-texts\", \"seen\"]\n",
+     "HUB_HEARS = [\"leaving\", \"dismiss-finished\", \"agent-texts\", \"seen\"]\n"),
 ]
 
 ASLEEP_APP_MUTATIONS = [
@@ -6174,54 +6174,52 @@ LAUNCHRESUME_SESSION_MUTATIONS = [
 # tests/test_asleep_tab.py and tests/reconnect_on_show.test.js.
 BYE_SERVER_MUTATIONS = [
     ("a page's bye=1 is not recorded",
-     '    if ws.query_params.get("bye") == "1":\n        _says_bye_ws.add(ws)\n',
-     '    if False:\n        _says_bye_ws.add(ws)\n'),
+     "    if ws.query_params.get(\"bye\") == \"1\":\n        _says_bye_ws.add(ws)\n",
+     "    if False:\n        _says_bye_ws.add(ws)\n"),
 
     ("any bye value declares it",
-     'ws.query_params.get("bye") == "1"',
-     'ws.query_params.get("bye")'),
+     "ws.query_params.get(\"bye\") == \"1\"",
+     "ws.query_params.get(\"bye\")"),
 
     ("leaving is heard but not recorded",
-     '    if msg_type == "leaving":\n        _leaving_ws.add(ws)\n        return True\n',
-     '    if msg_type == "leaving":\n        return True\n'),
+     "    if msg_type == \"leaving\":\n        _leaving_ws.add(ws)\n        return True\n",
+     "    if msg_type == \"leaving\":\n        return True\n"),
 
     ("leaving is passed on to the chat",
-     '    if msg_type == "leaving":\n        _leaving_ws.add(ws)\n        return True\n',
-     ''),
-
-    ("the hub does not say it hears leaving",
-     'HUB_HEARS = ["visibility", "leaving", "dismiss-finished"]',
-     'HUB_HEARS = ["visibility", "dismiss-finished"]'),
+     "    if msg_type == \"leaving\":\n        _leaving_ws.add(ws)\n        return True\n",
+     ""),
 
     ("a page that says bye is judged by the old rule",
-     '    if ws in _says_bye_ws:\n        if ws in _leaving_ws:\n',
-     '    if False:\n        if ws in _leaving_ws:\n'),
+     "    if ws in _says_bye_ws:\n        if ws in _leaving_ws:\n",
+     "    if False:\n        if ws in _leaving_ws:\n"),
 
     ("a page that said it was leaving is still asleep",
-     '    if ws in _says_bye_ws:\n        if ws in _leaving_ws:\n',
-     '    if ws in _says_bye_ws:\n        if False:\n'),
+     "    if ws in _says_bye_ws:\n        if ws in _leaving_ws:\n",
+     "    if ws in _says_bye_ws:\n        if False:\n"),
 
     ("a page that went without a word is not asleep",
-     '        _asleep_ws.add(ws)\n        if where:\n            log.info("tab for %s went without saying',
-     '        if where:\n            log.info("tab for %s went without saying'),
+     "        _asleep_ws.add(ws)\n        if where:\n            log.info(\"tab for %s went without saying",
+     "        if where:\n            log.info(\"tab for %s went without saying"),
 
     ("the ending of a page that says bye is not explained",
-     'log.info("tab for %s went without saying it was leaving (close "',
-     'log.info("tab for %s went (close "'),
+     "log.info(\"tab for %s went without saying it was leaving (close \"",
+     "log.info(\"tab for %s went (close \""),
 
     ("a page that said so is not logged as leaving",
-     'log.info("tab for %s left (it said so; close code %s)", where, shown)',
-     'pass'),
+     "log.info(\"tab for %s left (it said so; close code %s)\", where, shown)",
+     "pass"),
 
     ("an old page's leaving is not logged",
-     '            log.info("tab for %s left (close code %s%s)", where, shown,\n'
-     '                     "" if ws in _hidden_ws else "; last said it was visible, "\n'
-     '                     "or never said")\n',
-     '            pass\n'),
+     "            log.info(\"tab for %s left (close code %s%s)\", where, shown,\n                     \"\" if ws in _hidden_ws else \"; last said it was visible, \"\n                     \"or never said\")\n",
+     "            pass\n"),
 
     ("a gone page's bye is left behind",
-     '    _says_bye_ws.discard(ws)\n    _leaving_ws.discard(ws)\n',
-     ''),
+     "    _says_bye_ws.discard(ws)\n    _leaving_ws.discard(ws)\n",
+     ""),
+
+    ("the hub does not say it hears leaving",
+     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\", \"agent-texts\", \"seen\"]\n",
+     "HUB_HEARS = [\"visibility\", \"dismiss-finished\", \"agent-texts\", \"seen\"]\n"),
 ]
 
 BYE_APP_MUTATIONS = [
@@ -10778,76 +10776,97 @@ MOVELIMIT_TUI_MUTATIONS = [
 
 # What a background agent says, in its row (--bg-agent-messages).
 BGTEXTS_MUTATIONS = [
-    ("a very long message is kept whole",
-     "    item = {\"n\": state.bg_agent_text_seq, \"text\": text[:BG_AGENT_TEXT_MAX_CHARS],\n",
-     "    item = {\"n\": state.bg_agent_text_seq, \"text\": text,\n"),
-
-    ("a message cut short does not say by how much",
-     "    cut = max(0, len(text) - BG_AGENT_TEXT_MAX_CHARS)\n",
-     "    cut = 0\n"),
-
     ("a session's agent texts are all numbered 0",
      "    state.bg_agent_text_seq += 1\n",
      ""),
-
-    ("an agent's texts are numbered from 0 again when its record is made again",
-     "    item = {\"n\": state.bg_agent_text_seq, \"text\": text[:BG_AGENT_TEXT_MAX_CHARS],\n",
-     "    rec[\"n\"] = rec.get(\"n\", 0) + 1\n"
-     "    item = {\"n\": rec[\"n\"], \"text\": text[:BG_AGENT_TEXT_MAX_CHARS],\n"),
-
-    ("a text does not say how many tool calls came before it",
-     "            \"tools\": rec[\"tools\"], \"cut\": cut}\n",
-     "            \"tools\": 0, \"cut\": cut}\n"),
 
     ("a text counts every tool call since the agent began",
      "    rec[\"tools\"] = 0\n",
      ""),
 
-    ("an agent keeps every message it says",
-     "    while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT\n"
-     "                              or rec[\"bytes\"] > BG_AGENT_TEXT_BYTES):\n",
-     "    while len(items) > 1 and rec[\"bytes\"] > BG_AGENT_TEXT_BYTES:\n"),
+    ("the row's line is the whole text",
+     "    preview = said_preview(text)\n",
+     "    preview = text\n"),
 
-    ("an agent's messages are not bounded in bytes",
-     "    while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT\n"
-     "                              or rec[\"bytes\"] > BG_AGENT_TEXT_BYTES):\n",
-     "    while len(items) > 1 and len(items) > BG_AGENT_TEXTS_KEPT:\n"),
+    ("the line is cut a line short",
+     "    for _ in range(SAID_LINES):\n",
+     "    for _ in range(SAID_LINES - 1):\n"),
 
-    ("an agent's bytes are counted as characters",
-     "    rec[\"bytes\"] += len(item[\"text\"].encode(\"utf-8\"))\n",
-     "    rec[\"bytes\"] += len(item[\"text\"])\n"),
+    ("a text of few lines is not cut to what three lines hold",
+     "            return text[:SAID_PREVIEW_CHARS]\n",
+     "            return text\n"),
 
-    ("the newest message is dropped when it alone is too big",
-     "    while len(items) > 1 and (len(items) > BG_AGENT_TEXTS_KEPT\n",
-     "    while items and (len(items) > BG_AGENT_TEXTS_KEPT\n"),
+    ("a text of many lines is not cut to what three lines hold",
+     "    return text[:min(end, SAID_PREVIEW_CHARS)]\n",
+     "    return text[:end]\n"),
 
-    ("a tab is not told which texts the hub dropped",
-     "    return {\"agent\": agent, **item, \"first\": items[0][\"n\"],\n",
-     "    return {\"agent\": agent, **item, \"first\": 0,\n"),
+    ("a text is not kept on disk",
+     "    text_store.append(state, text_store.AGENT_TEXTS, agent,\n",
+     "    (lambda *a: None)(state, text_store.AGENT_TEXTS, agent,\n"),
 
-    ("what an agent's record dropped is not counted",
-     "        rec[\"dropped\"] += 1\n",
-     ""),
+    ("a line cut short does not say by how much",
+     "                   \"cut\": len(text) - len(preview)}\n",
+     "                   \"cut\": 0}\n"),
 
-    ("every agent ever heard from is kept",
-     "    while len(texts) >= BG_AGENTS_WITH_TEXTS:\n",
-     "    while False:\n"),
+    ("an agent's texts are not counted",
+     "    rec[\"count\"] = k\n",
+     "    rec[\"count\"] = 1\n"),
 
-    ("one agent more than the bound is kept",
-     "    while len(texts) >= BG_AGENTS_WITH_TEXTS:\n",
-     "    while len(texts) > BG_AGENTS_WITH_TEXTS:\n"),
+    ("an agent's texts are all its first",
+     "    k = rec[\"count\"] + 1\n",
+     "    k = 1\n"),
 
-    ("an agent heard from again is dropped first",
-     "    rec = texts.pop(agent, None)\n",
-     "    rec = texts.get(agent)\n"),
-
-    ("a tab that attaches is sent none of it",
-     "            for agent, rec in texts.items() if rec[\"items\"]}\n",
-     "            for agent, rec in texts.items() if False}\n"),
+    ("a page from before the store keeps every text it is sent",
+     "            \"first\": last[\"n\"], \"dropped\": rec[\"count\"] - 1}\n",
+     "            \"first\": 0, \"dropped\": 0}\n"),
 
     ("an agent that has said nothing is sent, and the snapshot throws",
-     "            for agent, rec in texts.items() if rec[\"items\"]}\n",
-     "            for agent, rec in texts.items()}\n"),
+     "    return [said_message(agent, rec) for agent, rec in texts.items() if rec[\"last\"]]\n",
+     "    return [said_message(agent, rec) for agent, rec in texts.items()]\n"),
+
+    ("a dismissed agent's texts stay on disk",
+     "        text_store.drop(state, text_store.AGENT_TEXTS, agent)\n",
+     "        pass\n"),
+
+    ("cleared, what the agents said stays on disk",
+     "        text_store.drop_kind(state, text_store.AGENT_TEXTS)\n",
+     "        pass\n"),
+
+    ("seen ranges are not merged",
+     "        if merged and lo <= merged[-1][1] + 1:\n",
+     "        if False:\n"),
+
+    ("seen ranges side by side stay apart",
+     "        if merged and lo <= merged[-1][1] + 1:\n",
+     "        if merged and lo <= merged[-1][1]:\n"),
+
+    ("what was seen of no text of the agent's is kept",
+     "        [max(1, lo), min(rec[\"count\"], hi)] for lo, hi in\n",
+     "        [lo, hi] for lo, hi in\n"),
+
+    ("a range that is no range throws",
+     "        (r for r in ranges if isinstance(r, (list, tuple)) and len(r) == 2\n",
+     "        (r for r in ranges if True\n"),
+
+    ("true is taken for text 1",
+     "         and all(isinstance(v, int) and not isinstance(v, bool) for v in r))\n",
+     "         and all(isinstance(v, int) for v in r))\n"),
+
+    ("seen again is news, and the tabs are told",
+     "    changed = merged != rec[\"seen\"]\n",
+     "    changed = True\n"),
+
+    ("a row that ended again since counts as unseen",
+     "        if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n            continue\n",
+     "        if entry is None:\n            continue\n"),
+
+    ("the agents unseen texts are of are not counted",
+     "            agents += 1\n",
+     ""),
+
+    ("an agent with nothing unseen is counted",
+     "        if unseen:\n",
+     "        if True:\n"),
 ]
 
 BGTEXTS_BRIDGE_MUTATIONS = [
@@ -10859,10 +10878,6 @@ BGTEXTS_BRIDGE_MUTATIONS = [
      "        if not state.bg_agent_messages or not isinstance(msg, AssistantMessage):\n",
      "        if not isinstance(msg, AssistantMessage):\n"),
 
-    ("its tool calls are not counted",
-     "                note_agent_tool_use(state, agent, dismissed)\n",
-     "                pass\n"),
-
     ("an agent with no task of its own is kept, and pushes out those with one",
      "        if not running and not any(t.get(\"tool_use_id\") == agent\n",
      "        if False and not any(t.get(\"tool_use_id\") == agent\n"),
@@ -10870,10 +10885,6 @@ BGTEXTS_BRIDGE_MUTATIONS = [
     ("an agent whose task has ended is no longer kept",
      "        if not running and not any(t.get(\"tool_use_id\") == agent\n                                   for t in state.current_turn_bg.values()):\n",
      "        if not running:\n"),
-
-    ("/clear keeps what the old session's agents said",
-     "        state.bg_agent_texts.clear()\n        state.next_bg_seq = 1\n",
-     "        state.next_bg_seq = 1\n"),
 
     ("a blank text is shown",
      "            elif isinstance(block, TextBlock) and block.text.strip():\n",
@@ -10884,26 +10895,25 @@ BGTEXTS_BRIDGE_MUTATIONS = [
      "                pass\n"),
 
     ("every agent's texts go to the panel, a foreground one's too",
-     "        if self._from_background_agent(msg):\n"
-     "            self._take_background_agent_message(msg)\n"
-     "            await self._show_background_agent_text(msg)\n"
-     "            return\n",
-     "        await self._show_background_agent_text(msg)\n"
-     "        if self._from_background_agent(msg):\n"
-     "            self._take_background_agent_message(msg)\n"
-     "            return\n"),
+     "        if self._from_background_agent(msg):\n            self._take_background_agent_message(msg)\n            await self._show_background_agent_text(msg)\n            return\n",
+     "        await self._show_background_agent_text(msg)\n        if self._from_background_agent(msg):\n            self._take_background_agent_message(msg)\n            return\n"),
+
+    ("its tool calls are not counted",
+     "                note_agent_tool_use(state, agent)\n",
+     "                pass\n"),
+
+    ("/clear keeps what the old session's agents said",
+     "        state.completed_panel_bg.clear()\n        forget_agent_texts(state)\n",
+     "        state.completed_panel_bg.clear()\n"),
 ]
 
 BGTEXTS_STATE_MUTATIONS = [
     ("the ticker's panels carry what agents said",
      "            \"activity\": info.get(\"activity\"),\n        })\n",
-     "            \"activity\": info.get(\"activity\"),\n"
-     "            \"said\": state.bg_agent_texts.get(info.get(\"tool_use_id\")),\n"
-     "        })\n"),
+     "            \"activity\": info.get(\"activity\"),\n            \"said\": state.bg_agent_texts.get(info.get(\"tool_use_id\")),\n        })\n"),
 
     ("an ended agent's row does not name its tool use",
-     "            # its texts are kept under the tool use that started it.\n"
-     "            \"tool_use_id\": info.get(\"tool_use_id\"),\n",
+     "            # its texts are kept under the tool use that started it.\n            \"tool_use_id\": info.get(\"tool_use_id\"),\n",
      ""),
 
     ("the status does not say whether it is on",
@@ -10911,18 +10921,20 @@ BGTEXTS_STATE_MUTATIONS = [
      ""),
 
     ("a session does not take its options from the hub's flags",
-     "        **{name: bool(getattr(config, name, default))\n"
-     "           for name, default in SESSION_OPTIONS.items()},\n",
+     "        **{name: bool(getattr(config, name, default))\n           for name, default in SESSION_OPTIONS.items()},\n",
      ""),
 
     ("turned off, what was kept stays",
-     "    if name == \"bg_agent_messages\" and not on:\n"
-     "        state.bg_agent_texts.clear()\n",
+     "    if name == \"bg_agent_messages\" and not on:\n        state.bg_agent_texts.clear()\n",
      ""),
 
     ("a misspelt option is set as asked, as a new attribute",
      "    if name not in SESSION_OPTIONS:\n        raise ValueError(",
      "    if False:\n        raise ValueError("),
+
+    ("turned off, what was kept stays on disk",
+     "        text_store.drop_kind(state, text_store.AGENT_TEXTS)\n",
+     "        pass\n"),
 ]
 
 BGTEXTS_CONFIG_MUTATIONS = [
@@ -10959,29 +10971,20 @@ BGTEXTS_CMD_MUTATIONS = [
 ]
 
 BGTEXTS_SERVER_MUTATIONS = [
-    ("a tab that attaches is not sent what was kept",
-     "    await send_to(ws, {\"type\": \"bg_agent_texts\",\n"
-     "                       \"agents\": agent_texts_snapshot(state.bg_agent_texts)})\n",
-     ""),
-
     ("a joining launch hands over no session option",
-     "        \"session_options\": {name: getattr(cfg, name)\n"
-     "                            for name in cfg.session_options_given},\n",
+     "        \"session_options\": {name: getattr(cfg, name)\n                            for name in cfg.session_options_given},\n",
      ""),
 
     ("a joining launch hands over the options it was not given",
-     "        \"session_options\": {name: getattr(cfg, name)\n"
-     "                            for name in cfg.session_options_given},\n",
-     "        \"session_options\": {name: getattr(cfg, name)\n"
-     "                            for name in SESSION_OPTIONS},\n"),
+     "        \"session_options\": {name: getattr(cfg, name)\n                            for name in cfg.session_options_given},\n",
+     "        \"session_options\": {name: getattr(cfg, name)\n                            for name in SESSION_OPTIONS},\n"),
 
     ("they do not go on the wire",
      "        \"session_options\": session_options or {},\n",
      ""),
 
     ("the hub opens the session without them",
-     "                                   resume_after_limit=resume_after_limit,\n"
-     "                                   session_options=session_options)\n",
+     "                                   resume_after_limit=resume_after_limit,\n                                   session_options=session_options)\n",
      "                                   resume_after_limit=resume_after_limit)\n"),
 
     ("anything a launch sends is taken as an option",
@@ -11001,21 +11004,23 @@ BGTEXTS_SERVER_MUTATIONS = [
      ""),
 
     ("/move leaves them behind",
-     "        \"session_options\": {name: bool(getattr(st, name, default))\n"
-     "                            for name, default in SESSION_OPTIONS.items()},\n",
+     "        \"session_options\": {name: bool(getattr(st, name, default))\n                            for name, default in SESSION_OPTIONS.items()},\n",
      "        \"session_options\": dict(SESSION_OPTIONS),\n"),
 
     ("/move's copy is opened without them",
-     "            resume_after_limit=carry[\"resume_after_limit\"],\n"
-     "            session_options=carry[\"session_options\"],\n",
+     "            resume_after_limit=carry[\"resume_after_limit\"],\n            session_options=carry[\"session_options\"],\n",
      "            resume_after_limit=carry[\"resume_after_limit\"],\n"),
+
+    ("a tab that attaches is not sent each agent's latest",
+     "        await send_to(ws, {\"type\": \"bg_agent_text\", **said})\n",
+     "        pass\n"),
+
+    ("a tab that attaches keeps another session's",
+     "    await send_to(ws, {\"type\": \"bg_agent_texts\", \"agents\": {}})\n",
+     ""),
 ]
 
 BGTEXTS_PANEL_MUTATIONS = [
-    ("what an agent said is not written under its row",
-     "    _setText(el, item ? item.text : '');\n",
-     "    _setText(el, '');\n"),
-
     ("every new text rebuilds the panel",
      "    if (!said) {\n      _lastBgSig = null;\n",
      "    if (true) {\n      _lastBgSig = null;\n"),
@@ -11024,10 +11029,6 @@ BGTEXTS_PANEL_MUTATIONS = [
      "    if (!said) {\n      _lastBgSig = null;\n      _renderBg(_lastBgTasks);\n      return;\n    }\n",
      "    if (!said) return;\n"),
 
-    ("a text the tab has already is taken again",
-     "    if (msg.n <= last) return;\n",
-     ""),
-
     ("what the hub no longer keeps stays in the tab",
      "    while (rec.items.length > 1 && rec.items[0].n < first) { rec.items.shift(); gone++; }\n",
      ""),
@@ -11035,22 +11036,6 @@ BGTEXTS_PANEL_MUTATIONS = [
     ("the tab does not take how many the hub dropped",
      "    if (typeof msg.dropped === 'number') rec.dropped = msg.dropped;\n",
      ""),
-
-    ("a closed list is still written into",
-     "        else if (log) { log.innerHTML = ''; delete log.dataset.filled; }\n",
-     ""),
-
-    ("an open list does not take new texts",
-     "    log.insertAdjacentHTML('beforeend', _logItemHtml(rec.items[rec.items.length - 1]));\n",
-     ""),
-
-    ("an open list keeps what the hub dropped",
-     "      if (oldest) oldest.remove();\n",
-     ""),
-
-    ("the list does not say what is not kept",
-     "    if (head) _setText(head, rec.dropped > 0\n",
-     "    if (head) _setText(head, false\n"),
 
     ("the tool calls between texts are not shown",
      "    const steps = item.tools > 0\n",
@@ -11068,22 +11053,6 @@ BGTEXTS_PANEL_MUTATIONS = [
      "      const expandable = !!cmd || said;\n",
      "      const expandable = !!cmd;\n"),
 
-    ("its list is not drawn when it is opened",
-     "        if (nowOpen && log && rec) _fillLog(log, rec);\n",
-     "        if (false) _fillLog(log, rec);\n"),
-
-    ("an open list comes back empty from a rebuild",
-     "      if (_expandedBg.has(tid)) {\n        _fillLog(",
-     "      if (false) {\n        _fillLog("),
-
-    ("an attaching tab's copy is added to the old one",
-     "    _agentTexts.clear();\n    for (const key of keys) {\n",
-     "    for (const key of keys) {\n"),
-
-    ("a shell's detail has a list of texts",
-     "          + (said ? `<div class=\"agent-log\" data-agent-log=\"${_esc(tid)}\"></div>` : '')\n",
-     "          + `<div class=\"agent-log\" data-agent-log=\"${_esc(tid)}\"></div>`\n"),
-
     ("another agent's texts are drawn in this row",
      "    return _lastBgTasks.find(t => t.tool_use_id === key) || null;\n",
      "    return _lastBgTasks[0] || null;\n"),
@@ -11095,6 +11064,90 @@ BGTEXTS_PANEL_MUTATIONS = [
     ("a rebuild with the list open shows the latest twice again",
      "          + `${open ? ' hidden' : ''}></div>`;\n",
      "          + `></div>`;\n"),
+
+    ("what an agent said is not written under its row",
+     "    _setText(el, item ? item.text + (item.cut > 0 ? '\\u2026' : '') : '');\n",
+     "    _setText(el, '');\n"),
+
+    ("a line cut short does not say so",
+     "    _setText(el, item ? item.text + (item.cut > 0 ? '\\u2026' : '') : '');\n",
+     "    _setText(el, item ? item.text : '');\n"),
+
+    ("a text the tab has already is taken again",
+     "    if (rec && rec.last && msg.n <= rec.last.n) return;\n",
+     ""),
+
+    ("a closed list is still written into",
+     "    if (!log || !log.dataset.filled || !added || (rec.pager && !rec.pager.loaded)) return;\n",
+     "    if (!log || !added || (rec.pager && !rec.pager.loaded)) return;\n"),
+
+    ("an open list does not take new texts",
+     "    log.insertAdjacentHTML('beforeend', _logItemHtml(items[items.length - 1]));\n",
+     ""),
+
+    ("an open list keeps what the hub dropped",
+     "      if (oldest) { _unobserve(oldest); oldest.remove(); }\n",
+     ""),
+
+    ("the list does not say what is not kept",
+     "    } else if (rec.dropped > 0) {\n",
+     "    } else if (false) {\n"),
+
+    ("its list is not drawn when it is opened",
+     "        if (nowOpen && log && rec) _openLog(task.tool_use_id, rec, log);\n",
+     "        if (false) _openLog(task.tool_use_id, rec, log);\n"),
+
+    ("an open list comes back empty from a rebuild",
+     "      if (_expandedBg.has(tid)) {\n        _openLog(",
+     "      if (false) {\n        _openLog("),
+
+    ("an attaching tab's copy is added to the old one",
+     "    for (const key of [..._agentTexts.keys()]) _forgetAgent(key);\n",
+     ""),
+
+    ("a shell's detail has a list of texts",
+     "          + (said ? `<div class=\"agent-log\" data-agent-log=\"${_esc(tid)}\"${agentAttr}></div>` : '')\n",
+     "          + `<div class=\"agent-log\" data-agent-log=\"${_esc(tid)}\"${agentAttr}></div>`\n"),
+
+    ("a closed row's list is loaded",
+     "  function _closeLog(rec, log) {\n",
+     "  function _closeLog(rec, log) {\n    return;\n"),
+
+    ("a closed list keeps what it loaded",
+     "      rec.pager.release();\n      rec.pager = null;\n",
+     "      rec.pager = null;\n"),
+
+    ("an open list's new text, cut, is not read whole",
+     "      if (added && item.cut > 0) rec.pager.loadWhole(item.n);\n",
+     ""),
+
+    ("an open list from the store is not loaded",
+     "      rec.pager.loadNewest();\n    }\n    _fillLog(log, rec, 'end');\n",
+     "    }\n    _fillLog(log, rec, 'end');\n"),
+
+    ("a hub with the store gets no pages asked of it",
+     "    if (_hubLoadsTexts && !rec.pager) {\n",
+     "    if (false) {\n"),
+
+    ("load earlier is not offered",
+     "      } else if (p.more) {\n",
+     "      } else if (false) {\n"),
+
+    ("the rest of a text cut short cannot be asked for",
+     "      rec.pager.loadWhole(Number(btn.dataset.n));\n",
+     ""),
+
+    ("load earlier loads the newest again",
+     "    } else if (rec.pager.items.length && rec.pager.loaded) {\n      rec.pager.loadEarlier();\n",
+     "    } else if (rec.pager.items.length && rec.pager.loaded) {\n      rec.pager.loadNewest();\n"),
+
+    ("a page that failed says nothing",
+     "      if (p.failed) {\n",
+     "      if (false) {\n"),
+
+    ("an agent whose row went is kept in the tab",
+     "      if (!rowsOf.has(key)) _forgetAgent(key);\n",
+     ""),
 ]
 
 BGTEXTS_PAGE_MUTATIONS = [
@@ -11531,45 +11584,9 @@ BGKEPT_MUTATIONS = [
      "        if (entry.get(\"tool_use_id\") == agent and entry.get(\"ended_at\") is not None\n",
      "        if (entry.get(\"tool_use_id\") == agent\n"),
 
-    ("a dismissal keeps what the agent said",
-     "    if agent:\n        state.bg_agent_texts.pop(agent, None)\n",
-     ""),
-
     ("a task with no finished row is dismissed all the same",
      "    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n        return None\n",
      "    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n        return \"\"\n"),
-
-    ("a running agent is ranked with a kept row",
-     "        return 2\n    if any(",
-     "        return 1\n    if any("),
-
-    ("a kept row is ranked with no row",
-     "        return 1\n    return 0\n",
-     "        return 0\n    return 0\n"),
-
-    ("what no row shows costs as much as tool calls",
-     "    if not rank:\n        return 0\n",
-     ""),
-
-    ("tool calls alone cost as much as what a row shows",
-     "    if not state.bg_agent_texts[agent][\"items\"]:\n        return 1\n",
-     ""),
-
-    ("the agent heard from last goes first",
-     "        gone = min(texts, key=lambda a: _loss(state, a))\n",
-     "        gone = min(reversed(list(texts)), key=lambda a: _loss(state, a))\n"),
-
-    ("a kept row stays on the panel when what it said goes",
-     "            if row.get(\"tool_use_id\") == gone:\n                del state.completed_panel_bg[task_id]\n",
-     "            if False:\n                del state.completed_panel_bg[task_id]\n"),
-
-    ("a row in its grace goes when its count of tool calls does",
-     "        if not texts.pop(gone)[\"items\"]:\n            continue\n",
-     "        texts.pop(gone)\n"),
-
-    ("the caller is not told which kept row went",
-     "                if dismissed is not None:\n                    dismissed.append(",
-     "                if False:\n                    dismissed.append("),
 
     ("a late text brings a dismissed row back",
      "                and not entry.get(\"dismissed\")):\n",
@@ -11579,24 +11596,12 @@ BGKEPT_MUTATIONS = [
      "        ended[\"dismissed\"] = True\n",
      "        pass\n"),
 
-    ("a newcomer's first tool call pushes out a kept row",
-     "            and min(_loss(state, a) for a in texts) > 1):\n",
-     "            and False):\n"),
-
-    ("a newcomer's tool calls push out nothing, not even what no row shows",
-     "            and min(_loss(state, a) for a in texts) > 1):\n",
-     "            and min(_loss(state, a) for a in texts) >= 0):\n"),
+    ("a dismissal keeps what the agent said",
+     "        forget_agent_texts(state, agent)\n    return agent\n",
+     "        pass\n    return agent\n"),
 ]
 
 BGKEPT_STATE_MUTATIONS = [
-    ("every finished row is kept, said or not",
-     "    return bool(rec and rec[\"items\"])\n",
-     "    return True\n"),
-
-    ("a row whose agent only made tool calls is kept",
-     "    return bool(rec and rec[\"items\"])\n",
-     "    return bool(rec)\n"),
-
     ("a kept row goes with its grace",
      "        if now > info.get(\"grace_end\", 0) and not kept:\n",
      "        if now > info.get(\"grace_end\", 0):\n"),
@@ -11604,22 +11609,44 @@ BGKEPT_STATE_MUTATIONS = [
     ("the page is not told which rows are kept",
      "            \"kept\": kept,\n",
      ""),
+
+    ("every finished row is kept, said or not",
+     "    return bool(rec and rec[\"count\"])\n",
+     "    return True\n"),
+
+    ("a row whose agent only made tool calls is kept",
+     "    return bool(rec and rec[\"count\"])\n",
+     "    return bool(rec)\n"),
+
+    ("a silent agent's count outlives its row",
+     "            state.bg_agent_texts.pop(agent, None)\n",
+     "            pass\n"),
+
+    ("an agent running again loses its count with its old row",
+     "        if agent and not any(t.get(\"tool_use_id\") == agent\n                             for t in state.background_tasks.values()):\n",
+     "        if agent:\n"),
+
+    ("a row does not say how many of its texts are unseen",
+     "            \"unseen\": agent_unseen(said) if said else 0,\n",
+     "            \"unseen\": 0,\n"),
+
+    ("unseen counts the ranges, not the texts in them",
+     "    return rec[\"count\"] - sum(hi - lo + 1 for lo, hi in rec[\"seen\"])\n",
+     "    return rec[\"count\"] - len(rec[\"seen\"])\n"),
 ]
 
 BGKEPT_SERVER_MUTATIONS = [
-    ("a tab's dismissal is never made",
-     "    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get(\"seq\")))]):\n",
-     "    if False:\n"),
-
     ("a dismissal the hub could not make is reported made",
      "        return {\"ok\": False, \"error\": \"no such finished task\"}\n",
      "        return {\"ok\": True}\n"),
 
+    ("a tab's dismissal is never made",
+     "    if not await br.dismiss_bg_rows(rows):\n",
+     "    if False:\n"),
+
     ("a dismissal that names no task is passed on",
-     "        return {\"ok\": False, \"error\": \"task_id required\"}\n"
-     "    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get(\"seq\")))]):\n",
-     "        pass\n"
-     "    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get(\"seq\")))]):\n"),
+     "        return {\"ok\": False, \"error\": \"task_id required\"}\n    rows = [",
+     "        pass\n    rows = ["),
 ]
 
 BGKEPT_BRIDGE_MUTATIONS = [
@@ -11627,44 +11654,25 @@ BGKEPT_BRIDGE_MUTATIONS = [
      "                show_ended_agent_row(state, agent)\n",
      ""),
 
-    ("a kept row that went to make room goes unsaid",
-     "        for row in dismissed:\n",
-     "        for row in []:\n"),
-
     ("the tabs are not told a row was dismissed",
      "        await self.broadcast({\"type\": \"bg_agent_dismissed\",\n",
      "        await self.broadcast({\"type\": \"bg_agent_gone\",\n"),
 
-    ("the note says nothing",
-     "        if note:\n            await self.broadcast(",
-     "        if False:\n            await self.broadcast("),
-
     ("the panels come a tick after a dismissal",
      "        if gone:\n            await self._broadcast_panels()\n        return len(gone)\n",
      "        return len(gone)\n"),
-
-    ("the panels come a tick after a row went to make room",
-     "                f\"said, and another needed the room.\"))\n        await self._broadcast_panels()\n",
-     "                f\"said, and another needed the room.\"))\n"),
 
     ("a dismissal from a tab takes nothing off the panel",
      "                if (agent := dismiss_bg_row(self.state, task_id, seq)) is not None]\n",
      "                if (agent := \"\") is not None]\n"),
 
     ("a reconnect drops the kept rows",
-     "            if not bg_row_kept(self.state, row):\n"
-     "                del self.state.completed_panel_bg[task_id]\n",
+     "            if not bg_row_kept(self.state, row):\n                del self.state.completed_panel_bg[task_id]\n",
      "            del self.state.completed_panel_bg[task_id]\n"),
 
     ("a reconnect keeps the finished rows that said nothing",
-     "            if not bg_row_kept(self.state, row):\n"
-     "                del self.state.completed_panel_bg[task_id]\n",
-     "            if False:\n"
-     "                del self.state.completed_panel_bg[task_id]\n"),
-
-    ("/clear keeps the old conversation's finished rows",
-     "        state.completed_panel_bg.clear()\n        state.bg_agent_texts.clear()\n",
-     "        state.bg_agent_texts.clear()\n"),
+     "            if not bg_row_kept(self.state, row):\n                del self.state.completed_panel_bg[task_id]\n",
+     "            if False:\n                del self.state.completed_panel_bg[task_id]\n"),
 
     ("/clear leaves the tabs what the old agents said",
      "        await self.broadcast({\"type\": \"bg_agent_texts\", \"agents\": {}})\n",
@@ -11674,9 +11682,9 @@ BGKEPT_BRIDGE_MUTATIONS = [
      "            if bg_row_kept(self.state, entry):\n                complete_bg_task(self.state, task_id, \"stopped\")\n",
      "            if False:\n                complete_bg_task(self.state, task_id, \"stopped\")\n"),
 
-    ("a nameless agent is named by a placeholder",
-     "            what = (f\"The finished background agent “{row['name']}”\"\n                    if row[\"name\"] else \"A finished background agent\")\n",
-     "            what = f\"The finished background agent “{row['name'] or 'a background agent'}”\"\n"),
+    ("/clear keeps the old conversation's finished rows",
+     "        state.completed_panel_bg.clear()\n        forget_agent_texts(state)\n",
+     "        forget_agent_texts(state)\n"),
 ]
 
 BGKEPT_PANEL_MUTATIONS = [
@@ -11693,28 +11701,27 @@ BGKEPT_PANEL_MUTATIONS = [
      "      + `:${t.seq ?? ''}`\n"),
 
     ("dismissing opens the row too",
-     "        // The row itself opens what the agent said; dismissing is not that.\n"
-     "        e.stopPropagation();\n",
-     ""),
-
-    ("a dismissal can be sent twice",
-     "        btn.disabled = true;\n        // The hub's answer",
-     "        // The hub's answer"),
-
-    ("the hub is not asked",
-     "        fetch('/api/bg/dismiss', {\n",
-     "        fetch('/api/bg/nothing', {\n"),
-
-    ("a dismissal the hub refused cannot be tried again",
-     "          if (!res || !res.ok) btn.disabled = false;\n",
+     "        // The row itself opens what the agent said; dismissing is not that.\n        e.stopPropagation();\n",
      ""),
 
     ("a dismissed row stays until the next panels",
      "    _lastBgTasks = _lastBgTasks.filter(t => (t.task_id || '') !== msg.task_id);\n",
      ""),
 
+    ("a dismissal can be sent twice",
+     "      if (btn) btn.disabled = true;\n",
+     ""),
+
+    ("the hub is not asked",
+     "      Util.postJSON('/api/bg/dismiss', body).then(res => {\n",
+     "      Util.postJSON('/api/bg/nothing', body).then(res => {\n"),
+
+    ("a dismissal the hub refused cannot be tried again",
+     "        } else if (!res || !res.ok) {\n          if (btn) btn.disabled = false;\n",
+     "        } else if (!res || !res.ok) {\n"),
+
     ("a dismissed agent's texts stay in the tab",
-     "    if (msg.agent) _agentTexts.delete(msg.agent);\n",
+     "    if (msg.agent) _forgetAgent(msg.agent);\n",
      ""),
 ]
 
@@ -11728,26 +11735,18 @@ BGKEPT_PAGE_MUTATIONS = [
 # tab showed, each by task and seq, never a running one.
 BGDISMISS_TOOLS_MUTATIONS = [
     ("a row that ended again since is dismissed",
-     "    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n",
-     "    if entry is None:\n"),
+     "    entry = state.completed_panel_bg.get(task_id)\n    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n",
+     "    entry = state.completed_panel_bg.get(task_id)\n    if entry is None:\n"),
 
     ("a row named with its seq is never dismissed",
-     "    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n",
-     "    if entry is None or seq is not None:\n"),
+     "    entry = state.completed_panel_bg.get(task_id)\n    if entry is None or (seq is not None and entry.get(\"seq\") != seq):\n",
+     "    entry = state.completed_panel_bg.get(task_id)\n    if entry is None or seq is not None:\n"),
 ]
 
 BGDISMISS_BRIDGE_MUTATIONS = [
     ("the panels are sent though nothing went",
      "        if gone:\n            await self._broadcast_panels()\n",
      "        await self._broadcast_panels()\n"),
-
-    ("the panels go before the tabs are told which rows went",
-     "        for task_id, agent in gone:\n"
-     "            await self._tell_dismissed({\"task_id\": task_id, \"agent\": agent})\n"
-     "        if gone:\n            await self._broadcast_panels()\n",
-     "        if gone:\n            await self._broadcast_panels()\n"
-     "        for task_id, agent in gone:\n"
-     "            await self._tell_dismissed({\"task_id\": task_id, \"agent\": agent})\n"),
 
     ("only the first row named goes",
      "        gone = [(task_id, agent) for task_id, seq in rows\n",
@@ -11756,13 +11755,13 @@ BGDISMISS_BRIDGE_MUTATIONS = [
     ("how many went is not said",
      "        return len(gone)\n",
      "        return 0\n"),
+
+    ("the panels go before the tabs are told which rows went",
+     "        for task_id, agent in gone:\n            await self.broadcast({\"type\": \"bg_agent_dismissed\",\n                                  \"task_id\": task_id, \"agent\": agent})\n        if gone:\n            await self._broadcast_panels()\n",
+     "        if gone:\n            await self._broadcast_panels()\n        for task_id, agent in gone:\n            await self.broadcast({\"type\": \"bg_agent_dismissed\",\n                                  \"task_id\": task_id, \"agent\": agent})\n"),
 ]
 
 BGDISMISS_SERVER_MUTATIONS = [
-    ("the hub does not say it takes a dismissal of every finished row",
-     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\"]",
-     "HUB_HEARS = [\"visibility\", \"leaving\"]"),
-
     ("a request without rows is taken",
      "    if not isinstance(rows, list):\n        return {\"ok\": False, \"error\": \"rows required\"}\n",
      "    if False:\n        return {\"ok\": False, \"error\": \"rows required\"}\n"),
@@ -11772,32 +11771,32 @@ BGDISMISS_SERVER_MUTATIONS = [
      "        pass\n    rows = body.get(\"rows\")\n"),
 
     ("a task id is passed on with its spaces",
-     "    named = [(row[\"task_id\"].strip(), _row_seq(row.get(\"seq\"))) for row in rows\n",
-     "    named = [(row[\"task_id\"], _row_seq(row.get(\"seq\"))) for row in rows\n"),
+     "    named = [(row[\"task_id\"].strip(), _sent_int(row.get(\"seq\"))) for row in rows\n",
+     "    named = [(row[\"task_id\"], _sent_int(row.get(\"seq\"))) for row in rows\n"),
 
     ("a blank task id is passed on",
      "             and row[\"task_id\"].strip()]\n",
      "             ]\n"),
 
     ("the rows go without their seq",
-     "    named = [(row[\"task_id\"].strip(), _row_seq(row.get(\"seq\"))) for row in rows\n",
+     "    named = [(row[\"task_id\"].strip(), _sent_int(row.get(\"seq\"))) for row in rows\n",
      "    named = [(row[\"task_id\"].strip(), None) for row in rows\n"),
-
-    ("a seq that is no number is passed on",
-     "    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None\n",
-     "    return seq\n"),
-
-    ("true is taken for seq 1",
-     "    return seq if isinstance(seq, int) and not isinstance(seq, bool) else None\n",
-     "    return seq if isinstance(seq, int) else None\n"),
-
-    ("the ✕ drops its seq",
-     "    if not await br.dismiss_bg_rows([(task_id, _row_seq(body.get(\"seq\")))]):\n",
-     "    if not await br.dismiss_bg_rows([(task_id, None)]):\n"),
 
     ("how many went is not said",
      "    return {\"ok\": True, \"dismissed\": await br.dismiss_bg_rows(named)}\n",
      "    await br.dismiss_bg_rows(named)\n    return {\"ok\": True, \"dismissed\": 0}\n"),
+
+    ("a seq that is no number is passed on",
+     "    return value if isinstance(value, int) and not isinstance(value, bool) else None\n",
+     "    return value\n"),
+
+    ("true is taken for seq 1",
+     "    return value if isinstance(value, int) and not isinstance(value, bool) else None\n",
+     "    return value if isinstance(value, int) else None\n"),
+
+    ("the ✕ drops its seq",
+     "    rows = [(task_id, _sent_int(body.get(\"seq\")))]\n",
+     "    rows = [(task_id, None)]\n"),
 ]
 
 BGDISMISS_PAGE_MUTATIONS = [
@@ -11807,14 +11806,6 @@ BGDISMISS_PAGE_MUTATIONS = [
 ]
 
 BGDISMISS_PANEL_MUTATIONS = [
-    ("the hub's word is not read",
-     "    _hubDismissesAll = Array.isArray(list) && list.includes('dismiss-finished');\n",
-     "    _hubDismissesAll = false;\n"),
-
-    ("any hub is taken to take it",
-     "    _hubDismissesAll = Array.isArray(list) && list.includes('dismiss-finished');\n",
-     "    _hubDismissesAll = true;\n"),
-
     ("the hub's word comes and the panel does not offer it",
      "    _offerDismissAll(_lastBgTasks.some(t => t.status !== 'running'));\n",
      ""),
@@ -11843,22 +11834,6 @@ BGDISMISS_PANEL_MUTATIONS = [
      "      .map(t => ({ task_id: t.task_id, seq: typeof t.seq === 'number' ? t.seq : null }));\n",
      "      .map(t => ({ task_id: t.task_id, seq: null }));\n"),
 
-    ("the hub is not asked",
-     "    fetch('/api/bg/dismiss-finished', {\n",
-     "    fetch('/api/bg/nothing', {\n"),
-
-    ("it can be sent twice",
-     "    btn.disabled = true;\n    fetch('/api/bg/dismiss-finished', {\n",
-     "    fetch('/api/bg/dismiss-finished', {\n"),
-
-    ("it stays disabled once the hub has answered",
-     "    }).then(r => r.json()).then(() => {\n      btn.disabled = false;\n",
-     "    }).then(r => r.json()).then(() => {\n"),
-
-    ("it stays disabled after a failed request",
-     "      console.error('bg dismiss-finished error:', err);\n      btn.disabled = false;\n",
-     "      console.error('bg dismiss-finished error:', err);\n"),
-
     ("offered again, it is still disabled",
      "    if (hide && elBgDismissAllBtn.disabled) elBgDismissAllBtn.disabled = false;\n",
      ""),
@@ -11871,9 +11846,33 @@ BGDISMISS_PANEL_MUTATIONS = [
      "    elBgCount.parentNode.insertBefore(box, elBgCount);\n",
      "    elBgCount.parentNode.insertBefore(box, elBgCount.nextSibling);\n"),
 
+    ("the hub's word is not read",
+     "    _hubDismissesAll = hears.includes('dismiss-finished');\n",
+     "    _hubDismissesAll = false;\n"),
+
+    ("any hub is taken to take it",
+     "    _hubDismissesAll = hears.includes('dismiss-finished');\n",
+     "    _hubDismissesAll = true;\n"),
+
+    ("the hub is not asked",
+     "      Util.postJSON('/api/bg/dismiss-finished', body).then(res => {\n",
+     "      Util.postJSON('/api/bg/nothing', body).then(res => {\n"),
+
+    ("it can be sent twice",
+     "      btn.disabled = true;\n      const body = { rows, rid: _rid() };\n",
+     "      const body = { rows, rid: _rid() };\n"),
+
+    ("it stays disabled once the hub has answered",
+     "      Util.postJSON('/api/bg/dismiss-finished', body).then(res => {\n        btn.disabled = false;\n",
+     "      Util.postJSON('/api/bg/dismiss-finished', body).then(res => {\n"),
+
+    ("it stays disabled after a failed request",
+     "        console.error('bg dismiss-finished error:', err);\n        btn.disabled = false;\n",
+     "        console.error('bg dismiss-finished error:', err);\n"),
+
     ("the ✕ sends no seq",
-     "          body: JSON.stringify({task_id: bid, seq: _seqOf(bid), rid: _rid()}),\n",
-     "          body: JSON.stringify({task_id: bid, rid: _rid()}),\n"),
+     "      const body = { task_id: tid, seq: _seqOf(tid), rid: _rid() };\n",
+     "      const body = { task_id: tid, rid: _rid() };\n"),
 ]
 
 # A session's own model, effort and thinking: given by its launch or its
@@ -12149,57 +12148,129 @@ OWNSETTINGS_CONFIG_MUTATIONS = [
 
 # "dismiss finished" asks first, on the button itself: no threshold, no timer.
 DISMISSCONFIRM_PANEL_MUTATIONS = [
-    ("dismissing them all sends at the first click",
-     "    elBgDismissAllBtn.addEventListener('click', _armDismissAll);\n",
-     "    elBgDismissAllBtn.addEventListener('click', _dismissFinished);\n"),
+    ("the question counts rows by task alone, so an ending since goes unnoticed",
+     "    return rows.map(r => `${r.task_id}:${r.seq}`).join('|');\n",
+     "    return rows.map(r => r.task_id).join('|');\n"),
+
+    ("dismissing them all never asks",
+     "      if (!confirmed && (!lost || lost.texts > 0)) {\n",
+     "      if (false) {\n"),
+
+    ("dismissing them all asks though nothing is unseen",
+     "      if (!confirmed && (!lost || lost.texts > 0)) {\n",
+     "      if (!confirmed) {\n"),
+
+    ("a hub that does not say what was seen is not asked about",
+     "      if (!confirmed && (!lost || lost.texts > 0)) {\n",
+     "      if (!confirmed && lost && lost.texts > 0) {\n"),
+
+    ("a row with unseen texts goes without asking",
+     "      if (!confirmed && lost && lost.texts > 0) {\n        _ask('row', tid, lost);\n",
+     "      if (false) {\n        _ask('row', tid, lost);\n"),
+
+    ("the row's question does not say what would be lost",
+     "    if (what === 'row') return `Dismiss?${unread ? ' ' + unread : ''}`;\n",
+     "    if (what === 'row') return 'Dismiss?';\n"),
+
+    ("the question does not say what would be lost",
+     "    return `Dismiss ${rows.length} finished?${unread ? ' ' + unread : ''}`;\n",
+     "    return `Dismiss ${rows.length} finished?`;\n"),
 
     ("the question does not say how many it would dismiss",
-     "             `Dismiss ${rows.length} finished?`);\n",
-     "             'Dismiss finished?');\n"),
+     "    return `Dismiss ${rows.length} finished?${unread ? ' ' + unread : ''}`;\n",
+     "    return `Dismiss finished?${unread ? ' ' + unread : ''}`;\n"),
+
+    ("the question does not say from how many agents",
+     "        + (what === 'all' ? ` from ${_plural(lost.agents, 'agent')}` : '')\n",
+     "        + ''\n"),
 
     ("No does not take the question back",
-     "      () => _disarmDismissAll(true));\n",
+     "      () => _stopAsking(true));\n",
      "      () => {});\n"),
 
+    ("the row's No does not take it back",
+     "    q.querySelector('.bg-row-no').addEventListener('click', () => _stopAsking(true));\n",
+     "    q.querySelector('.bg-row-no').addEventListener('click', () => {});\n"),
+
     ("Escape does not take the question back",
-     "    if (e.key === 'Escape') _disarmDismissAll(true);\n",
-     "    if (false) _disarmDismissAll(true);\n"),
+     "    if (e.key === 'Escape') _stopAsking(true);\n",
+     "    if (false) _stopAsking(true);\n"),
 
     ("a click on the question itself takes it back",
-     "    if (!elBgDismissAll.contains(e.target)) _disarmDismissAll(false);\n",
-     "    _disarmDismissAll(false);\n"),
+     "    if (!el || !el.contains(e.target)) _stopAsking(false);\n",
+     "    _stopAsking(false);\n"),
 
     ("a click elsewhere does not take the question back",
      "    document.addEventListener('pointerdown', _onPointerWhileAsking, true);\n",
      ""),
 
     ("the rows changing do not take the question back",
-     "    if (hide || (_dismissAllArmed !== null\n                 && _rowsSig(_finishedRows()) !== _dismissAllArmed)) {\n",
-     "    if (hide) {\n"),
+     "      if ((hide && _asking.what === 'all') || _rowsSig(rows) !== _asking.sig) {\n",
+     "      if (hide && _asking.what === 'all') {\n"),
 
     ("an update that changes nothing takes the question back",
-     "                 && _rowsSig(_finishedRows()) !== _dismissAllArmed)) {\n",
-     "                 )) {\n"),
+     "      if ((hide && _asking.what === 'all') || _rowsSig(rows) !== _asking.sig) {\n",
+     "      if (true) {\n"),
 
-    ("a control hidden with nothing finished asks its old question when it comes back",
-     "    if (hide || (_dismissAllArmed !== null\n",
-     "    if ((_dismissAllArmed !== null\n"),
+    ("a control hidden asks its old question when it comes back",
+     "      if ((hide && _asking.what === 'all') || _rowsSig(rows) !== _asking.sig) {\n",
+     "      if (_rowsSig(rows) !== _asking.sig) {\n"),
 
-    ("the question counts rows by task alone, so an ending since goes unnoticed",
-     "    return rows.map(r => `${r.task_id}:${r.seq}`).join('|');\n",
-     "    return rows.map(r => r.task_id).join('|');\n"),
+    ("what is read meanwhile does not change what it says",
+     "        _stopAsking(false);\n      } else {\n        _refreshQuestion();\n      }\n",
+     "        _stopAsking(false);\n      }\n"),
 
     ("the second click of a double click answers Yes",
-     "      if (e.detail > 1) return;\n",
-     ""),
+     "      if (e.detail > 1) return;\n      _dismissAll(true);\n",
+     "      _dismissAll(true);\n"),
+
+    ("the second click of a double click on a row's question answers Yes",
+     "      if (e.detail > 1) return;\n      _dismissRow(tid, true);\n",
+     "      _dismissRow(tid, true);\n"),
 
     ("the question stays after Yes",
-     "    _disarmDismissAll(true);\n    if (!rows.length) return;\n",
-     "    if (!rows.length) return;\n"),
+     "      _stopAsking(true);\n      const btn = elBgDismissAllBtn;\n",
+     "      const btn = elBgDismissAllBtn;\n"),
 
     ("the keyboard is put on Yes",
-     "    elBgDismissAllAsk.querySelector('.bg-dismiss-all-no').focus();\n",
-     "    elBgDismissAllAsk.querySelector('.bg-dismiss-all-yes').focus();\n"),
+     "    const no = _questionEl() && _questionEl().querySelector('.bg-ask-no');\n",
+     "    const no = _questionEl() && _questionEl().querySelector('.bg-ask-yes');\n"),
+
+    ("the hub's refusal of them all is not asked about",
+     "        if (res && res.error === 'unseen') {\n          _ask('all', null,",
+     "        if (false) {\n          _ask('all', null,"),
+
+    ("the hub's refusal of a row is not asked about",
+     "        if (res && res.error === 'unseen') {\n          if (btn) btn.disabled = false;\n",
+     "        if (false) {\n          if (btn) btn.disabled = false;\n"),
+
+    ("dismissing them all is never sent confirmed",
+     "      const body = { rows, rid: _rid() };\n      if (_hubKeepsSeen) body.confirmed = !!confirmed;\n",
+     "      const body = { rows, rid: _rid() };\n      if (_hubKeepsSeen) body.confirmed = false;\n"),
+
+    ("a row is never sent confirmed",
+     "      const body = { task_id: tid, seq: _seqOf(tid), rid: _rid() };\n      if (_hubKeepsSeen) body.confirmed = !!confirmed;\n",
+     "      const body = { task_id: tid, seq: _seqOf(tid), rid: _rid() };\n      if (_hubKeepsSeen) body.confirmed = false;\n"),
+
+    ("a hub that does not keep what was seen is told it is confirmed",
+     "      const body = { rows, rid: _rid() };\n      if (_hubKeepsSeen) body.confirmed = !!confirmed;\n",
+     "      const body = { rows, rid: _rid() };\n      body.confirmed = !!confirmed;\n"),
+
+    ("a dismissal does not wait for what was seen to be told",
+     "    if (_tellsUnderWay) _seenTelling.then(fn);\n",
+     "    if (false) _seenTelling.then(fn);\n"),
+
+    ("what was seen but not told yet is not told first",
+     "    if (_tellQueued) _tellSeen();\n",
+     ""),
+
+    ("a rebuild loses the row's question",
+     "        ? (asked ? _rowQuestionHtml(tid) : _rowDismissHtml(tid))\n",
+     "        ? _rowDismissHtml(tid)\n"),
+
+    ("a rebuilt row's question does nothing",
+     "      if (_questionEl()) { _wireRowQuestion(_asking.tid); _refreshQuestion(); }\n",
+     "      if (_questionEl()) { _refreshQuestion(); }\n"),
 ]
 
 # A tool call's or task's number is not the stream's seq (session_runtime).
@@ -12221,6 +12292,240 @@ TASKSEQ_BRIDGE_MUTATIONS = [
     ("a started task's number goes as the stream's",
      "                \"task_seq\": seq,\n",
      "                \"seq\": seq,\n"),
+]
+
+SEEN_PANEL_MUTATIONS = [
+    ("out of sight is seen",
+     "    if (document.visibilityState !== 'visible' || !el.isConnected) return;\n",
+     "    if (!el.isConnected) return;\n"),
+
+    ("back in sight, nothing on screen is seen",
+     "    for (const el of _inSight) _noteSeen(el);\n",
+     ""),
+
+    ("going off screen is not noted",
+     "            _inSight.delete(e.target);\n",
+     ""),
+
+    ("a new latest on a line on screen is not seen",
+     "    if (_inSight.has(el)) _noteSeen(el);\n",
+     ""),
+
+    ("the line's latest sees every text before it",
+     "        _markSeen(el.dataset.agent, rec.last.k);\n",
+     "        for (let i = 1; i <= rec.last.k; i++) _markSeen(el.dataset.agent, i);\n"),
+
+    ("a hidden line is seen",
+     "      if (!el.hidden && rec && rec.last && typeof rec.last.k === 'number') {\n",
+     "      if (rec && rec.last && typeof rec.last.k === 'number') {\n"),
+
+    ("a list's items are not watched",
+     "    log.querySelectorAll('.agent-said-item').forEach(_observe);\n",
+     ""),
+
+    ("what was told is told again",
+     "    if (!_hubKeepsSeen || !rec || !Number.isInteger(k) || _covered(rec.seen, k)) return;\n",
+     "    if (!_hubKeepsSeen || !rec || !Number.isInteger(k)) return;\n"),
+
+    ("a hub that does not keep it is told",
+     "    if (!_hubKeepsSeen || !rec || !Number.isInteger(k) || _covered(rec.seen, k)) return;\n",
+     "    if (!rec || !Number.isInteger(k) || _covered(rec.seen, k)) return;\n"),
+
+    ("the hub's answer does not update the rows",
+     "          t.unseen = res.unseen[t.tool_use_id];\n",
+     ""),
+
+    ("seen texts side by side are told apart",
+     "      if (last && lo <= last[1] + 1) last[1] = Math.max(last[1], hi);\n",
+     "      if (false) last[1] = Math.max(last[1], hi);\n"),
+
+    ("the hub's word on what was seen is not read",
+     "    _hubKeepsSeen = hears.includes('seen');\n",
+     "    _hubKeepsSeen = false;\n"),
+
+    ("the hub's word on loading texts is not read",
+     "    _hubLoadsTexts = hears.includes('agent-texts');\n",
+     "    _hubLoadsTexts = false;\n"),
+]
+
+PAGER_MUTATIONS = [
+    ("an earlier page is asked for without where to read from",
+     "      if (this.cursor !== null) body.cursor = this.cursor;\n",
+     ""),
+
+    ("an earlier page goes after the texts held",
+     "        this.items = got.filter(i => i.n < first).concat(this.items);\n",
+     "        this.items = this.items.concat(got.filter(i => i.n < first));\n"),
+
+    ("a text added while the page came is lost",
+     "        this.items = got.concat(this.items.filter(i => i.n > newest));\n",
+     "        this.items = got;\n"),
+
+    ("a text added while the page came is doubled",
+     "        this.items = got.concat(this.items.filter(i => i.n > newest));\n",
+     "        this.items = got.concat(this.items);\n"),
+
+    ("earlier texts are never offered",
+     "      this.more = !!page.more;\n",
+     "      this.more = false;\n"),
+
+    ("a page that could not be had is not said",
+     "        this.failed = true;\n        this.onChange(this, 'failed', page);\n",
+     "        this.onChange(this, 'failed', page);\n"),
+
+    ("a whole text is not put in place",
+     "        item.text = res.text;\n",
+     ""),
+
+    ("a text is taken twice",
+     "    if (this.released || (last && item.n <= last.n)) return false;\n",
+     "    if (this.released) return false;\n"),
+
+    ("a list let go of keeps what it had",
+     "    this.released = true;\n    this.items = [];\n",
+     "    this.released = true;\n"),
+
+    ("an earlier page asks for the newest",
+     "    if (earlier && this.items.length) {\n",
+     "    if (false) {\n"),
+]
+
+TEXTSTORE_MUTATIONS = [
+    ("a page is read from the end whatever its cursor",
+     "            end = cursor\n",
+     "            pass\n"),
+
+    ("a cursor anywhere is used",
+     "                    and 0 <= cursor < size and _at_line_start(f, cursor)):\n",
+     "                    and 0 <= cursor < size):\n"),
+
+    ("a page goes on past its budget",
+     "                if items and used + len(text) > budget:\n",
+     "                if False:\n"),
+
+    ("a long text leaves its page empty",
+     "                if items and used + len(text) > budget:\n",
+     "                if used + len(text) > budget:\n"),
+
+    ("a long text is not cut",
+     "                cut = max(0, len(text) - budget)\n",
+     "                cut = 0\n"),
+
+    ("earlier texts are not said to be there",
+     "                    more = True\n",
+     "                    pass\n"),
+
+    ("texts at or after `before` are given",
+     "                if item is None or (before is not None and item[\"n\"] >= before):\n",
+     "                if item is None:\n"),
+
+    ("a page comes newest first",
+     "        items.reverse()\n",
+     ""),
+
+    ("the cursor is not where the oldest given starts",
+     "                used += len(text) - cut\n                oldest = start\n",
+     "                used += len(text) - cut\n"),
+
+    ("a key names a path outside its directory",
+     "    return re.sub(r\"[^A-Za-z0-9_-]\", \"_\", word) or \"_\"\n",
+     "    return word\n"),
+
+    ("a text before the one asked for is given whole",
+     "                return item[\"text\"] if item[\"n\"] == n else None\n",
+     "                return item[\"text\"]\n"),
+
+    ("whole stops at the newest text",
+     "                if item is None or item[\"n\"] > n:\n",
+     "                if item is None:\n"),
+
+    ("a kind is not dropped",
+     "        shutil.rmtree(self.directory / _name(kind), ignore_errors=True)\n",
+     "        pass\n"),
+
+    ("a key is not dropped",
+     "        _queue(store.drop_now, kind, key)\n",
+     "        pass\n"),
+
+    ("a running hub's texts are deleted",
+     "        if pid is None or (pid != os.getpid() and psutil.pid_exists(pid)):\n",
+     "        if pid is None:\n"),
+
+    ("those named for this hub's pid are kept",
+     "        if pid is None or (pid != os.getpid() and psutil.pid_exists(pid)):\n",
+     "        if pid is None or psutil.pid_exists(pid):\n"),
+
+    ("a line across a chunk's end is broken",
+     "        cut = buf.rfind(b\"\\n\", 0, len(buf) - 1)\n",
+     "        cut = buf.rfind(b\"\\n\", 0, len(buf) - 1) if pos == 0 else buf.find(b\"\\n\")\n"),
+]
+
+TEXTSTORE_SERVER_MUTATIONS = [
+    ("any kind is given",
+     "    known = _TEXT_KINDS.get(kind) if isinstance(kind, str) else None\n",
+     "    known = _agent_texts_of\n"),
+
+    ("a key not the session's is given",
+     "    if about is None:\n        return {\"ok\": False, \"error\": \"not kept\"}\n",
+     "    if False:\n        return {\"ok\": False, \"error\": \"not kept\"}\n"),
+
+    ("a page does not say how many the agent said",
+     "    return None if rec is None else {\"count\": rec[\"count\"]}\n",
+     "    return None if rec is None else {}\n"),
+
+    ("a dismissal is never refused",
+     "    if body.get(\"confirmed\") is not False:\n        return None\n",
+     "    if True:\n        return None\n"),
+
+    ("a page from before this is refused",
+     "    if body.get(\"confirmed\") is not False:\n        return None\n",
+     "    if body.get(\"confirmed\") is True:\n        return None\n"),
+
+    ("a dismissal is refused though nothing is unseen",
+     "    if not texts:\n        return None\n",
+     "    if False:\n        return None\n"),
+
+    ("the ✕ is not refused",
+     "    unread = _unread_refusal(st, rows, body)\n",
+     "    unread = None\n"),
+
+    ("dismissing them all is not refused",
+     "    unread = _unread_refusal(st, named, body)\n",
+     "    unread = None\n"),
+
+    ("the hub does not say it gives agent texts",
+     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\", \"agent-texts\", \"seen\"]\n",
+     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\", \"seen\"]\n"),
+
+    ("the hub does not say it keeps what was seen",
+     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\", \"agent-texts\", \"seen\"]\n",
+     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\", \"agent-texts\"]\n"),
+
+    ("a seen report that is no dict throws",
+     "    if not isinstance(seen, dict):\n        return {\"ok\": False, \"error\": \"seen required\"}\n",
+     ""),
+
+    ("a runtime torn down leaves its texts on disk",
+     "    text_store.drop_all(rt.state)\n",
+     ""),
+
+    ("the hub's tab moving to another session leaves the last one's texts",
+     "    text_store.drop_all(state)\n    state = init_state_from_config(config)\n",
+     "    state = init_state_from_config(config)\n"),
+]
+
+SEEN_BRIDGE_MUTATIONS = [
+    ("the other tabs are not told what is unseen now",
+     "        if changed:\n            await self._broadcast_panels()\n        return {agent: agent_unseen(rec)",
+     "        return {agent: agent_unseen(rec)"),
+
+    ("the tabs are told though nothing changed",
+     "        if changed:\n            await self._broadcast_panels()\n        return {agent: agent_unseen(rec)",
+     "        if True:\n            await self._broadcast_panels()\n        return {agent: agent_unseen(rec)"),
+
+    ("only the last agent's news counts",
+     "            changed = mark_agent_seen(self.state, agent, ranges) or changed\n",
+     "            changed = mark_agent_seen(self.state, agent, ranges)\n"),
 ]
 
 # How long a finished tool stays on its panel: PANEL_GRACE_S from its start.
@@ -12821,6 +13126,16 @@ TARGETS = {
                       TASKSEQ_TOOLS_MUTATIONS, "pytest"),
     "taskseq-bridge": ("sdk_bridge.py", "tests/test_task_seq.py",
                        TASKSEQ_BRIDGE_MUTATIONS, "pytest"),
+    "seen-panel": ("static/panels.js", "tests/bg_panel.test.js",
+                  SEEN_PANEL_MUTATIONS, "node"),
+    "pager": ("static/util.js", "tests/bg_panel.test.js",
+             PAGER_MUTATIONS, "node"),
+    "textstore": ("text_store.py", "tests/test_text_store.py",
+                 TEXTSTORE_MUTATIONS, "pytest"),
+    "textstore-server": ("server.py", "tests/test_text_store.py",
+                        TEXTSTORE_SERVER_MUTATIONS, "pytest"),
+    "seen-bridge": ("sdk_bridge.py", "tests/test_text_store.py",
+                   SEEN_BRIDGE_MUTATIONS, "pytest"),
 }
 
 

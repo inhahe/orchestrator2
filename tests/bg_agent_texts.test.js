@@ -157,5 +157,15 @@ test('dismissing every finished row is offered by what the hub hears', (p) => {
   assert(offered(), 'not offered by a hub that takes it');
 });
 
+test('a hub that keeps them on disk sends each agent\'s latest on attaching', (p) => {
+  // Nothing first, then a message an agent, as its row's line shows it.
+  p.hear({ ...attached('s1'), hears: ['dismiss-finished', 'agent-texts', 'seen'] })
+    .hear(status())
+    .hear({ type: 'bg_agent_texts', agents: {} })
+    .hear({ ...text(7, 'the latest, cut'), k: 3, count: 3, cut: 120, first: 7, dropped: 2 });
+  assert(p.said('a1') && p.said('a1').textContent === 'the latest, cut…',
+         p.said('a1') && p.said('a1').textContent);
+});
+
 console.log(`\n${ran - failures}/${ran} passed`);
 process.exit(failures ? 1 : 0);

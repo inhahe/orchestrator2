@@ -74,5 +74,124 @@ const Util = (() => {
     return restsIdle({ ...s, busy_class: 'idle' }) ? '--indicator-idle' : '--indicator-bg-wait';
   }
 
-  return { formatDuration, STATE_COLOUR_VARS, restsIdle, stateColourVar, knowsState };
+  /** The session this page shows: its runtime id (``?rid=``), which every
+   *  request about the session names. */
+  function rid() {
+    try { return new URL(location.href).searchParams.get('rid') || ''; }
+    catch (_) { return ''; }
+  }
+
+  /** POST *body* as JSON to *url* on the hub; the promise of its JSON
+   *  answer. */
+  function postJSON(url, body) {
+    return fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }).then(r => r.json());
+  }
+
+  /**
+   * One list of texts the hub keeps on disk and gives only on asking
+   * (text_store.py; ``POST /api/text/page`` and ``/api/text/whole``): those of
+   * one *kind* and *key* -- a background agent's, ``'agent'`` and the tool
+   * use that started it -- each numbered ``n``, rising.  What a page is sent
+   * as things happen stays small; what the user opens is loaded here, then.
+   *
+   * ``items`` is the run of texts loaded so far, oldest first: ``loadNewest``
+   * fetches the newest page, ``loadEarlier`` the page before the oldest held
+   * (from where the last page stopped, ``cursor``; ``more`` says there is
+   * one), ``loadWhole(n)`` the whole of one text a page sent cut (``cut``
+   * characters left out).  ``add`` takes a text said meanwhile, which a page
+   * coming later does not duplicate.  ``release`` lets all of it go: a
+   * closed list keeps nothing.  One load at a time; *onChange(pager, how)*
+   * after each, *how* ``'newest'``, ``'earlier'``, ``'whole'`` or
+   * ``'failed'``.  Nothing here waits on a timer.
+   */
+  function TextPager(kind, key, onChange) {
+    this.kind = kind;
+    this.key = key;
+    this.onChange = onChange || (() => {});
+    this.items = [];
+    this.more = false;
+    this.cursor = null;
+    this.loading = false;
+    this.loaded = false;        // the newest page has come
+    this.failed = false;
+    this.released = false;
+  }
+
+  TextPager.prototype.loadNewest = function () { return this._load(false); };
+  TextPager.prototype.loadEarlier = function () {
+    return this.loaded ? this._load(true) : this._load(false);
+  };
+
+  TextPager.prototype._load = function (earlier) {
+    if (this.loading || this.released) return Promise.resolve();
+    this.loading = true;
+    this.failed = false;
+    const body = { rid: rid(), kind: this.kind, key: this.key };
+    if (earlier && this.items.length) {
+      body.before = this.items[0].n;
+      if (this.cursor !== null) body.cursor = this.cursor;
+    }
+    return postJSON('/api/text/page', body).then(page => {
+      this.loading = false;
+      if (this.released) return;
+      if (!page || !page.ok || !Array.isArray(page.items)) {
+        this.failed = true;
+        this.onChange(this, 'failed', page);
+        return;
+      }
+      const got = page.items.filter(i => i && typeof i.n === 'number'
+                                     && typeof i.text === 'string');
+      if (earlier) {
+        const first = this.items.length ? this.items[0].n : Infinity;
+        this.items = got.filter(i => i.n < first).concat(this.items);
+      } else {
+        // What was added while it came, and is newer, stays.
+        const newest = got.length ? got[got.length - 1].n : -Infinity;
+        this.items = got.concat(this.items.filter(i => i.n > newest));
+        this.loaded = true;
+      }
+      this.more = !!page.more;
+      this.cursor = typeof page.cursor === 'number' ? page.cursor : null;
+      this.onChange(this, earlier ? 'earlier' : 'newest', page);
+    }, () => {
+      this.loading = false;
+      if (this.released) return;
+      this.failed = true;
+      this.onChange(this, 'failed', null);
+    });
+  };
+
+  /** Take *item*, a text said since the list was loaded; false for one it
+   *  holds already. */
+  TextPager.prototype.add = function (item) {
+    const last = this.items[this.items.length - 1];
+    if (this.released || (last && item.n <= last.n)) return false;
+    this.items.push(item);
+    return true;
+  };
+
+  TextPager.prototype.loadWhole = function (n) {
+    if (this.released) return Promise.resolve();
+    return postJSON('/api/text/whole', { rid: rid(), kind: this.kind, key: this.key, n })
+      .then(res => {
+        if (this.released || !res || !res.ok || typeof res.text !== 'string') return;
+        const item = this.items.find(i => i.n === n);
+        if (!item) return;
+        item.text = res.text;
+        item.cut = 0;
+        this.onChange(this, 'whole', res);
+      }, () => {});
+  };
+
+  TextPager.prototype.release = function () {
+    this.released = true;
+    this.items = [];
+  };
+
+  return { formatDuration, STATE_COLOUR_VARS, restsIdle, stateColourVar, knowsState,
+           rid, postJSON, TextPager };
 })();

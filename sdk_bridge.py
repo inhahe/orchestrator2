@@ -128,6 +128,7 @@ from config import (
 )
 from state import (
     State,
+    agent_unseen,
     addressable_name,
     apply_api_key_source,
     apply_rate_limit_info,
@@ -199,12 +200,13 @@ from session import (
     project_dir_for_cwd,
     written_elsewhere,
 )
-import tool_manager
 from tool_manager import (
     ASK_DENIAL,
     complete_bg_task,
     complete_tool,
     dismiss_bg_row,
+    forget_agent_texts,
+    mark_agent_seen,
     format_tool_result_msg,
     format_tool_use_msg,
     keep_agent_text,
@@ -3855,16 +3857,16 @@ class SDKBridge:
 
     async def _show_background_agent_text(self, msg: Any) -> None:
         """Send the tabs, for its row of the background panel, each text
-        *msg* -- a background agent's -- says, word for word, and keep it
-        for a tab that attaches later (--bg-agent-messages).  One message per
-        text, never all that was said: the panel's snapshot, which the
-        status ticker sends every few seconds, does not carry them.  Its
-        thinking and tool results are not shown; its tool calls are only
-        counted, for the next text to say how many came before it.  Only an
-        agent with a task of its own has a row to show them in: a foreground
-        agent that a background one runs, whose tool use no turn of the
-        session's tracks, has none unless the CLI reported it a task, and
-        would only take the place of agents that do."""
+        *msg* -- a background agent's -- says, as the row shows it, and keep
+        it whole for the row's list (--bg-agent-messages;
+        ``tool_manager.keep_agent_text``).  One message per text, never all
+        that was said: the panel's snapshot, which the status ticker sends
+        every few seconds, does not carry them.  Its thinking and tool
+        results are not shown; its tool calls are only counted, for the next
+        text to say how many came before it.  Only an agent with a task of
+        its own has a row to show them in: a foreground agent that a
+        background one runs, whose tool use no turn of the session's tracks,
+        has none unless the CLI reported it a task."""
         state = self.state
         if not state.bg_agent_messages or not isinstance(msg, AssistantMessage):
             return
@@ -3874,27 +3876,15 @@ class SDKBridge:
         if not running and not any(t.get("tool_use_id") == agent
                                    for t in state.current_turn_bg.values()):
             return
-        dismissed: list[dict[str, Any]] = []
         for block in msg.content:
             if isinstance(block, ToolUseBlock):
-                note_agent_tool_use(state, agent, dismissed)
+                note_agent_tool_use(state, agent)
             elif isinstance(block, TextBlock) and block.text.strip():
-                said = keep_agent_text(state, agent, block.text.strip(), dismissed)
+                said = keep_agent_text(state, agent, block.text.strip())
                 # Its finished row, if this came after its end: kept for it.
                 if not running:
                     show_ended_agent_row(state, agent)
                 await self.broadcast({"type": "bg_agent_text", **said})
-        if not dismissed:
-            return
-        n = tool_manager.BG_AGENTS_WITH_TEXTS
-        for row in dismissed:
-            what = (f"The finished background agent “{row['name']}”"
-                    if row["name"] else "A finished background agent")
-            await self._tell_dismissed(row, (
-                f"{what} was taken off the panel, with what it said: the "
-                f"panel keeps what at most {n} agent{'' if n == 1 else 's'} "
-                f"said, and another needed the room."))
-        await self._broadcast_panels()
 
     async def dismiss_bg_rows(self, rows: Iterable[tuple[str, int | None]]) -> int:
         """Take finished rows off every tab's background panel, with what
@@ -3907,24 +3897,30 @@ class SDKBridge:
         sent.  Returns how many went."""
         gone = [(task_id, agent) for task_id, seq in rows
                 if (agent := dismiss_bg_row(self.state, task_id, seq)) is not None]
+        # Each tab drops the row, and what its agent said -- a page's copy
+        # outlives a row -- then the panels, once: the ticker's would come a
+        # tick late.
         for task_id, agent in gone:
-            await self._tell_dismissed({"task_id": task_id, "agent": agent})
+            await self.broadcast({"type": "bg_agent_dismissed",
+                                  "task_id": task_id, "agent": agent})
         if gone:
             await self._broadcast_panels()
         return len(gone)
 
-    async def _tell_dismissed(self, row: dict[str, Any],
-                              note: str | None = None) -> None:
-        """Tell the tabs the finished row *row* (``task_id``, ``agent``) is
-        off the panel, and what its agent said gone with it -- a page drops
-        its copy, which outlives a row -- and say *note* in the chat, if
-        given.  The caller sends the panels after, once: the ticker's would
-        come a tick late."""
-        await self.broadcast({"type": "bg_agent_dismissed",
-                              "task_id": row["task_id"], "agent": row["agent"]})
-        if note:
-            await self.broadcast({"type": "system_msg", "subtype": "info",
-                                  "data": {"message": note}})
+    async def mark_texts_seen(self, seen: dict[str, Any]) -> dict[str, int]:
+        """Note what background agents said that a tab has had on screen
+        (``POST /api/bg/seen``): *seen*, by agent, the ranges of its texts'
+        ``k`` (``tool_manager.mark_agent_seen``).  For the session: every
+        tab's rows say how many of their agent's texts are still unseen, so
+        the panels go out again when that changed.  Returns that, for each
+        agent named that has texts."""
+        changed = False
+        for agent, ranges in seen.items():
+            changed = mark_agent_seen(self.state, agent, ranges) or changed
+        if changed:
+            await self._broadcast_panels()
+        return {agent: agent_unseen(rec) for agent in seen
+                if (rec := self.state.bg_agent_texts.get(agent)) is not None}
 
     async def _message_dispatcher(self, *, gen: int) -> None:
         """Read SDK messages and route to turn queue or async handler.
@@ -8450,7 +8446,7 @@ class SDKBridge:
         state.current_todos = []
         state.current_turn_bg.clear()
         state.completed_panel_bg.clear()
-        state.bg_agent_texts.clear()
+        forget_agent_texts(state)
         state.next_bg_seq = 1
         self._initial_resume_id = None
         # With neither id left, _resume_target finds nothing to resume and
