@@ -120,7 +120,6 @@ def test_hard_kill_reaps_children_but_not_breakaway():
 def test_install_is_idempotent():
     assert proc_guard.install_process_reaper() is True
     assert proc_guard.install_process_reaper() is True
-    assert proc_guard.reaper_active() is True
     assert proc_guard.breakaway_flags() == proc_guard.CREATE_BREAKAWAY_FROM_JOB
 
 

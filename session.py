@@ -1356,11 +1356,6 @@ def _session_record_file(kind: str, session_id: str, config_dir: str | None) -> 
     return _orch2_state_dir(config_dir) / kind / f"{_sanitize_cwd(session_id)}.json"
 
 
-def session_cost_file(session_id: str, config_dir: str | None = None) -> Path:
-    """Where the hub keeps what it knows of *session_id*'s cost."""
-    return _session_record_file("costs", session_id, config_dir)
-
-
 def load_session_cost(session_id: str,
                       config_dir: str | None = None) -> dict[str, Any] | None:
     """What ``save_session_cost`` kept for *session_id*; None if nothing usable."""
@@ -2766,31 +2761,6 @@ def list_projects(config_dir: str | None = None) -> list[dict[str, Any]]:
         })
     out.sort(key=lambda p: p["newest_mtime"], reverse=True)
     return out
-
-
-def list_sessions(filter_cwd: str | None = None) -> list[dict[str, Any]]:
-    """Return all sessions on disk, newest first.
-
-    If *filter_cwd* is given, only include sessions whose project dir matches.
-    """
-    projects = claude_projects_dir()
-    if not projects.exists():
-        return []
-    sessions: list[dict[str, Any]] = []
-    for project in projects.iterdir():
-        if not project.is_dir():
-            continue
-        for jsonl in project.glob("*.jsonl"):
-            if _is_trim_session_file(jsonl) is not None:
-                continue
-            info = _parse_session_info(jsonl, project.name)
-            if info is None:
-                continue
-            if filter_cwd is not None and info.get("cwd") != filter_cwd:
-                continue
-            sessions.append(info)
-    sessions.sort(key=lambda s: s.get("mtime", 0.0), reverse=True)
-    return sessions
 
 
 def list_sessions_for_project(project_dir: Path) -> list[dict[str, Any]]:

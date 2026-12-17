@@ -567,7 +567,6 @@ def _cmd_debug(_payload: str, state: State, _config: Config) -> CommandResult:
         "pending_bell": state.pending_bell,
         "rate_limit_status": state.rate_limit_status,
         "inline_all_tools": state.inline_all_tools,
-        "panel_delay": state.panel_delay,
     }
     return CommandResult(messages=[_data_msg(info, label="debug")])
 

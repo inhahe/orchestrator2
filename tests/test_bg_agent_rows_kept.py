@@ -3,8 +3,8 @@ user dismisses it.
 
 What a background agent says is shown in its row of the background panel
 (--bg-agent-messages; test_bg_agent_texts.py).  A finished row went at the end
-of its grace period -- ``panel_grace`` (10 s) from when it was first shown,
-which an agent that ran longer than that has passed when it ends -- and what
+of its grace period -- ``PANEL_GRACE_S`` (10 s) from when it started, which
+an agent that ran longer than that has passed when it ends -- and what
 the agent said, its report among it, went with it.  Now a finished row whose
 agent said something stays, marked ``kept`` in the panels, until the user
 dismisses it: for the session, so every tab drops it, and a reload does not
@@ -52,7 +52,7 @@ def _agent(st: State, task_id: str = "a1", tu: str = AGENT_TU, *,
     grace, so its row would go when it ends -- and said *said*."""
     register_bg_task(st, task_id, "local_agent", f"agent {task_id}", tool_use_id=tu)
     entry = st.background_tasks[task_id]
-    entry["started_at"] = entry["first_shown_at"] = time.monotonic() - ran
+    entry["started_at"] = time.monotonic() - ran
     if said:
         keep_agent_text(st, tu, said)
 
@@ -82,11 +82,11 @@ def test_one_that_said_nothing_goes_with_its_grace_as_before():
     assert _finished(st) == {}
 
 
-def test_kept_with_no_grace_at_all():
-    """A State that shows finished rows for no time (``panel_grace`` 0)
-    still keeps one whose agent said something."""
+def test_kept_with_no_grace_at_all(monkeypatch):
+    """With no grace for finished rows (``PANEL_GRACE_S`` 0), one whose
+    agent said something is still kept."""
+    monkeypatch.setattr(tool_manager, "PANEL_GRACE_S", 0.0)
     st = State()
-    st.panel_grace = 0
     _agent(st)
     complete_bg_task(st, "a1", "completed")
 
@@ -133,7 +133,7 @@ def test_a_text_after_its_end_brings_its_row_back():
     row has gone with its grace."""
     br, st, sent = _bridge()
     asyncio.run(_send(br, _launch(), _started(), _launched()))
-    st.background_tasks["a1"]["first_shown_at"] -= 120
+    st.background_tasks["a1"]["started_at"] -= 120
     asyncio.run(_send(br, _updated("a1")))
     assert "a1" not in st.completed_panel_bg
 

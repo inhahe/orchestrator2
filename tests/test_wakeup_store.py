@@ -48,12 +48,17 @@ from wakeup_store import (                                 # noqa: E402
     lateness_budget,
     plan_restore,
     save_wakeup,
-    wakeup_file_for,
 )
 
 CWD = r"D:\proj"
 SID = "1aa74fb0-ca4e-42cb-80c3-ef7302fee0a4"
 NOW = 1_800_000_000.0
+
+
+def wakeup_file_for(cwd: str, session_id: str):
+    """The file the store keeps *session_id*'s wakeup in, for a test that
+    damages it."""
+    return wakeup_store._store.path_for(cwd, session_id)
 
 
 @pytest.fixture(autouse=True)

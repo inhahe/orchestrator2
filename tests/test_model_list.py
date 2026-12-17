@@ -88,30 +88,30 @@ def test_fetch_caches_live_list(monkeypatch):
     assert got is not None
     ids = [m for m, _ in got]
     assert ids == ["claude-opus-5", "claude-fable-5"]
-    # Cached for the non-blocking readers, and considered fresh.
+    # Cached for the non-blocking readers, and said to be live.
     assert [m for m, _ in config.get_known_models()] == ids
-    assert config.model_cache_is_stale() is False
+    assert config.model_list_source() == "live"
     _reset_cache()
 
 
-def test_stale_until_first_successful_fetch(monkeypatch):
-    """A never-loaded cache reports stale so /model can flag the fallback."""
+def test_the_fallback_until_first_successful_fetch(monkeypatch):
+    """A never-loaded cache says so, so /model can flag the fallback."""
     _reset_cache()
-    assert config.model_cache_is_stale() is True
+    assert config.model_list_source() == "builtin"
     # get_known_models still answers — with the hardcoded fallback.
     assert config.get_known_models() is config.KNOWN_MODELS
     _reset_cache()
 
 
-def test_cache_expires_after_ttl(monkeypatch):
-    """A long-lived hub must re-fetch, or a newly released model never appears."""
+def test_an_old_list_is_served_until_the_next_fetch(monkeypatch):
+    """Past the hourly refresh it is no longer live, but it is still what
+    is served until a fetch replaces it."""
     _reset_cache()
     _patch_fetch(monkeypatch, body=_MODELS_BODY)
     assert config.fetch_available_models() is not None
-    assert config.model_cache_is_stale() is False
     # Pretend the fetch happened more than a TTL ago.
     config._model_cache_at -= (config.MODEL_CACHE_TTL + 1.0)
-    assert config.model_cache_is_stale() is True
+    assert config.model_list_source() == "cache"
     # ...but the last good list is still what's served in the meantime.
     assert [m for m, _ in config.get_known_models()] == [
         "claude-opus-5", "claude-fable-5"]

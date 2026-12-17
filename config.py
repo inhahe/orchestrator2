@@ -436,13 +436,6 @@ def fetch_available_models(timeout: float = 6.0,
     return out
 
 
-def model_cache_is_stale() -> bool:
-    """True when the live model list has never loaded or has aged out."""
-    if _model_cache is None:
-        return True
-    return (time.monotonic() - _model_cache_at) > MODEL_CACHE_TTL
-
-
 #: How recently the list must have been fetched to count as *live*.
 #: Deliberately much shorter than MODEL_CACHE_TTL: "the cache has not aged
 #: out" and "this is what the API says right now" are different claims, and
@@ -613,10 +606,6 @@ class Config:
     max_dom_messages: int = 2000       # 0 = never trim old messages from the DOM
     # Closing a tab whose session is not resting idle asks first (--confirm-close).
     confirm_close: bool = False
-
-    # Panels
-    panel_delay: float = 0.0
-    panel_grace: float = 10.0
 
     # Bell
     bell_on: str = DEFAULT_BELL_EVENTS

@@ -179,6 +179,13 @@ def format_tool_result_msg(
 # Tool registration / completion
 # ---------------------------------------------------------------------------
 
+# How long, from when it started, a finished tool or background task stays on
+# its panel, marked as it ended: a glance's worth for one that took no time,
+# nothing for one that ran longer.  A background agent's row kept for what it
+# said stays past it, until the user dismisses it (bg_row_kept).
+PANEL_GRACE_S = 10.0
+
+
 def register_tool_use(
     state: State,
     tool_use_id: str,
@@ -192,10 +199,6 @@ def register_tool_use(
     state.next_tool_seq += 1
     started = time.monotonic()
 
-    first_shown: float | None = None
-    if state.panel_delay <= 0:
-        first_shown = started
-
     state.active_tools[tool_use_id] = {
         "name": name,
         "input": inp,
@@ -204,7 +207,6 @@ def register_tool_use(
         "parent_id": parent_id,
         "sub_trail": [] if name == "Task" else None,
         "current_sub_id": None,
-        "first_shown_at": first_shown,
     }
 
     # If this is a sub-tool of an active Task, link it.
@@ -262,23 +264,16 @@ def complete_tool(
     """
     active = state.active_tools.pop(tool_use_id, None)
 
-    # Panel grace: keep completed tool visible with ✓ for a while.
-    if (
-        active
-        and active.get("first_shown_at") is not None
-        and not active.get("parent_id")
-        and state.panel_grace > 0
-    ):
-        shown_for = time.monotonic() - active["first_shown_at"]
-        if shown_for < state.panel_grace:
-            grace_end = active["first_shown_at"] + state.panel_grace
-            state.completed_panel_tools[tool_use_id] = {
-                **active,
-                "completed_at": time.monotonic(),
-                "grace_end": grace_end,
-                "is_error": is_error,
-                "duration": time.monotonic() - active["started_at"],
-            }
+    # Panel grace: a completed tool stays on the panel, with ✓, until
+    # PANEL_GRACE_S after it started -- not at all, one that ran longer:
+    # state_to_panels_dict drops it once that has passed.
+    if active and not active.get("parent_id"):
+        state.completed_panel_tools[tool_use_id] = {
+            **active,
+            "grace_end": active["started_at"] + PANEL_GRACE_S,
+            "is_error": is_error,
+            "duration": time.monotonic() - active["started_at"],
+        }
 
     # Clear parent Task's "currently running sub-tool" pointer.
     if active and active.get("parent_id"):
@@ -332,17 +327,12 @@ def register_bg_task(
     state.next_bg_seq += 1
     started = time.monotonic()
 
-    first_shown: float | None = None
-    if state.panel_delay <= 0:
-        first_shown = started
-
     entry = {
         "seq": seq,
         "name": name,
         "task_type": task_type,
         "started_at": started,
         "tool_use_id": tool_use_id,
-        "first_shown_at": first_shown,
         "ended_at": None,
         "status": None,
         "summary": None,
@@ -417,22 +407,20 @@ def complete_bg_task(
 
     # Shown finished for the rest of its grace -- or, a background agent
     # that said something, until the user dismisses it (bg_row_kept).
-    if ((entry.get("first_shown_at") is not None and state.panel_grace > 0)
-            or bg_row_kept(state, entry)):
-        _show_finished(state, task_id, entry)
+    _show_finished(state, task_id, entry)
 
     return entry
 
 
 def _show_finished(state: State, task_id: str, entry: dict[str, Any]) -> None:
     """Put the ended task *entry* in the background panel as a finished row,
-    there until the end of its grace period -- ``panel_grace`` from when it
-    was first shown, which a task that ran longer than that has passed --
-    unless it is kept for what its agent said (``bg_row_kept``)."""
+    there until the end of its grace period -- ``PANEL_GRACE_S`` from when it
+    started, which a task that ran longer than that has passed -- unless it
+    is kept for what its agent said (``bg_row_kept``)."""
     ended = entry.get("ended_at") or time.monotonic()
     state.completed_panel_bg[task_id] = {
         **entry,
-        "grace_end": (entry.get("first_shown_at") or ended) + state.panel_grace,
+        "grace_end": entry["started_at"] + PANEL_GRACE_S,
         "duration": ended - entry["started_at"],
     }
 

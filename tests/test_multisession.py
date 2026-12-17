@@ -861,17 +861,19 @@ def test_external_password_resolution_precedence(monkeypatch):
     monkeypatch.delenv("ORCH2_EXTERNAL_PASSWORD", raising=False)
     monkeypatch.setenv("ORCH2_EXTERNAL_ACCESS", "on")
 
+    def password(cfg):
+        """What the middleware is given to enforce (create_app)."""
+        return server._resolve_external_auth(cfg).password
+
     # 1. Nothing specified → no password at all, so nobody gets in.
-    assert server._resolve_external_password(parse_args([])) is None
+    assert password(parse_args([])) is None
 
     # 2. Env var set, no flag → env var supplies it.
     monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", "from-env")
-    assert server._resolve_external_password(parse_args([])) == "from-env"
+    assert password(parse_args([])) == "from-env"
 
     # 3. Explicit flag beats the env var.
-    cfg = parse_args(["--external-password", "from-flag"])
-    assert server._resolve_external_password(cfg) == "from-flag"
+    assert password(parse_args(["--external-password", "from-flag"])) == "from-flag"
 
     # 4. An empty flag is not a password.
-    assert server._resolve_external_password(
-        parse_args(["--external-password", ""])) is None
+    assert password(parse_args(["--external-password", ""])) is None

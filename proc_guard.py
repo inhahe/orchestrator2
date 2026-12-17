@@ -179,11 +179,6 @@ def install_process_reaper() -> bool:
         return False
 
 
-def reaper_active() -> bool:
-    """True when :func:`install_process_reaper` succeeded."""
-    return _reaper_installed
-
-
 def breakaway_flags() -> int:
     """``creationflags`` bits for a child that must outlive this server.
 

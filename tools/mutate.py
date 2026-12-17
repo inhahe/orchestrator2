@@ -11511,17 +11511,17 @@ MODELREFUSED_MUTATIONS = [
 # A finished background agent that said something keeps its row until the
 # user dismisses it; the agents kept are bounded by the rows they are shown in.
 BGKEPT_MUTATIONS = [
-    ("a finished agent's row goes with its grace, said or not",
-     "            or bg_row_kept(state, entry)):\n",
-     "            or False):\n"),
+    ("a finished task gets no finished row",
+     "    _show_finished(state, task_id, entry)\n\n    return entry\n",
+     "\n    return entry\n"),
 
     ("an agent that starts again has its finished row as well",
      "    state.completed_panel_bg.pop(task_id, None)\n\n    return seq\n",
      "\n    return seq\n"),
 
-    ("a finished row's grace runs from its end, not from when it was shown",
-     "        \"grace_end\": (entry.get(\"first_shown_at\") or ended) + state.panel_grace,\n",
-     "        \"grace_end\": ended + state.panel_grace,\n"),
+    ("a finished row's grace runs from its end, not from its start",
+     "        \"grace_end\": entry[\"started_at\"] + PANEL_GRACE_S,\n",
+     "        \"grace_end\": ended + PANEL_GRACE_S,\n"),
 
     ("a text after its agent's end leaves its row gone",
      "                and not entry.get(\"dismissed\")):\n            _show_finished(state, task_id, entry)\n",
@@ -11722,6 +11722,21 @@ BGKEPT_PAGE_MUTATIONS = [
     ("a row dismissed in another tab stays in this one",
      "    if (type === 'bg_agent_dismissed') {\n      Panels.agentDismissed(msg);\n      return;\n    }\n",
      ""),
+]
+
+# How long a finished tool stays on its panel: PANEL_GRACE_S from its start.
+PANELGRACE_MUTATIONS = [
+    ("a completed tool is not shown finished at all",
+     "    if active and not active.get(\"parent_id\"):\n        state.completed_panel_tools[tool_use_id] = {\n",
+     "    if False:\n        state.completed_panel_tools[tool_use_id] = {\n"),
+
+    ("a tool an agent ran is shown finished on the panel",
+     "    if active and not active.get(\"parent_id\"):\n        state.completed_panel_tools[tool_use_id] = {\n",
+     "    if active:\n        state.completed_panel_tools[tool_use_id] = {\n"),
+
+    ("a completed tool's grace runs from its end",
+     "            \"grace_end\": active[\"started_at\"] + PANEL_GRACE_S,\n",
+     "            \"grace_end\": time.monotonic() + PANEL_GRACE_S,\n"),
 ]
 
 TARGETS = {
@@ -12276,6 +12291,8 @@ TARGETS = {
                      BGKEPT_PANEL_MUTATIONS, "node"),
     "bgkept-page": ("static/app.js", "tests/bg_agent_texts.test.js",
                     BGKEPT_PAGE_MUTATIONS, "node"),
+    "panelgrace": ("tool_manager.py", "tests/test_panel_grace.py",
+                   PANELGRACE_MUTATIONS, "pytest"),
 }
 
 

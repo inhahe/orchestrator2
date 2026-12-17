@@ -388,10 +388,10 @@ def test_the_status_ticker_does_not_carry_them():
     assert state_to_status_dict(state, br.config)["bg_agent_messages"] is True
 
 
-def test_an_ended_agents_row_names_its_tool_use():
+def test_an_ended_agents_row_names_its_tool_use(monkeypatch):
     """So that its texts stay in its row while the row is shown."""
+    monkeypatch.setattr(tool_manager, "PANEL_GRACE_S", 60.0)
     st = State()
-    st.panel_grace = 60
     tool_manager.register_bg_task(st, "a1", "local_agent", "sleeper",
                                   tool_use_id=AGENT_TU)
     tool_manager.complete_bg_task(st, "a1", "completed")

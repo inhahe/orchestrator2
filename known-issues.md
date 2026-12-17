@@ -1,21 +1,54 @@
 # Known issues / tech debt — orchestrator2
 
-## More code that nothing calls — OPEN (found 2026-12-16)
+## More code that nothing calls — FIXED (2026-12-16)
 
 Found by a scan for top-level functions no other file names, while deleting
 `tool_manager`'s `/show` helpers; left out of that batch, as asked, for a
 batch of its own. Called by nothing at all: `server._try_shutdown_old_server`,
 `session.list_sessions`, `session.session_cost_file`. Called only by tests,
 which pin code the hub never runs: `config.model_cache_is_stale`,
-`proc_guard.reaper_active`, `server._resolve_external_password` (check
-whether the external-access path resolves its password some other way, in
-which case the test pins a copy) and `wakeup_store.wakeup_file_for`. And
-configurability nothing sets: `Config.panel_delay` and `Config.panel_grace`
-have no flag, so `panel_delay` is always 0 -- every task's `first_shown_at`
-is set at once, and its None branches (`register_bg_task`,
-`complete_bg_task`, `_show_finished`) never run. The fix is to delete each,
-with the tests that exist only for it, after checking it is not reached by
-name (a route, a `getattr`).
+`proc_guard.reaper_active`, `server._resolve_external_password` and
+`wakeup_store.wakeup_file_for`. And configurability nothing sets:
+`Config.panel_delay` and `Config.panel_grace` had no flag, so `panel_delay`
+was always 0 -- every task's `first_shown_at` was set at once, and its None
+branches never ran.
+
+Fixed: each was traced to where it lost its last caller, and none was a lost
+wire-up, so all are deleted. Nothing reaches any of them by name.
+
+- `_try_shutdown_old_server`: a `--detach` launch on a busy port shut the old
+  server down and took the port. 800f68c (2026-04-28) removed its only call
+  on purpose -- the README was rewritten the same day to say a busy port now
+  picks a free one -- and left the function behind. The central hub has since
+  replaced the whole idea.
+- `list_sessions`: never called, even in the initial commit; it came over
+  from the single-file orchestrator. `list_sessions_for_project` does the job.
+- `session_cost_file`: adb61a0 (2026-10-16) moved its callers onto
+  `_session_record_file`, which the cost and compaction records share.
+- `model_cache_is_stale`: f544fc1 (2026-09-22) replaced it on purpose with
+  `model_list_source`, because "the cache has not aged out" had shown a
+  41-minute-old list as live. Its tests now check `model_list_source`, which
+  is what `/model` reads.
+- `reaper_active`: unused from the day the module entered git. The hub ignores
+  `install_process_reaper`'s result, and `breakaway_flags` reads the flag
+  itself.
+- `_resolve_external_password`: a copy, not a lost wire-up. 8572a6c
+  (2026-09-07) moved `create_app` onto `_resolve_external_auth`, whose
+  `.password` the middleware is given and which also logs the three states.
+  The wrapper stayed for one test. That test's precedence cases (flag over
+  environment, an empty flag is none) now run against `_resolve_external_auth`,
+  as `test_external_access_policy.py` does: the property was not covered
+  anywhere else.
+- `wakeup_file_for`: c6315e3 (2026-10-21) moved the wakeup files into
+  `RecordStore`, and with that its callers inside `wakeup_store`. The tests
+  that damage a record on purpose now ask the store for its path.
+- `panel_delay` / `panel_grace`: 1994780 (2026-04-28, day one) removed their
+  flags on purpose, with the other panel flags, when the web page got panels
+  of its own. They are now `tool_manager.PANEL_GRACE_S` (10 s from when a
+  task or tool started), and `first_shown_at` is gone with its None branches.
+  `/debug` no longer reports `panel_delay`. The tools panel's grace, untested
+  until now, has `tests/test_panel_grace.py` and the mutation target
+  `panelgrace`.
 
 ## `/thinking off` was lost by `/move` and by the reopen after a usage limit — FIXED (2026-12-16)
 

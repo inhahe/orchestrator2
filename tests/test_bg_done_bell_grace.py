@@ -40,6 +40,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import sdk_bridge                              # noqa: E402
+import tool_manager                            # noqa: E402
 from config import Config                      # noqa: E402
 from sdk_bridge import SDKBridge               # noqa: E402
 from state import State                        # noqa: E402
@@ -251,7 +252,7 @@ def test_the_completion_path_defers_rather_than_ringing_inline(monkeypatch):
     async def go():
         br, sent = _bridge()
         st = br.state
-        st.background_tasks["t1"] = {"seq": 1, "name": "Boot test", "status": "running"}
+        tool_manager.register_bg_task(st, "t1", "local_bash", "Boot test")
         await br._announce_bg_completion(
             task_id="t1", status="completed", summary=None, output_file=None,
             source="task_updated")

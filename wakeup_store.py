@@ -88,11 +88,6 @@ def _valid(rec: Any) -> bool:
 _store = RecordStore(lambda: _state_dir(), _valid)
 
 
-def wakeup_file_for(cwd: str, session_id: str) -> Path:
-    """One file per session, named like the prompt queue's."""
-    return _store.path_for(cwd, session_id)
-
-
 def save_wakeup(cwd: str, session_id: str | None, *, due_at: float,
                 prompt: str, armed_at: float | None = None,
                 config_dir: str | None = None) -> None:

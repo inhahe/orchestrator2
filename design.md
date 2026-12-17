@@ -2508,8 +2508,9 @@ task, and would only push out agents that have one. `/clear` drops the copy,
 and tells the tabs to drop theirs (an empty `bg_agent_texts`).
 
 **A finished agent that said something keeps its row until it is
-dismissed.** A finished row goes at the end of its grace period, `panel_grace`
-(10 s) from when it was first shown -- at once, for a task that ran longer --
+dismissed.** A finished row goes at the end of its grace period,
+`tool_manager.PANEL_GRACE_S` (10 s) from when it started -- at once, for a
+task that ran longer --
 and what an agent said went with it, its report among it. Now a finished
 agent's row whose texts are kept stays (`state.bg_row_kept`, read where
 finished rows expire: `state_to_panels_dict`, which the status ticker's

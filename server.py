@@ -3755,11 +3755,6 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
     return ExternalAuthPolicy(True, password, None)
 
 
-def _resolve_external_password(config: Config | None) -> str | None:
-    """The password the middleware should enforce, or None to refuse everyone."""
-    return _resolve_external_auth(config).password
-
-
 # ---------------------------------------------------------------------------
 # Static files — serve the web UI
 # ---------------------------------------------------------------------------
@@ -7561,67 +7556,6 @@ async def _run_graphify_cli(ws: WebSocket, payload: str) -> None:
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
-
-def _try_shutdown_old_server(port: int) -> None:
-    """Shut down an existing server on *port*.
-
-    Tries the graceful ``/api/shutdown`` endpoint first.  If that fails
-    (e.g. old server is running code without the endpoint), falls back
-    to killing the process that owns the port via ``taskkill`` on
-    Windows or ``fuser`` on Linux/macOS.
-    """
-    import urllib.request
-    import urllib.error
-    import time as _time
-
-    # --- Attempt 1: HTTP graceful shutdown ---
-    url = f"http://localhost:{port}/api/shutdown"
-    try:
-        req = urllib.request.Request(url, method="POST", data=b"")
-        urllib.request.urlopen(req, timeout=3)
-        print(f"Shut down old server on port {port}.")
-        _time.sleep(1.5)
-        return
-    except Exception:
-        pass
-
-    # --- Attempt 2: kill the process holding the port ---
-    import subprocess
-    if sys.platform == "win32":
-        try:
-            # netstat -ano finds PIDs listening on the port.
-            out = subprocess.check_output(
-                ["netstat", "-ano", "-p", "TCP"],
-                text=True, timeout=5,
-            )
-            for line in out.splitlines():
-                parts = line.split()
-                if len(parts) >= 5 and f":{port}" in parts[1] and parts[3] == "LISTENING":
-                    pid = parts[4]
-                    subprocess.call(
-                        ["taskkill", "/F", "/PID", pid],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=5,
-                    )
-                    print(f"Killed old process {pid} on port {port}.")
-                    _time.sleep(1)
-                    return
-        except Exception:
-            pass
-    else:
-        try:
-            subprocess.call(
-                ["fuser", "-k", f"{port}/tcp"],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=5,
-            )
-            print(f"Killed old process on port {port}.")
-            _time.sleep(1)
-        except Exception:
-            pass
-
 
 # Third-party modules the serving process cannot start without, mapped to the
 # distribution that provides them.  ``graphifyy`` is deliberately absent: it is

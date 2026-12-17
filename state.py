@@ -852,10 +852,8 @@ class State:
     show_thinking: bool = False
     thinking_enabled: bool = True
     show_tasks: str = "compact"
-    panel_delay: float = 0.0
-    panel_grace: float = 10.0
 
-    # Panel completed-task grace state
+    # Panel completed-task grace state (tool_manager.PANEL_GRACE_S)
     completed_panel_tools: dict[str, dict[str, Any]] = field(default_factory=dict)
     completed_panel_bg: dict[str, dict[str, Any]] = field(default_factory=dict)
 
@@ -952,8 +950,6 @@ def init_state_from_config(config: Config) -> State:
         show_thinking=config.show_thinking,
         thinking_enabled=not config.no_thinking,
         show_tasks=config.show_tasks,
-        panel_delay=config.panel_delay,
-        panel_grace=config.panel_grace,
         bell_events=parse_bell_events(config.bell_on),
         agent_name=getattr(config, "agent_name", None),
         agent_labels=dict(getattr(config, "agent_labels", None) or {}),
