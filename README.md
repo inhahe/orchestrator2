@@ -282,9 +282,11 @@ You can also give the password itself, `--external-password "<password>"` or
 `ORCH2_EXTERNAL_PASSWORD=<password>`, but a command line can be read by every
 program running on the machine. Of the four, the first given wins, in this
 order: `--external-password`, `--external-password-file` (giving both is an
-error), `ORCH2_EXTERNAL_PASSWORD`, `ORCH2_EXTERNAL_PASSWORD_FILE`. However it
-was given, `--detach` and ⟳ Restart pass it to the hub they start without
-putting it on that hub's command line.
+error), `ORCH2_EXTERNAL_PASSWORD`, `ORCH2_EXTERNAL_PASSWORD_FILE`. The hub
+takes both variables out of its environment as it starts, so nothing it runs
+inherits them: not Claude, not the commands Claude runs, not an MCP server.
+However it was given, `--detach` and ⟳ Restart pass it to the hub they start
+without putting it on that hub's command line.
 
 Setting only one keeps external access **disabled**: turning it on without a
 password is refused with a warning (in the startup log, in `/status`, and in

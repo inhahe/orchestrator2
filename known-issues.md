@@ -84,7 +84,7 @@ was changed in it: the running hub writes to it. Scrub those lines, or
 delete the file, once that hub has stopped -- and change the password if
 the file has been anywhere but this machine.
 
-## The external password comes only from the command line or an inherited environment variable — PARTLY FIXED: a file, and handed on off the command line (2026-12-17)
+## The external password comes only from the command line or an inherited environment variable — FIXED (2026-12-17)
 
 `server._resolve_external_auth` takes the password from
 `--external-password`, else `ORCH2_EXTERNAL_PASSWORD`; there is no file
@@ -110,7 +110,15 @@ command line.
 * Fixed: the hand-off. A `--detach` child's and a ⟳ Restart replacement's
   command lines leave both password flags off, and the new hub is given the
   file's path, else the value, in its environment.
-* Open: the variable is still inherited.
+* Fixed: inheritance. `parse_args` takes `ORCH2_EXTERNAL_PASSWORD` and
+  `ORCH2_EXTERNAL_PASSWORD_FILE` out of the environment first thing,
+  whichever wins, so no CLI, hook, MCP server or agent's command gets them.
+
+Still to do, by the user: a hub started before this fix has the password on
+its command line for as long as it runs, and a ⟳ Restart of it, run by its
+old code, puts it on the replacement's once more (that replacement's own
+restarts no longer do). Relaunch it with `--external-password-file`, and
+take the password out of the launcher that starts it.
 
 ## A detached hub's command line said both --no-auto-shutdown and --auto-shutdown — FIXED (2026-12-17)
 

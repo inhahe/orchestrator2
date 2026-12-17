@@ -264,6 +264,95 @@ def test_status_without_a_hub_does_not_guess(monkeypatch):
     assert commands._external_access_summary() == "unknown"
 
 
+# ---------------------------------------------------------------------------
+# Nothing the hub starts inherits it
+# ---------------------------------------------------------------------------
+
+def test_the_launch_takes_both_variables_out_of_its_environment(monkeypatch, tmp_path):
+    """And keeps the password: the hub still enforces it."""
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", PW)
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(tmp_path / "pw.txt"))
+    cfg = parse_args(["--external-access", "on"])
+    assert "ORCH2_EXTERNAL_PASSWORD" not in os.environ
+    assert "ORCH2_EXTERNAL_PASSWORD_FILE" not in os.environ
+    assert server._resolve_external_auth(cfg).password == PW
+
+
+@pytest.mark.parametrize("argv", [
+    ["--external-password", OTHER],
+    ["--external-password-file", "elsewhere.txt"],
+])
+def test_they_are_taken_out_whichever_wins(monkeypatch, tmp_path, argv):
+    """A variable a flag outranks is still the password, to whoever reads it."""
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", PW)
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(tmp_path / "pw.txt"))
+    parse_args(argv)
+    assert not {"ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"} & set(os.environ)
+
+
+def test_a_file_named_by_the_variable_is_still_read(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(_pw_file(tmp_path, PW)))
+    cfg = parse_args(["--external-access", "on"])
+    assert "ORCH2_EXTERNAL_PASSWORD_FILE" not in os.environ
+    assert server._resolve_external_auth(cfg).password == PW
+
+
+def test_a_process_the_hub_starts_does_not_inherit_it(monkeypatch, tmp_path):
+    """Every process the hub starts inherits its environment, or a copy of it
+    (account.child_env): an agent's command, git, graphify, the pickers, the
+    login and logout CLIs.  One of each, for real."""
+    import json
+    import subprocess
+
+    import account
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", PW)
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(tmp_path / "pw.txt"))
+    parse_args(["--external-access", "on"])
+    show_env = [sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"]
+    for env in (None, account.child_env(), account.child_env(str(tmp_path))):
+        out = subprocess.run(show_env, capture_output=True, text=True, timeout=60,
+                             env=env, encoding="utf-8")
+        child = json.loads(out.stdout)
+        assert not {"ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"} & set(child)
+        assert PW not in out.stdout
+
+
+def test_the_sessions_cli_is_started_without_it(monkeypatch):
+    """The SDK starts each session's CLI with this process's environment
+    under the options' env, so its hooks, MCP servers and every command an
+    agent runs would inherit the password from it.  The real SDK, up to the
+    point where it would start the process."""
+    import asyncio
+    import dataclasses
+
+    from claude_agent_sdk._internal.transport import subprocess_cli
+    from sdk_bridge import SDKBridge
+    from state import init_state_from_config
+
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", PW)
+    cfg = parse_args(["--external-access", "on"])
+
+    async def broadcast(_msg):
+        pass
+
+    bridge = SDKBridge(config=cfg, state=init_state_from_config(cfg),
+                       broadcaster=broadcast)
+    options = dataclasses.replace(bridge._make_options(), cli_path=sys.executable)
+    seen = {}
+
+    async def open_process(cmd, **kw):
+        seen["env"] = kw["env"]
+        raise OSError("not started: a test")
+
+    monkeypatch.setattr(subprocess_cli.anyio, "open_process", open_process)
+    monkeypatch.setenv("CLAUDE_AGENT_SDK_SKIP_VERSION_CHECK", "1")
+    with pytest.raises(Exception):
+        asyncio.run(subprocess_cli.SubprocessCLITransport("", options).connect())
+    assert seen.get("env"), "the SDK never got as far as starting the CLI"
+    assert "ORCH2_EXTERNAL_PASSWORD" not in seen["env"]
+    assert PW not in seen["env"].values()
+
+
 def _startup_log(monkeypatch, caplog, policy, argv=()):
     """What a hub launched with *argv* logs at startup when it resolves
     *policy*."""

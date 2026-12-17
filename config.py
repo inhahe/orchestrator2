@@ -740,9 +740,17 @@ def _launch_external_password(flag: str | None,
     *flag* and *file_flag* are the two flags as argparse gave them (None: not
     given).  A blank flag is given, and means no password; a blank variable is
     not, as an empty one is unset in a shell.
+
+    Both variables are **consumed**, whichever wins, as ``ORCH2_AGENT_NAME``
+    is, and before main() starts anything.  Left in the environment, the
+    password would be inherited by everything the hub starts -- each session's
+    CLI, its hooks and MCP servers, every command an agent runs -- and one
+    ``env`` or ``set`` would print it into a transcript.  The file's path
+    would point the way to it.  A hub this one starts is handed the one that
+    won in its own environment instead (server._hand_password_over).
     """
-    env_value = os.environ.get(EXTERNAL_PASSWORD_ENV)
-    env_file = os.environ.get(EXTERNAL_PASSWORD_FILE_ENV)
+    env_value = os.environ.pop(EXTERNAL_PASSWORD_ENV, None)
+    env_file = os.environ.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
     if flag is not None:
         return flag, None
     if file_flag is None and (env_value or "").strip():
@@ -1433,6 +1441,9 @@ def parse_args(argv: list[str] | None = None) -> Config:
     )
 
     args = ap.parse_args(argv)
+    # First: it takes the password's variables out of the environment.
+    external_password, external_password_file = _launch_external_password(
+        args.external_password, args.external_password_file)
 
     # --list-models: print available models and exit.  Prefer the live list
     # from the API; fall back to the hardcoded set if it can't be fetched.
@@ -1454,8 +1465,6 @@ def parse_args(argv: list[str] | None = None) -> Config:
     if compact_at is None:
         compact_at = default_compact_at(args.model)
     no_compact = True if args.no_compact is None else args.no_compact
-    external_password, external_password_file = _launch_external_password(
-        args.external_password, args.external_password_file)
 
     return Config(
         initial_prompt=args.initial_prompt,

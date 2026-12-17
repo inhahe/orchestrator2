@@ -6697,6 +6697,22 @@ now have re-read a file that may have changed since: a password rotated in
 the file takes effect at the next start or ⟳ Restart, and `/status` says what
 is enforced until then.
 
+**Nothing the hub starts inherits it.** `_launch_external_password` *pops*
+both variables, whichever wins, as `ORCH2_AGENT_NAME` and
+`ANTHROPIC_API_KEY` are popped, and `parse_args` calls it first thing, before
+`main()` starts any process. Every process the hub starts gets its
+environment as it is then, or a copy (`account.child_env`): the SDK merges
+`os.environ` under `options.env` when it starts each session's CLI (and the
+`/btw` fork's), and the CLI passes it on to its hooks, MCP servers and every
+command an agent runs; the login, logout and picker processes, `git` and
+graphify likewise, and the next hub, which is handed the password on its
+own (below). Left there, one `env` or `set`
+in a session printed the password into a transcript. The value lives on in
+the `Config` and in the policy `build_app` resolves, and nothing reads the
+variables again: `_resolve_external_auth` reads the `Config`, and `/status`
+the policy. (What this stops is inheritance. A process of the same user that
+goes looking can still read the hub's memory, or the file.)
+
 **The next hub is given it in its environment, never on its command line.**
 A `--detach` launch hands off to a headless child, and ⟳ Restart to a
 replacement, both started with the launch's own flags (§10a). Those flags

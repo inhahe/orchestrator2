@@ -9311,7 +9311,9 @@ def main() -> None:
 
     # Parse args early so we can get the port and store for startup().
     # Via _parse_args_or_report so a bad flag cannot fail silently under the
-    # tray launcher — see _report_launch_failure.
+    # tray launcher — see _report_launch_failure.  It also takes the external
+    # password's variables out of the environment, before anything here
+    # starts a process that would inherit them.
     config = _parse_args_or_report()
     if config.cwd_given:
         sys.argv[:] = _with_launch_cwd(sys.argv, config.cwd)

@@ -27,8 +27,8 @@ Targets:
   extpass-   config.py, server.py, commands.py x test_external_password.py
    config/   where the external password comes from (a file, the flags,
    server/   the variables), what is said of a file that gives none, and
-   commands  that the next hub gets it in its environment, never on its
-             command line
+   commands  that nothing the hub starts inherits it, and that the next
+             hub gets it in its environment, never on its command line
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -12817,7 +12817,8 @@ LAUNCHSECRET_MUTATIONS = [
 ]
 
 # Where the external password comes from: which of the two flags and two
-# variables wins, and the file made absolute.  tests/test_external_password.py.
+# variables wins, the file made absolute, and both variables taken out of the
+# environment every child inherits.  tests/test_external_password.py.
 EXTPASS_CONFIG_MUTATIONS = [
     ("both flags may be given at once",
      "    password_flags = ap.add_mutually_exclusive_group()\n",
@@ -12842,6 +12843,13 @@ EXTPASS_CONFIG_MUTATIONS = [
     ("the value is written in the Config's repr",
      "    external_password: str | None = field(default=None, repr=False)\n",
      "    external_password: str | None = None\n"),
+
+    ("the password's variable is left for every child to inherit",
+     "    env_value = os.environ.pop(EXTERNAL_PASSWORD_ENV, None)\n",
+     "    env_value = os.environ.get(EXTERNAL_PASSWORD_ENV)\n"),
+    ("the file's variable is left for every child to inherit",
+     "    env_file = os.environ.pop(EXTERNAL_PASSWORD_FILE_ENV, None)\n",
+     "    env_file = os.environ.get(EXTERNAL_PASSWORD_FILE_ENV)\n"),
 ]
 
 # Reading the external password file, what is said of it, and handing the
