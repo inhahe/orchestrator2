@@ -6708,6 +6708,16 @@ SESSIONJOB_BRIDGE_MUTATIONS = [
 # Every anchor here contains a real newline, which its own entry below spells
 # as an escape, so no anchor can match the list that names it.
 MUTATE_TOOL_MUTATIONS = [
+    ("a node suite passes on its exit code alone",
+     "        if p.returncode != 0 or (runner == \"node\" and not _all_passed(_decoded(p.stdout))):\n",
+     "        if p.returncode != 0:\n"),
+    ("a summary anywhere in a suite's output counts",
+     "    m = re.fullmatch(r\"(\\d+)/(\\d+) passed\", lines[-1].strip()) if lines else None\n",
+     "    m = re.search(r\"(\\d+)/(\\d+) passed\", output)\n"),
+    ("a summary of tests that failed counts",
+     "    return bool(m) and int(m.group(1)) == int(m.group(2)) > 0\n",
+     "    return bool(m)\n"),
+
     ("the sweep mutates the project, not the copy -- the report",
      "            survivors += sweep(label, src_rel, test_rel, mutations, runner,\n"
      "                               root=scratch)\n",
@@ -14665,11 +14675,14 @@ def run(runner: str, test_rel: str, root: Path, timeout: float = 300.0, *,
 
 
 def _all_passed(output: str) -> bool:
-    """Whether a node suite's *output* has its "<n>/<n> passed" summary,
-    every test passed.  A suite one of whose tests awaits something that
-    never settles stops before it, yet exits 0 -- node exits once nothing is
-    left to wait on -- whatever it printed failed before that."""
-    m = re.search(r"(\d+)/(\d+) passed", output)
+    """Whether a node suite's standard *output* ends in its "<n>/<n> passed"
+    summary, every test passed -- the rule tests/test_frontend_js.py holds a
+    suite to.  A suite one of whose tests awaits what never settles stops
+    before its summary, yet exits 0 (node exits once nothing is left to wait
+    on), whatever it printed failed before; and a test may print such a line
+    of its own: the summary is the runner's last line."""
+    lines = output.strip().splitlines()
+    m = re.fullmatch(r"(\d+)/(\d+) passed", lines[-1].strip()) if lines else None
     return bool(m) and int(m.group(1)) == int(m.group(2)) > 0
 
 

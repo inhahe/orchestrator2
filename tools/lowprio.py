@@ -70,6 +70,9 @@ def main() -> int:
     args = sys.argv[1:]
     log_path = None
     if args[:1] == ["--log"]:
+        if len(args) < 2 or args[1] == "--":
+            print(__doc__, file=sys.stderr)
+            return 2
         log_path, args = args[1], args[2:]
     if args[:1] == ["--"]:
         args = args[1:]
@@ -80,6 +83,10 @@ def main() -> int:
     lines = [f"self {me.pid}: {lower(me)}"]
     proc = subprocess.Popen(args, creationflags=subprocess.IDLE_PRIORITY_CLASS)
     seen: set[tuple[int, float]] = set()
+    # How often each process raised itself again: said once in the log, with
+    # its count at the end -- a process that keeps doing it, or one that can
+    # be read but not lowered, would add a line a sweep for the job's life.
+    raised: dict[tuple[int, float], int] = {}
     stop = threading.Event()
 
     def sweep() -> None:
@@ -95,8 +102,11 @@ def main() -> int:
                     # A process can raise its own priority after we lowered
                     # it (Chromium's GPU process does): lower it again.
                     if p.nice() != psutil.IDLE_PRIORITY_CLASS:
-                        lines.append(f"{p.pid} {p.name()} raised itself to "
-                                     f"{p.nice()}: {lower(p)}")
+                        was = p.nice()
+                        done = lower(p)
+                        raised[key] = raised.get(key, 0) + 1
+                        if raised[key] == 1:
+                            lines.append(f"{p.pid} {p.name()} raised itself to {was}: {done}")
                     continue
                 seen.add(key)
                 lines.append(f"{p.pid} {p.name()}: {lower(p)}")
@@ -113,6 +123,8 @@ def main() -> int:
     rc = proc.wait()
     stop.set()
     t.join(2)
+    lines.extend(f"{pid} raised itself {n} times in all"
+                 for (pid, _created), n in raised.items() if n > 1)
     lines.append(f"exit {rc}")
     if log_path:
         with open(log_path, "a", encoding="utf-8") as f:

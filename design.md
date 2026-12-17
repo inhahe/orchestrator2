@@ -4791,7 +4791,11 @@ test nothing), the second against a fake WebSocket and a manual clock so the
 backoff is steppable. `pytest tests/` picks up every `tests/*.test.js`
 automatically via `tests/test_frontend_js.py` (skipped if `node` or
 `node_modules/` is absent; `python tools/npm_install.py` provides jsdom, the
-repo's only JS dependency and a test-only one: section 10).
+repo's only JS dependency and a test-only one: section 10). A suite passes
+there, and in the mutation sweep (`mutate.run`), only if it exits 0 *and*
+its last line of output is its "<n>/<n> passed" summary, every test
+passed: a test that awaits what never settles stops the runner before its
+summary, and node, with nothing left to wait on, exits 0 all the same.
 
 Every mechanism above is pinned by a **mutation sweep**, `tools/mutate.py`
 (targets `chat` and `app`; the `reconnect` target of section 6d rides the same

@@ -35,17 +35,19 @@ def test_frontend_suites_are_discovered():
     assert SUITES, "no tests/*.test.js found -- the JS suites are not running"
 
 
-def _run(suite: str, out: Path) -> tuple[int, str]:
-    """Run *suite* under node: (its exit code, what it printed).  What it
-    prints goes to the file *out*, not a pipe, and is read once node has
-    exited: a pipe's handle that a process started meanwhile inherits stays
-    open after node exits (Windows), and a run reading the pipe would then
-    wait out its timeout and lose what node said.  Read as UTF-8, which is
-    what node writes."""
-    with open(out, "wb") as f:
+def _run(suite: str, out: Path, err: Path) -> tuple[int, str, str]:
+    """Run *suite* under node: (its exit code, what it printed, and what it
+    printed to stderr).  Each goes to a file, *out* and *err*, not a pipe,
+    and is read once node has exited: a pipe's handle that a process
+    started meanwhile inherits stays open after node exits (Windows), and a
+    run reading the pipe would then wait out its timeout and lose what node
+    said.  Apart, so that nothing on stderr comes after the summary.  Read
+    as UTF-8, which is what node writes."""
+    with open(out, "wb") as f, open(err, "wb") as e:
         proc = subprocess.run([_node(), str(ROOT / "tests" / suite)], cwd=str(ROOT),
-                              stdout=f, stderr=subprocess.STDOUT, timeout=300)
-    return proc.returncode, out.read_text(encoding="utf-8", errors="replace")
+                              stdout=f, stderr=e, timeout=300)
+    return (proc.returncode, out.read_text(encoding="utf-8", errors="replace"),
+            err.read_text(encoding="utf-8", errors="replace"))
 
 
 @pytest.mark.skipif(_node() is None, reason="node is not installed")
@@ -54,12 +56,18 @@ def test_frontend_js_suite(suite: str, tmp_path: Path):
     if not (ROOT / "node_modules" / "jsdom").is_dir():
         pytest.skip("jsdom not installed -- run `python tools/npm_install.py`")
 
-    code, output = _run(suite, tmp_path / "out.txt")
-    assert code == 0, "\n" + output
+    code, output, errors = _run(suite, tmp_path / "out.txt", tmp_path / "err.txt")
+    shown = "\n" + output + ("\n[stderr]\n" + errors if errors.strip() else "")
+    assert code == 0, shown
 
-    # A suite that ran no assertions at all would also exit 0.
-    m = re.search(r"(\d+)/(\d+) passed", output)
-    assert m, "no '<n>/<n> passed' summary in output:\n" + output
+    # Its summary is the runner's last line: a suite one of whose tests
+    # never finished stops before it and still exits 0 (node, with nothing
+    # left to wait on), and one that ran no assertions at all would too.
+    # Not merely a line anywhere: a test may print one of its own.  The
+    # mutation sweep holds a suite to the same (tools/mutate.py _all_passed).
+    lines = output.strip().splitlines()
+    m = re.fullmatch(r"(\d+)/(\d+) passed", lines[-1].strip()) if lines else None
+    assert m, "its last line is no '<n>/<n> passed' summary:" + shown
     passed, total = int(m.group(1)), int(m.group(2))
-    assert total > 0, "suite reported zero tests:\n" + output
-    assert passed == total, "\n" + output
+    assert total > 0, "suite reported zero tests:" + shown
+    assert passed == total, shown

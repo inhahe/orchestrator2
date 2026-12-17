@@ -9,7 +9,9 @@ node nothing to wait on, so node exits 0 before the summary, whatever the
 tests before it printed as FAIL. A mutant that made a test hang so was
 counted as surviving: `lazydetail-chat`'s "a tool block's detail is drawn
 as it comes" survived with eight tests failing. `run` now also requires the
-summary, every test passed, as `tests/test_frontend_js.py` already did.
+summary, every test passed, as the suite's last line of output; so does
+`tests/test_frontend_js.py`, which took the first such line anywhere
+(review: a test may print one of its own), with stderr read apart.
 
 Found beside it: `scrollback-chat`'s mutants of the block being read, of
 images and of a cleared view (seven, added 2026-12-17) have their tests in
