@@ -473,6 +473,22 @@ test('a block the user closed is out of the order', async () => {
   assert(p.shown(p.block('a')).length === budget / 2, 'the block being read let go');
 });
 
+test('a reply trimmed away while it streams counts nothing when it ends', () => {
+  // Review, 2026-12-17: a system message does not end the stream, so a
+  // count trim can take the reply streaming above it; its end then weighed
+  // an element no longer in the list.
+  const p = makePage();
+  p.Chat.setMaxDomMessages(5);
+  p.hear({ type: 'assistant_text', delta: true, content: 's'.repeat(50000) });
+  for (let i = 0; i < 10; i++) p.hear({ type: 'system_msg', content: `note ${i}` });
+  assert(p.Chat.held().trimmed > 0, 'nothing was trimmed');
+  const held = p.held();
+
+  p.hear({ type: 'turn_end', status: 'success' });
+
+  assert(p.held() - held < 1000, `took ${p.held() - held} characters for a reply gone`);
+});
+
 test('so the block opened before a closed one is still the one opened last', () => {
   const p = makePage();
   const tenth = Math.floor(p.Chat.held().budget / 10);

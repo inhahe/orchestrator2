@@ -442,6 +442,21 @@ test('a result with images that comes while its block is open shows them at once
   assert(p.block('s1').querySelector('.tool-result pre').textContent === 'Took the viewport screenshot');
 });
 
+test('a result that comes again for an open block lets go of the images it drew', async () => {
+  // Review, 2026-12-17: drawing the result again threw its part away with
+  // the canvases in it still fetching and decoding.
+  const p = makePage().hear(use('s1')).hear(shots('s1', 2));
+  p.toggle(p.block('s1'));
+  const [first] = p.canvases('s1');
+  await p.show(0, 1280, 720);
+
+  p.hear(shots('s1', 1));
+
+  assert(first._showing === null && first.width === 0, 'the drawn image is kept');
+  assert(p.images[1].signal.aborted, 'the image on its way goes on coming');
+  assert(p.images.length === 3 && p.canvases('s1').length === 1, `${p.images.length} fetched`);
+});
+
 test('one in the history is fetched the same way', () => {
   const p = makePage().hear({ type: 'history', more_above: 0, messages: [
     { ...use('h1'), status: 'complete', is_history: true },

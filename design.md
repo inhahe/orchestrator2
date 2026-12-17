@@ -5153,12 +5153,13 @@ reads from the hub as the user clicks: a kept text, a page at a time, or
 images, a few at a time (`_reading`). One that holds only what it drew is
 not: left open near the top, it would stop the trim there (review,
 2026-12-17). The budget closes the others oldest first, but for the one
-opened last. And a message trimmed away, or cleared, counts nothing more: a
-page or an image still on its way for it added back what the trim had taken
-off (review). Each is stopped where it comes in -- a page for a block no
-longer in the list is dropped (`_onKeptPage`), an image's fetch and decoding
-are aborted (`_letGo`), a /btw delta checks -- rather than by a flag `_hold`
-heeded, which, those in place, nothing reached (the mutation sweep, 2026-12-17).
+opened last. And a message trimmed away, or cleared, counts nothing more
+(`_letGo`: `el._gone`, which `_hold` heeds): a page or an image still on its
+way for it added back what the trim had taken off (review), and so did the
+end of a reply streamed into it -- a system message does not end the
+stream, so a count trim can take the reply above it -- or an answer to a
+question in it (review, 2026-12-17). Its images stop coming besides
+(`_releaseImages`), as do those of a result drawn again over them.
 
 **The hub.** An input's field longer than `tool_manager.INPUT_SENT_CHARS`
 (1,000 characters: a string's own, else its JSON's -- a long list of todos)

@@ -170,7 +170,7 @@ const Chat = (() => {
     for (const sec of el._kept || []) sec.reader = null;
     el._kept = [];
     // An image still on its way stops coming; one drawn is let go of.
-    for (const c of x.body.querySelectorAll('canvas.result-image')) c._release();
+    _releaseImages(x.body);
     x.body.replaceChildren();
     _reweigh(el);
   }
@@ -894,12 +894,12 @@ const Chat = (() => {
   const _TRIM_SLACK = 0.2;
 
   /** Count *n* more characters of text held by the message element *el*
-   *  (negative: let go of).  *el* is in the list: one trimmed away or
-   *  cleared was taken off whole, and what still comes for it must count
-   *  for nothing -- a page checks its block is still in the list
-   *  (_onKeptPage), an image is stopped (_letGo), a /btw delta checks. */
+   *  (negative: let go of). */
   function _hold(el, n) {
-    if (!n) return;
+    // One trimmed away or cleared was taken off whole (_gone): whatever
+    // still comes for it -- the end of a reply streamed into it, an answer
+    // to a question in it, a page -- counts for nothing.
+    if (!n || el._gone) return;
     el._held = (el._held || 0) + n;
     _heldChars += n;
   }
@@ -1026,10 +1026,18 @@ const Chat = (() => {
       + 'memory bounded. /export saves the whole conversation as markdown.';
   }
 
-  /** *node*, a child of the list, is going, what it held taken off the
-   *  count with it: an image still coming for it stops, so it cannot count
-   *  again (_hold), and one drawn is let go of. */
+  /** *node*, a child of the list, is going: what it held is taken off the
+   *  count with it, so it and the messages in it count nothing more
+   *  (_hold), and its images stop coming, or are let go of. */
   function _letGo(node) {
+    node._gone = true;
+    for (const m of node.querySelectorAll('.msg')) m._gone = true;
+    _releaseImages(node);
+  }
+
+  /** Let go of the images drawn, or coming, in *node*: each canvas's
+   *  bitmap and fetch (_image). */
+  function _releaseImages(node) {
     for (const c of node.querySelectorAll('canvas.result-image')) c._release();
   }
 
@@ -1545,8 +1553,10 @@ const Chat = (() => {
    *  or the place a text it keeps is read into -- or, for a question asked
    *  and waiting (awaiting_reply), where to answer it. */
   function _drawResult(el, part) {
-    // What was read into it before is no section of the block's any more.
+    // What was read into it before is no section of the block's any more,
+    // and its images stop coming, or are let go of.
     el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));
+    _releaseImages(part);
     part.replaceChildren();
     const t = el._tool;
     const r = t.result;
