@@ -236,9 +236,9 @@ task's `command` -- the whole Bash command that started it -- into its row,
 running or finished, so a long one went to every tab in every status update
 for as long as the task ran (minutes to hours), and in a finished agent's
 row for as long as the row was kept. Now a command longer than 1,000
-characters goes cut, with its length, and opening the row reads the whole
-from what the hub keeps of the call's input (a field that long is always
-kept). design.md §7, "A tool's row in the side panel is its summary line";
+characters goes cut, saying how much is left out, and opening the row reads
+the whole from the task's own entry on the hub (kind `task-command`).
+design.md §7, "A tool's row in the side panel is its summary line";
 tests `tests/test_panel_rows.py`, `tests/tool_panel.test.js`.
 
 ## The side panel sent a running tool's whole input every time it was sent — FIXED (2026-12-17)
@@ -249,8 +249,9 @@ while anything runs -- and `panels.js` showed it (`_toolDetail`, the title
 attribute): a long Write or an agent's prompt went whole to every tab on
 every tick (six calls of 1 M characters made each update 9.5 M). Now a row
 is sent its header alone, each text in it cut to 200 characters
-(`tool_manager.row_header`), and its detail is read from the chat's block of
-the call when the row is opened (`Chat.toolInput`). design.md §7, "A tool's
+(`tool_manager.row_header`), and opening a row reads its input whole from
+the hub, which holds it while the panel shows the call (kind `tool-input`).
+design.md §7, "A tool's
 row in the side panel is its summary line"; tests
 `tests/test_panel_rows.py`, `tests/tool_panel.test.js`.
 

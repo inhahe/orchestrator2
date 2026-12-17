@@ -135,8 +135,8 @@ const Panels = (() => {
   const _expandedTools = new Set();
   // The detail of each open row: its text once read (_readToolDetail), null
   // while it is read.  A row is sent its summary line only, never its input
-  // (state.py state_to_panels_dict): the detail is read from the chat's
-  // block of the call when the row opens, and let go of when it closes.
+  // (state.py state_to_panels_dict): the detail is read from the hub when
+  // the row opens, and let go of when it closes.
   const _toolDetails = new Map();
   let _lastToolsSig = null;
 
@@ -220,40 +220,57 @@ const Panels = (() => {
         el.classList.toggle('expanded', nowOpen);
         const caret = el.querySelector('.item-caret');
         if (caret) caret.textContent = nowOpen ? '\u25BC' : '\u25B6';
-        const pre = detail.querySelector('pre');
         if (nowOpen) {
           _expandedTools.add(tid);
-          pre.textContent = 'loading\u2026';
           _readToolDetail(rows.get(tid));
         } else {
           _expandedTools.delete(tid);
           _toolDetails.delete(tid);
-          pre.textContent = '';
+          detail.querySelector('pre').textContent = '';
         }
       });
     });
   }
 
-  /** Read the detail of the tool row *t*, just opened, and draw it into the
-   *  row if that is still open: the call's input, from the chat's block of
-   *  it (Chat.toolInput) -- or, from a hub older than this page, the input
-   *  its row was sent with.  A rebuild of the panel meanwhile draws
-   *  "loading…" in its place until it comes. */
-  function _readToolDetail(t) {
-    const tid = t.tool_use_id;
-    _toolDetails.set(tid, null);
+  /** Read, for the row *tid* of a panel, just opened, what its row was not
+   *  sent: the text the hub makes of it on asking, *kind* and *key*
+   *  (server.py PANEL_TOOL_INPUT, PANEL_TASK_COMMAND; Util.readWhole), and
+   *  draw what *shown* makes of it -- given the text, or null if the hub has
+   *  none, or undefined if it could not be read -- into the row's <pre>
+   *  (*pre*()) if the row is still open (*open*()); *loading* meanwhile.
+   *  *details* keeps it, null while it is read, for a rebuild of the panel.
+   *  Both kinds of row read so (_readToolDetail, _readBgCommand). */
+  function _readDetail(details, tid, open, pre, kind, key, shown, loading) {
+    const show = (text) => {
+      const el = pre();
+      if (el) el.textContent = text;
+    };
+    details.set(tid, null);
+    show(loading);
     const draw = (text) => {
       // Closed since: whatever was read is no row's.
-      if (!_expandedTools.has(tid) || _toolDetails.get(tid) !== null) return;
-      _toolDetails.set(tid, text);
-      const pre = elToolsBody.querySelector(
-        '.panel-item-detail' + _sel('data-tool-detail', tid) + ' pre');
-      if (pre) pre.textContent = text;
+      if (!open() || details.get(tid) !== null) return;
+      details.set(tid, text);
+      show(text);
     };
-    const fromChat = typeof Chat !== 'undefined' && Chat.toolInput
-      ? Chat.toolInput(tid) : Promise.resolve(null);
-    fromChat.then(input => draw(_toolDetail(t, input)),
-                  () => draw(_toolDetail(t, null) + '\n(its input could not be read from the hub)'));
+    Util.readWhole(kind, key).then(text => draw(shown(text)), () => draw(shown(undefined)));
+  }
+
+  /** Read the detail of the tool row *t*, just opened: the call's input,
+   *  whole, which the hub holds while its panel shows it -- or, from a hub
+   *  older than this page (it knows no such text), the input its row was
+   *  sent with. */
+  function _readToolDetail(t) {
+    const tid = t.tool_use_id;
+    _readDetail(_toolDetails, tid, () => _expandedTools.has(tid),
+                () => elToolsBody.querySelector(
+                  '.panel-item-detail' + _sel('data-tool-detail', tid) + ' pre'),
+                'tool-input', tid, (text) => {
+                  let input = null;
+                  try { input = typeof text === 'string' ? JSON.parse(text) : null; } catch (_) { /* none */ }
+                  return _toolDetail(t, input) + (text === undefined && !t.input
+                    ? '\n(its input could not be read from the hub)' : '');
+                }, 'loading\u2026');
   }
 
   /** The inline detail of the tool row *t*, from its *input* (null: none to
@@ -289,7 +306,7 @@ const Panels = (() => {
   // across the frequent status_update re-renders so an open task stays open.
   const _expandedBg = new Set();
   // The whole command of each open row whose row came with its start only
-  // (``command_chars``, state.py _row_command): its text once read
+  // (``command_more``, state.py _row_command): its text once read
   // (_readBgCommand), null while it is read; let go of when it closes.
   const _bgCommands = new Map();
   let _lastBgSig = null;
@@ -299,36 +316,25 @@ const Panels = (() => {
    *  cut, how much more there is -- and *why* (if anything) it is not shown. */
   function _shownCommand(t, why) {
     const cmd = t.command || '';
-    const more = (t.command_chars || 0) - cmd.length;
+    const more = t.command_more || 0;
     if (!(more > 0)) return cmd;
     return `${cmd}… (${more.toLocaleString('en-US')} more characters${why ? `: ${why}` : ''})`;
   }
 
   /** Read the whole command of the background row *t*, just opened, if its
-   *  row came with its start only: what the hub keeps of the input of the
-   *  call that started it (kind ``input``, read whole), drawn into the row
-   *  if that is still open. */
+   *  row came with its start only (``command_more``): the hub holds it in
+   *  the task's entry while its panel shows it. */
   function _readBgCommand(t) {
     const tid = t.task_id || '';
-    if (!((t.command_chars || 0) > (t.command || '').length) || !t.tool_use_id) return;
-    const show = (text) => {
-      const pre = elBgBody.querySelector(
-        '.panel-item-detail' + _sel('data-bg-detail', tid) + ' pre');
-      if (pre) pre.textContent = text;
-    };
-    _bgCommands.set(tid, null);
-    show(_shownCommand(t, 'loading…'));
-    const draw = (text) => {
-      // Closed since: whatever was read is no row's.
-      if (!_expandedBg.has(tid) || _bgCommands.get(tid) !== null) return;
-      _bgCommands.set(tid, text);
-      show(text);
-    };
-    Util.readWhole('input', t.tool_use_id).then(doc => {
-      let whole = null;
-      try { whole = doc === null ? null : JSON.parse(doc).command; } catch (_) { /* none */ }
-      draw(typeof whole === 'string' ? whole : _shownCommand(t, 'the hub no longer keeps the rest'));
-    }, () => draw(_shownCommand(t, 'the rest could not be read from the hub')));
+    if (!(t.command_more > 0)) return;
+    _readDetail(_bgCommands, tid, () => _expandedBg.has(tid),
+                () => elBgBody.querySelector(
+                  '.panel-item-detail' + _sel('data-bg-detail', tid) + ' pre'),
+                'task-command', tid,
+                (text) => typeof text === 'string' ? text
+                  : _shownCommand(t, text === null ? 'the hub no longer keeps the rest'
+                                                   : 'the rest could not be read from the hub'),
+                _shownCommand(t, 'loading\u2026'));
   }
   // The rows last drawn: a background agent's new text is written into its
   // row between status updates.

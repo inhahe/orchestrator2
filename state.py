@@ -1380,19 +1380,21 @@ def state_to_status_dict(state: State, config: Config) -> dict[str, Any]:
 # A background task's command goes with its row whole up to this long.  The
 # panels go to every tab in every status update, for as long as the task
 # runs (and a finished agent's row while it is kept), so a longer command is
-# sent cut, with its length: the rest is what the hub keeps of the call's
-# input -- a field longer than tool_manager.INPUT_SENT_CHARS, the same bound
-# (a test holds them equal) -- and the row reads it when it is opened.
+# sent cut, saying how much is left out, and the row reads it whole when it
+# is opened (server.PANEL_TASK_COMMAND, from the task's own entry).
 ROW_COMMAND_CHARS = 1000
 
 
 def _row_command(command: Any) -> dict[str, Any]:
     """The fields of a background task's row that carry its *command* (the
     whole Bash command, or None): ``command``, whole if it is short enough,
-    else its start with ``command_chars``, its whole length."""
+    else its start, with ``command_more``, how many characters are left
+    out -- a count the page need not make itself, in units its strings do
+    not share."""
     if not isinstance(command, str) or len(command) <= ROW_COMMAND_CHARS:
         return {"command": command}
-    return {"command": command[:ROW_COMMAND_CHARS], "command_chars": len(command)}
+    return {"command": command[:ROW_COMMAND_CHARS],
+            "command_more": len(command) - ROW_COMMAND_CHARS}
 
 
 def state_to_panels_dict(state: State) -> dict[str, Any]:

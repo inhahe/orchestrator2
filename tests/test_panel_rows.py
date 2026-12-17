@@ -152,24 +152,65 @@ def test_the_status_update_does_not_grow_with_a_background_tasks_command(finishe
     assert len(longer) < 5_000, len(longer)
     (row,) = json.loads(longer)["panels"]["completed_bg" if finished else "background_tasks"]
     assert len(row["command"]) == ROW_COMMAND_CHARS and row["command"].startswith("for f in *")
-    assert row["command_chars"] == len("for f in *; do echo $f; done # ") + 1_000_000
+    assert row["command_more"] == len("for f in *; do echo $f; done # ") + 1_000_000 - ROW_COMMAND_CHARS
 
 
 def test_a_short_command_goes_whole():
     (row,) = json.loads(_bg_update(10))["panels"]["background_tasks"]
 
     assert row["command"] == "for f in *; do echo $f; done # " + "c" * 10
-    assert "command_chars" not in row
+    assert "command_more" not in row
 
 
-def test_a_command_cut_is_one_the_hub_keeps_whole():
-    """The row reads the rest from what the hub keeps of the call's input,
-    which keeps any field longer than INPUT_SENT_CHARS: a command the row
-    cuts must be one of those."""
-    assert ROW_COMMAND_CHARS == tool_manager.INPUT_SENT_CHARS
-    command = "x" * (ROW_COMMAND_CHARS + 1)
-    _sent, kept = tool_manager.sent_input("Bash", {"command": command})
-    assert kept == {"command": len(command)}
+# --- what an opened row reads: made from the session's state --------------------
+
+def _read(st, kind: str, key: str) -> dict:
+    """POST /api/text/page for *kind* *key* of the session *st*, from its
+    start."""
+    real = server._resolve_queue_rt
+    server._resolve_queue_rt = lambda body: (None, st, None)
+    try:
+        return asyncio.run(server.api_text_page({"rid": "s1", "kind": kind, "key": key}))
+    finally:
+        server._resolve_queue_rt = real
+
+
+def test_an_opened_tool_row_reads_its_input_whole_from_the_hub(tmp_path, monkeypatch):
+    """Whatever the chat's block of the call holds -- trimmed away, or not
+    drawn yet -- the hub holds the input of every call its panel shows, and
+    gives it on asking (review, 2026-12-17)."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    st = State()
+    inp = {"file_path": "notes.md", "content": "x" * 3000}
+    register_tool_use(st, "w1", "Write", inp)
+
+    page = _read(st, server.PANEL_TOOL_INPUT, "w1")
+    assert page["ok"] and json.loads(page["items"][0]["text"]) == inp, page
+    # Finished, while its panel still shows it.
+    complete_tool(st, "w1", "ok", False)
+    assert json.loads(_read(st, server.PANEL_TOOL_INPUT, "w1")["items"][0]["text"]) == inp
+    # Gone from the panel: not given.
+    st.completed_panel_tools.clear()
+    assert _read(st, server.PANEL_TOOL_INPUT, "w1") == {"ok": False, "error": "not kept"}
+
+
+def test_an_opened_task_row_reads_its_whole_command_from_the_hub(tmp_path, monkeypatch):
+    """The command of a background agent's own job is in no input the hub
+    keeps of a call it broadcast: it is read from the task's entry (review,
+    2026-12-17)."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    st = State()
+    command = "for f in *; do echo $f; done # " + "c" * 3000
+    tool_manager.register_bg_task(st, "t1", "local_bash", "Loop", tool_use_id="agent-job")
+    st.background_tasks["t1"]["command"] = command
+    (row,) = state_to_panels_dict(st)["background_tasks"]
+    assert row["command_more"] == len(command) - ROW_COMMAND_CHARS
+
+    page = _read(st, server.PANEL_TASK_COMMAND, "t1")
+    assert page["ok"] and page["items"][0]["text"] == command, page
+    complete_bg_task(st, "t1", "completed")
+    assert _read(st, server.PANEL_TASK_COMMAND, "t1")["items"][0]["text"] == command
+    assert _read(st, server.PANEL_TASK_COMMAND, "nobody") == {"ok": False, "error": "not kept"}
 
 
 def test_a_row_registered_without_a_header_is_named():

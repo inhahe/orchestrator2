@@ -5393,46 +5393,55 @@ input for some of them, is gone.
 
 **The page** (`panels.js` `_renderTools`) draws the row from its header --
 its title the same line, no longer the input's JSON. Opening a row reads its
-detail (`_readToolDetail`): the call's input from the chat's block of it
-(`Chat.toolInput`), which had the input once, with the call (`sent_input`),
-and reads the fields the hub keeps of it whole (`Util.readWhole`, kind
-`input`) -- the block's own on-open path. "loading…" stands in its place
-meanwhile, through a rebuild of the panel too; closing the row lets go of
-it, and a read that comes after it closed is drawn nowhere. The detail is
-the command for Bash, else the input's JSON; failing that (a call the chat
-has no block of), the row's own line, and a read that failed says so.
-`Panels.held()` says how many details (and whole background commands,
+detail from the hub (`_readToolDetail`): `POST /api/text/page`, kind
+`tool-input` (`server.PANEL_TOOL_INPUT`), keyed by its tool use, read whole
+(`Util.readWhole`). The hub makes it from its own state when asked
+(`_panel_tool_input`: the input in `active_tools`, or in
+`completed_panel_tools` while the finished row is shown), as JSON, on the
+event loop -- the store, read off the loop, never holds such a kind. It
+holds the input whole for as long as the panel shows the call, so the
+detail never depends on the chat: an earlier version read it from the
+chat's block of the call, which a trim may have taken while the call still
+ran, or a catch-up not drawn yet (review, 2026-12-17). "loading…" stands in
+its place meanwhile, through a rebuild of the panel too; closing the row
+lets go of it, and a read that comes after it closed is drawn nowhere. The
+detail is the command for Bash, else the input's JSON; failing that (a call
+the panel shows no longer), the row's own line, and a read that failed says
+so. `Panels.held()` says how many details (and whole background commands,
 below) the open rows hold: none for a closed row, which the tests check.
+Both kinds of row read through one helper (`_readDetail`).
 
 **A page and a hub of different ages.** A hub from before this sends each
-row its `input` (and a `header` to some): this page uses that input where
-the chat has no block. A page from before this on a hub of this code draws
-the row's line, and as its detail the same line.
+row its `input` (and a `header` to some) and refuses the kind: this page
+then draws the input the row came with. A page from before this on a hub of
+this code draws the row's line, and as its detail the same line.
 
 **A background task's row** carried its whole Bash command the same way,
 for as long as the task ran -- minutes, hours -- and in a finished agent's
 row while it is kept. Now a command goes with its row whole up to
-`ROW_COMMAND_CHARS` (1,000); a longer one goes cut, with `command_chars`,
-its whole length (`state._row_command`). The bound is
-`tool_manager.INPUT_SENT_CHARS` (a test holds them equal), so a command a
-row cuts is one the hub keeps of its call's input; opening the row reads it
-from there (`panels.js` `_readBgCommand`: `Util.readWhole`, kind `input`,
-the call's `tool_use_id`), independent of the chat's block, which may have
-been trimmed away long before the task ends. Until then, and closed again,
-the detail shows the start and "… (N more characters)", with why where it
-could not be had. The `bg_started`/`bg_complete` messages, sent once each,
-still carry it whole. A hub from before this sends it whole, which this
-page shows as it is.
+`ROW_COMMAND_CHARS` (1,000); a longer one goes cut, with `command_more`,
+how many characters are left out (`state._row_command`) -- counted by the
+hub, in its strings' units, not by the page in UTF-16's (review). Opening
+the row reads the whole (`_readBgCommand`: kind `task-command`,
+`server.PANEL_TASK_COMMAND`, keyed by the task), which the hub gives from
+the task's entry, running or finished (`_panel_task_command`) -- whoever
+started it: a background agent's own job is in no input the hub kept of a
+call it broadcast (review). Until then, and closed again, the detail shows
+the start and "… (N more characters)", with why where it could not be had.
+The `bg_started`/`bg_complete` messages, sent once each, still carry it
+whole. A hub from before this sends it whole, which this page shows as it
+is.
 
 Tests: `tests/test_panel_rows.py` (the update's size for a tool's input and
 for a task's command, running and finished, the row's line, the cut, a
-record without a header, the two bounds equal), `tests/tool_panel.test.js`
-(the tool row, its detail read on opening, through a rebuild, let go of, a
-read too late, a failure, an older hub; a task's command cut, read whole on
-opening, through a rebuild, let go of, too late, not kept, not sent cut),
-`tests/tool_detail.test.js` (`Chat.toolInput` and `Util.readWhole`).
-Mutation targets `panelrows-tools`, `panelrows-state`, `panelrows-panels`,
-`toolinput-chat`, `readwhole-util`, `bgrows-state`, `bgrows-panel`.
+record without a header, and the two reads from the hub, running, finished
+and gone), `tests/tool_panel.test.js` (the tool row, its detail read on
+opening, through a rebuild, let go of, a read too late, gone, a failure, an
+older hub; a task's command cut, read whole on opening, through a rebuild,
+let go of, too late, not kept, not sent cut), `tests/tool_detail.test.js`
+(`Util.readWhole`). Mutation targets `panelrows-tools`, `panelrows-state`,
+`panelrows-panels`, `panelreads-server`, `readwhole-util`, `bgrows-state`,
+`bgrows-panel`.
 
 ### The list is bounded by its text, not only by its count
 

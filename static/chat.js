@@ -3108,25 +3108,7 @@ const Chat = (() => {
    *  (tools/measure_tab_memory.py). */
   function held() { return { chars: _heldChars, budget: SCROLLBACK_CHARS, trimmed: _trimmed }; }
 
-  /** The input of the tool call *id* as its block draws it, for the side
-   *  panel's row of the call, which is sent no input (state.py
-   *  state_to_panels_dict): a Promise of what the hub sent with the block,
-   *  the fields it keeps read whole and laid over it -- standing as "(N
-   *  characters)" if it keeps them no longer -- or of null if this tab's
-   *  chat has no block of the call. */
-  function toolInput(id) {
-    const el = _toolBlocks.get(id);
-    if (!el || !el._tool) return Promise.resolve(null);
-    const t = el._tool;
-    if (!t.kept) return Promise.resolve(t.input);
-    return Util.readWhole('input', t.id).then(text => {
-      let fields = null;
-      try { fields = text === null ? null : JSON.parse(text); } catch (_) { /* as sent */ }
-      return fields && typeof fields === 'object' ? { ...t.input, ...fields } : t.input;
-    });
-  }
-
   return { init, clear, handleMessage, setCollapseTools, getCollapseTools,
            setShowThinking, getShowThinking, setMaxDomMessages, forceScrollToBottom,
-           beginCatchUp, endCatchUp, held, toolInput };
+           beginCatchUp, endCatchUp, held };
 })();

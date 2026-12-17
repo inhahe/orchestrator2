@@ -12855,16 +12855,24 @@ PANELROWS_PANELS_MUTATIONS = [
      ""),
 
     ("a closed row keeps its detail",
-     "          _toolDetails.delete(tid);\n          pre.textContent = '';\n",
-     "          pre.textContent = '';\n"),
+     "          _toolDetails.delete(tid);\n          detail.querySelector('pre').textContent = '';\n",
+     "          detail.querySelector('pre').textContent = '';\n"),
 
     ("a detail that comes after its row closed is drawn",
-     "      if (!_expandedTools.has(tid) || _toolDetails.get(tid) !== null) return;\n",
+     "      if (!open() || details.get(tid) !== null) return;\n",
      ""),
 
     ("a detail read is not kept through a rebuild",
-     "      _toolDetails.set(tid, text);\n",
+     "      details.set(tid, text);\n",
      ""),
+
+    ("nothing says a detail is on its way",
+     "    show(loading);\n",
+     ""),
+
+    ("a row's input is asked for as what the hub keeps of a call",
+     "                'tool-input', tid, (text) => {\n",
+     "                'input', tid, (text) => {\n"),
 
     ("the input a row came with is never used",
      "    const inp = input || t.input;\n",
@@ -12874,27 +12882,17 @@ PANELROWS_PANELS_MUTATIONS = [
      "    if (name === 'Bash' && inp && inp.command) return String(inp.command);\n",
      ""),
 
-    ("a row the chat has no input for shows nothing",
+    ("a row the hub has no input for shows nothing",
      "    return `${name} ${_toolSummary(t)}`.trim();\n  }\n",
      "    return '';\n  }\n"),
 
     ("an input that could not be read is not said to be",
-     "                  () => draw(_toolDetail(t, null) + '\\n(its input could not be read from the hub)'));\n",
-     "                  () => draw(_toolDetail(t, null)));\n"),
-]
+     "                    ? '\\n(its input could not be read from the hub)' : '');\n",
+     "                    ? '' : '');\n"),
 
-TOOLINPUT_CHAT_MUTATIONS = [
-    ("the panel is given the input as sent, its kept fields unread",
-     "    if (!t.kept) return Promise.resolve(t.input);\n",
-     "    return Promise.resolve(t.input);\n"),
-
-    ("the kept fields are not laid over what was sent",
-     "      return fields && typeof fields === 'object' ? { ...t.input, ...fields } : t.input;\n",
-     "      return t.input;\n"),
-
-    ("a call the chat has no block of throws",
-     "    if (!el || !el._tool) return Promise.resolve(null);\n    const t = el._tool;\n    if (!t.kept)",
-     "    const t = el._tool;\n    if (!t.kept)"),
+    ("an older hub's input, drawn, is said to be unread",
+     "                  return _toolDetail(t, input) + (text === undefined && !t.input\n",
+     "                  return _toolDetail(t, input) + (text === undefined\n"),
 ]
 
 READWHOLE_UTIL_MUTATIONS = [
@@ -12923,9 +12921,13 @@ BGROWS_STATE_MUTATIONS = [
      "    if not isinstance(command, str) or len(command) <= ROW_COMMAND_CHARS:\n",
      "    if True:\n"),
 
-    ("a cut command does not say how long it is",
-     "    return {\"command\": command[:ROW_COMMAND_CHARS], \"command_chars\": len(command)}\n",
+    ("a cut command does not say how much is left out",
+     "    return {\"command\": command[:ROW_COMMAND_CHARS],\n            \"command_more\": len(command) - ROW_COMMAND_CHARS}\n",
      "    return {\"command\": command[:ROW_COMMAND_CHARS]}\n"),
+
+    ("a cut command says its whole length for what is left out",
+     "            \"command_more\": len(command) - ROW_COMMAND_CHARS}\n",
+     "            \"command_more\": len(command)}\n"),
 
     ("a running task's row is sent its whole command",
      "            **_row_command(info.get(\"command\")),\n            \"stalled\"",
@@ -12942,24 +12944,24 @@ BGROWS_PANEL_MUTATIONS = [
      ""),
 
     ("a command sent whole is read too",
-     "    if (!((t.command_chars || 0) > (t.command || '').length) || !t.tool_use_id) return;\n",
-     "    if (!t.tool_use_id) return;\n"),
+     "    if (!(t.command_more > 0)) return;\n",
+     "    if (false) return;\n"),
 
     ("a cut command does not say how much more there is",
      "    if (!(more > 0)) return cmd;\n",
      "    return cmd;\n"),
 
-    ("the whole is not taken from what the hub keeps",
-     "      try { whole = doc === null ? null : JSON.parse(doc).command; } catch (_) { /* none */ }\n",
-     ""),
+    ("the whole is not shown when it comes",
+     "                (text) => typeof text === 'string' ? text\n",
+     "                (text) => false ? text\n"),
 
-    ("a command that could not be read does not say so",
-     "    }, () => draw(_shownCommand(t, 'the rest could not be read from the hub')));\n",
-     "    }, () => draw(_shownCommand(t, '')));\n"),
+    ("a command that could not be read is said to be no longer kept",
+     "                                                   : 'the rest could not be read from the hub'),\n",
+     "                                                   : 'the hub no longer keeps the rest'),\n"),
 
-    ("a whole that comes after its row closed is drawn",
-     "      if (!_expandedBg.has(tid) || _bgCommands.get(tid) !== null) return;\n",
-     ""),
+    ("a command is asked for by the call that started it, not its task",
+     "                'task-command', tid,\n",
+     "                'task-command', t.tool_use_id,\n"),
 
     ("the whole read is lost in a rebuild",
      "          + (cmd ? `<pre>${_esc(typeof whole === 'string' ? whole\n",
@@ -12968,6 +12970,30 @@ BGROWS_PANEL_MUTATIONS = [
     ("a closed row keeps the whole",
      "          if (_bgCommands.delete(bid) && task) {\n",
      "          if (false) {\n"),
+]
+
+# What a side panel's opened row reads is made from the session's state.
+# tests/test_panel_rows.py.
+PANELREADS_SERVER_MUTATIONS = [
+    ("a running tool's input is not given",
+     "    info = st.active_tools.get(key) or st.completed_panel_tools.get(key)\n",
+     "    info = st.completed_panel_tools.get(key)\n"),
+
+    ("a finished tool's input is not given",
+     "    info = st.active_tools.get(key) or st.completed_panel_tools.get(key)\n",
+     "    info = st.active_tools.get(key)\n"),
+
+    ("a running task's command is not given",
+     "    info = st.background_tasks.get(key) or st.completed_panel_bg.get(key) or {}\n",
+     "    info = st.completed_panel_bg.get(key) or {}\n"),
+
+    ("a finished task's command is not given",
+     "    info = st.background_tasks.get(key) or st.completed_panel_bg.get(key) or {}\n",
+     "    info = st.background_tasks.get(key) or {}\n"),
+
+    ("a panel's reads are refused",
+     "    PANEL_TOOL_INPUT: _panel_tool_input,\n    PANEL_TASK_COMMAND: _panel_task_command,\n",
+     ""),
 ]
 
 # The images in a tool's result are kept on the hub, and fetched as their own
@@ -14436,14 +14462,14 @@ TARGETS = {
                         PANELROWS_STATE_MUTATIONS, "pytest"),
     "panelrows-panels": ("static/panels.js", "tests/tool_panel.test.js",
                          PANELROWS_PANELS_MUTATIONS, "node"),
-    "toolinput-chat": ("static/chat.js", "tests/tool_detail.test.js",
-                       TOOLINPUT_CHAT_MUTATIONS, "node"),
     "readwhole-util": ("static/util.js", "tests/tool_detail.test.js",
                        READWHOLE_UTIL_MUTATIONS, "node"),
     "bgrows-state": ("state.py", "tests/test_panel_rows.py",
                      BGROWS_STATE_MUTATIONS, "pytest"),
     "bgrows-panel": ("static/panels.js", "tests/tool_panel.test.js",
                      BGROWS_PANEL_MUTATIONS, "node"),
+    "panelreads-server": ("server.py", "tests/test_panel_rows.py",
+                          PANELREADS_SERVER_MUTATIONS, "pytest"),
 }
 
 

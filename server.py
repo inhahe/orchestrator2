@@ -5302,18 +5302,52 @@ def _in_transcript(table: str, reader: Callable[..., Any], st: Any, key: str,
     return functools.partial(reader, Path(where[0]), where[1], key, *more)
 
 
+#: What a side panel's row is not sent (state_to_panels_dict) and reads when
+#: it is opened, made from the session's state on asking -- the hub holds
+#: the input of every tool call a panel shows, and every task's command,
+#: whole: a tool call's input as JSON, by its tool use (the tools panel), and
+#: a background task's command, by its task (the background panel).
+PANEL_TOOL_INPUT = "tool-input"
+PANEL_TASK_COMMAND = "task-command"
+
+
+def _panel_tool_input(st: Any, key: str) -> Callable[[], str] | None:
+    """The input of the tool call *key* that the tools panel shows --
+    running, or finished and still on it -- as JSON, whole.  Made now, on
+    the event loop, which is what changes the state; None for a call the
+    panel shows no longer."""
+    info = st.active_tools.get(key) or st.completed_panel_tools.get(key)
+    if info is None:
+        return None
+    text = json.dumps(info.get("input"), ensure_ascii=False, default=str)
+    return lambda: text
+
+
+def _panel_task_command(st: Any, key: str) -> Callable[[], str] | None:
+    """The whole command of the background task *key* that the background
+    panel shows, running or finished; None for one it shows no longer, or
+    one with none."""
+    info = st.background_tasks.get(key) or st.completed_panel_bg.get(key) or {}
+    command = info.get("command")
+    if not isinstance(command, str):
+        return None
+    return lambda: command
+
+
 #: The kinds of text kept as documents (text_store.put), each one text read
 #: from its start a page at a time (text_store.read), with where else a key
-#: of it may be read from than the store (None: nowhere).  Any key is the
-#: session's to give -- its store is its own State's, and holds only what it
-#: kept -- and whether it is kept is found when it is read.  A kind in
-#: neither table is refused.
+#: of it may be read from than the store (None: nowhere) -- for the panels'
+#: kinds, the only place.  Any key is the session's to give -- its store is
+#: its own State's, and holds only what it kept -- and whether it is kept is
+#: found when it is read.  A kind in neither table is refused.
 _DOCUMENTS: dict[str, Callable[[Any, str], Callable[[], str | None] | None]] = {
     text_store.TOOL_RESULTS: functools.partial(_in_transcript, "history_results",
                                                tool_result_text),
     text_store.TOOL_INPUTS: functools.partial(_in_transcript, "history_inputs",
                                               tool_input_text),
     text_store.TASK_OUTPUTS: lambda _st, _key: None,
+    PANEL_TOOL_INPUT: _panel_tool_input,
+    PANEL_TASK_COMMAND: _panel_task_command,
 }
 
 
@@ -5351,7 +5385,9 @@ async def api_text_page(body: dict[str, Any]) -> dict[str, Any]:
     Of a document (``_DOCUMENTS``: ``result``, a tool's result, keyed by
     its tool use; ``input``, the long fields of a tool call's input, likewise;
     ``output``, a finished task's output or summary, by the key its line was
-    sent), ``after``, the ``n`` of the last page the tab has, none for the
+    sent; ``tool-input`` and ``task-command``, a panel row's whole input or
+    command, by its tool use or task), ``after``, the ``n`` of the last page
+    the tab has, none for the
     first.  Answers that page, ``items`` (one, or none
     past the end), with ``more`` and ``rest`` (whether characters come
     after it, and how many) -- or ``not kept``."""
