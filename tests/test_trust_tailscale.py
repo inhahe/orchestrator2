@@ -41,13 +41,6 @@ LAN_PC = "192.168.1.10"           # this machine on the LAN
 PUBLIC_PC = "203.0.113.5"         # this machine at a public address
 
 
-@pytest.fixture(autouse=True)
-def _no_ambient_env(monkeypatch):
-    for name in ("ORCH2_TRUST_TAILSCALE", "ORCH2_EXTERNAL_ACCESS",
-                 "ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"):
-        monkeypatch.delenv(name, raising=False)
-
-
 #: This machine's Tailscale interfaces' addresses, as the tests have it.
 OWN = frozenset({ipaddress.ip_address(PC), ipaddress.ip_address(PC6)})
 
@@ -227,12 +220,25 @@ def test_tailscales_interfaces_are_known_by_name_or_by_its_ipv6_prefix(monkeypat
         "tailscale0": _nic("100.99.0.1"),                          # Linux
         "utun4": _nic("100.80.0.1", "fd7a:115c:a1e0::5"),          # macOS
         "NetBird": _nic("100.90.0.2"),
-        "Wi-Fi": _nic(HOTEL_PC, "192.168.1.184"),                  # a carrier's
+        # A carrier's, with an address in Tailscale's IPv6 prefix that any
+        # device on the Wi-Fi can make it take, with one router advertisement.
+        "Wi-Fi": _nic(HOTEL_PC, "192.168.1.184", "fd7a:115c:a1e0:1234::99"),
         "utun2": _nic("fe80::2%9"),                                # someone else's
     })
     found = {str(a) for a in _REAL_LOOKUP()}      # over made-up interfaces
     assert {"100.64.12.34", "100.99.0.1", "100.80.0.1", "fd7a:115c:a1e0::5"} <= found
-    assert not {"100.90.0.2", HOTEL_PC, "192.168.1.184", "fe80::2"} & found
+    assert not {"100.90.0.2", HOTEL_PC, "192.168.1.184", "fe80::2",
+                "fd7a:115c:a1e0:1234::99"} & found
+
+
+def test_a_lookup_that_fails_trusts_nothing(monkeypatch):
+    import psutil
+
+    def broken():
+        raise OSError("an adapter went away")
+
+    monkeypatch.setattr(psutil, "net_if_addrs", broken)
+    assert _REAL_LOOKUP() == frozenset()
 
 
 def test_an_interface_that_comes_up_later_is_found(_tailscale_interface):
@@ -256,3 +262,12 @@ def test_the_startup_says_which_addresses_it_trusts(monkeypatch, caplog, _tailsc
         with caplog.at_level(logging.INFO, logger="orchestrator2"):
             server.build_app()
         assert any(says in r.getMessage() for r in caplog.records), caplog.text
+
+
+def test_a_detached_launch_says_there_is_no_tailscale_interface_yet(_tailscale_interface):
+    """Its child would log it to a console nobody sees."""
+    _tailscale_interface["now"] = frozenset()
+    notes = server._external_auth_notes(parse_args(["--trust-tailscale"]))
+    assert any("no Tailscale interface yet" in n for n in notes), notes
+    _tailscale_interface["now"] = OWN
+    assert server._external_auth_notes(parse_args(["--trust-tailscale"])) == []

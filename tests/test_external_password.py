@@ -39,15 +39,6 @@ from tests.test_external_auth import _drive, _inner_app  # noqa: E402
 
 PW = "made-up-pw-7Q"
 OTHER = "another-made-up-pw"
-VARS = ("ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE",
-        "ORCH2_EXTERNAL_ACCESS")
-
-
-@pytest.fixture(autouse=True)
-def _no_ambient_env(monkeypatch):
-    """The host running the tests may itself have these set."""
-    for name in VARS:
-        monkeypatch.delenv(name, raising=False)
 
 
 def _pw_file(tmp_path, content: bytes | str, name="pw.txt"):
@@ -86,26 +77,40 @@ def test_the_file_flag_wins_over_both_variables(monkeypatch, tmp_path):
         "ORCH2_EXTERNAL_PASSWORD_FILE": str(tmp_path / "other.txt")}) == (None, f)
 
 
-def test_both_variables_at_once_are_refused(monkeypatch, tmp_path, capsys):
-    """One is left over from before, and nothing says which: refused, as
-    both flags are, rather than one silently outranking the other."""
+def _both_variables(monkeypatch, tmp_path, argv):
     monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", PW)
-    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(tmp_path / "pw.txt"))
-    with pytest.raises(SystemExit) as exc:
-        parse_args([])
-    assert exc.value.code == 2
-    err = capsys.readouterr().err
-    assert "ORCH2_EXTERNAL_PASSWORD and ORCH2_EXTERNAL_PASSWORD_FILE" in err
-    assert PW not in err
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(_pw_file(tmp_path, OTHER)))
+    return server._resolve_external_auth(parse_args(argv))
+
+
+def test_both_variables_at_once_refuse_outside_clients(monkeypatch, tmp_path):
+    """One is left over from before, and nothing says which: neither is
+    taken, rather than one silently outranking the other."""
+    p = _both_variables(monkeypatch, tmp_path, ["--external-access", "on"])
+    assert p.enabled is False and p.password is None
+    assert "ORCH2_EXTERNAL_PASSWORD and ORCH2_EXTERNAL_PASSWORD_FILE" in p.warn
+    assert PW not in p.warn and OTHER not in p.warn
     # Taken out of the environment all the same.
     assert not {"ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"} & set(os.environ)
 
 
-def test_a_flag_settles_it_whatever_the_variables_say(monkeypatch, tmp_path):
-    f = str(_pw_file(tmp_path, PW))
-    assert _source(monkeypatch, tmp_path, ["--external-password-file", f], {
-        "ORCH2_EXTERNAL_PASSWORD": OTHER,
-        "ORCH2_EXTERNAL_PASSWORD_FILE": str(tmp_path / "other.txt")}) == (None, f)
+def test_but_not_a_launch_for_the_lan(monkeypatch, tmp_path):
+    """Left in a user's environment, the conflict would otherwise stop every
+    launch: the LAN's, a joining one, one an agent makes."""
+    assert _both_variables(monkeypatch, tmp_path, []) == (False, None, None, None, False)
+
+
+def test_a_flag_settles_the_conflict(monkeypatch, tmp_path):
+    f = str(_pw_file(tmp_path, PW, name="flag.txt"))
+    p = _both_variables(monkeypatch, tmp_path,
+                        ["--external-access", "on", "--external-password-file", f])
+    assert (p.enabled, p.password) == (True, PW)
+
+
+def test_a_file_variable_of_quotes_alone_is_unset(monkeypatch, tmp_path):
+    """cmd's ``set VAR=""`` leaves the quotes: no file, and no conflict."""
+    assert _source(monkeypatch, tmp_path, [], {
+        "ORCH2_EXTERNAL_PASSWORD": PW, "ORCH2_EXTERNAL_PASSWORD_FILE": '""'}) == (PW, None)
 
 
 def test_a_file_under_home_is_found(monkeypatch, tmp_path):
@@ -773,3 +778,15 @@ def test_quotes_around_the_variables_path_are_dropped(monkeypatch, tmp_path):
 def test_a_password_no_browser_can_send_is_refused(tmp_path, content):
     p = _policy(["--external-password-file", str(_pw_file(tmp_path, content))])
     assert p.enabled is False and "control characters" in p.warn
+
+
+def test_a_switch_that_is_not_true_is_off(tmp_path):
+    """Only True turns them on: the field was once the string "off"."""
+    import dataclasses
+    cfg = dataclasses.replace(parse_args([]), external_access="off",
+                              trust_tailscale="off", external_password=PW)
+    p = server._resolve_external_auth(cfg)
+    assert (p.enabled, p.password, p.trust_tailscale) == (False, None, False)
+    env = {}
+    server._hand_access_over(env, cfg)
+    assert env["ORCH2_EXTERNAL_ACCESS"] == env["ORCH2_TRUST_TAILSCALE"] == "off"

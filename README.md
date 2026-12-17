@@ -283,8 +283,10 @@ hub that turns everyone outside away, you included.
 
 You can also give the password itself, `--external-password "<password>"` or
 `ORCH2_EXTERNAL_PASSWORD=<password>`, but a command line can be read by every
-program running on the machine. A flag wins over the variables; giving both
-flags, or both variables, is an error, as one of them is surely left over. The hub
+program running on the machine. A flag wins over the variables. Giving both
+flags is an error; setting both variables, with no flag to settle it, takes
+neither and refuses outside clients, saying so, as one of them is surely left
+over. The hub
 takes both variables out of its environment as it starts, `ORCH2_EXTERNAL_ACCESS`
 and `ORCH2_TRUST_TAILSCALE` with them, so nothing it runs inherits them: not
 Claude, not the commands Claude runs, not an MCP server, not another hub one of

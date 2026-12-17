@@ -314,7 +314,7 @@ def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
     """
     for name, on in ((EXTERNAL_ACCESS_ENV, getattr(cfg, "external_access", False)),
                      (TRUST_TAILSCALE_ENV, getattr(cfg, "trust_tailscale", False))):
-        env[name] = "on" if on else "off"
+        env[name] = "on" if on is True else "off"
     env.pop(EXTERNAL_PASSWORD_ENV, None)
     env.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
     path = getattr(cfg, "external_password_file", None)
@@ -3374,18 +3374,28 @@ def _is_tailnet_connection(scope: dict) -> bool:
 
 def _tailscale_interface_addresses() -> frozenset:
     """The addresses of this machine's Tailscale interfaces: those named for
-    it ("Tailscale" on Windows, "tailscale0" on Linux), or carrying an
-    address in its IPv6 prefix (a macOS ``utun``).  Not those of another
-    interface numbered from 100.64.0.0/10."""
+    it ("Tailscale" on Windows, "tailscale0" on Linux), or a macOS ``utun``
+    tunnel carrying an address in its IPv6 prefix.  Not those of another
+    interface numbered from 100.64.0.0/10.  The prefix counts on a ``utun``
+    alone: any device on the Wi-Fi can put an address in it on the Wi-Fi
+    interface with one router advertisement.  A lookup that fails finds
+    none, so nothing is trusted until the next one."""
     import psutil
+    try:
+        interfaces = psutil.net_if_addrs()
+    except Exception as exc:
+        log.warning("--trust-tailscale: could not list the network interfaces "
+                    "(%s); trusting no tailnet connection for now", exc)
+        return frozenset()
     found: set = set()
-    for name, addrs in psutil.net_if_addrs().items():
+    for name, addrs in interfaces.items():
         ips = set()
         for a in addrs:
             if a.family in (_socket.AF_INET, _socket.AF_INET6):
                 with contextlib.suppress(ValueError):
                     ips.add(ipaddress.ip_address(a.address.split("%")[0]))
-        if "tailscale" in name.lower() or any(ip in _TAILSCALE_V6 for ip in ips):
+        if "tailscale" in name.lower() or (
+                name.startswith("utun") and any(ip in _TAILSCALE_V6 for ip in ips)):
             found |= ips
     return frozenset(found)
 
@@ -3394,8 +3404,9 @@ def _own_tailscale_address(ip_str: str) -> bool:
     """Whether *ip_str*, the local address a connection arrived on, is one of
     this machine's Tailscale interfaces' addresses, as looked up at most
     _TAILSCALE_RESCAN seconds ago: Tailscale may come up, or go, while the
-    hub runs.  A lookup takes milliseconds, and is made only for a
-    connection both of whose ends are in Tailscale's ranges."""
+    hub runs.  A lookup takes a few milliseconds (3.5-5 ms with six
+    interfaces, measured 2026-12-17), on the event loop, and is made only
+    for a connection both of whose ends are in Tailscale's ranges."""
     global _tailscale_seen
     now = time.monotonic()
     seen_at, addresses = _tailscale_seen
@@ -3862,31 +3873,8 @@ def build_app() -> Any:
     # it has no use for: commands.py cannot ask this module, which in a
     # running hub is __main__ (see hub_external_auth).
     commands.hub_external_auth = _ext._replace(password=None)
-    # Always say which of the three states we're in.  Silence here is how an
-    # operator ends up believing remote access works when it doesn't — or, far
-    # worse, not noticing that it does.
-    if _ext.warn:
-        log.warning("SECURITY: %s", _ext.warn)
-    elif _ext.enabled:
-        log.warning("external access: ON — non-LAN clients must supply the "
-                    "password%s. %s", (f" in {config.external_password_file}"
-                                       if config.external_password_file else ""),
-                    EXTERNAL_PLAIN_HTTP)
-    else:
-        log.info("external access: off (LAN/loopback only). %s",
-                 EXTERNAL_HOWTO.replace("\n", " "))
-    if _ext.caution:
-        log.warning("SECURITY: %s", _ext.caution)
-    if _ext.trust_tailscale:
-        _own = sorted(str(a) for a in _tailscale_interface_addresses())
-        if _own:
-            log.info("Tailscale trusted (--trust-tailscale): a connection from a "
-                     "Tailscale address to this machine's own (%s) passes with no "
-                     "password, as the LAN's do", ", ".join(_own))
-        else:
-            log.warning("Tailscale trusted (--trust-tailscale), but this machine "
-                        "has no Tailscale interface yet: until one comes up, a "
-                        "tailnet connection is an outside one")
+    for level, line in _external_auth_report(_ext, config):
+        log.log(level, "%s", line)
     app = _ExternalAuthMiddleware(
         app, password=_ext.password, trust_tailscale=_ext.trust_tailscale,
         disabled_message=(
@@ -3970,11 +3958,12 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
     (``--trust-tailscale``) rides along, whatever the switch says, as the
     LAN's pass whatever it says.
 
-    Called once, at startup (build_app): what ``/status`` reports is that
-    result, not a second reading of a file that may have changed since.
+    Called at startup, once a process: by build_app, whose result is what
+    ``/status`` reports rather than a second reading of a file that may have
+    changed since, and by a ``--detach`` launch for its terminal.
     """
-    enabled = bool(getattr(config, "external_access", False))
-    trust = bool(getattr(config, "trust_tailscale", False))
+    enabled = getattr(config, "external_access", False) is True
+    trust = getattr(config, "trust_tailscale", False) is True
 
     if not enabled:
         return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)
@@ -3997,14 +3986,20 @@ def _configured_password(config: Config | None) -> tuple[str | None, str]:
     reason)``, the reason worded to follow "external access is ON but".
 
     A whitespace-only value counts as no password: it is a typo or an empty
-    environment variable, never a deliberate secret.
+    environment variable, never a deliberate secret.  So does a launch whose
+    two variables disagree (Config.external_password_problem).
     """
+    problem = getattr(config, "external_password_problem", None)
+    if problem:
+        return None, problem
     path = getattr(config, "external_password_file", None)
     if path:
         return _read_password_file(path)
     value = getattr(config, "external_password", None)
     password = (value or "").strip() or None
-    return password, "" if password else "no password is set"
+    return password, "" if password else (
+        "no password is set (give one with --external-password-file "
+        "\"<file>\" or ORCH2_EXTERNAL_PASSWORD_FILE)")
 
 
 #: The longest password file read: a file longer than this is not one.
@@ -4029,9 +4024,16 @@ def _read_password_file(path: str) -> tuple[str | None, str]:
     launch was given.
     """
     try:
+        # Checked before it is opened, for a plain reason where a directory
+        # cannot be opened at all (Windows); and again on what was opened,
+        # without blocking, in case a pipe took the file's place between.
         if not stat.S_ISREG(os.stat(path).st_mode):
             return None, f"its password file {path} is not a regular file"
-        with open(path, "rb") as f:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                     | getattr(os, "O_BINARY", 0))
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                return None, f"its password file {path} is not a regular file"
             data = f.read(_PASSWORD_FILE_MAX + 1)
     except OSError as exc:
         return None, (f"its password file {path} could not be read "
@@ -4055,16 +4057,53 @@ def _read_password_file(path: str) -> tuple[str | None, str]:
     return password, ""
 
 
+def _external_auth_report(policy: ExternalAuthPolicy,
+                          cfg: Config | None) -> list[tuple[int, str]]:
+    """What a hub says at startup of who may reach it from outside, as
+    (logging level, line): which of the three states it is in -- silence is
+    how an operator ends up believing remote access works when it doesn't,
+    or, far worse, not noticing that it does -- what is unsafe about its
+    password file, and what it trusts of Tailscale.  *policy* is what
+    _resolve_external_auth made of *cfg*.  build_app logs the lines; a
+    ``--detach`` launch prints the warnings in its own terminal
+    (_external_auth_notes)."""
+    lines: list[tuple[int, str]] = []
+    if policy.warn:
+        lines.append((logging.WARNING, f"SECURITY: {policy.warn}"))
+    elif policy.enabled:
+        path = getattr(cfg, "external_password_file", None)
+        lines.append((logging.WARNING,
+                      "external access: ON — non-LAN clients must supply the "
+                      f"password{f' in {path}' if path else ''}. {EXTERNAL_PLAIN_HTTP}"))
+    else:
+        lines.append((logging.INFO, "external access: off (LAN/loopback only). "
+                      + EXTERNAL_HOWTO.replace("\n", " ")))
+    if policy.caution:
+        lines.append((logging.WARNING, f"SECURITY: {policy.caution}"))
+    if policy.trust_tailscale:
+        own = sorted(str(a) for a in _tailscale_interface_addresses())
+        if own:
+            lines.append((logging.INFO,
+                          "Tailscale trusted (--trust-tailscale): a connection from "
+                          "a Tailscale address to this machine's own "
+                          f"({', '.join(own)}) passes with no password, as the "
+                          "LAN's do"))
+        else:
+            lines.append((logging.WARNING,
+                          "Tailscale trusted (--trust-tailscale), but this machine "
+                          "has no Tailscale interface yet: until one comes up, a "
+                          "tailnet connection is an outside one"))
+    return lines
+
+
 def _external_auth_notes(cfg: Config) -> list[str]:
-    """What a ``--detach`` launch says in its terminal of the external
-    access its headless child will serve with -- why it will refuse outside
-    clients, or that they connect unencrypted -- and what is unsafe about its
-    password file, if anything.  The child logs the same, after its console
-    has gone to the null device.  Read as the child will read it, from the
-    same file."""
-    policy = _resolve_external_auth(cfg)
-    on = f"external access: ON. {EXTERNAL_PLAIN_HTTP}" if policy.enabled else None
-    return [f"SECURITY: {said}" for said in (policy.warn, on, policy.caution) if said]
+    """What a ``--detach`` launch prints in its terminal: the warnings of
+    _external_auth_report, which its headless child logs only after its
+    console has gone to the null device.  Read as the child will read it,
+    from the same file."""
+    return [line for level, line in
+            _external_auth_report(_resolve_external_auth(cfg), cfg)
+            if level >= logging.WARNING]
 
 
 def _password_file_caution(path: str, mode: int) -> str | None:
@@ -4457,7 +4496,9 @@ async def api_restart() -> dict[str, Any]:
             return {"ok": False,
                     "error": f"not restarted: external access is on, but {_why}, "
                              "so the new server would refuse every connection "
-                             "from outside the LAN. Fix the file, then restart."}
+                             "from outside the LAN. Fix the file, then restart; "
+                             "or, to stop outside access, start the server again "
+                             "without --external-access on."}
 
     # Rebuild argv from our own launch command, normalising the bits that
     # must change for an in-place restart.  The external password goes in

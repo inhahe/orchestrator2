@@ -203,7 +203,6 @@ DEFAULT_PORT = 8420
 # Off (the default) -> blocked, quietly; that is the intended state.
 # LAN/loopback clients never need either.
 EXTERNAL_ACCESS_CHOICES = ("on", "off")
-DEFAULT_EXTERNAL_ACCESS = "off"
 EXTERNAL_PASSWORD_ENV = "ORCH2_EXTERNAL_PASSWORD"
 EXTERNAL_PASSWORD_FILE_ENV = "ORCH2_EXTERNAL_PASSWORD_FILE"
 EXTERNAL_ACCESS_ENV = "ORCH2_EXTERNAL_ACCESS"
@@ -676,6 +675,10 @@ class Config:
     # of repr() so no log line can carry it.
     external_password: str | None = field(default=None, repr=False)
     external_password_file: str | None = None
+    # Why the launch's password sources give none whatever they hold: both
+    # variables set, no flag to settle it.  External access is refused for
+    # it, not the launch.
+    external_password_problem: str | None = None
     # Outside clients may come in, with the password (_launch_switch).
     external_access: bool = False
     # A connection from a Tailscale address to this machine's own counts as
@@ -736,10 +739,12 @@ def _launch_agent_name(flag: str | None) -> str | None:
     return (flag or "").strip() or (env or "").strip() or None
 
 
-def _launch_external_password(flag: str | None,
-                              file_flag: str | None) -> tuple[str | None, str | None]:
-    """The non-LAN password as this launch was given it -- ``(value, None)``,
-    ``(None, file)`` or ``(None, None)`` -- from the first given of
+def _launch_external_password(
+        flag: str | None, file_flag: str | None,
+) -> tuple[str | None, str | None, str | None]:
+    """The non-LAN password as this launch was given it -- ``(value, None,
+    None)``, ``(None, file, None)``, ``(None, None, None)``, or ``(None, None,
+    problem)`` -- from the first given of
     ``--external-password``, ``--external-password-file``,
     ``ORCH2_EXTERNAL_PASSWORD`` and ``ORCH2_EXTERNAL_PASSWORD_FILE``.  The file
     is made absolute here, ``~`` expanded, against the directory the launch
@@ -749,9 +754,11 @@ def _launch_external_password(flag: str | None,
 
     *flag* and *file_flag* are the two flags as argparse gave them (None: not
     given).  A blank flag is given, and means no password; a blank variable is
-    not, as an empty one is unset in a shell.  Raises ValueError, saying why,
-    when no flag is given and both variables are: one is left over from
-    before, and nothing says which, as argparse refuses both flags.
+    not, as an empty one is unset in a shell.  When no flag is given and both
+    variables are, one is left over from before and nothing says which, so
+    *problem* says so and neither is taken: external access is refused for
+    it (server._configured_password), as argparse refuses both flags, but a
+    launch for the LAN alone goes ahead.
 
     Both variables are **consumed**, whichever wins, as ``ORCH2_AGENT_NAME``
     is, and before main() starts anything.  Left in the environment, the
@@ -762,19 +769,19 @@ def _launch_external_password(flag: str | None,
     won in its own environment instead (server._hand_access_over).
     """
     env_value = os.environ.pop(EXTERNAL_PASSWORD_ENV, None)
-    env_file = os.environ.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
+    env_file = (os.environ.pop(EXTERNAL_PASSWORD_FILE_ENV, None) or "").strip().strip("\"'")
     if flag is not None:
-        return flag, None
+        return flag, None, None
     if file_flag is None and (env_value or "").strip():
-        if (env_file or "").strip():
-            raise ValueError(
+        if env_file:
+            return None, None, (
                 f"{EXTERNAL_PASSWORD_ENV} and {EXTERNAL_PASSWORD_FILE_ENV} are "
-                "both set: unset the one you no longer use")
-        return env_value, None
-    path = file_flag if file_flag is not None else (env_file or "").strip().strip("\"'")
+                "both set (unset the one you no longer use)")
+        return env_value, None, None
+    path = file_flag if file_flag is not None else env_file
     if not path.strip():
-        return None, None
-    return None, os.path.abspath(os.path.expanduser(path))
+        return None, None, None
+    return None, os.path.abspath(os.path.expanduser(path)), None
 
 
 def _launch_switch(flag: bool | None, env_name: str) -> bool:
@@ -1446,9 +1453,9 @@ def parse_args(argv: list[str] | None = None) -> Config:
             "IPs need HTTP Basic Auth with this password (leave the username "
             "blank).  On the command line any process on the machine can read "
             "it: --external-password-file is better.  Falls back to the "
-            "ORCH2_EXTERNAL_PASSWORD env var (setting it and "
-            "ORCH2_EXTERNAL_PASSWORD_FILE both is an error).  There is no "
-            "built-in default: a shipped password is not a secret."
+            "ORCH2_EXTERNAL_PASSWORD env var (with ORCH2_EXTERNAL_PASSWORD_FILE "
+            "set too, neither is taken, and outside clients are refused).  "
+            "There is no built-in default: a shipped password is not a secret."
         ),
     )
     ap.add_argument(
@@ -1498,11 +1505,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
     args = ap.parse_args(argv)
     # First: it takes the variables for outside clients out of the
     # environment.
-    try:
-        external_password, external_password_file = _launch_external_password(
-            args.external_password, args.external_password_file)
-    except ValueError as exc:
-        ap.error(str(exc))
+    external_password, external_password_file, external_password_problem = (
+        _launch_external_password(args.external_password, args.external_password_file))
     external_access = _launch_switch(
         None if args.external_access is None else args.external_access == "on",
         EXTERNAL_ACCESS_ENV)
@@ -1589,6 +1593,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         standalone=args.standalone,
         external_password=external_password,
         external_password_file=external_password_file,
+        external_password_problem=external_password_problem,
         external_access=external_access,
         trust_tailscale=trust_tailscale,
         resume_interrupted_turn=args.resume_interrupted_turn,

@@ -36,14 +36,6 @@ from server import _ExternalAuthMiddleware           # noqa: E402
 from tests.test_external_auth import _drive, _inner_app  # noqa: E402
 
 
-@pytest.fixture(autouse=True)
-def _no_ambient_env(monkeypatch):
-    """The host running the tests may itself have these set."""
-    monkeypatch.delenv("ORCH2_EXTERNAL_PASSWORD", raising=False)
-    monkeypatch.delenv("ORCH2_EXTERNAL_ACCESS", raising=False)
-    yield
-
-
 def _policy(argv=()):
     return server._resolve_external_auth(parse_args(list(argv)))
 

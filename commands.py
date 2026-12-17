@@ -464,11 +464,9 @@ def _external_access_summary() -> str:
         return ("on (password required for non-LAN clients; the connection "
                 "is unencrypted HTTP)")
     if policy.warn:
-        # Its first line says why there is no password; the rest, how to
-        # give one, at length.
-        return ("ON BUT REFUSED — " + policy.warn.split("\n", 1)[0]
-                + " Give one with --external-password-file \"<file>\" "
-                "or ORCH2_EXTERNAL_PASSWORD_FILE.")
+        # Its first line says why there is no password, and how to give one
+        # when none was given; the rest says it at length.
+        return "ON BUT REFUSED — " + policy.warn.split("\n", 1)[0]
     return ("off (LAN/loopback only). Enable with --external-access on "
             "--external-password-file \"<file>\"")
 

@@ -6669,9 +6669,12 @@ the machine (`Win32_Process`, `ps`). Now four sources, the first given winning
 4. `ORCH2_EXTERNAL_PASSWORD_FILE`
 
 A blank flag is given, and means no password; a blank variable is not given,
-as an empty one is unset in a shell. Both variables at once, with no flag, is
-an error as both flags are (review: one is surely left over, and the file
-would have been silently ignored). The `Config` carries the winner and only
+as an empty one is unset in a shell. Both variables at once, with no flag,
+take neither (review: one is surely left over, and the file was silently
+ignored): `Config.external_password_problem` says so, and
+`_configured_password` refuses outside clients with it as the reason. Not the
+launch, as for both flags: left in a user's environment, the conflict would
+stop every launch, the LAN's and joining ones too. The `Config` carries the winner and only
 it: `external_password` (the value, kept out of `repr`) or
 `external_password_file`, `~` expanded and made absolute at parse time
 against the directory the launch runs in, since the hub changes directory
@@ -6715,7 +6718,17 @@ A ⟳ Restart reads the file again before it starts anything (`api_restart`):
 when the hub serves outside clients and the file gives no password now --
 deleted, emptied, two lines -- the replacement would refuse every outside
 connection, perhaps the phone's that asked for the restart. So the restart
-is refused, saying why, and the hub stays (review, 2026-12-17).
+is refused, saying why, and the hub stays (review, 2026-12-17). To stop
+outside access on purpose, the hub is started again without `--external-access
+on`, as the refusal says: a restart copies the launch's flags. The file is
+checked before it is opened, and what was opened again, without blocking, so
+a pipe put in its place between the two cannot hang the start.
+
+`_external_auth_report` says, as (level, line) pairs, what a hub says at
+startup of who may come in from outside: the state, the caution, the
+Tailscale line. `build_app` logs them; a `--detach` launch prints the
+warnings among them in its own terminal (`_external_auth_notes`), one text
+for both. The switches count as on only when they are `True`.
 
 **Nothing the hub starts inherits it.** `_launch_external_password` *pops*
 both variables, whichever wins, as `ORCH2_AGENT_NAME` and
@@ -6792,11 +6805,15 @@ not merely in the range: a carrier or a hotel network may give the machine
 itself a 100.x address, as NetBird and Cloudflare WARP do, and a guest of it
 would otherwise be trusted (review, 2026-12-17).
 `_tailscale_interface_addresses` takes an interface for Tailscale's by its
-name ("Tailscale" on Windows, "tailscale0" on Linux) or by an address in
-Tailscale's IPv6 prefix, which no other network uses (a macOS `utun`). It
-asks psutil, a few milliseconds, and only for a connection whose two ends are
-in the ranges, at most every `_TAILSCALE_RESCAN` (30 s): Tailscale may come
-up after the hub. The startup line names the addresses, or warns that there
+name ("Tailscale" on Windows, "tailscale0" on Linux), or a macOS `utun`
+tunnel by an address in Tailscale's IPv6 prefix. The prefix counts on a
+`utun` alone (second review): any device on the Wi-Fi can put an address in
+it on the Wi-Fi interface with one router advertisement, which would make
+that interface, and the guest network's 100.x address on it, Tailscale's.
+It asks psutil, a few milliseconds (3.5-5 ms with six interfaces), on the
+event loop, and only for a connection whose two ends are in the ranges, at
+most every `_TAILSCALE_RESCAN` (30 s): Tailscale may come up after the hub.
+A lookup that fails finds nothing, so nothing is trusted until the next. The startup line names the addresses, or warns that there
 is no Tailscale interface yet. A scope with no `server` is not trusted.
 
 The hub listens on IPv4 only (`_bind_port("0.0.0.0", ...)`), so the IPv6
