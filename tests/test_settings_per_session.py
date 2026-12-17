@@ -130,6 +130,20 @@ def test_typed_during_a_turn_too():
         f"model → {FABLE}"]
 
 
+def test_nor_an_autocompact_before_the_merge():
+    """Its record is written then, by the merge, with it."""
+    from session import load_session_compaction
+    cfg = parse_args([])
+    st = init_state_from_config(cfg)
+    st.session_id = SID
+
+    commands._cmd_autocompact("off", st, cfg)
+
+    assert not session._session_record_file("compaction", SID, None).exists()
+    _got_id(SID, cfg, st)
+    assert load_session_compaction(SID) == (None, False)
+
+
 def test_of_writes_asked_for_one_record_the_last_is_what_it_keeps():
     """Each goes to a worker thread, which can run them out of the order
     they were asked in; one that a later request has overtaken is skipped."""
