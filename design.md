@@ -6740,6 +6740,36 @@ it and the argument after it.
 Tests: `tests/test_external_password.py`; mutation targets `extpass-config`,
 `extpass-server` and `extpass-commands`.
 
+### A tailnet can count as the LAN (`--trust-tailscale`)
+
+Over Tailscale the hub works with no help: a phone connects to the PC's
+100.x address through an encrypted WireGuard tunnel, the middleware takes
+that address for an outside one, and asks for the password inside the
+tunnel. Asked 2026-12-17, as the user moved from a forwarded port to
+Tailscale: `--trust-tailscale` / `--no-trust-tailscale`, else
+`ORCH2_TRUST_TAILSCALE` (on/1/true/yes), else **off** (`_trusts_tailscale`),
+lets such a connection pass as the LAN's do, whatever the external-access
+switch says. Off by default because a tailnet can hold devices shared with
+its owner, or other people's.
+
+A connection counts only when **both** its ends are Tailscale addresses
+(`_is_tailnet_connection`): the client in `100.64.0.0/10` or
+`fd7a:115c:a1e0::/48` (`_TAILSCALE_NETS`), and the local address it arrived
+on, `scope["server"]` (uvicorn fills it from the accepted socket's
+`getsockname`), too. `100.64.0.0/10` is also carrier-grade NAT's range (RFC
+6598), so a client there alone could be an internet customer reaching the
+forwarded port, arriving on the LAN or public address. One arriving on the
+machine's Tailscale address came through the tunnel: that address is reached,
+and a reply to a client in the range routed, only through Tailscale's
+interface. A scope with no `server` is not trusted.
+
+The decision is part of `ExternalAuthPolicy` (`trust_tailscale`), handed to
+the middleware by `build_app`, said once at startup, and shown by `/status`
+(a `tailscale` line, only when on). The flag stays on a restart's command
+line and the variable is inherited, like `--external-access`: neither is a
+secret. Tests: `tests/test_trust_tailscale.py`; mutation targets
+`tailscale-server`, `tailscale-config`, `tailscale-commands`.
+
 ### Remote connections are unencrypted, and the hub says so
 
 The hub serves plain HTTP; there is no TLS in it (2026-12-17: not added; the

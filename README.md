@@ -250,7 +250,8 @@ Use `localport=<port>` to match a non-default `--port`.
 
 **Authentication.** Connections from LAN/loopback addresses (`10.x`, `172.16–31.x`,
 `192.168.x`, `127.x`, IPv6 link-local) pass through with no credentials — the
-LAN workflow stays frictionless. Connections from any other (public) address
+LAN workflow stays frictionless — and so, with `--trust-tailscale`, do
+connections over your tailnet (below). Connections from any other address
 require a password, entered in the browser's sign-in prompt (leave the username
 blank; only the password is checked).
 
@@ -308,7 +309,8 @@ router and connecting to it directly:
   [WireGuard](https://www.wireguard.com). Your phone or laptop then reaches
   the hub through an encrypted tunnel, and nothing outside your own devices
   can reach it at all. With a VPN you can remove the port forward
-  altogether.
+  altogether. See [Reaching the hub from your phone with
+  Tailscale](#reaching-the-hub-from-your-phone-with-tailscale).
 - **A reverse proxy or tunnel that adds HTTPS** (Caddy, nginx, Cloudflare
   Tunnel, ngrok) encrypts the connection, but needs care: the hub sees each
   connection coming from the proxy, at `127.0.0.1` or a LAN address, and
@@ -380,6 +382,44 @@ refused it. If nothing appears, its connection never reached the hub at all.
 For example, a router with unreliable *hairpin NAT* passes some connections
 from inside your network to your own public address and drops others. On your
 own Wi-Fi, use the hub's LAN address instead.
+
+### Reaching the hub from your phone with Tailscale
+
+[Tailscale](https://tailscale.com) gives each of your devices an address on
+a private network of your own, a *tailnet*, and carries everything between
+them through an encrypted tunnel. That makes it the simplest safe way to use
+the hub from your phone away from home:
+
+1. Install Tailscale on the PC that runs the hub and on the phone, and sign
+   in to the same Tailscale account on both.
+2. On the phone, open `http://<the PC's Tailscale name or 100.x address>:8420`
+   (the Tailscale app lists both).
+3. Out of the box the hub treats a Tailscale address as an outside one: it
+   needs `--external-access on` and a password, which it asks for inside the
+   tunnel. If you would rather not type one within your own tailnet, start
+   the hub with `--trust-tailscale` (or `ORCH2_TRUST_TAILSCALE=1`): a
+   connection from a Tailscale address to the PC's own Tailscale address is
+   then let in like one from your LAN, whether external access is on or off.
+4. Remove your router's port forward for 8420, so the hub can't be reached
+   from the internet at all.
+
+External access then needs to stay on only for whatever still comes in from
+public addresses; with `--trust-tailscale` and nothing else, leave it off.
+
+`--trust-tailscale` is off by default because a tailnet can hold more than
+your own devices: machines shared with you, or other people's in a shared
+tailnet. With it on, any of them that can reach the PC gets in without a
+password (Tailscale's access controls can limit who reaches port 8420). The
+hub checks both ends of a connection, not just the phone's address: the
+range Tailscale numbers devices from, `100.64.0.0/10`, is also used by
+internet providers' carrier-grade NAT, so a client address there alone
+proves nothing.
+
+Connect to the hub's port directly, as above. Don't put it behind
+`tailscale serve`, and never behind `tailscale funnel`: both pass connections
+on from `127.0.0.1`, which the hub lets in without a password, and Funnel
+does so for anyone on the internet (see *The connection is not encrypted*,
+above).
 
 ### Choosing a Claude account
 
@@ -623,6 +663,7 @@ The status bar grows a `cli` field once memory approaches the threshold.
 | `--external-access on\|off` | off | Allow connections from outside the LAN, with a password (see [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan)). Env: `ORCH2_EXTERNAL_ACCESS` |
 | `--external-password-file PATH` | -- | A file holding the password outside connections must give, read at startup. Env: `ORCH2_EXTERNAL_PASSWORD_FILE` |
 | `--external-password PW` | -- | The password itself. A command line can be read by every program on the machine: prefer the file. Env: `ORCH2_EXTERNAL_PASSWORD` |
+| `--trust-tailscale` / `--no-trust-tailscale` | off | Let a connection from a Tailscale address to this machine's own Tailscale address in without a password, as from the LAN (see [Reaching the hub from your phone with Tailscale](#reaching-the-hub-from-your-phone-with-tailscale)). Env: `ORCH2_TRUST_TAILSCALE` |
 | `--session-idle-timeout SECS` | 300 | Seconds a session with zero viewers lingers before teardown (`0` disables) |
 | `--mobile-idle-timeout SECONDS` | `0` | Idle teardown when the last viewer was put to sleep by its browser: a phone or tablet, or a tab whose connection ended without it saying it was leaving (Chrome freezing or discarding it, the computer sleeping, the network dropping). `0` = never — a sleeping viewer is not one who left |
 | `--config-dir PATH` | -- | Override `CLAUDE_CONFIG_DIR` (session/credential storage). Use to run under a different Claude account. Give the full path, or one starting with `~`. A relative path, here or in `CLAUDE_CONFIG_DIR` when this is not given, stops the launch: inside a project, `.claude` is the project's settings folder, which would quietly become a new, empty account |

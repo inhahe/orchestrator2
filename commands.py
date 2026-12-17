@@ -425,6 +425,10 @@ def _cmd_status(_payload: str, state: State, config: Config) -> CommandResult:
         # make it so.  Surfaced here because /status is where people actually
         # look; --help only helps someone who already suspects the flag exists.
         "external_access": _external_access_summary(),
+        # Said only when on: most hubs never see a Tailscale address.
+        **({"tailscale": "trusted: a Tailscale address reaching this "
+                         "machine's own needs no password"}
+           if getattr(hub_external_auth, "trust_tailscale", False) else {}),
         "status": status,
     }
     return CommandResult(messages=[_data_msg(info, label="status")])

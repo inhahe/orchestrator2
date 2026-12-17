@@ -3311,13 +3311,45 @@ _PRIVATE_NETS = [
 ]
 
 
-def _is_private_ip(ip_str: str) -> bool:
-    """Return True for loopback, LAN, and link-local addresses."""
+#: The addresses Tailscale gives a tailnet's devices.  100.64.0.0/10 is also
+#: carrier-grade NAT's range (RFC 6598), so a client there proves nothing by
+#: itself (_is_tailnet_connection).
+_TAILSCALE_NETS = [
+    ipaddress.ip_network("100.64.0.0/10"),
+    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+]
+
+
+def _ip_in(ip_str: str, nets: list) -> bool:
+    """Whether the address *ip_str* is in one of *nets*; False if it is no
+    address."""
     try:
         addr = ipaddress.ip_address(ip_str.split("%")[0])  # strip IPv6 zone id
-        return any(addr in net for net in _PRIVATE_NETS)
+        return any(addr in net for net in nets)
     except ValueError:
         return False
+
+
+def _is_private_ip(ip_str: str) -> bool:
+    """Return True for loopback, LAN, and link-local addresses."""
+    return _ip_in(ip_str, _PRIVATE_NETS)
+
+
+def _is_tailnet_connection(scope: dict) -> bool:
+    """Whether the connection *scope* describes runs between two Tailscale
+    addresses: from a client at one, to this machine at its own
+    (``scope["server"]``, the local address it arrived on).
+
+    Both ends, because a client address in 100.64.0.0/10 alone could be a
+    carrier's NAT reaching the port forwarded from the internet.  One that
+    arrived on this machine's Tailscale address came through its tunnel:
+    that address is reached, and a reply to a client in the tailnet's range
+    routed, only through Tailscale's interface.
+    """
+    client, server = scope.get("client"), scope.get("server")
+    return bool(client and server
+                and _ip_in(client[0], _TAILSCALE_NETS)
+                and _ip_in(server[0], _TAILSCALE_NETS))
 
 
 _AUTH_COOKIE = "orch2_auth"
@@ -3436,7 +3468,8 @@ class _RefusalLog:
 class _ExternalAuthMiddleware:
     """ASGI middleware: require Basic Auth for non-LAN clients.
 
-    * LAN / loopback → pass through (no credentials needed).
+    * LAN / loopback → pass through (no credentials needed).  So does a
+      connection between two Tailscale addresses, with *trust_tailscale*.
     * External + correct password → pass through.
     * External + wrong / missing credentials → 401.
     * ``password is None`` → block ALL external access (no password set).
@@ -3488,9 +3521,12 @@ class _ExternalAuthMiddleware:
     _MAX_FAILS = _FREE_ATTEMPTS + 1 + math.ceil(math.log2(_MAX_LOCKOUT / _BASE_LOCKOUT))
 
     def __init__(self, app: Any, *, password: str | None,
-                 disabled_message: str | None = None) -> None:
+                 disabled_message: str | None = None,
+                 trust_tailscale: bool = False) -> None:
         self.app = app
         self.password = password
+        # A connection between two Tailscale addresses counts as the LAN's.
+        self.trust_tailscale = trust_tailscale
         # Shown to a refused external client when no password is in force.
         # Carries EXTERNAL_HOWTO so someone who reaches the server from outside
         # and gets a wall of "no" is told, on the spot, how to say yes.
@@ -3524,7 +3560,8 @@ class _ExternalAuthMiddleware:
         if scope["type"] in ("http", "websocket"):
             client = scope.get("client")
             client_ip = client[0] if client else "127.0.0.1"
-            if not _is_private_ip(client_ip):
+            if not (_is_private_ip(client_ip)
+                    or (self.trust_tailscale and _is_tailnet_connection(scope))):
                 # External connection — check credentials.
                 if self.password is None:
                     # No password in force → external access is off (either the
@@ -3783,8 +3820,12 @@ def build_app() -> Any:
                  EXTERNAL_HOWTO.replace("\n", " "))
     if _ext.caution:
         log.warning("SECURITY: %s", _ext.caution)
+    if _ext.trust_tailscale:
+        log.info("Tailscale trusted (--trust-tailscale): a connection from a "
+                 "Tailscale address to this machine's own passes with no "
+                 "password, as the LAN's do")
     app = _ExternalAuthMiddleware(
-        app, password=_ext.password,
+        app, password=_ext.password, trust_tailscale=_ext.trust_tailscale,
         disabled_message=(
             ("External access is enabled but NO PASSWORD is set, so every "
              "non-LAN connection is refused.\n\n" + EXTERNAL_HOWTO)
@@ -3827,13 +3868,15 @@ class ExternalAuthPolicy(NamedTuple):
     cannot accidentally authenticate anyone.  *warn* is set only for the
     misconfiguration (on, no password), and says why there is none: "off" is
     the intended default and must not nag.  *caution* is said of a password in
-    force that is kept unsafely (_password_file_caution).
+    force that is kept unsafely (_password_file_caution).  *trust_tailscale*:
+    a connection between two Tailscale addresses passes as the LAN's do.
     """
 
     enabled: bool
     password: str | None
     warn: str | None
     caution: str | None = None
+    trust_tailscale: bool = False
 
 
 def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
@@ -3860,6 +3903,10 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
       and failing silently would be baffling; the operator is told, and stays
       shut.
 
+    Whether a connection between two Tailscale addresses counts as the LAN's
+    is decided beside it (_trusts_tailscale), whatever the switch says, as
+    the LAN's pass whatever it says.
+
     Called once, at startup (build_app): what ``/status`` reports is that
     result, not a second reading of a file that may have changed since.
     """
@@ -3867,20 +3914,34 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
     if cfg_access is None:
         cfg_access = (os.environ.get("ORCH2_EXTERNAL_ACCESS") or "").strip().lower()
     enabled = cfg_access in ("on", "1", "true", "yes")
+    trust = _trusts_tailscale(config)
 
     if not enabled:
-        return ExternalAuthPolicy(False, None, None)
+        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)
     password, why = _configured_password(config)
     if password is None:
         return ExternalAuthPolicy(False, None, (
             f"external access is ON but {why} — refusing all "
-            "non-LAN connections.\n" + EXTERNAL_HOWTO))
+            "non-LAN connections.\n" + EXTERNAL_HOWTO), trust_tailscale=trust)
     path = getattr(config, "external_password_file", None)
     caution = None
     if path and os.name == "posix":
         with contextlib.suppress(OSError):      # gone since: nothing to say
             caution = _password_file_caution(path, os.stat(path).st_mode)
-    return ExternalAuthPolicy(True, password, None, caution)
+    return ExternalAuthPolicy(True, password, None, caution, trust)
+
+
+def _trusts_tailscale(config: Config | None) -> bool:
+    """``--trust-tailscale`` / ``--no-trust-tailscale``, else
+    ``ORCH2_TRUST_TAILSCALE``, else off: whether a connection from a
+    Tailscale address to this machine's own (_is_tailnet_connection) passes
+    with no password, as the LAN's do.  Off by default, as a tailnet can
+    hold devices shared with its owner, or other people's."""
+    given = getattr(config, "trust_tailscale", None) if config is not None else None
+    if given is not None:
+        return given
+    return (os.environ.get("ORCH2_TRUST_TAILSCALE") or "").strip().lower() in (
+        "on", "1", "true", "yes")
 
 
 def _configured_password(config: Config | None) -> tuple[str | None, str]:

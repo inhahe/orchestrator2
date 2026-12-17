@@ -4,7 +4,8 @@
 
 `_ExternalAuthMiddleware` judges a connection by its TCP peer
 (`scope["client"]`). A reverse proxy or tunnel that adds HTTPS (Caddy,
-nginx, Cloudflare Tunnel, ngrok) connects from `127.0.0.1` or a LAN address,
+nginx, Cloudflare Tunnel, ngrok, `tailscale serve` and `tailscale funnel`)
+connects from `127.0.0.1` or a LAN address,
 so every visitor it passes on is "local" and is let in with no password,
 external access on or off. The README now recommends a VPN first and says
 a proxy needs sign-in of its own; until 2026-12-17 the trap was noted only

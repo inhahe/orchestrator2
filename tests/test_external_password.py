@@ -184,7 +184,7 @@ def test_a_file_is_not_read_while_access_is_off(tmp_path):
     """Off is the intended state and must not nag, whatever file is named."""
     p = server._resolve_external_auth(parse_args(
         ["--external-password-file", str(tmp_path / "missing.txt")]))
-    assert p == (False, None, None, None)
+    assert p == (False, None, None, None, False)
 
 
 def test_the_files_password_lets_its_owner_in(tmp_path):

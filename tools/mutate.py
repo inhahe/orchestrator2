@@ -29,6 +29,10 @@ Targets:
    server/   the variables), what is said of a file that gives none, and
    commands  that nothing the hub starts inherits it, and that the next
              hub gets it in its environment, never on its command line
+  tailscale- server.py, config.py, commands.py x test_trust_tailscale.py
+   server/   --trust-tailscale: a connection passes as the LAN's only when
+   config/   both its ends are Tailscale addresses, and only when asked
+   commands
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -619,15 +623,16 @@ EXTAUTH_MUTATIONS = [
     ("the misconfiguration is refused but never announced",
      '        return ExternalAuthPolicy(False, None, (\n'
      '            f"external access is ON but {why} — refusing all "\n'
-     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO))',
-     '        return ExternalAuthPolicy(False, None, None)'),
+     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO), trust_tailscale=trust)',
+     '        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)'),
 
     ("a password alone switches external access on",
-     "    if not enabled:\n        return ExternalAuthPolicy(False, None, None)\n"
+     "    if not enabled:\n"
+     "        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)\n"
      "    password, why = _configured_password(config)\n",
      "    password, why = _configured_password(config)\n"
      "    if not enabled and password is None:\n"
-     "        return ExternalAuthPolicy(False, None, None)\n"),
+     "        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)\n"),
 
     ("a refused client is not told how to enable it",
      '        self.disabled_message = disabled_message or (\n'
@@ -12964,6 +12969,80 @@ EXTPASS_COMMANDS_MUTATIONS = [
      '        return "on (password required for non-LAN clients)"\n'),
 ]
 
+# --trust-tailscale: a connection between two Tailscale addresses passes as
+# the LAN's do, and only then: 100.64.0.0/10 is also carrier-grade NAT's.
+# tests/test_trust_tailscale.py.
+TAILSCALE_SERVER_MUTATIONS = [
+    ("the client's address alone is taken for proof",
+     "                and _ip_in(client[0], _TAILSCALE_NETS)\n"
+     "                and _ip_in(server[0], _TAILSCALE_NETS))\n",
+     "                and _ip_in(client[0], _TAILSCALE_NETS))\n"),
+    ("the local address alone is taken for proof",
+     "                and _ip_in(client[0], _TAILSCALE_NETS)\n"
+     "                and _ip_in(server[0], _TAILSCALE_NETS))\n",
+     "                and _ip_in(server[0], _TAILSCALE_NETS))\n"),
+    ("the IPv6 range is not Tailscale's",
+     '    ipaddress.ip_network("fd7a:115c:a1e0::/48"),\n',
+     ""),
+    ("the IPv4 range is taken wider",
+     '    ipaddress.ip_network("100.64.0.0/10"),\n',
+     '    ipaddress.ip_network("100.0.0.0/8"),\n'),
+
+    ("a tailnet connection passes whatever the hub was told",
+     "            or (self.trust_tailscale and _is_tailnet_connection(scope))):\n",
+     "            or _is_tailnet_connection(scope)):\n"),
+    ("a trusted tailnet connection is still an outside one",
+     "            or (self.trust_tailscale and _is_tailnet_connection(scope))):\n",
+     "            or False):\n"),
+
+    ("the variable is not read",
+     '    return (os.environ.get("ORCH2_TRUST_TAILSCALE") or "").strip().lower() in (\n'
+     '        "on", "1", "true", "yes")\n',
+     "    return False\n"),
+    ("the flag does not outrank the variable",
+     "    if given is not None:\n        return given\n",
+     ""),
+    ("it is trusted only while external access is on",
+     "    trust = _trusts_tailscale(config)\n",
+     "    trust = _trusts_tailscale(config) and enabled\n"),
+    ("a hub with external access off forgets it",
+     "        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)\n",
+     "        return ExternalAuthPolicy(False, None, None)\n"),
+    ("a hub refusing outside clients forgets it",
+     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO), trust_tailscale=trust)\n',
+     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO))\n'),
+    ("a hub letting outside clients in forgets it",
+     "    return ExternalAuthPolicy(True, password, None, caution, trust)\n",
+     "    return ExternalAuthPolicy(True, password, None, caution)\n"),
+
+    ("the middleware is not told",
+     "        app, password=_ext.password, trust_tailscale=_ext.trust_tailscale,\n",
+     "        app, password=_ext.password,\n"),
+    ("the startup does not say so",
+     "    if _ext.trust_tailscale:\n"
+     '        log.info("Tailscale trusted (--trust-tailscale): a connection from a "\n',
+     "    if False:\n"
+     '        log.info("Tailscale trusted (--trust-tailscale): a connection from a "\n'),
+]
+
+TAILSCALE_CONFIG_MUTATIONS = [
+    ("the flag never reaches the Config",
+     "        trust_tailscale=args.trust_tailscale,\n",
+     ""),
+    ("--no-trust-tailscale turns it on",
+     '        dest="trust_tailscale",\n        action="store_false",\n',
+     '        dest="trust_tailscale",\n        action="store_true",\n'),
+]
+
+TAILSCALE_COMMANDS_MUTATIONS = [
+    ("/status does not say it",
+     '           if getattr(hub_external_auth, "trust_tailscale", False) else {}),\n',
+     "           if False else {}),\n"),
+    ("/status says it whatever the hub was told",
+     '           if getattr(hub_external_auth, "trust_tailscale", False) else {}),\n',
+     "           if True else {}),\n"),
+]
+
 # The suite's failed launches write where it says, never over the record a
 # real failed launch left.  tests/test_launch_errors.py.
 LAUNCHRECORD_MUTATIONS = [
@@ -14688,6 +14767,12 @@ TARGETS = {
                        EXTPASS_SERVER_MUTATIONS, "pytest"),
     "extpass-commands": ("commands.py", "tests/test_external_password.py",
                          EXTPASS_COMMANDS_MUTATIONS, "pytest"),
+    "tailscale-server": ("server.py", "tests/test_trust_tailscale.py",
+                         TAILSCALE_SERVER_MUTATIONS, "pytest"),
+    "tailscale-config": ("config.py", "tests/test_trust_tailscale.py",
+                         TAILSCALE_CONFIG_MUTATIONS, "pytest"),
+    "tailscale-commands": ("commands.py", "tests/test_trust_tailscale.py",
+                           TAILSCALE_COMMANDS_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

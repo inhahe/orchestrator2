@@ -673,6 +673,10 @@ class Config:
     external_password: str | None = field(default=None, repr=False)
     external_password_file: str | None = None
     external_access: str | None = None    # "on"/"off"; None = unspecified (→ env var, else off)
+    # A connection from a Tailscale address to this machine's own counts as
+    # the LAN (server._is_tailnet_connection).  None = unspecified (→ env
+    # var, else off).
+    trust_tailscale: bool | None = None
     # Opening a session whose last turn was cut off finishes that turn by
     # itself.  Off: the tab says it was cut off and waits (see
     # SDKBridge._make_options).  A CLI that dies under a running turn always
@@ -1423,6 +1427,29 @@ def parse_args(argv: list[str] | None = None) -> Config:
         ),
     )
     ap.add_argument(
+        "--trust-tailscale",
+        action="store_true",
+        default=None,
+        help=(
+            "Let a connection in with no password, as one from the LAN is, "
+            "when it comes from a Tailscale address (100.64.0.0/10, "
+            "fd7a:115c:a1e0::/48) to this machine's own Tailscale address: "
+            "your phone on your tailnet, say.  Both ends are checked, as "
+            "100.64.0.0/10 is also carrier-grade NAT's range.  Off by default: "
+            "a tailnet can hold devices shared with you, or other people's.  "
+            "Works whether --external-access is on or off.  Falls back to the "
+            "ORCH2_TRUST_TAILSCALE env var (on/1/true/yes)."
+        ),
+    )
+    ap.add_argument(
+        "--no-trust-tailscale",
+        dest="trust_tailscale",
+        action="store_false",
+        default=None,
+        help="The default: a Tailscale address is an outside one, like any "
+             "other not on the LAN.  Overrides ORCH2_TRUST_TAILSCALE.",
+    )
+    ap.add_argument(
         "--skip-auto-login",
         action="store_true",
         help=argparse.SUPPRESS,  # internal: --detach child, parent already checked
@@ -1530,6 +1557,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         external_password=external_password,
         external_password_file=external_password_file,
         external_access=args.external_access,
+        trust_tailscale=args.trust_tailscale,
         resume_interrupted_turn=args.resume_interrupted_turn,
         resume_after_limit=bool(args.resume_after_limit),
         resume_after_limit_given=args.resume_after_limit is not None,
