@@ -8234,6 +8234,10 @@ PAGEPOLICY_MUTATIONS = [
     ("so does the directory error page",
      "            return HTMLResponse(f\"<h1>Error</h1><p>{html_escape(err)}</p>\",",
      "            return HTMLResponse(f\"<h1>Error</h1><p>{err}</p>\","),
+
+    ("a script does not say it is UTF-8",
+     "    \".js\": \"text/javascript; charset=utf-8\",\n",
+     "    \".js\": \"application/javascript\",\n"),
 ]
 
 # Code is shown as written, in the chat's own markup.
@@ -12538,6 +12542,11 @@ TEXTSTORE_SERVER_MUTATIONS = [
     ("the hub's tab moving to another session leaves the last one's texts",
      "    text_store.drop_all(state)\n    state = init_state_from_config(config)\n",
      "    state = init_state_from_config(config)\n"),
+
+    ("the hub's start leaves the texts of hubs gone",
+     "    asyncio.create_task(asyncio.to_thread(text_store.clean_stale),\n"
+     "                        name=\"text-store-clean\")\n",
+     ""),
 
     ("what a tab saw is not marked",
      "            mark_agent_seen(st, agent, ranges)\n",

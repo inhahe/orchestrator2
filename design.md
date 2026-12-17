@@ -2764,7 +2764,9 @@ to delete; and at the hub's
 start (`text_store.clean_stale`), the directories of hubs no longer running
 -- a running hub's, this one's among them, are left, so it does not matter
 whether a session has written before the clean runs --
-as a hub restart keeps none of a session's State. The page's side is
+as a hub restart keeps none of a session's State (the start's clean is
+tested through the hub's own `lifespan`, with what else it starts made
+inert: `test_the_hub_cleans_them_when_it_starts`). The page's side is
 `Util.TextPager` (`static/util.js`): one list of one kind and key -- its
 loaded run of texts, oldest first; `loadNewest`, `loadEarlier`, `loadWhole`;
 `add` for a text said meanwhile, which a page coming later does not double;
@@ -4227,6 +4229,15 @@ reconnection and dispatches every inbound message type to a module:
 
 Styling: `styles.css` holds layout/structure; `theme.py` generates the CSS
 variables it consumes, so themes never require CSS edits.
+
+The hub serves `static/` from disk on every request (`serve_static`,
+`no-store`), so a tab loaded after an edit runs the new page against
+whatever hub is running. Scripts go out as `text/javascript; charset=utf-8`
+and the stylesheet as `text/css; charset=utf-8` (`_MIME_TYPES`): they hold
+literal non-ASCII characters (`panels.js`'s ✕), and a script served without
+a charset is read in its page's encoding, or a browser's guess. Until
+2026-12-17 scripts went out as `application/javascript` with none. Tests in
+`test_chat_page_policy.py`; mutation target `pagepolicy`.
 
 ### How the chat renders what the model writes
 

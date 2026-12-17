@@ -80,6 +80,20 @@ def test_nor_do_its_scripts_write_any(script):
         "a timer given a string"
 
 
+@pytest.mark.parametrize("name", ["panels.js", "chat.js", "styles.css"])
+def test_its_scripts_and_stylesheet_say_they_are_utf_8(monkeypatch, name):
+    """They hold literal non-ASCII characters (panels.js's ✕), and a script
+    served without a charset is read in its page's encoding, or a guess."""
+    from starlette import responses
+    monkeypatch.setattr(server, "Response", responses.Response, raising=False)
+    assert any(ord(c) > 127 for c in (STATIC / "panels.js").read_text(encoding="utf-8"))
+
+    got = asyncio.run(server.serve_static(name))
+
+    assert got.status_code == 200
+    assert "charset=utf-8" in got.headers["content-type"].lower(), got.headers["content-type"]
+
+
 @pytest.mark.parametrize("param", ["resume", "cwd"])
 def test_an_error_page_does_not_run_the_urls_markup(monkeypatch, param):
     evil = '<img src=x onerror=alert(1)>'

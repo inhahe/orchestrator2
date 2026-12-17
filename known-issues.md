@@ -39,6 +39,22 @@ Open, awaiting the user's decision:
 Outside orchestrator2: excluding its addresses from TraceMind's site access
 on each computer removes the multiplier.
 
+## Scripts were served without a charset; the start's text-store clean had no test — FIXED (2026-12-17)
+
+Found while building the text store (2026-12-16):
+
+* `serve_static` sent scripts as `application/javascript`, with no charset,
+  and `panels.js` holds literal non-ASCII characters (✕, …). A browser reads
+  such a script in its page's encoding (here UTF-8, from `<meta charset>`), or
+  a guess where a page says none, so it worked by the page's grace. Now
+  `text/javascript; charset=utf-8`; the stylesheet's `text/css` was given
+  the charset by Starlette already, and now says it itself. Tests in
+  `tests/test_chat_page_policy.py`; mutation target `pagepolicy`.
+* The hub's start deletes the text stores of hubs no longer running
+  (`text_store.clean_stale`, from `lifespan`); the function was tested, its
+  call from the start was not. `tests/test_text_store.py` now drives the
+  start; mutation target `textstore-server`.
+
 ## Two small traps found with the tab crash — FIXED (2026-12-16)
 
 * `tool_manager.summarize_tool_result`'s doc comment said "Extract and

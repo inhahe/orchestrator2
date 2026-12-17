@@ -4100,9 +4100,12 @@ async def _reconfigure(
 # Serve static files with explicit no-cache headers.  Using a regular
 # route (not app.mount) so the Cache-Control header is guaranteed to
 # be set — Starlette middleware doesn't reliably intercept sub-apps.
+# Scripts and the stylesheet say they are UTF-8: they hold literal non-ASCII
+# characters (panels.js's ✕, …), and a script served without a charset is
+# decoded as its page's encoding, or a browser's guess where there is none.
 _MIME_TYPES = {
-    ".css": "text/css",
-    ".js": "application/javascript",
+    ".css": "text/css; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
     ".html": "text/html",
     ".png": "image/png",
     ".svg": "image/svg+xml",

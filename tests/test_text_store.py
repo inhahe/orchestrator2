@@ -195,6 +195,44 @@ def test_the_hubs_start_deletes_the_stores_of_hubs_gone(tmp_path):
     assert {p.name for p in root.iterdir()} == {"not-a-hub", alive, mine}
 
 
+def test_the_hub_cleans_them_when_it_starts(monkeypatch):
+    """Driven through the hub's own startup, with what else it starts made
+    inert: the cleaning is only any use if a start runs it."""
+    import proc_guard
+    root = text_store.root()
+    (root / "999999999-123-gone" / AGENT).mkdir(parents=True)
+    mine = text_store.for_state(State()).directory
+    (mine / AGENT).mkdir(parents=True)
+
+    async def inert(*_a, **_k):
+        pass
+    for name in ("_status_ticker", "_resurrect_scheduled_wakeups", "_restore_limit_resumes",
+                 "_finish_interrupted_deletions", "_model_cache_loop",
+                 "_deferred_bridge_startup", "_broadcast_shutdown"):
+        monkeypatch.setattr(server, name, inert)
+    monkeypatch.setattr(server, "_recent_disk_sessions", lambda: [])
+    monkeypatch.setattr(server, "_attach_queue_persistence", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_launch_settings_to_state", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_seed_primary_session", lambda c: (c, None, None))
+    monkeypatch.setattr(proc_guard, "install_process_reaper", lambda: None)
+    for name in ("config", "state", "theme", "bridge", "_default_runtime", "_ticker_task",
+                 "_model_task", "_picker_mode", "_pending_resume_id"):
+        monkeypatch.setattr(server, name, getattr(server, name, None))
+    monkeypatch.setattr(server, "config", parse_args([]))
+    monkeypatch.setattr(server, "bridge", None)
+    monkeypatch.setattr(server, "runtimes", {})
+
+    async def go():
+        async with server.lifespan(server.app):
+            cleaning = [t for t in asyncio.all_tasks() if t.get_name() == "text-store-clean"]
+            assert cleaning, "the start cleans nothing"
+            await asyncio.gather(*cleaning)
+    asyncio.run(asyncio.wait_for(go(), 10))
+
+    assert not (root / "999999999-123-gone").exists()
+    assert mine.exists()
+
+
 def test_a_closed_store_makes_nothing_again(tmp_path):
     """Review: a runtime torn down drops its store first, then waits for its
     bridge to stop, which may still take an agent's text: written, it made
