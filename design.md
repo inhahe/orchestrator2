@@ -136,7 +136,7 @@ Three layers, deliberately separated:
 | `copy_session_tui.py` | The full-screen `textual` wizards (`--resume` / `--copy` picker, standalone copy wizard). The only module that needs `textual` |
 | `static/` | Frontend ES modules — see §7 |
 | `tests/` | Pytest suite (offline; no real SDK) |
-| `tools/` | Diagnostics run by hand, not part of the suite: `measure_tab_cpu.py`, `probe_mutations.py`, `probe_animations.py`, `profile_idle_tab.py` (against a live hub; see §7 "An idle tab must cost nothing"), `probe_lobby_card.py` (renders the lobby's cards standalone and measures the title box — jsdom does no layout; §8), `probe_mobile_sidebar.py` (loads the real page at a phone viewport against a live hub and measures whether the panels are reachable; §8), `mutate.py` (the mutation sweep; §10), `npm_install.py` (installs the JS suites' dependencies where `node_modules`' junction points; §10), `lowprio.py` (runs a heavy job -- the suite, a mutation sweep, a browser measurement, a review -- at idle CPU, very low I/O and very low memory priority, its whole process tree, on a machine busy with other work), `agents.py` (the old path to agent-comms' command line, `python -m agent_comms`; §9a). The Playwright ones need the D: interpreter |
+| `tools/` | Diagnostics run by hand, not part of the suite: `measure_tab_cpu.py`, `probe_mutations.py`, `probe_animations.py`, `profile_idle_tab.py` (against a live hub; see §7 "An idle tab must cost nothing"), `probe_lobby_card.py` (renders the lobby's cards standalone and measures the title box — jsdom does no layout; §8), `probe_mobile_sidebar.py` (loads the real page at a phone viewport against a live hub and measures whether the panels are reachable; §8), `mutate.py` (the mutation sweep; §10), `npm_install.py` (installs the JS suites' dependencies where `node_modules`' junction points; §10), `lowprio.py` (runs a heavy job -- the suite, a mutation sweep, a browser measurement, a review -- at idle CPU, very low I/O and very low memory priority, its whole process tree, on a machine busy with other work), `agents.py` (the old path to agent-comms' command line, `python -m agent_comms`; §9a). The Playwright ones need an interpreter with Playwright and its Chromium: `C:\python314` (§10, "The Playwright tools") |
 
 ---
 
@@ -7094,13 +7094,27 @@ works without it, because it once silently did not.
 Run with the interpreter that has the SDK installed.  **Use the C: one**:
 D: is a spinning disk and C: is NVMe, so the same suite takes ~4 min there
 against ~7 min on D:, and `import server` alone costs 0.4 s instead of 12 s
-cold.  Both interpreters are Python 3.14 with the same dependencies; see
-known-issues.md, "Launching was slow because the interpreter was on a hard
-disk".
+cold.  Both interpreters are Python 3.14 with the same dependencies but
+Playwright (below); see known-issues.md, "Launching was slow because the
+interpreter was on a hard disk".
 
 ```
 "$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" -m pytest tests/ -q
 ```
+
+**The Playwright tools** (`tools/measure_tab_memory.py`, `measure_tab_cpu.py`,
+`profile_idle_tab.py`, `probe_*.py`) need `playwright` and `psutil` (and
+Pillow, for `--over-http`), which the suite's interpreter above does not
+have. Two here do, both Playwright 1.61.0: `C:\python314` -- on the NVMe
+drive; use it -- and `D:\python314` (checked 2026-12-17). Each Playwright
+expects its own Chromium build (1.61.0: revision 1228, Chrome 149), kept per
+user in `%LOCALAPPDATA%\ms-playwright`, so one install serves both:
+`C:\python314\python.exe -m playwright install chromium`, again after
+upgrading Playwright. Until 2026-12-17 only revision 1248 was there (Chrome
+156, another project's Node Playwright's), and every tool that calls
+`launch()` failed ("Executable doesn't exist"); `measure_tab_memory.py`
+worked, as it launches the newest full Chromium there by its path
+(`_chromium()`), still 1248.
 
 (In Git Bash; the profile directory is not named here, as it is not the same
 on every machine this runs on -- `C:/Users/inhah/...`, written here before,
