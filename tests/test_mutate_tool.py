@@ -473,7 +473,7 @@ def test_a_javascript_mutant_that_does_not_parse_is_not_run(mutate, tmp_path,
     ("console.log('  FAIL  x'); (async () => { await new Promise(() => {}); "
      "console.log('\\n1/1 passed'); process.exit(0); })();", False),
     # A test that prints such a line of its own: not the runner's summary,
-    # which comes last (review).
+    # which comes last.
     ("console.log('1/1 passed'); console.log('\\n1/2 passed'); process.exit(0);", False),
 ])
 def test_a_node_suite_passes_only_when_it_says_all_passed(mutate, tmp_path, script, passes):

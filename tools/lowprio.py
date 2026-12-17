@@ -87,6 +87,7 @@ def main() -> int:
     # its count at the end -- a process that keeps doing it, or one that can
     # be read but not lowered, would add a line a sweep for the job's life.
     raised: dict[tuple[int, float], int] = {}
+    lowered: set[tuple[int, float]] = set()
     stop = threading.Event()
 
     def sweep() -> None:
@@ -100,9 +101,11 @@ def main() -> int:
                 key = (p.pid, p.create_time())
                 if key in seen:
                     # A process can raise its own priority after we lowered
-                    # it (Chromium's GPU process does): lower it again.
-                    if p.nice() != psutil.IDLE_PRIORITY_CLASS:
-                        was = p.nice()
+                    # it (Chromium's GPU process does): lower it again.  One
+                    # we could not lower is no such process: it stays as it
+                    # was, said once, when it was first seen.
+                    was = p.nice()
+                    if key in lowered and was != psutil.IDLE_PRIORITY_CLASS:
                         done = lower(p)
                         raised[key] = raised.get(key, 0) + 1
                         if raised[key] == 1:
@@ -110,6 +113,8 @@ def main() -> int:
                     continue
                 seen.add(key)
                 lines.append(f"{p.pid} {p.name()}: {lower(p)}")
+                if p.nice() == psutil.IDLE_PRIORITY_CLASS:
+                    lowered.add(key)
             except psutil.Error:
                 continue
 
