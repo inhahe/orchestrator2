@@ -8,10 +8,15 @@
 const Panels = (() => {
   let elToolsBody, elToolsCount;
   let elBgBody, elBgCount;
-  // Beside the background panel's count: dismisses every finished row.
-  let elBgDismissAll = null;
+  // Beside the background panel's count: dismisses every finished row, once
+  // asked twice (_makeDismissAll).  The control, its first button, and the
+  // question that takes the button's place.
+  let elBgDismissAll = null, elBgDismissAllBtn = null, elBgDismissAllAsk = null;
   // Whether the hub can take that ('dismiss-finished' in what it hears).
   let _hubDismissesAll = false;
+  // While the question is asked: the finished rows it counted, as
+  // _rowsSig says them; null otherwise.
+  let _dismissAllArmed = null;
   let elQueueSection, elQueueBody, elQueueCount;
   let elTodosBody, elTodosCount;
   let _busy = false;
@@ -316,45 +321,124 @@ const Panels = (() => {
 
   /** Make the control that dismisses every finished row, hidden, just
    *  before the background panel's count: in its title, as the page has
-   *  it, where the count stays in line with the other panels'.  Its click
-   *  is not the title's, which folds the panel. */
+   *  it, where the count stays in line with the other panels'.  Its clicks
+   *  are not the title's, which folds the panel.
+   *
+   *  It asks first, in its own place: its button turns into "Dismiss N
+   *  finished? Yes / No", N the rows it would dismiss, and only Yes sends.
+   *  Every time, however few: a threshold would be a number to remember
+   *  and to guess at, and a timer that took the question back would act
+   *  on its own.  So nothing takes it back but the user -- No, Escape, a
+   *  click anywhere else -- or the rows it counted changing, as it would
+   *  then not be what it said.  No modal: it asks where the user is
+   *  looking, and blocks nothing else on the page.  A row's own ✕ does
+   *  not ask: it dismisses the one row clicked. */
   function _makeDismissAll() {
     if (!elBgCount || !elBgCount.parentNode) return null;
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'bg-dismiss-all-btn';
-    btn.hidden = true;
-    btn.textContent = 'dismiss finished';
-    btn.title = 'Dismiss every finished task shown here, and what its agent '
-      + 'said, in every tab. Running tasks stay.';
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      _dismissFinished(btn);
+    const box = document.createElement('span');
+    box.className = 'bg-dismiss-all';
+    box.hidden = true;
+    box.innerHTML = '<button type="button" class="bg-dismiss-all-btn"'
+      + ' title="Dismiss every finished task shown here, and what its agent'
+      + ' said, in every tab. Running tasks stay.">dismiss finished</button>'
+      + '<span class="bg-dismiss-all-ask" hidden><span class="bg-dismiss-all-q"></span>'
+      + '<button type="button" class="bg-dismiss-all-yes">Yes</button>'
+      + '<button type="button" class="bg-dismiss-all-no">No</button></span>';
+    elBgDismissAllBtn = box.querySelector('.bg-dismiss-all-btn');
+    elBgDismissAllAsk = box.querySelector('.bg-dismiss-all-ask');
+    box.addEventListener('click', (e) => e.stopPropagation());
+    elBgDismissAllBtn.addEventListener('click', _armDismissAll);
+    box.querySelector('.bg-dismiss-all-yes').addEventListener('click', (e) => {
+      // The second click of a double click, which began on the button the
+      // question took the place of, is not an answer.
+      if (e.detail > 1) return;
+      _dismissFinished();
     });
-    elBgCount.parentNode.insertBefore(btn, elBgCount);
-    return btn;
+    box.querySelector('.bg-dismiss-all-no').addEventListener('click',
+      () => _disarmDismissAll(true));
+    elBgCount.parentNode.insertBefore(box, elBgCount);
+    return box;
+  }
+
+  /** The finished rows this tab shows, each by its task and seq: what
+   *  dismissing them all names. */
+  function _finishedRows() {
+    return _lastBgTasks
+      .filter(t => t.status !== 'running' && t.task_id)
+      .map(t => ({ task_id: t.task_id, seq: typeof t.seq === 'number' ? t.seq : null }));
+  }
+
+  function _rowsSig(rows) {
+    return rows.map(r => `${r.task_id}:${r.seq}`).join('|');
+  }
+
+  /** Ask whether to dismiss every finished row, in the button's place. */
+  function _armDismissAll() {
+    const rows = _finishedRows();
+    if (!rows.length || !elBgDismissAll) return;
+    _dismissAllArmed = _rowsSig(rows);
+    _setText(elBgDismissAllAsk.querySelector('.bg-dismiss-all-q'),
+             `Dismiss ${rows.length} finished?`);
+    const yes = elBgDismissAllAsk.querySelector('.bg-dismiss-all-yes');
+    yes.title = `Dismiss ${rows.length === 1 ? 'this finished task' : `these ${rows.length} finished tasks`}`
+      + ', and what their agents said, in every tab. Running tasks stay.';
+    elBgDismissAllBtn.hidden = true;
+    elBgDismissAllAsk.hidden = false;
+    // Listened for only while it asks: an idle tab pays nothing for them.
+    document.addEventListener('pointerdown', _onPointerWhileAsking, true);
+    document.addEventListener('keydown', _onKeyWhileAsking, true);
+    // The safe answer has the keyboard.
+    elBgDismissAllAsk.querySelector('.bg-dismiss-all-no').focus();
+  }
+
+  /** Take the question back, the button in its place; *refocus*: give the
+   *  button the keyboard, if the question had it. */
+  function _disarmDismissAll(refocus) {
+    if (_dismissAllArmed === null) return;
+    _dismissAllArmed = null;
+    document.removeEventListener('pointerdown', _onPointerWhileAsking, true);
+    document.removeEventListener('keydown', _onKeyWhileAsking, true);
+    const hadFocus = elBgDismissAllAsk.contains(document.activeElement);
+    elBgDismissAllAsk.hidden = true;
+    elBgDismissAllBtn.hidden = false;
+    if (refocus && hadFocus) elBgDismissAllBtn.focus();
+  }
+
+  function _onPointerWhileAsking(e) {
+    if (!elBgDismissAll.contains(e.target)) _disarmDismissAll(false);
+  }
+
+  function _onKeyWhileAsking(e) {
+    if (e.key === 'Escape') _disarmDismissAll(true);
   }
 
   /** Offer the control while the panel shows a finished row (*any*) and
-   *  the hub can take it.  Written only when it changes: the ticker
+   *  the hub can take it, and take back a question whose rows are no
+   *  longer the ones shown.  Written only when it changes: the ticker
    *  redraws every few seconds. */
   function _offerDismissAll(any) {
     if (!elBgDismissAll) return;
     const hide = !(any && _hubDismissesAll);
+    if (hide || (_dismissAllArmed !== null
+                 && _rowsSig(_finishedRows()) !== _dismissAllArmed)) {
+      _disarmDismissAll(false);
+    }
     if (elBgDismissAll.hidden !== hide) elBgDismissAll.hidden = hide;
-    if (hide && elBgDismissAll.disabled) elBgDismissAll.disabled = false;
+    if (hide && elBgDismissAllBtn.disabled) elBgDismissAllBtn.disabled = false;
   }
 
   /** Ask the hub to dismiss the finished rows this tab shows, each by its
    *  task and seq, in one request.  These, not whatever has finished when
    *  the hub gets it: a task that ends meanwhile has a row, and a report,
-   *  the user has not seen.  The hub's answer is the rows going, in every
-   *  tab (bg_agent_dismissed each); its reply only frees the control. */
-  function _dismissFinished(btn) {
-    const rows = _lastBgTasks
-      .filter(t => t.status !== 'running' && t.task_id)
-      .map(t => ({ task_id: t.task_id, seq: typeof t.seq === 'number' ? t.seq : null }));
+   *  the user has not seen -- and a question that counted the rows is
+   *  taken back when they change, so they are the ones it counted.  The
+   *  hub's answer is the rows going, in every tab (bg_agent_dismissed
+   *  each); its reply only frees the control. */
+  function _dismissFinished() {
+    const rows = _finishedRows();
+    _disarmDismissAll(true);
     if (!rows.length) return;
+    const btn = elBgDismissAllBtn;
     btn.disabled = true;
     fetch('/api/bg/dismiss-finished', {
       method: 'POST',

@@ -11860,16 +11860,16 @@ BGDISMISS_PANEL_MUTATIONS = [
      "      console.error('bg dismiss-finished error:', err);\n"),
 
     ("offered again, it is still disabled",
-     "    if (hide && elBgDismissAll.disabled) elBgDismissAll.disabled = false;\n",
+     "    if (hide && elBgDismissAllBtn.disabled) elBgDismissAllBtn.disabled = false;\n",
      ""),
 
-    ("its click folds the panel",
-     "      e.stopPropagation();\n      _dismissFinished(btn);\n",
-     "      _dismissFinished(btn);\n"),
+    ("its clicks fold the panel",
+     "    box.addEventListener('click', (e) => e.stopPropagation());\n",
+     ""),
 
     ("it sits after the count, out of line with the others",
-     "    elBgCount.parentNode.insertBefore(btn, elBgCount);\n",
-     "    elBgCount.parentNode.insertBefore(btn, elBgCount.nextSibling);\n"),
+     "    elBgCount.parentNode.insertBefore(box, elBgCount);\n",
+     "    elBgCount.parentNode.insertBefore(box, elBgCount.nextSibling);\n"),
 
     ("the ✕ sends no seq",
      "          body: JSON.stringify({task_id: bid, seq: _seqOf(bid), rid: _rid()}),\n",
@@ -12145,6 +12145,61 @@ OWNSETTINGS_CONFIG_MUTATIONS = [
     ("the default --bell is taken for one given",
      "        bell_on_given=isinstance(args.bell_on, list),\n",
      "        bell_on_given=True,\n"),
+]
+
+# "dismiss finished" asks first, on the button itself: no threshold, no timer.
+DISMISSCONFIRM_PANEL_MUTATIONS = [
+    ("dismissing them all sends at the first click",
+     "    elBgDismissAllBtn.addEventListener('click', _armDismissAll);\n",
+     "    elBgDismissAllBtn.addEventListener('click', _dismissFinished);\n"),
+
+    ("the question does not say how many it would dismiss",
+     "             `Dismiss ${rows.length} finished?`);\n",
+     "             'Dismiss finished?');\n"),
+
+    ("No does not take the question back",
+     "      () => _disarmDismissAll(true));\n",
+     "      () => {});\n"),
+
+    ("Escape does not take the question back",
+     "    if (e.key === 'Escape') _disarmDismissAll(true);\n",
+     "    if (false) _disarmDismissAll(true);\n"),
+
+    ("a click on the question itself takes it back",
+     "    if (!elBgDismissAll.contains(e.target)) _disarmDismissAll(false);\n",
+     "    _disarmDismissAll(false);\n"),
+
+    ("a click elsewhere does not take the question back",
+     "    document.addEventListener('pointerdown', _onPointerWhileAsking, true);\n",
+     ""),
+
+    ("the rows changing do not take the question back",
+     "    if (hide || (_dismissAllArmed !== null\n                 && _rowsSig(_finishedRows()) !== _dismissAllArmed)) {\n",
+     "    if (hide) {\n"),
+
+    ("an update that changes nothing takes the question back",
+     "                 && _rowsSig(_finishedRows()) !== _dismissAllArmed)) {\n",
+     "                 )) {\n"),
+
+    ("a control hidden with nothing finished asks its old question when it comes back",
+     "    if (hide || (_dismissAllArmed !== null\n",
+     "    if ((_dismissAllArmed !== null\n"),
+
+    ("the question counts rows by task alone, so an ending since goes unnoticed",
+     "    return rows.map(r => `${r.task_id}:${r.seq}`).join('|');\n",
+     "    return rows.map(r => r.task_id).join('|');\n"),
+
+    ("the second click of a double click answers Yes",
+     "      if (e.detail > 1) return;\n",
+     ""),
+
+    ("the question stays after Yes",
+     "    _disarmDismissAll(true);\n    if (!rows.length) return;\n",
+     "    if (!rows.length) return;\n"),
+
+    ("the keyboard is put on Yes",
+     "    elBgDismissAllAsk.querySelector('.bg-dismiss-all-no').focus();\n",
+     "    elBgDismissAllAsk.querySelector('.bg-dismiss-all-yes').focus();\n"),
 ]
 
 # How long a finished tool stays on its panel: PANEL_GRACE_S from its start.
@@ -12739,6 +12794,8 @@ TARGETS = {
                         OWNSETTINGS_CMD_MUTATIONS, "pytest"),
     "ownsettings-config": ("config.py", "tests/test_settings_per_session.py",
                            OWNSETTINGS_CONFIG_MUTATIONS, "pytest"),
+    "dismissconfirm-panel": ("static/panels.js", "tests/bg_panel.test.js",
+                             DISMISSCONFIRM_PANEL_MUTATIONS, "node"),
 }
 
 

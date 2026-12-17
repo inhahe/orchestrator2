@@ -399,9 +399,29 @@ html, body {
 .bg-dismiss-btn:disabled { opacity: 0.4; cursor: default; }
 /* Every finished row at once, in the background panel's title, just before
    its count: it takes the count's place at the right, so that the count
-   stays in line with the other panels'. */
-.bg-dismiss-all-btn {
+   stays in line with the other panels'.  Its button turns into the question
+   "Dismiss N finished? Yes / No" in the same place. */
+.bg-dismiss-all {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bg-dismiss-all[hidden], .bg-dismiss-all-ask[hidden] { display: none; }
+.bg-dismiss-all:not([hidden]) + .panel-count { margin-left: 0; }
+.bg-dismiss-all-ask {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.bg-dismiss-all-q {
+  font-size: 10px;
+  font-weight: normal;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--text);
+}
+.bg-dismiss-all-btn, .bg-dismiss-all-yes, .bg-dismiss-all-no {
   font: inherit;
   font-size: 10px;
   font-weight: normal;
@@ -415,8 +435,10 @@ html, body {
   color: var(--text-muted);
   cursor: pointer;
 }
-.bg-dismiss-all-btn:not([hidden]) + .panel-count { margin-left: 0; }
-.bg-dismiss-all-btn:hover { color: var(--text); border-color: var(--text-dim); }
+.bg-dismiss-all-btn:hover, .bg-dismiss-all-yes:hover, .bg-dismiss-all-no:hover {
+  color: var(--text); border-color: var(--text-dim);
+}
+.bg-dismiss-all-yes:hover { color: var(--danger, #e06c75); border-color: var(--danger, #e06c75); }
 .bg-dismiss-all-btn:disabled { opacity: 0.4; cursor: default; }
 
 .panel-item.running  .item-icon { color: var(--icon-running); }

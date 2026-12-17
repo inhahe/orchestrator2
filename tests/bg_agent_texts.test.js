@@ -149,7 +149,7 @@ test('dismissing every finished row is offered by what the hub hears', (p) => {
   const done = { ...ROW, status: 'completed', duration: 4, seq: 2 };
   const panels = { type: 'status_update', status: { busy: false },
                    panels: { background_tasks: [], completed_bg: [done] } };
-  const offered = () => !p.win.document.querySelector('.bg-dismiss-all-btn').hidden;
+  const offered = () => !p.win.document.querySelector('.bg-dismiss-all').hidden;
   p.hear({ ...attached('s1'), hears: ['visibility', 'leaving'] }).hear(panels);
   assert(!offered(), 'offered by a hub without the route');
   p.hear({ ...attached('s1', 'e2'), hears: ['visibility', 'leaving', 'dismiss-finished'] })

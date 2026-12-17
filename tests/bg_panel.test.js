@@ -547,15 +547,33 @@ function onAHubThatDismisses(opts) {
 const GRACED = { task_id: 'b2', name: 'build', task_type: 'local_bash',
                  status: 'completed', duration: 4, seq: 5 };
 
+/** The control: its button, and the question that takes the button's place. */
 function dismissAll(p) {
+  return p.win.document.querySelector('.bg-dismiss-all');
+}
+function allBtn(p) {
   return p.win.document.querySelector('.bg-dismiss-all-btn');
+}
+function question(p) {
+  return p.win.document.querySelector('.bg-dismiss-all-ask');
+}
+function asking(p) {
+  return !question(p).hidden && allBtn(p).hidden;
+}
+function answer(p, which) {
+  p.win.document.querySelector(`.bg-dismiss-all-${which}`).click();
+}
+/** Dismiss them all: the button, then Yes. */
+function confirmAll(p) {
+  allBtn(p).click();
+  answer(p, 'yes');
 }
 
 test('every finished row can be dismissed at once, in one request', () => {
   const p = onAHubThatDismisses().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED]);
-  const btn = dismissAll(p);
-  assert(btn && !btn.hidden, 'no way to dismiss them all');
-  btn.click();
+  const btn = allBtn(p);
+  assert(btn && !dismissAll(p).hidden && !btn.hidden, 'no way to dismiss them all');
+  confirmAll(p);
   assert(p.posts.length === 1 && p.posts[0].url === '/api/bg/dismiss-finished',
          JSON.stringify(p.posts));
   const body = p.posts[0].body;
@@ -564,7 +582,112 @@ test('every finished row can be dismissed at once, in one request', () => {
          === JSON.stringify([{ task_id: 'a1', seq: 3 }, { task_id: 'b2', seq: 5 }]),
          `sent ${JSON.stringify(body.rows)}: a running row, or not the ones shown`);
   assert(btn.disabled, 'it can be sent twice');
-  assert(p.asked.length === 0, 'asked first: nothing running is lost');
+  assert(!btn.hidden && question(p).hidden, 'the question stays after its answer');
+  assert(p.asked.length === 0, 'asked in a browser dialog');
+});
+
+// Asked for 2026-12-16: a confirmation, without a threshold (a count above
+// which it asks) and without a timer.  It asks on the button itself, every
+// time, and the question stays until the user answers it, goes elsewhere, or
+// the rows it counted change.
+
+test('dismissing them all asks first, in the button\'s place, and says how many', () => {
+  const p = onAHubThatDismisses().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED]);
+  allBtn(p).click();
+  assert(p.posts.length === 0, 'sent on the first click');
+  assert(asking(p), 'the button did not turn into the question');
+  assert(question(p).textContent.includes('Dismiss 2 finished?'),
+         `asks "${question(p).textContent}": not the finished rows it would dismiss`);
+  assert(p.asked.length === 0, 'asked in a browser dialog');
+  assert(p.win.document.activeElement
+         === p.win.document.querySelector('.bg-dismiss-all-no'),
+         'the keyboard is not on the safe answer');
+});
+
+test('it asks however few there are', () => {
+  const p = onAHubThatDismisses().show([], [GRACED]);
+  allBtn(p).click();
+  assert(p.posts.length === 0 && asking(p), 'one row went without asking');
+  assert(question(p).textContent.includes('Dismiss 1 finished?'), question(p).textContent);
+});
+
+test('No takes the question back, and sends nothing', () => {
+  const p = onAHubThatDismisses().show([], [GRACED]);
+  allBtn(p).click();
+  answer(p, 'no');
+  assert(!asking(p) && !allBtn(p).hidden, 'still asking');
+  assert(p.posts.length === 0, 'No dismissed them');
+  confirmAll(p);
+  assert(p.posts.length === 1, 'cannot be asked again');
+});
+
+test('Escape takes it back', () => {
+  const p = onAHubThatDismisses().show([], [GRACED]);
+  allBtn(p).click();
+  p.win.document.dispatchEvent(new p.win.KeyboardEvent('keydown', { key: 'Escape',
+                                                                   bubbles: true }));
+  assert(!asking(p), 'still asking after Escape');
+  assert(p.posts.length === 0, 'Escape dismissed them');
+});
+
+test('a click anywhere else takes it back, but not one on the question', () => {
+  const p = onAHubThatDismisses().show([SHELL], [GRACED]);
+  allBtn(p).click();
+  const press = (el) => el.dispatchEvent(new p.win.MouseEvent('pointerdown',
+                                                              { bubbles: true }));
+  press(p.win.document.querySelector('.bg-dismiss-all-q'));
+  assert(asking(p), 'a click on the question itself took it back');
+  press(p.row('b1'));
+  assert(!asking(p), 'still asking after a click elsewhere');
+  assert(p.posts.length === 0, 'a click elsewhere dismissed them');
+});
+
+test('the rows it counted changing take it back', () => {
+  const p = onAHubThatDismisses().show([SHELL], [GRACED]);
+  allBtn(p).click();
+  p.show([SHELL], [GRACED]);                     // the ticker: the same rows
+  assert(asking(p), 'taken back by an update that changed nothing');
+  p.show([], [GRACED, { ...SHELL, status: 'completed', duration: 60, seq: 6 }]);
+  assert(!asking(p), 'still asking about one row with two finished');
+});
+
+test('and so does one of them going, or ending again', () => {
+  const p = onAHubThatDismisses().show([], [{ ...KEPT, seq: 3 }, GRACED]);
+  allBtn(p).click();
+  p.Panels.agentDismissed({ type: 'bg_agent_dismissed', task_id: 'b2', agent: '' });
+  assert(!asking(p), 'still asking about a row dismissed in another tab');
+  allBtn(p).click();
+  p.show([], [{ ...KEPT, seq: 9 }]);             // ended again: another ending
+  assert(!asking(p), 'still asking about an ending no longer shown');
+});
+
+test('the second click of a double click is no answer', () => {
+  const p = onAHubThatDismisses().show([], [GRACED]);
+  allBtn(p).click();
+  p.win.document.querySelector('.bg-dismiss-all-yes').dispatchEvent(
+    new p.win.MouseEvent('click', { bubbles: true, detail: 2 }));
+  assert(p.posts.length === 0, 'a double click on the button dismissed them');
+  assert(asking(p), 'the question went unanswered');
+});
+
+test('with nothing finished left, the question goes with the control', () => {
+  const p = onAHubThatDismisses().show([SHELL], [GRACED]);
+  allBtn(p).click();
+  p.show([SHELL], []);
+  assert(dismissAll(p).hidden, 'still offered');
+  p.show([SHELL], [GRACED]);
+  assert(!asking(p) && !allBtn(p).hidden, 'offered again, still asking the old question');
+});
+
+test('a socket that reconnects takes the question back', () => {
+  // A new socket's hub has said nothing yet (hubHears([])), which hides the
+  // control; the rows are the same when it says it takes it again.
+  const p = onAHubThatDismisses().show([], [GRACED]);
+  allBtn(p).click();
+  p.Panels.hubHears([]);
+  p.Panels.hubHears(['visibility', 'dismiss-finished']);
+  assert(!dismissAll(p).hidden, 'not offered again');
+  assert(!asking(p), 'came back still asking the question from before');
 });
 
 test('it is offered only with something finished to dismiss', () => {
@@ -602,24 +725,30 @@ test('a task that ended again is drawn again, so a dismissal names what is shown
 
 test('once the rows have gone, it is not offered', () => {
   const p = onAHubThatDismisses().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED]);
-  dismissAll(p).click();
+  confirmAll(p);
   p.Panels.agentDismissed({ type: 'bg_agent_dismissed', task_id: 'a1', agent: AGENT_TU });
   assert(!dismissAll(p).hidden, 'gone with a row still finished');
   p.Panels.agentDismissed({ type: 'bg_agent_dismissed', task_id: 'b2', agent: '' });
   assert(dismissAll(p).hidden, 'offered with nothing finished left');
   p.show([SHELL], [GRACED]);
-  assert(!dismissAll(p).disabled, 'offered again, it cannot be used');
+  assert(!allBtn(p).disabled, 'offered again, it cannot be used');
 });
 
 test('it sits in the panel\'s title, before the count, and does not fold it', () => {
   const p = onAHubThatDismisses({ titled: true }).show([], [GRACED]);
-  const btn = dismissAll(p);
+  const box = dismissAll(p);
   const count = p.win.document.getElementById('panel-bg-count');
-  assert(btn.parentElement === count.parentElement && btn.nextElementSibling === count,
+  assert(box.parentElement === count.parentElement && box.nextElementSibling === count,
          'not before the count: the counts of the panels no longer line up');
-  btn.click();
   const body = p.win.document.getElementById('panel-bg-body');
-  assert(!body.classList.contains('hidden'), 'the click folded the panel too');
+  allBtn(p).click();
+  assert(!body.classList.contains('hidden'), 'the first click folded the panel too');
+  p.win.document.querySelector('.bg-dismiss-all-q').click();
+  assert(!body.classList.contains('hidden'), 'a click on the question folded the panel');
+  answer(p, 'no');
+  assert(!body.classList.contains('hidden'), 'No folded the panel');
+  confirmAll(p);
+  assert(!body.classList.contains('hidden'), 'Yes folded the panel');
   assert(p.posts.length === 1, 'nothing was sent');
 });
 
@@ -665,8 +794,8 @@ async function testAsync(name, fn) {
       p.posts.push({ url, body: JSON.parse(opts.body) });
       return Promise.resolve({ json: () => Promise.resolve({ ok: true, dismissed: 0 }) });
     };
-    const btn = dismissAll(p);
-    btn.click();
+    const btn = allBtn(p);
+    confirmAll(p);
     for (let i = 0; i < 5; i++) await Promise.resolve();
     assert(!btn.disabled, 'left disabled, with the rows still there');
   });
@@ -675,8 +804,8 @@ async function testAsync(name, fn) {
     const p = onAHubThatDismisses().show([], [GRACED]);
     p.win.fetch = () => Promise.reject(new Error('the hub is gone'));
     p.win.console.error = () => {};
-    const btn = dismissAll(p);
-    btn.click();
+    const btn = allBtn(p);
+    confirmAll(p);
     for (let i = 0; i < 5; i++) await Promise.resolve();
     assert(!btn.disabled, 'left disabled after a failed request');
   });

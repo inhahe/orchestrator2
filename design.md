@@ -2598,13 +2598,34 @@ page newer than its hub sees no `kept`, and its hub has no route to dismiss
 with.
 
 **Every finished row at once.** The panel's title offers *dismiss finished*
-(`.bg-dismiss-all-btn`, made by `panels.js` just before the count, so the
-counts of the panels stay in line; its click is not the title's, which folds
+(`.bg-dismiss-all`, made by `panels.js` just before the count, so the
+counts of the panels stay in line; its clicks are not the title's, which folds
 the panel) while the panel shows a finished row, kept or still in its grace,
 and the hub says it can take it: `dismiss-finished` in `HUB_HEARS`, which
 `attached` carries (`Panels.hubHears`) -- said once, not in every snapshot
-of the panels the ticker sends. One
-request, `POST /api/bg/dismiss-finished`, names the finished rows the tab
+of the panels the ticker sends.
+
+**It asks first, on the button itself.** Asked for 2026-12-16: a
+confirmation, with no threshold ("ask above N rows" is a number to guess
+at and to remember) and nothing timed (a question that takes itself back,
+or an undo that expires, acts on its own). The first click turns the button
+into "Dismiss N finished? Yes / No" (`_armDismissAll`), N the finished rows it
+would dismiss, every time, however few; only Yes sends. The question is taken
+back (`_disarmDismissAll`) by No, Escape, a press anywhere outside it -- the
+two document listeners are added when it is asked and removed when it is
+taken back, so an idle tab pays nothing -- and by the set of finished rows
+changing while it is asked (`_offerDismissAll`, which every drawing of the
+panel goes through, compares them by task and `seq` with what it counted):
+the question would then not say what Yes does. The second click of a double
+click (`detail` > 1) is no answer, as it began on the button the question
+took the place of; the keyboard goes to No. No modal: it asks where the user
+is looking and blocks nothing else. A row's own ✕ does not ask: it dismisses
+exactly the row clicked. Considered and not taken: an undo, which needs the
+hub to keep what was dismissed until something ends the undo -- a timer, or
+a rule about what ends it -- and is the harder thing to explain. Tests in
+`tests/bg_panel.test.js`; mutation target `dismissconfirm-panel`.
+
+One request, `POST /api/bg/dismiss-finished`, names the finished rows the tab
 shows, each by task and `seq`; the hub dismisses them as the ✕ does, through
 the same state (`SDKBridge.dismiss_bg_rows`, which the ✕'s route uses too):
 one `bg_agent_dismissed` per row, so every tab drops it and a resuming tab is
