@@ -298,8 +298,8 @@ CHATMODAL_MUTATIONS = [
 CHAT_MUTATIONS = [
     ("a trimmed tool block is kept alive to pair results with, its output "
      "with it, for as long as the tab is open",
-     "    for (let i = 0; i < remove; i++) _forgetToolBlocks(elMessages.children[i]);\n",
-     ""),
+     "      const node = kids[first + i];\n      _forgetToolBlocks(node);\n",
+     "      const node = kids[first + i];\n"),
 
     ("_onNextFrame always schedules a frame (the original bug)",
      "if (_hidden()) { fn(); return null; }",
@@ -331,8 +331,8 @@ CHAT_MUTATIONS = [
      ""),
 
     ("_trimNow does not re-check the cap, so a stale frame eats live messages",
-     "    const n = elMessages.children.length;\n    if (n <= _maxDomChildren) return;",
-     "    const n = elMessages.children.length;"),
+     "    if (_maxDomChildren && n > _maxDomChildren) {\n",
+     "    if (_maxDomChildren) {\n"),
 
     ("no visibilitychange listener at all",
      "document.addEventListener('visibilitychange', _onVisibilityChange);",
@@ -360,8 +360,8 @@ CHAT_MUTATIONS = [
      "  function _trimNow() {"),
 
     ("trimming removes from the wrong end (newest go, oldest stay)",
-     "    range.setStartBefore(elMessages.firstChild);\n    range.setEndBefore(elMessages.children[remove]);",
-     "    range.setStartBefore(elMessages.children[n - remove]);\n    range.setEndAfter(elMessages.lastChild);"),
+     "    range.setStartBefore(kids[first]);\n    range.setEndBefore(kids[first + remove]);",
+     "    range.setStartBefore(kids[first + n - remove]);\n    range.setEndAfter(elMessages.lastChild);"),
 ]
 
 APP_MUTATIONS = [
@@ -7373,8 +7373,10 @@ ACTIVITY_COLLAPSE_MUTATIONS = [
     ("a /btw exchange is collapsed with the rest",
      "    _standApart(el);\n"
      "    elMessages.appendChild(el);\n"
+     "    _weigh(el);\n"
      "    _btwEls.set(",
      "    elMessages.appendChild(el);\n"
+     "    _weigh(el);\n"
      "    _btwEls.set("),
 
     ("a command's output is collapsed with the rest",
@@ -11382,10 +11384,10 @@ REPORTS_CHAT_MUTATIONS = [
      "      note.className = 'agent-report-cut';\n"),
 
     ("a report is folded into the activity around it",
-     "    _standApart(el);\n    elMessages.appendChild(el);\n    _scrollToBottom();\n"
-     "  }\n\n  // --- Injected prompts",
-     "    elMessages.appendChild(el);\n    _scrollToBottom();\n"
-     "  }\n\n  // --- Injected prompts"),
+     "    _standApart(el);\n    elMessages.appendChild(el);\n    _weigh(el);\n"
+     "    _scrollToBottom();\n  }\n\n  // --- Injected prompts",
+     "    elMessages.appendChild(el);\n    _weigh(el);\n"
+     "    _scrollToBottom();\n  }\n\n  // --- Injected prompts"),
 ]
 
 BGTEXTS_STATUSJS_MUTATIONS = [
@@ -12888,6 +12890,94 @@ LAZYRESULTS_CHAT_MUTATIONS = [
      "        _keptSection(el, detail, title, '', 'output', `${msg.key}.${field}`);\n"),
 ]
 
+# The list is bounded by the text it holds, not only by its count.
+# tests/kept_results.test.js.
+SCROLLBACK_CHAT_MUTATIONS = [
+    ("the list is not bounded by its text",
+     "    if (!tooMany && _heldChars <= SCROLLBACK_CHARS) return;\n",
+     "    if (!tooMany) return;\n"),
+
+    ("a trim takes nothing for the text",
+     "    while (take < n - 1 && (take < remove || (over && left > target))) {\n",
+     "    while (take < n - 1 && take < remove) {\n"),
+
+    ("a trim takes all but the newest",
+     "    while (take < n - 1 && (take < remove || (over && left > target))) {\n",
+     "    while (take < n - 1 && (take < remove || over)) {\n"),
+
+    ("what a trim takes is not taken off",
+     "    _heldChars = left;\n",
+     ""),
+
+    ("what the blocks read is never let go of first",
+     "    while (_heldChars > SCROLLBACK_CHARS && _openedKept.length > 1) {\n",
+     "    while (false) {\n"),
+
+    ("the block opened last lets go too",
+     "    while (_heldChars > SCROLLBACK_CHARS && _openedKept.length > 1) {\n",
+     "    while (_heldChars > SCROLLBACK_CHARS && _openedKept.length > 0) {\n"),
+
+    ("the blocks opened are not kept in order",
+     "    _openedKept.push(el);\n",
+     "    _openedKept.unshift(el);\n"),
+
+    ("a block closed stays in the order",
+     "    _openedKept = _openedKept.filter(e => e !== el);\n    for (const sec of el._kept) {\n",
+     "    for (const sec of el._kept) {\n"),
+
+    ("the line that says how many went is trimmed too",
+     "    const first = _trimNote && kids[0] === _trimNote ? 1 : 0;\n",
+     "    const first = 0;\n"),
+
+    ("the line says the wrong number",
+     "    _noteTrimmed(messages);\n",
+     "    _noteTrimmed(1);\n"),
+
+    ("history older than what went is drawn",
+     "    if (_trimNote) {\n      // Older than what the list has let go of already",
+     "    if (false) {\n      // Older than what the list has let go of already"),
+
+    ("clearing keeps the count",
+     "    _heldChars = 0;\n",
+     ""),
+
+    ("clearing keeps the line",
+     "    _trimNote = null;\n",
+     ""),
+
+    ("a message's own text is not counted when it goes",
+     "    let n = node._held || 0;\n",
+     "    let n = 0;\n"),
+
+    ("the text of the messages in a group is not counted when it goes",
+     "    for (const m of node.querySelectorAll('.msg')) n += m._held || 0;\n",
+     ""),
+
+    ("nothing drawn is counted",
+     "    _hold(el, el.textContent.length);\n",
+     ""),
+
+    ("a streamed reply is not counted",
+     "        _weigh(_streamingEl);\n",
+     ""),
+
+    ("a /btw answer is not counted",
+     "    if (target.isConnected) _hold(target.closest('.msg'), (msg.text || '').length);\n",
+     ""),
+
+    ("a result sent whole is not counted",
+     "        _hold(el, resultDiv.textContent.length);\n",
+     ""),
+
+    ("what an opened block reads is not counted",
+     "        _hold(sec.el, text.length);\n",
+     ""),
+
+    ("what a closed block read is still counted",
+     "      _hold(el, -sec.held);\n",
+     ""),
+]
+
 TARGETS = {
     "chat": ("static/chat.js", "tests/hidden_window.test.js",
              CHAT_MUTATIONS, "node"),
@@ -13500,6 +13590,8 @@ TARGETS = {
                            LAZYRESULTS_READER_MUTATIONS, "node"),
     "lazyresults-chat": ("static/chat.js", "tests/kept_results.test.js",
                          LAZYRESULTS_CHAT_MUTATIONS, "node"),
+    "scrollback-chat": ("static/chat.js", "tests/kept_results.test.js",
+                        SCROLLBACK_CHAT_MUTATIONS, "node"),
 }
 
 

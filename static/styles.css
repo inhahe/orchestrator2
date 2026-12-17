@@ -1094,6 +1094,10 @@ html, body {
   text-decoration: underline;
 }
 
+/* The line at the top of a list that let its oldest messages go
+   (chat.js _noteTrimmed). */
+.msg-trimmed { font-style: italic; }
+
 /* --- AskUserQuestion: rendered expanded so the question is always visible --- */
 .msg-ask {
   border-left: 2px solid var(--accent, #6ea8fe);

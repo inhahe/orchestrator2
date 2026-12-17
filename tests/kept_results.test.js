@@ -1,12 +1,16 @@
 /* A tool's result, or a finished task's output, the hub keeps instead of
- * sending is read when its block is opened.
+ * sending is read when its block is opened -- and the list keeps no more
+ * text than its budget.
  *
  * Three tabs on one session ran out of memory on 2026-12-16 (known-issues.md,
  * "Tabs on one session ran out of memory"): a tab kept every result it was
- * sent, whole, in its collapsed block.  Now a long result comes as `kept`,
- * its length; its
+ * sent, whole, in its collapsed block, and bounded how many messages it kept,
+ * not how much text.  Now a long result comes as `kept`, its length; its
  * block reads it a page at a time when it is opened (Util.TextReader, against
- * POST /api/text/page, faked here), and lets go of it when it is closed.
+ * POST /api/text/page, faked here), and lets go of it when it is closed.  And
+ * the list counts the text it holds (Chat.held): past SCROLLBACK_CHARS the
+ * blocks opened longest ago let go first, then the oldest messages go, and a
+ * line at the top says how many.
  *
  * Drives util.js and chat.js as the page loads them, in jsdom.
  */
@@ -89,6 +93,7 @@ function makePage() {
       block.querySelector('.kept-next').dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
       page.frames();
     },
+    held() { return win.Chat.held().chars; },
   };
   return page;
 }
@@ -337,6 +342,214 @@ test('a reader takes an answer that is no page for a failure, not for gone', asy
   await p.answer({ ok: false, error: 'not ready' });
 
   assert(hows.join() === 'failed' && r.failed && !r.gone, hows.join());
+});
+
+// --- the budget ------------------------------------------------------------------
+
+function said(i, chars) {
+  return { type: 'assistant_text', delta: false, content: `${i}:` + 'w'.repeat(chars) };
+}
+
+/** The text of the messages in the list: not the line that says how many
+ *  went, nor a group's header. */
+function listText(p) {
+  return [...p.el.querySelectorAll('.msg:not(.msg-trimmed)')]
+    .reduce((n, c) => n + c.textContent.length, 0);
+}
+
+test('what an opened block reads is counted, and nothing once it is closed', async () => {
+  const p = makePage().hear(use('t1')).hear(kept('t1'));
+  const before = p.held();
+
+  p.toggle(p.block('t1'));
+  await p.answer(page(0, 'A'.repeat(65536), 4464, 70001));
+  assert(p.held() === before + 65536, `counts ${p.held() - before} more, not 65536`);
+  p.clickMore(p.block('t1'));
+  await p.answer(page(1, 'B'.repeat(4464), 0, 74600));
+  assert(p.held() === before + LONG);
+
+  p.toggle(p.block('t1'));
+  assert(p.held() === before, `counts ${p.held() - before} closed`);
+  p.toggle(p.block('t1'));
+  p.toggle(p.block('t1'));
+  await p.answer(page(0, 'late', 0, 5));
+  assert(p.held() === before, 'an answer for a closed block was counted');
+});
+
+test('a result sent whole is counted, of an older hub\'s its start alone', () => {
+  const p = makePage().hear(use('t1')).hear(use('t2'));
+  const before = p.held();
+
+  p.hear(whole('t1', 'short and whole'));
+  assert(p.held() - before >= 'short and whole'.length, 'not counted');
+  p.hear(whole('t2', 'z'.repeat(5 * 1024 * 1024)));
+
+  const counted = p.held() - before;
+  assert(counted >= 'short and whole'.length + 64 * 1024 && counted < 70 * 1024,
+         `counts ${counted}`);
+});
+
+test('past its budget the list lets its oldest messages go, and says how many', () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  const each = Math.floor(budget / 10);
+
+  for (let i = 0; i < 25; i++) p.hear(said(i, each));
+
+  assert(p.held() <= budget, `holds ${p.held()} of a budget of ${budget}`);
+  assert(p.held() === listText(p), `counts ${p.held()}, holds ${listText(p)}`);
+  const note = p.el.firstElementChild;
+  const left = [...p.el.querySelectorAll('.msg-assistant')].map(m => m.textContent.split(':')[0]);
+  assert(left[left.length - 1] === '24', 'the newest went');
+  assert(note.classList.contains('msg-trimmed')
+         && note.textContent.startsWith(`${Number(left[0])} earlier messages`), note.textContent);
+  assert(p.Chat.held().trimmed === Number(left[0]));
+});
+
+test('a trim leaves the list a fifth under its budget, not empty', () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  let least = Infinity;
+
+  for (let i = 0; i < 25; i++) {
+    p.hear(said(i, Math.floor(budget / 10)));
+    if (p.Chat.held().trimmed) least = Math.min(least, p.held());
+  }
+
+  assert(least >= budget * 0.7 && least <= budget * 0.8, `held ${least} of ${budget} at least`);
+});
+
+test('the block opened last keeps what it read past the budget; one closed is out of the order',
+     async () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  for (let i = 0; i < 3; i++) p.hear(said(i, Math.floor(budget / 10)));
+  for (const id of ['b', 'c']) p.hear(use(id)).hear(kept(id, budget));
+  p.toggle(p.block('b'));
+  await p.answer(page(0, 'k'.repeat(Math.floor(budget * 0.6)), 0, 1));
+  p.toggle(p.block('c'));
+  await p.answer(page(0, 'k'.repeat(Math.floor(budget * 0.05)), 0, 1));
+  p.toggle(p.block('c'));
+
+  p.hear(said(9, Math.floor(budget * 0.15)));
+
+  assert(p.shown(p.block('b')).length === Math.floor(budget * 0.6), 'the one open let go');
+  assert(p.Chat.held().trimmed > 0 && p.held() <= budget, `holds ${p.held()}`);
+});
+
+test('each kind of message counts the text it draws', () => {
+  const p = makePage();
+  const kinds = [
+    { type: 'user_message', content: 'a prompt' },
+    { type: 'peer_message', name: 'other', body: 'a word from another session' },
+    { type: 'agent_report', name: 'probe', status: 'completed', text: '**found** it' },
+    { type: 'injected_prompt', content: 'a reminder\nover two lines' },
+    { type: 'assistant_text', delta: false, content: 'a reply with `code`' },
+    use('t1', 'Write'),
+    { type: 'thinking', content: 'thought\nover lines' },
+    { type: 'bg_started', task_id: 'b1', name: 'build', command: 'make all' },
+    done({ command: 'make', output: 'built', headline: 'built' }),
+    { type: 'system_msg', subtype: 'info', data: { message: 'a notice' } },
+    { type: 'btw_start', id: 'q', question: 'by the way?' },
+    { type: 'command_data', label: 'cost', data: { total: 3 } },
+  ];
+  for (const msg of kinds) {
+    const before = p.held();
+    p.hear(msg);
+    const all = p.el.querySelectorAll('.msg');
+    const el = all[all.length - 1];
+    assert(p.held() - before === el.textContent.length,
+           `${msg.type}: counted ${p.held() - before}, drew ${el.textContent.length}`);
+  }
+  const before = p.held();
+  p.hear({ type: 'btw_delta', id: 'q', text: 'an answer' });
+  assert(p.held() - before === 'an answer'.length, 'a /btw answer is not counted');
+});
+
+test('a streamed reply is counted when it ends', () => {
+  const p = makePage();
+
+  for (const t of ['A streamed ', 'reply, ', 'in parts.']) {
+    p.hear({ type: 'assistant_text', delta: true, content: t });
+  }
+  p.hear({ type: 'turn_end', turns: 1, duration: '1s', subtype: 'success' });
+
+  assert(p.held() === listText(p) && p.held() >= 'A streamed reply, in parts.'.length,
+         `counts ${p.held()} of ${listText(p)}`);
+});
+
+test('what a trim takes from groups is taken off exactly', () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  const input = { content: 'i'.repeat(Math.floor(budget / 30)) };
+
+  for (let i = 0; i < 20; i++) {
+    p.hear(said(i, 10));
+    for (const n of [0, 1, 2]) p.hear({ ...use(`g${i}-${n}`, 'Write'), input });
+  }
+  p.hear(said(99, 10));
+
+  assert(p.el.querySelector('.activity-group'), 'no run was grouped');
+  assert(p.Chat.held().trimmed > 0, 'nothing went');
+  assert(p.held() === listText(p), `counts ${p.held()}, holds ${listText(p)}`);
+});
+
+test('an answer for a block trimmed away meanwhile is dropped', async () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  p.hear(use('t1')).hear(kept('t1'));
+  p.toggle(p.block('t1'));
+  for (let i = 0; i < 25; i++) p.hear(said(i, Math.floor(budget / 10)));
+  assert(!p.block('t1'), 'the block is still there');
+  const held = p.held();
+
+  await p.answer(page(0, 'late'.repeat(1000), 0, 5));
+
+  assert(p.held() === held, `took ${p.held() - held} characters for a block gone`);
+});
+
+test('what it read for the blocks opened longest ago goes first', async () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  for (const id of ['a', 'b', 'c']) {
+    p.hear(use(id)).hear(kept(id, budget));
+    p.toggle(p.block(id));
+    await p.answer(page(0, 'k'.repeat(Math.floor(budget * 0.45)), 0, 1));
+  }
+
+  assert(p.shown(p.block('a')) === '', 'the first opened still holds its text');
+  assert(!p.block('a').querySelector('.tool-detail').classList.contains('open'), 'left open');
+  assert(p.shown(p.block('c')).length === Math.floor(budget * 0.45), 'the last opened let go');
+  assert(p.block('a').isConnected, 'a message went before what the blocks read did');
+  assert(p.held() <= budget, `holds ${p.held()}`);
+});
+
+test('history older than what went is not drawn, only counted', () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  for (let i = 0; i < 25; i++) p.hear(said(i, Math.floor(budget / 10)));
+  const trimmed = p.Chat.held().trimmed;
+
+  p.hear({ type: 'history_prepend', messages: [said(-2, 10), said(-1, 10)] });
+
+  assert(!p.el.textContent.includes('-1:'), 'drawn above the line');
+  assert(p.Chat.held().trimmed === trimmed + 2);
+  assert(p.el.firstElementChild.classList.contains('msg-trimmed'), 'the line is not first');
+});
+
+test('clearing forgets what was held and what went', () => {
+  const p = makePage();
+  const budget = p.Chat.held().budget;
+  for (let i = 0; i < 25; i++) p.hear(said(i, Math.floor(budget / 10)));
+
+  p.hear({ type: 'clear_screen' });
+
+  assert(p.held() === 0 && p.Chat.held().trimmed === 0);
+  p.hear(said(1, 5));
+  assert(!p.el.querySelector('.msg-trimmed'), 'the line came back');
+  // And the next that go have a line of their own, first.
+  for (let i = 0; i < 25; i++) p.hear(said(i, Math.floor(budget / 10)));
+  assert(p.el.firstElementChild.classList.contains('msg-trimmed'), 'no line for them');
 });
 
 (async () => {

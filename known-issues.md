@@ -1,6 +1,6 @@
 # Known issues / tech debt — orchestrator2
 
-## Tabs on one session ran out of memory — cause FIXED, one hardening item half FIXED, one closed (2026-12-16, 2026-12-17)
+## Tabs on one session ran out of memory — FIXED: cause, and both hardening items settled (2026-12-16, 2026-12-17)
 
 Three tabs on "Unreal room 2" (s2) crashed with out-of-memory on 2026-12-16:
 two on this machine (07:12, 19:44) and one on 192.168.1.186 (12:21), which
@@ -24,18 +24,20 @@ does nothing.
 
 The two hardening items, settled:
 
-* **The page bounds how many messages it keeps, not how much text — half
-  FIXED 2026-12-17, the rest OPEN.** `chat.js` `_addBgComplete` and
-  `_addToolResult` put a result's whole text in a collapsed block. Now a
-  result or a task's output longer than 1,000 characters stays on the hub
-  (`kept`) and its block reads it a page at a time when it is opened, and
-  lets go of it when it is closed: a live one from the session's text
-  store, one from the history from the transcript, by the offset of its
-  record. A page on a hub from before this keeps 64 K characters of
-  anything sent whole. design.md §7, "A tool's output is read when its
-  block is opened"; tests `tests/test_kept_results.py`,
-  `tests/kept_results.test.js`. Still open: the list counts the messages
-  it keeps, not the text in them.
+* **The page bounded how many messages it kept, not how much text — FIXED
+  2026-12-17.** `chat.js` `_addBgComplete` and `_addToolResult` put a
+  result's whole text in a collapsed block. Now a result or a task's output
+  longer than 1,000 characters stays on the hub (`kept`) and its block reads
+  it a page at a time when it is opened, and lets go of it when it is
+  closed: a live one from the session's text store, one from the history
+  from the transcript, by the offset of its record. A page on a hub from
+  before this keeps 64 K characters of anything sent whole. And the list
+  counts the text it holds: past 8 M characters, the blocks opened longest
+  ago close, then the oldest messages go, and a line at the top says how
+  many. Measured on this incident's messages, the renderer went from
+  1,257 MB to 45 MB (60 MB on an old hub). design.md §7, "A tool's output is
+  read when its block is opened" and "The list is bounded by its text";
+  tests `tests/test_kept_results.py`, `tests/kept_results.test.js`.
 * **The lobby and the session tabs it opens share one renderer — WON'T
   FIX, the user's decision (2026-12-17).** `lobby.js` `_openInTab` /
   `_focusOrOpen` call `window.open(url, name)` without `noopener`, so Chrome

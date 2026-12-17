@@ -140,6 +140,10 @@ const Chat = (() => {
   // is opened (Util.TextReader), "load more" for the next, and lets go of it
   // when it is closed: the tab holds of each only what is open.
 
+  // The blocks holding what they read, the one opened longest ago first: a
+  // list over its budget closes them in that order (_trimNow).
+  let _openedKept = [];
+
   /** A place in *detail*, the body of the block *el*, for a text the hub
    *  keeps: *label* (and *note*, what is left out of it, if anything), then
    *  what of it has been read.  *kind* and *key* name it to the hub
@@ -158,7 +162,7 @@ const Chat = (() => {
     }
     detail.appendChild(box);
     const sec = { el, kind, key, pre: box.querySelector('pre'),
-                  more: box.querySelector('.kept-more'), reader: null };
+                  more: box.querySelector('.kept-more'), reader: null, held: 0 };
     box._kept = sec;
     (el._kept || (el._kept = [])).push(sec);
     return sec;
@@ -166,6 +170,7 @@ const Chat = (() => {
 
   /** *el*, opened: each of its kept texts is read from its start. */
   function _readKept(el) {
+    _openedKept.push(el);
     for (const sec of el._kept) {
       if (sec.reader) continue;
       sec.reader = new Util.TextReader(sec.kind, sec.key,
@@ -177,9 +182,12 @@ const Chat = (() => {
 
   /** *el*, closed: what its kept texts read goes. */
   function _releaseKept(el) {
+    _openedKept = _openedKept.filter(e => e !== el);
     for (const sec of el._kept) {
       sec.reader = null;
       sec.pre.textContent = '';
+      _hold(el, -sec.held);
+      sec.held = 0;
       _setKeptMore(sec);
     }
   }
@@ -192,6 +200,8 @@ const Chat = (() => {
       const text = page.items.map(i => i.text).join('');
       if (text) {
         sec.pre.append(text);
+        sec.held += text.length;
+        _hold(sec.el, text.length);
       }
     }
     _setKeptMore(sec);
@@ -549,6 +559,10 @@ const Chat = (() => {
     _thinkingToFit = [];
     _toolBlocks.clear();
     _awaitingAsks = [];
+    _heldChars = 0;
+    _openedKept = [];
+    _trimNote = null;
+    _trimmed = 0;
     _cancelGap();
     _cancelShortGap();
   }
@@ -758,14 +772,63 @@ const Chat = (() => {
   }
 
   // --- DOM trimming ---
-  // Remove oldest messages when the container exceeds a threshold to
-  // prevent unbounded DOM growth from degrading performance.
-  // 0 = never trim.  Configurable via --max-dom-messages.
+  // Remove the oldest messages when the list holds too many, or too much
+  // text, so that neither its layout nor its memory grows with how long the
+  // tab has been open.  Two rules, for two costs:
+  //
+  // * How many: a forced layout of the list is O(elements), and every
+  //   message is some dozens of them.  0 = never trim by count.
+  //   Configurable via --max-dom-messages.
+  // * How much text: SCROLLBACK_CHARS, below.  Always on.
   let _maxDomChildren = 2000;
   const _TRIM_BATCH = 400;    // remove this many at a time
   let _trimPending = false;
 
   function setMaxDomMessages(n) { _maxDomChildren = n; }
+
+  // The characters of text the page holds in its messages: what each one
+  // drew (_weigh), and what its opened blocks read from the hub (_keptSection),
+  // less what they let go of.  Each message element (.msg) carries its own
+  // share (el._held), so what a trim removes is taken off exactly.
+  let _heldChars = 0;
+
+  // SCROLLBACK_CHARS: the most text the list keeps.  Over it, the blocks
+  // opened longest ago let go of what they read (all but the last opened),
+  // then the oldest messages go, down to a fifth below it.
+  //
+  // Why this number -- measured 2026-12-17 (tools/measure_tab_memory.py, in
+  // headless Chromium against a scripted socket).  A character held costs the
+  // renderer about 34 bytes drawn as a reply (markdown, a line break every 80
+  // characters, on screen), about 25 in an opened result's <pre>, about 1 in
+  // a closed block.  At the costliest, 8 M characters is some 270 MB over an
+  // empty tab's 45 MB: a tab that size is ordinary, and three of them on one
+  // session are not what ran out of memory on 2026-12-16 (1.4 GB each).  And
+  // it is far over what a session's history really holds: drawn from 10 of
+  // this machine's largest transcripts, 500-900 messages held 0.2-0.47 M
+  // characters, so a full 2,000 hold about 1 M.  So only what no ordinary
+  // session draws meets it; the count trims day to day.
+  const SCROLLBACK_CHARS = 8 * 1000 * 1000;
+  const _TRIM_SLACK = 0.2;
+
+  /** Count *n* more characters of text held by the message element *el*
+   *  (negative: let go of). */
+  function _hold(el, n) {
+    if (!n) return;
+    el._held = (el._held || 0) + n;
+    _heldChars += n;
+  }
+
+  /** Count the text *el*, a message element just drawn, holds. */
+  function _weigh(el) {
+    _hold(el, el.textContent.length);
+  }
+
+  /** The text held by *node* and the messages in it. */
+  function _heldIn(node) {
+    let n = node._held || 0;
+    for (const m of node.querySelectorAll('.msg')) n += m._held || 0;
+    return n;
+  }
 
   // Idempotent on purpose: it re-reads the list and re-checks the cap, so it is
   // safe to run twice, and safe to run from a frame that was scheduled long
@@ -775,20 +838,64 @@ const Chat = (() => {
   // against a list that is already under the cap and delete live messages.
   function _trimNow() {
     _trimPending = false;
-    const n = elMessages.children.length;
-    if (n <= _maxDomChildren) return;
-    const remove = Math.min(n - _maxDomChildren + _TRIM_BATCH, n - 1);
-    for (let i = 0; i < remove; i++) _forgetToolBlocks(elMessages.children[i]);
+    // What the blocks opened longest ago read goes before any message does.
+    while (_heldChars > SCROLLBACK_CHARS && _openedKept.length > 1) {
+      _setOpen(_openedKept[0], false);
+    }
+    const kids = elMessages.children;
+    const first = _trimNote && kids[0] === _trimNote ? 1 : 0;
+    const n = kids.length - first;
+    let remove = 0;
+    if (_maxDomChildren && n > _maxDomChildren) {
+      remove = Math.min(n - _maxDomChildren + _TRIM_BATCH, n - 1);
+    }
+    // Past the count, that many; past the budget, down to a fifth under it.
+    const over = _heldChars > SCROLLBACK_CHARS;
+    const target = SCROLLBACK_CHARS * (1 - _TRIM_SLACK);
+    let left = _heldChars;
+    let take = 0;
+    while (take < n - 1 && (take < remove || (over && left > target))) {
+      left -= _heldIn(kids[first + take]);
+      take++;
+    }
+    remove = take;
+    if (remove <= 0) return;
+    let messages = 0;
+    for (let i = 0; i < remove; i++) {
+      const node = kids[first + i];
+      _forgetToolBlocks(node);
+      messages += node.querySelectorAll('.msg').length + (node.matches('.msg') ? 1 : 0);
+    }
     // One range deletion, not `remove` separate removeChild calls.  Under the
     // old bug this list could reach tens of thousands of nodes, and removing
     // them one at a time is what turns the catch-up into a visible freeze.
     const range = document.createRange();
-    range.setStartBefore(elMessages.firstChild);
-    range.setEndBefore(elMessages.children[remove]);
+    range.setStartBefore(kids[first]);
+    range.setEndBefore(kids[first + remove]);
     range.deleteContents();
+    _heldChars = left;
+    _openedKept = _openedKept.filter(el => el.isConnected);
+    _noteTrimmed(messages);
     // Removing what is above the view lowers scrollTop by as much: the browser
     // keeps what is on screen in place.  That is not the user scrolling away.
     if (_autoScroll) _followedTop = elMessages.scrollTop;
+  }
+
+  // The line at the top of a list that has let messages go: how many, and
+  // where all of it is.  Stays first; no group takes it.
+  let _trimNote = null;
+  let _trimmed = 0;
+
+  function _noteTrimmed(messages) {
+    _trimmed += messages;
+    if (!_trimNote) {
+      _trimNote = document.createElement('div');
+      _trimNote.className = 'msg msg-system msg-trimmed activity-boundary';
+      elMessages.insertBefore(_trimNote, elMessages.firstChild);
+    }
+    _trimNote.textContent = `${_trimmed.toLocaleString('en-US')} earlier `
+      + `message${_trimmed === 1 ? ' is' : 's are'} no longer shown, to keep this tab's `
+      + 'memory bounded. /export saves the whole conversation as markdown.';
   }
 
   // Let go of the tool blocks in *node*, which is being trimmed away.  Kept in
@@ -806,8 +913,9 @@ const Chat = (() => {
     if (_trimPending) return;
     if (_gapActive) return;             // don't move the frozen scroll anchor
     if (_shortGapActive) return;        // gap math depends on stable children
-    if (_maxDomChildren === 0) return;  // trimming disabled
-    if (elMessages.children.length <= _maxDomChildren) return;
+    const tooMany = _maxDomChildren !== 0   // 0: never by count
+      && elMessages.children.length > _maxDomChildren;
+    if (!tooMany && _heldChars <= SCROLLBACK_CHARS) return;
     _trimPending = true;
     // Deliberately not a bare requestAnimationFrame: see _onNextFrame.  The cap
     // has to hold while the window is hidden, because that is when the DOM
@@ -980,6 +1088,7 @@ const Chat = (() => {
     el.innerHTML = `<div class="msg-label">${label}</div>
                     <div class="msg-content">${_esc(content)}</div>`;
     elMessages.appendChild(el);
+    _weigh(el);
     // Force scroll for a prompt the user just sent from *this* tab -- their own
     // message should always be visible.  (The normal _autoScroll flag may be
     // false due to the input textarea expanding on paste, which shifts the
@@ -1019,6 +1128,7 @@ const Chat = (() => {
       '\u2709 From ' + ((msg && msg.name) || 'another session');
     el.querySelector('.msg-content').textContent = body;
     elMessages.appendChild(el);
+    _weigh(el);
     _scrollToBottom();
   }
 
@@ -1056,6 +1166,7 @@ const Chat = (() => {
     }
     _standApart(el);
     elMessages.appendChild(el);
+    _weigh(el);
     _scrollToBottom();
   }
 
@@ -1108,6 +1219,7 @@ const Chat = (() => {
                 el.querySelector('.tool-expand-icon'));
 
     elMessages.appendChild(el);
+    _weigh(el);
     _scrollToBottom();
   }
 
@@ -1154,6 +1266,7 @@ const Chat = (() => {
       el.className = 'msg msg-assistant';
       el.innerHTML = `<div class="msg-content md-rendered">${_md(msg.content)}</div>`;
       elMessages.appendChild(el);
+      _weigh(el);
       _maybeWarnToolCallText(msg.content);
     }
     _scrollToBottom();
@@ -1194,6 +1307,7 @@ const Chat = (() => {
         // Final markdown render now that the full text is available.
         const content = _streamingEl.querySelector('.msg-content');
         if (content) content.innerHTML = _md(_streamingText);
+        _weigh(_streamingEl);
         _maybeWarnToolCallText(_streamingText);
       }
     }
@@ -1244,6 +1358,7 @@ const Chat = (() => {
     });
 
     _trackToolBlock(el);
+    _weigh(el);
     _toolBlocks.set(msg.tool_use_id, el);
     _scrollToBottom();
   }
@@ -1300,6 +1415,7 @@ const Chat = (() => {
         resultDiv.querySelector('.detail-label').textContent = label;
         _showSent(resultDiv.querySelector('pre'), msg.content);
         detail.appendChild(resultDiv);
+        _hold(el, resultDiv.textContent.length);
       }
     } else {
       // Orphaned result — render minimal inline.
@@ -1312,6 +1428,7 @@ const Chat = (() => {
           <span class="tool-size-hint">${_esc(msg.size_hint || '')}</span>
         </div>`;
       elMessages.appendChild(standalone);
+      _weigh(standalone);
     }
     _scrollToBottom();
   }
@@ -1346,6 +1463,7 @@ const Chat = (() => {
                 title="This model returns encrypted reasoning \u2014 the text is not sent to any client.">(hidden by model)</span>
         </div>`;
       _trackThinkingBlock(el);
+      _weigh(el);
       _scrollToBottom();
       return;
     }
@@ -1392,6 +1510,7 @@ const Chat = (() => {
     } else if (nChars > 0) {
       summaryEl.textContent = `(${nChars} chars${nLines > 1 ? `, ${nLines} lines` : ''})`;
     }
+    _weigh(el);
 
     _scrollToBottom();
   }
@@ -1424,6 +1543,7 @@ const Chat = (() => {
 
     if (msg.task_id) el.dataset.bgTaskId = msg.task_id;
     elMessages.appendChild(el);
+    _weigh(el);
     _scrollToBottom();
   }
 
@@ -1506,6 +1626,7 @@ const Chat = (() => {
     if (msg.task_id) el.dataset.bgTaskId = msg.task_id;
 
     elMessages.appendChild(el);
+    _weigh(el);
     _scrollToBottom();
   }
 
@@ -1579,6 +1700,7 @@ const Chat = (() => {
     }
 
     elMessages.appendChild(el);
+    _weigh(el);
     _scrollToBottom();
   }
 
@@ -1607,6 +1729,7 @@ const Chat = (() => {
        <div class="btw-answer"></div>`;
     _standApart(el);
     elMessages.appendChild(el);
+    _weigh(el);
     _btwEls.set(id, el.querySelector('.btw-answer'));
     _scrollToBottom();
   }
@@ -1617,6 +1740,7 @@ const Chat = (() => {
     // Append rather than replace: the fork streams in blocks, and replacing
     // would show only the last one.
     target.textContent += msg.text || '';
+    if (target.isConnected) _hold(target.closest('.msg'), (msg.text || '').length);
     _scrollToBottom();
   }
 
@@ -1685,6 +1809,7 @@ const Chat = (() => {
       el.textContent = String(data);
     }
     elMessages.appendChild(el);
+    _weigh(el);
     _scrollToBottom();
   }
 
@@ -1865,6 +1990,12 @@ const Chat = (() => {
   // than kept as reassuring but inert.)
   function _prependHistory(messages) {
     if (!messages || !messages.length) { _moreAbove = 0; return; }
+    if (_trimNote) {
+      // Older than what the list has let go of already: counted, not drawn.
+      _moreAbove = 0;
+      _noteTrimmed(messages.length);
+      return;
+    }
     const real = elMessages;
     const scratch = document.createElement('div');
     elMessages = scratch;
@@ -2446,7 +2577,12 @@ const Chat = (() => {
     _followToBottom();
   }
 
+  /** How much text the list holds (characters), the most it keeps, and how
+   *  many messages it has let go of: for the tests and the memory probe
+   *  (tools/measure_tab_memory.py). */
+  function held() { return { chars: _heldChars, budget: SCROLLBACK_CHARS, trimmed: _trimmed }; }
+
   return { init, clear, handleMessage, setCollapseTools, getCollapseTools,
            setShowThinking, getShowThinking, setMaxDomMessages, forceScrollToBottom,
-           beginCatchUp, endCatchUp };
+           beginCatchUp, endCatchUp, held };
 })();

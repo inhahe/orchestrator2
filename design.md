@@ -4683,7 +4683,9 @@ The rule, and how `chat.js` holds it:
   trimmed one stayed alive, its result's text with it, for as long as the tab
   was open: the cap bounded the DOM but not the memory. `_forgetToolBlocks`
   drops the removed ones; a result that still comes for one is drawn on its
-  own, as for any tool the tab never saw.
+  own, as for any tool the tab never saw. So do the opened blocks' list
+  (`_openedKept`), and the text they held is taken off the list's count
+  (below, "The list is bounded by its text").
 - **`_scheduleStreamRender` deliberately stays a bare rAF** and must not be
   "fixed" to match. It re-renders the *entire* accumulated `_streamingText`, so
   the one frame that runs on becoming visible produces fully caught-up text,
@@ -5075,6 +5077,77 @@ fake hub), and the updated `test_bg_task_output.py` and
 `test_history_read.py`. Mutation targets `lazyresults-tools`,
 `lazyresults-bridge`, `lazyresults-store`, `lazyresults-history`,
 `lazyresults-server`, `lazyresults-reader`, `lazyresults-chat`.
+
+### The list is bounded by its text, not only by its count
+
+The chat's list (`#messages`) is trimmed from its oldest end by two rules,
+for two costs (`chat.js` `_trimNow`):
+
+- **How many** (`--max-dom-messages`, default 2,000; 0 turns it off): a
+  forced layout is O(elements), some dozens a message; at 2,000 a layout
+  measured 12 ms. It removes a batch of 400 past the cap.
+- **How much text** (`SCROLLBACK_CHARS`, 8,000,000 characters; always on).
+  The page counts what each message drew (`_weigh`: its `textContent`'s
+  length, once drawn; a streamed reply when it ends; a `/btw` answer as it
+  comes) and what each opened block read (`_keptSection`), on the message's
+  own element (`el._held`), less what it let go. So a trim takes off
+  exactly what it removed (`_heldIn`: the element's and those of the
+  messages inside it, a group's). Past the budget, the blocks opened longest
+  ago close first (`_openedKept`; all but the last opened, which the reader
+  is most likely reading), then the oldest messages go, down to a fifth under
+  the budget.
+
+One rule cannot do both: 2,000 messages of a few hundred characters hold
+little and still cost the layout; one message of 60 MB costs memory, not
+layout.
+
+**The number.** Measured 2026-12-17 in headless Chromium against a scripted
+socket (`tools/measure_tab_memory.py`): a character of text drawn as a reply
+(markdown, a line break every 80 characters, on screen) costs the renderer
+about 34 bytes; one in an opened result's `<pre>`, about 25; one in a closed
+block (`display: none`), about 1. The costliest form sets the bound: 8 M
+characters is about 270 MB above an empty tab's 45 MB, at worst. What a
+session's real history holds is far below it: drawn from 10 of this
+machine's largest transcripts, 500-900 messages held 0.2-0.47 M characters,
+so a full 2,000 is about 1 M -- the budget binds only on what no ordinary
+session draws, and the count stays the rule that trims day to day.
+
+**What the user sees.** The first trim puts a line at the top of the list
+(`_noteTrimmed`, `.msg-trimmed`, a boundary no group takes): "N earlier
+messages are no longer shown, to keep this tab's memory bounded. /export
+saves the whole conversation as markdown." It stays first, and counts on.
+There is no "load earlier": the history the hub sends is the transcript's
+last records, read whole at attach; paging back through it while the bottom
+stays live would need the list to drop its newest end, which is not this
+list's shape. A history backfill (`history_prepend`) that comes after the
+list has let messages go is older still: counted, not drawn.
+
+**History** is drawn through the same builders, so the same counting and
+trims apply as it is drawn.
+
+Measured before and after, the session that crashed (107 finished tasks,
+1.18 GB of output, the largest 60 MB), and 40 results of 1-60 MB:
+
+| | page before | this page, old hub | this page, this hub |
+|---|---|---|---|
+| the 107 tasks | 1,257 MB | 60 MB | 45 MB |
+| 40 results | 901 MB | 48 MB | 49 MB |
+
+renderer private memory after the last message; the JS heap stayed under
+30 MB throughout. Every one of 160 results of 1-60 MB opened and "load
+more" clicked 30 times on each (2 M characters read into each, 320 M in
+all) held 7.1 M characters from the 16th on; the renderer was at 221 MB
+then and 310 MB at the 160th, with the JS heap at 2.4 MB and Blink's nodes
+only those of the messages still listed. What it gained meanwhile, under
+1 MB a result, is not text or nodes the page holds; Chromium's own caches
+are the likely holder. (Measured first with `/api/text/page` answered over
+the DevTools protocol, the renderer kept every response body it saw and
+read 610 MB; the probe now answers it in the page.)
+
+Tests: `tests/kept_results.test.js` (the count kept exact, through groups,
+streamed replies and the opened blocks; the order of what goes; the line;
+the backfill; clearing) and `tests/hidden_window.test.js` (the count trim,
+now past the line). Mutation target `scrollback-chat`.
 
 ### A run of activity collapses, but not what you are reading
 

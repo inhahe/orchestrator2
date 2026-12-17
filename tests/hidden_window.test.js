@@ -187,7 +187,9 @@ function makePage({ hidden = false } = {}) {
     },
     /** Text of every message element, oldest first. */
     texts() {
-      return Array.from(el.children).map(c => c.textContent);
+      // The messages: not the line a trim puts first, saying how many went.
+      return Array.from(el.children).filter(c => !c.classList.contains('msg-trimmed'))
+        .map(c => c.textContent);
     },
     /** Open a collapse gap, the way the UI does: a run of tool blocks between
      *  two assistant messages, while following the bottom.  _collapseActivity
@@ -293,6 +295,10 @@ test('trimming keeps the newest messages, not the oldest', () => {
   const first = Number(texts[0].slice(5));
   texts.forEach((t, i) => assert(t === `line ${first + i}`,
     `node ${i} is ${JSON.stringify(t)}, expected line ${first + i}`));
+  // And says, first, how many went.
+  const note = p.el.firstElementChild;
+  assert(note.classList.contains('msg-trimmed')
+         && note.textContent.startsWith(`${first} earlier messages`), note.textContent);
 });
 
 test('a trim already waiting on a frame is not stranded by hiding', () => {
