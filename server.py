@@ -5417,7 +5417,7 @@ _IMAGE_HEADERS = {
 @_route("get", "/api/image", response_model=None)
 async def api_image(rid: str = "", key: str = "", n: int = -1):
     """Image *n* of the result of the tool use *key*, in the session *rid*:
-    its own bytes, as its own media type, for the ``<img>`` a tab draws when
+    its own bytes, as its own media type, for the canvas a tab draws when
     the block is opened -- not base64 in JSON, a third larger and parsed
     twice.  Kept by the session's text store (a live result's), else read
     from the transcript (one in the history); only a PNG, JPEG, GIF or WebP

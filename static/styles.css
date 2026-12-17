@@ -1094,16 +1094,29 @@ html, body {
   text-decoration: underline;
 }
 
-/* An image in a tool's result, fetched when its block opens (chat.js
-   _drawImages): at its own size, no wider than the block, its place kept
-   from its width and height before it comes. */
+/* An image in a tool's result, drawn into a canvas when its block opens
+   (chat.js _image): at its own size, no wider than the block, its place kept
+   from its size before it comes; a click opens it at its own size.  Under
+   it, what it is and a link to save it. */
+.result-image-box { margin: 4px 0; }
+.result-image-link {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  cursor: zoom-in;
+}
 .result-image {
   display: block;
   max-width: 100%;
   height: auto;
-  margin: 4px 0;
   border: 1px solid var(--border, #444);
 }
+.result-image-box.loading .result-image { background: var(--bg-tool-hover); }
+.result-image-about {
+  font-size: 0.85em;
+  color: var(--text-muted);
+}
+.result-image-about a { color: var(--accent); }
 
 /* The line at the top of a list that let its oldest messages go
    (chat.js _noteTrimmed). */

@@ -1,25 +1,24 @@
 # Known issues / tech debt — orchestrator2
 
-## An image let go of stays in Chromium's image cache — OPEN, a trade-off for the user (2026-12-17)
+## An image let go of stayed in Chromium's image cache — FIXED: drawn into a canvas, the user's choice (2026-12-17)
 
-Images in a tool's result are shown as `<img>`s when the block opens, and
-taken away when it closes (design.md §7, "Images in a tool's result are
-shown when its block is opened"). The page then holds nothing of them, but
-Chromium keeps each decoded copy in its own image cache: measured with 100
-1920x1080 screenshots opened and closed in headless Chromium (software
-rendering), the renderer's working set stayed ~600 MB over the start, through
-45 s idle and a critical memory-pressure signal; the cache stopped growing
-past ~70 images. With GPU rasterising (a desktop Chrome), the decoded copies
-are the GPU process's instead.
+Images in a tool's result were shown as `<img>`s when the block opened, and
+taken away when it closed. The page then held nothing of them, but Chromium
+kept each decoded copy in its own image cache: 100 1920x1080 screenshots
+opened and closed in headless Chromium left ~590 MB of working set, through a
+critical memory-pressure signal (the cache stopped growing past ~70).
 
-The page could take them out of Chromium's hands: fetch the bytes, decode
-them with `createImageBitmap`, draw them into a `<canvas>`, and empty the
-canvas on closing. Measured: all of it is let go of then (back to the
-start), but a canvas costs about three times an `<img>` while it is shown
-(~34 MB of working set for a 1920x1080 one against 8-10 MB), and puts the
-page's code where the browser's own handling of an image was. Kept as `<img>`
-for now: what is shown costs less, and what stays is a cache Chromium
-bounds and reuses. Which matters more is the user's call.
+The user chose the canvas (2026-12-17). Each image is now fetched, decoded at
+the size it is shown at (`createImageBitmap` with `resizeWidth`), and handed
+to a canvas's `bitmaprenderer`, which shows the bitmap without a copy of its
+own; closing the block takes it back and zeroes the canvas. Decoded at the
+size shown rather than its own, it costs less while shown than the `<img>`
+did (7.3 MB a 1920x1080 screenshot shown 1020 wide, against 9.0; a 2D canvas
+cost 13.6, one at the image's own size ~34), and after the 100 were closed
+the browser was back to +44 MB over the closed blocks, against +592 MB. A
+click opens one at its own size in a tab of its own; "save" downloads it.
+design.md §7, "Images in a tool's result are shown when its block is
+opened"; tests `tests/result_images.test.js`.
 
 ## A launch failure wrote the external password into the logs — FIXED; old lines remain (2026-12-17)
 

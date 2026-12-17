@@ -5241,48 +5241,88 @@ larger and parsed twice -- from the store, else from its transcript record
 (`session.tool_result_image`), else 404. With `Cache-Control: no-store`
 (the browser keeps no copy of a screenshot once its block lets go of it, on
 disk or off), `nosniff`, and `Content-Security-Policy: default-src 'none';
-sandbox` (opened on its own, it runs nothing). A GET, so an `<img>` fetches
-it with the page's own sign-in cookie, as any request.
+sandbox` (opened on its own, it runs nothing). A GET, so the page's `fetch`,
+a link opening it in a tab and a download all send the page's own sign-in
+cookie, as any request.
 
 **The page.** The result's images are kept with it (`el._tool.result.images`)
 and drawn into its part of the detail when the block opens (`_drawImages`):
 the first four, and "show N more images" for each next four
-(`_IMAGES_AT_ONCE`), as a long text grows a page a click. Each is an `<img>`
-given the width and height the hub said, so it takes its place before it
-comes (CSS `max-width: 100%; height: auto`), with its size and type as its
-tooltip. Closing the block takes each `src` away (one still on its way stops
-coming) and the elements with it. The header's size hint says how many
-images the result holds ("1 line · 1 image"). One the hub no longer keeps
-says so in its place.
+(`_IMAGES_AT_ONCE`), as a long text grows a page a click. The header's size
+hint says how many images the result holds ("1 line · 1 image"). Each image
+is a `<canvas>` (`_image`, `_showImage`):
 
-**Counted against the budget** as its decoded pixels, four bytes each, at
-the 34 bytes a character costs the renderer at worst (`_imageWeight`): the
-budget's 8 M characters hold some 33 1920x1080 screenshots open, the 270 MB
-it was worked out for. Weighed from the hub's dimensions when drawn, and
-again from what it turns out to be once it has come.
+- *Sized as it is shown* (`_drawnSize`): as wide as its own width, or the
+  list's if that is less -- as an `<img>` with `max-width: 100%` is shown --
+  in the screen's pixels (`devicePixelRatio`), never more than its own. The
+  canvas is given that size and CSS width before the image comes, so it
+  takes its place (`max-width: 100%; height: auto` keep it in a narrower
+  column later); one whose size the hub did not say takes none until then.
+- *Fetched, decoded at that size, and handed over.* `fetch` reads the bytes
+  (`GET /api/image`, with an `AbortController`), `createImageBitmap` decodes
+  them at the drawn size (`resizeWidth`/`resizeHeight`, quality `high`), and
+  the bitmap goes to the canvas's `bitmaprenderer` context
+  (`transferFromImageBitmap`): the canvas shows the bitmap itself and keeps
+  no copy to draw it into, as a 2D context would. One whose size was not
+  said, or a browser that decodes whole regardless, is fitted from what was
+  decoded by a second `createImageBitmap`, the whole closed.
+- *Let go of entirely on closing* (`_empty`, and `_letGo` for one trimmed
+  away or cleared): its `_release` aborts a fetch on its way, takes the
+  bitmap back (`transferFromImageBitmap(null)`), and zeroes the canvas; a
+  bitmap decoded after that is closed, not shown.
+- *What it is, and the image itself.* Under each, its size, type and bytes
+  and a **save** link (`download`, named `<tool use>-<n>.<ext>`, the hub's
+  bytes); the canvas sits in a link to the image (`target="_blank"`), so a
+  click opens it at its own size in a tab of its own -- where the browser's
+  own handling of an image (zoom, copy, save) has it, and closing that tab
+  lets go of it. The route's `Content-Security-Policy: default-src 'none';
+  sandbox` still shows it there (checked in Chromium: 1920x1080, whole).
+  Chromium's own context menu on a canvas offers "Save image as" and "Copy
+  image" too, of what is drawn.
+- *One the hub no longer keeps* (404) says so in its place; any other
+  failure says it could not be shown.
+
+Not an `<img>`: Chromium keeps an `<img>`'s decoded pixels in an image cache
+of its own after the element is gone, out of the page's reach (measured
+below: ~590 MB kept after 100 screenshots were opened and closed, through a
+critical memory-pressure signal). A canvas's pixels are the page's.
+
+**Counted against the budget** as what showing it costs (`_imageWeight`):
+the canvas's pixels, four bytes each, three times over (`_CANVAS_COPIES`:
+measured, the bitmap in the renderer, and the compositor's shared copy,
+mapped by the renderer and the GPU process both), at the 34 bytes a
+character costs the renderer at worst. A 1920x1080 screenshot shown 1020
+pixels wide counts some 207,000 characters, so the budget's 8 M hold some 38
+open, the 270 MB it was worked out for. Weighed from the size it will be
+drawn at when it is made, and again once it is drawn.
 
 Measured 2026-12-17 (`tools/measure_tab_memory.py --scenario screenshots
---over-http`: 1920x1080 PNGs fetched from a local server as from a hub,
-headless Chromium with software rendering, `--by-process`):
+--count 100 --over-http --by-process`: 1920x1080 PNGs fetched from a local
+server as from a hub, shown 1020x574, headless Chromium with software
+rendering; working set summed over the browser's processes, after a
+garbage collection; `<img>` is this page at `2368a38`):
 
-- *Closed*, 100 such results cost what their headers do: 955 elements, no
-  image fetched. The page before this showed none of them at all.
-- *Opened*, each took the browser 8-10 MB of working set (its decoded
-  pixels and its bytes), almost all of it in the renderer's shared memory,
-  not its private memory. The page's count stopped at the budget after 33
-  (8.07 M characters), the blocks opened longest ago closing as more opened:
-  elements and nodes stayed level from then on.
-- *Let go of*, an `<img>`'s decoded copy stays in Chromium's own image cache:
-  after all 100 closed, the renderer's working set stayed ~600 MB over the
-  start, and neither 45 s idle nor a critical memory-pressure signal
-  (`Memory.simulatePressureNotification`) brought it down. That cache is
-  Chromium's, and bounded by it: past some 70 images it stopped growing
-  (the renderer's private memory went on rising ~0.2 MB an image). With GPU
-  rasterising, as a desktop Chrome does, decoded images live in the GPU
-  process instead. An image drawn into a `<canvas>` through
-  `createImageBitmap` is let go of entirely when the canvas goes (measured:
-  back to the start), but costs about three times as much while shown
-  (~34 MB of working set each); known-issues.md has the trade-off.
+| | `<img>` | canvas |
+|---|---|---|
+| each shown, the first 10 | 11.2 MB | 10.1 MB |
+| each shown, from 10 to 30 | 9.0 MB | 7.3 MB |
+| 100 opened (the budget's ~33/38 open) | 1,083 MB | 813 MB |
+| all closed, 2 s on | 1,085 MB | 626 MB |
+| then a critical memory-pressure signal | 1,085 MB | 535 MB |
+| the closed blocks alone (no image) | 493 MB | 491 MB |
+
+- *Shown*, a canvas costs less than an `<img>` did: it is decoded at the size
+  shown (1020x574, 2.3 MB of pixels), not its own (1920x1080, 8.3 MB). A 2D
+  canvas drawn at the same size cost 13.6 MB each (its own surface, and two
+  shared copies); one drawn at the image's own size, ~34 MB.
+- *Closed*, the renderer lets go of the canvases' pixels at the next
+  garbage collection (forced here; unforced, V8's own came within 30 s of
+  idle). The GPU process kept the shared copies of the last ~38 shown
+  (~90 MB) for 10 s and more after they closed, garbage collected or not;
+  they were gone 30 s on, and at once under a memory-pressure signal. An
+  `<img>`'s decoded copies stayed through all of it.
+- *Legibility*: a screenshot of 13 px text decoded at 1020 pixels wide reads
+  as Chromium's own `<img>` scaling of it does (mean difference 3.1 of 255).
 
 **A page and a hub of different ages.** No `HUB_HEARS` entry: a page fetches
 an image only when a result says it has one, which only a hub of this code
@@ -5292,10 +5332,14 @@ from before it is told of none, as before.
 Tests: `tests/test_result_images.py` (what an image is, the formats, a
 result's live images kept and described, the bridge both ways, the store's
 blobs, the history's, the route and its headers, an SVG refused),
-`tests/result_images.test.js` (the page: fetched only when opened, sized,
-counted, let go of, a few at a time, failures, history, the budget).
+`tests/result_images.test.js` (the page: fetched only when opened, decoded
+at the size shown and in the screen's pixels, handed to a bitmap renderer
+and never copied, counted, let go of -- on its way, decoded or shown --,
+a few at a time, failures, the links, history, the budget).
 Mutation targets `images-module`, `images-tools`, `images-bridge`,
 `images-store`, `images-history`, `images-server`, `images-chat`.
+`tools/measure_tab_memory.py --scenario screenshots` drives either page:
+it waits for an `<img>` to decode, or a canvas's box to stop loading.
 
 ### The list is bounded by its text, not only by its count
 

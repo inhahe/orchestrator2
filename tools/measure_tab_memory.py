@@ -102,20 +102,21 @@ FAKE_SOCKET = r"""
     return line.repeat(Math.ceil(n / 80)).slice(0, n);
   };
   // The hub's images (GET /api/image), made here as blobs (__images[key],
-  // by the tool use) and put in place of the hub's address as a page sets
-  // an <img>'s src: fetched over the network, the renderer would keep each
-  // response for DevTools, as it does a page of text.
+  // by the tool use) and put in place of the hub's address -- as a page
+  // fetches one, or sets an <img>'s src (a page from before the canvas):
+  // fetched over the network, the renderer would keep each response for
+  // DevTools, as it does a page of text.
   window.__images = {};
+  const imageAt = (v) => {
+    const m = typeof v === 'string' && /^\/api\/image\?.*[?&]key=([^&]+)/.exec(v);
+    return m && (window.__imageBase ? window.__imageBase + v
+                                    : window.__images[decodeURIComponent(m[1])]);
+  };
   const srcOf = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
   Object.defineProperty(HTMLImageElement.prototype, 'src', {
     configurable: true,
     get() { return srcOf.get.call(this); },
-    set(v) {
-      const m = /^\/api\/image\?.*[?&]key=([^&]+)/.exec(v);
-      const at = m && (window.__imageBase ? window.__imageBase + v
-                                          : window.__images[decodeURIComponent(m[1])]);
-      srcOf.set.call(this, at || v);
-    },
+    set(v) { srcOf.set.call(this, imageAt(v) || v); },
   });
   // The hub's pages of what it keeps (POST /api/text/page), answered here
   // rather than over the network: a browser driven over DevTools keeps the
@@ -126,6 +127,8 @@ FAKE_SOCKET = r"""
   window.__keptText = {};
   const realFetch = window.fetch.bind(window);
   window.fetch = (url, opts) => {
+    const image = imageAt(url);
+    if (image) return realFetch(image, opts);
     if (url !== '/api/text/page') return realFetch(url, opts);
     const asked = JSON.parse(opts.body);
     const real = window.__keptText[`${asked.kind}:${asked.key}`];
@@ -454,6 +457,9 @@ def _image_server(w: int, h: int) -> str:
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
+            # The page is at another address (hub.test) and reads the bytes
+            # with fetch, which an <img> does not need.
+            self.send_header("Access-Control-Allow-Origin", "*")
             self.end_headers()
             self.wfile.write(body)
 
@@ -488,19 +494,35 @@ def _screenshots(args: argparse.Namespace, page, report, cdp) -> None:
     loaded = 0
     for i in range(args.count):
         # Opened, its image come, decoded, and on screen, as a user opens one.
+        # An <img> (a page from before the canvas) is waited for with
+        # decode(); a canvas, until its box no longer says it is loading.
         loaded += page.evaluate(f"""async () => {{
           const b = document.querySelector('.msg-tool[data-tool-use-id="shot{i}"]');
           b.querySelector('.tool-header').click();
-          const img = b.querySelector('img.result-image');
-          if (!img) return 0;
-          try {{ await img.decode(); }} catch (e) {{}}
-          img.scrollIntoView();
+          const shown = b.querySelector('.result-image');
+          if (!shown) return 0;
+          if (shown.tagName === 'IMG') {{
+            try {{ await shown.decode(); }} catch (e) {{}}
+          }} else {{
+            for (let w = 0; w < 4000 && shown.closest('.loading'); w++) {{
+              await new Promise(r => setTimeout(r, 5));
+            }}
+          }}
+          shown.scrollIntoView();
           await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-          return img.naturalWidth > 0 ? 1 : 0;
+          return shown.tagName === 'IMG' ? (shown.naturalWidth > 0 ? 1 : 0)
+                                         : (shown.isConnected && !shown.closest('.loading') ? 1 : 0);
         }}""")
         if (i + 1) % args.every == 0:
             report(f"{i + 1} opened", 0)
-    print(f"({loaded} of {args.count} images came and were decoded)")
+    print(f"({loaded} of {args.count} images came and were drawn)")
+    print("(" + page.evaluate("""() => {
+      const c = document.querySelector('canvas.result-image');
+      const i = document.querySelector('img.result-image');
+      return c ? `the last canvas drawn: ${c.width}x${c.height}, shown ${c.clientWidth}x${c.clientHeight}`
+               : i ? `the last image: ${i.naturalWidth}x${i.naturalHeight}, shown ${i.clientWidth}x${i.clientHeight}`
+                   : 'none shown';
+    }""") + ")")
     page.evaluate("""() => {
       for (const b of document.querySelectorAll('.msg-tool .tool-detail.open')) {
         b.parentElement.querySelector('.tool-header').click();

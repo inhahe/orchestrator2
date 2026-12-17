@@ -12954,24 +12954,28 @@ IMAGES_CHAT_MUTATIONS = [
      "      if (!e.target.closest('.image-next')) return;\n"),
 
     ("an image is not counted",
-     "      for (const img of x.body.querySelectorAll('img')) now += img._weight || 0;\n",
+     "      for (const c of x.body.querySelectorAll('canvas.result-image')) now += c._weight || 0;\n",
      ""),
 
-    ("an image counts as the hub said, whatever it turns out to be",
-     "      img._weight = weight;\n      _reweigh(el);\n",
+    ("an image counts as the hub said, whatever it is drawn at",
+     "      canvas._weight = _imageWeight(canvas.width, canvas.height);\n      _reweigh(el);\n",
      "      _reweigh(el);\n"),
 
-    ("a closed block's image goes on coming",
-     "    for (const img of x.body.querySelectorAll('img')) img.removeAttribute('src');\n",
+    ("a closed block's image goes on coming, and is kept",
+     "    for (const c of x.body.querySelectorAll('canvas.result-image')) c._release();\n",
      ""),
 
     ("an image takes no place until it comes",
-     "      img.width = about.width;\n      img.height = about.height;\n",
+     "    _sizeCanvas(canvas, size || { w: 0, h: 0, css: 0 });\n",
      ""),
 
     ("an image the hub no longer keeps is drawn broken",
-     "      img.replaceWith(gone);\n",
+     "      box.replaceWith(gone);\n",
      ""),
+
+    ("every failure is the hub no longer keeping it",
+     "      gone.textContent = err && err.status === 404 ? 'the hub no longer keeps this image'\n",
+     "      gone.textContent = true ? 'the hub no longer keeps this image'\n"),
 
     ("the header does not say a result has images",
      "                    images.length ? `${images.length} image${images.length === 1 ? '' : 's'}` : '']\n",
@@ -12981,9 +12985,69 @@ IMAGES_CHAT_MUTATIONS = [
      "      .filter(i => i && Number.isInteger(i.n) && i.n >= 0);\n",
      "      .filter(i => i);\n"),
 
-    ("an image is weighed as nothing",
-     "    img._weight = _imageWeight(about.width, about.height);\n",
-     "    img._weight = 0;\n"),
+    ("an image is weighed as nothing until it is drawn",
+     "    canvas._weight = size ? _imageWeight(size.w, size.h) : 0;\n",
+     "    canvas._weight = 0;\n"),
+
+    ("an image is drawn at its own size, not as it is shown",
+     "      const room = Math.max(0, list.clientWidth - 2);\n",
+     "      const room = 0;\n"),
+
+    ("an image is drawn in CSS pixels, not the screen's",
+     "    const dw = Math.max(1, Math.min(w, Math.round(css * (window.devicePixelRatio || 1))));\n",
+     "    const dw = Math.max(1, Math.min(w, Math.round(css)));\n"),
+
+    ("an image is drawn past its own size",
+     "    const dw = Math.max(1, Math.min(w, Math.round(css * (window.devicePixelRatio || 1))));\n",
+     "    const dw = Math.max(1, Math.round(css * (window.devicePixelRatio || 1)));\n"),
+
+    ("an image is decoded whole",
+     "    let bitmap = await createImageBitmap(blob, size ? fit(size) : {});\n",
+     "    let bitmap = await createImageBitmap(blob, {});\n"),
+
+    ("one decoded whole is shown whole",
+     "      if (bitmap.width !== size.w || bitmap.height !== size.h) {\n",
+     "      if (false) {\n"),
+
+    ("one decoded whole is kept once fitted",
+     "        whole.close();\n",
+     ""),
+
+    ("one decoded after its block closed is shown",
+     "      if (signal.aborted) return false;\n",
+     ""),
+
+    ("a decoded bitmap not shown is kept",
+     "      // Handed over, it is the canvas's: closing it then does nothing.\n      bitmap.close();\n",
+     ""),
+
+    ("the image is drawn into a 2D context",
+     "      const shown = canvas.getContext('bitmaprenderer');\n",
+     "      const shown = canvas.getContext('2d');\n"),
+
+    ("a closed canvas still shows its image",
+     "      if (canvas._shown) canvas._shown.transferFromImageBitmap(null);\n",
+     ""),
+
+    ("a closed canvas keeps its pixels",
+     "      canvas.width = 0;\n      canvas.height = 0;\n      canvas._weight = 0;\n",
+     "      canvas._weight = 0;\n"),
+
+    ("a closed block's image goes on coming",
+     "    canvas._release = () => {\n      job.abort();\n",
+     "    canvas._release = () => {\n"),
+
+    ("one drawn is still said to be on its way",
+     "      box.classList.remove('loading');\n",
+     ""),
+
+    ("an image does not open at its own size",
+     "    link.href = url;\n",
+     ""),
+
+    ("an image cannot be saved under a name",
+     "    save.download = `${el._tool.id}-${about.n + 1}.${_IMAGE_EXT[about.type] || 'png'}`;\n",
+     ""),
 ]
 
 LAZYRESULTS_BRIDGE_MUTATIONS = [
@@ -13303,7 +13367,7 @@ SCROLLBACK_CHAT_MUTATIONS = [
      "    if (!n || el._gone) return;\n",
      "    if (!n) return;\n"),
     ("an image of a block trimmed away goes on coming",
-     "    for (const img of node.querySelectorAll('img')) img.removeAttribute('src');\n",
+     "    for (const c of node.querySelectorAll('canvas.result-image')) c._release();\n",
      ""),
     ("a view cleared still counts what comes for it",
      "    for (const node of elMessages.children) _letGo(node);\n",
