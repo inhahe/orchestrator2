@@ -12985,6 +12985,10 @@ BGROWS_PANEL_MUTATIONS = [
 # What a side panel's opened row reads is made from the session's state.
 # tests/test_panel_rows.py.
 PANELREADS_SERVER_MUTATIONS = [
+    ("an input's JSON is made again for each page",
+     "        if \"input_json\" not in info:\n            info[\"input_json\"] = json.dumps(",
+     "        if True:\n            info[\"input_json\"] = json.dumps("),
+
     ("a running tool's input is not given",
      "    info = st.active_tools.get(key) or st.completed_panel_tools.get(key)\n",
      "    info = st.completed_panel_tools.get(key)\n"),

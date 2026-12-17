@@ -5401,8 +5401,12 @@ detail from the hub (`_readToolDetail`): `POST /api/text/page`, kind
 `tool-input` (`server.PANEL_TOOL_INPUT`), keyed by its tool use, read whole
 (`Util.readWhole`). The hub makes it from its own state when asked
 (`_panel_tool_input`: the input in `active_tools`, or in
-`completed_panel_tools` while the finished row is shown), as JSON, on the
-event loop -- the store, read off the loop, never holds such a kind. It
+`completed_panel_tools` while the finished row is shown), as JSON made
+once, on the first page asked for, and kept with the call's record
+(`input_json`) -- made again for each 64 K page, a long input would cost
+as its size squared (review). The route pages these kinds itself, off the
+event loop (`_PANEL_KINDS`), not through the store, which never holds
+them. It
 holds the input whole for as long as the panel shows the call, so the
 detail never depends on the chat: an earlier version read it from the
 chat's block of the call, which a trim may have taken while the call still

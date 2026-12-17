@@ -5313,14 +5313,21 @@ PANEL_TASK_COMMAND = "task-command"
 
 def _panel_tool_input(st: Any, key: str) -> Callable[[], str] | None:
     """The input of the tool call *key* that the tools panel shows --
-    running, or finished and still on it -- as JSON, whole.  Made now, on
-    the event loop, which is what changes the state; None for a call the
-    panel shows no longer."""
+    running, or finished and still on it -- as JSON, whole; None for a call
+    the panel shows no longer.  The record is found here, on the event loop,
+    which is what changes the state; the JSON is made by what this returns,
+    once, on the first page asked for, and kept with the record while the
+    panel shows the call: a long input is read a page at a time, and made
+    again for each page, reading it would cost as its size squared."""
     info = st.active_tools.get(key) or st.completed_panel_tools.get(key)
     if info is None:
         return None
-    text = json.dumps(info.get("input"), ensure_ascii=False, default=str)
-    return lambda: text
+
+    def made() -> str:
+        if "input_json" not in info:
+            info["input_json"] = json.dumps(info.get("input"), ensure_ascii=False, default=str)
+        return info["input_json"]
+    return made
 
 
 def _panel_task_command(st: Any, key: str) -> Callable[[], str] | None:
@@ -5349,6 +5356,9 @@ _DOCUMENTS: dict[str, Callable[[Any, str], Callable[[], str | None] | None]] = {
     PANEL_TOOL_INPUT: _panel_tool_input,
     PANEL_TASK_COMMAND: _panel_task_command,
 }
+
+#: The documents made from the state, never kept: paged by the route itself.
+_PANEL_KINDS = frozenset((PANEL_TOOL_INPUT, PANEL_TASK_COMMAND))
 
 
 def _text_asked(body: dict[str, Any]) -> tuple[Any, str, str, dict[str, Any]] | dict[str, Any]:
@@ -5395,7 +5405,16 @@ async def api_text_page(body: dict[str, Any]) -> dict[str, Any]:
     if isinstance(asked, dict):
         return asked
     st, kind, key, about = asked
-    if kind in _DOCUMENTS:
+    if kind in _PANEL_KINDS:
+        # Made from the state, never kept: paged here, off the event loop,
+        # not through the store, which would look for its file in vain.
+        after = _sent_int(body.get("after"))
+        made = _DOCUMENTS[kind](st, key)
+        page = None if made is None else await asyncio.to_thread(
+            lambda: text_store.page_of(made(), -1 if after is None else after))
+        if page is None:
+            return {"ok": False, "error": "not kept"}
+    elif kind in _DOCUMENTS:
         after = _sent_int(body.get("after"))
         page = await text_store.read(st, kind, key, -1 if after is None else after,
                                      _sent_int(body.get("cursor")),

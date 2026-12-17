@@ -178,7 +178,7 @@ def _read(st, kind: str, key: str) -> dict:
 def test_an_opened_tool_row_reads_its_input_whole_from_the_hub(tmp_path, monkeypatch):
     """Whatever the chat's block of the call holds -- trimmed away, or not
     drawn yet -- the hub holds the input of every call its panel shows, and
-    gives it on asking (review, 2026-12-17)."""
+    gives it on asking."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     st = State()
     inp = {"file_path": "notes.md", "content": "x" * 3000}
@@ -194,10 +194,40 @@ def test_an_opened_tool_row_reads_its_input_whole_from_the_hub(tmp_path, monkeyp
     assert _read(st, server.PANEL_TOOL_INPUT, "w1") == {"ok": False, "error": "not kept"}
 
 
+def test_a_long_input_is_read_page_after_page_made_once(tmp_path, monkeypatch):
+    """Made again for each page, a long input would cost as its size
+    squared to read: its JSON is made once, and kept with its record."""
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    st = State()
+    inp = {"file_path": "big.txt", "content": "y" * 300_000}
+    register_tool_use(st, "w1", "Write", inp)
+    made = []
+    real = json.dumps
+    monkeypatch.setattr(server.json, "dumps",
+                        lambda obj, *a, **k: (made.append(obj is inp), real(obj, *a, **k))[1])
+
+    text, after = "", -1
+    while True:
+        real_resolve = server._resolve_queue_rt
+        server._resolve_queue_rt = lambda body: (None, st, None)
+        try:
+            page = asyncio.run(server.api_text_page({"rid": "s1", "kind": server.PANEL_TOOL_INPUT,
+                                                     "key": "w1", "after": after}))
+        finally:
+            server._resolve_queue_rt = real_resolve
+        text += "".join(i["text"] for i in page["items"])
+        after = page["items"][-1]["n"] if page["items"] else after
+        if not page["more"]:
+            break
+
+    assert json.loads(text) == inp
+    assert after >= 4, f"{after + 1} pages: not long enough to say"
+    assert made.count(True) == 1, f"made {made.count(True)} times"
+
+
 def test_an_opened_task_row_reads_its_whole_command_from_the_hub(tmp_path, monkeypatch):
     """The command of a background agent's own job is in no input the hub
-    keeps of a call it broadcast: it is read from the task's entry (review,
-    2026-12-17)."""
+    keeps of a call it broadcast: it is read from the task's entry."""
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
     st = State()
     command = "for f in *; do echo $f; done # " + "c" * 3000
