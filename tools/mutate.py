@@ -7406,8 +7406,8 @@ ACTIVITY_COLLAPSE_MUTATIONS = [
      "      return;\n"),
 
     ("the same result again says it twice",
-     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n    part.replaceChildren();\n",
-     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n"),
+     "    _releaseImages(part);\n    part.replaceChildren();\n",
+     "    _releaseImages(part);\n"),
 
     ("a question answered still waits",
      "    _collapseActivity();\n"
@@ -12973,6 +12973,22 @@ BGROWS_PANEL_MUTATIONS = [
 # The images in a tool's result are kept on the hub, and fetched as their own
 # bytes when the block is opened.  tests/test_result_images.py.
 IMAGES_MODULE_MUTATIONS = [
+    ("a WebP that moves is told still",
+     "        return data[12:16] == b\"VP8X\" and len(data) > 20 and bool(data[20] & 0x02)\n",
+     "        return False\n"),
+
+    ("a GIF that moves is told still",
+     "        return any(tag in data[:_SNIFF_FIRST] for tag in _GIF_LOOPS)\n",
+     "        return False\n"),
+
+    ("a still image is told it moves",
+     "        return any(tag in data[:_SNIFF_FIRST] for tag in _GIF_LOOPS)\n",
+     "        return True\n"),
+
+    ("what moves is not said",
+     "    if animated(data):\n        about[\"animated\"] = True\n",
+     ""),
+
     ("what is no image is given out as one",
      "    return None\n\n\ndef dimensions(",
      "    return \"image/png\"\n\n\ndef dimensions("),
@@ -13134,8 +13150,8 @@ IMAGES_CHAT_MUTATIONS = [
      "      _reweigh(el);\n"),
 
     ("a closed block's image goes on coming, and is kept",
-     "    for (const c of x.body.querySelectorAll('canvas.result-image')) c._release();\n",
-     ""),
+     "    _releaseImages(x.body);\n    x.body.replaceChildren();\n",
+     "    x.body.replaceChildren();\n"),
 
     ("an image takes no place until it comes",
      "    _sizeCanvas(canvas, size || { w: 0, h: 0, css: 0 });\n",
@@ -13178,16 +13194,12 @@ IMAGES_CHAT_MUTATIONS = [
      "    let bitmap = await createImageBitmap(blob, {});\n"),
 
     ("one decoded whole is shown whole",
-     "      if (bitmap.width !== size.w || bitmap.height !== size.h) {\n",
+     "      if (bitmap.width !== want.w) {\n",
      "      if (false) {\n"),
 
     ("one decoded whole is kept once fitted",
-     "        whole.close();\n",
-     ""),
-
-    ("one decoded after its block closed is shown",
-     "      if (signal.aborted) return false;\n",
-     ""),
+     "        bitmap.close();\n        bitmap = await createImageBitmap(blob, fit(want));\n",
+     "        bitmap = await createImageBitmap(blob, fit(want));\n"),
 
     ("a decoded bitmap not shown is kept",
      "      // Handed over, it is the canvas's: closing it then does nothing.\n      bitmap.close();\n",
@@ -13220,6 +13232,54 @@ IMAGES_CHAT_MUTATIONS = [
     ("an image cannot be saved under a name",
      "    save.download = `${el._tool.id}-${about.n + 1}.${_IMAGE_EXT[about.type] || 'png'}`;\n",
      ""),
+
+    ("an image is decoded to the hub's shape, squashing one its EXIF turns",
+     "    const fit = (s) => ({ resizeWidth: s.w, resizeQuality: 'high' });\n",
+     "    const fit = (s) => ({ resizeWidth: s.w, resizeHeight: s.h, resizeQuality: 'high' });\n"),
+
+    ("a turned image is not seen to be",
+     "        : _turned(bitmap, own) ? { w: own.h, h: own.w } : own;\n",
+     "        : own;\n"),
+
+    ("one closed during its first decoding is decoded on",
+     "    try {\n      if (signal.aborted) return false;\n",
+     "    try {\n"),
+
+    ("one closed during its second decoding is shown",
+     "        bitmap = await createImageBitmap(blob, fit(want));\n        if (signal.aborted) return false;\n",
+     "        bitmap = await createImageBitmap(blob, fit(want));\n"),
+
+    ("one decoded whole regardless is sized as asked, not as decoded",
+     "      _sizeCanvas(canvas, { css: want.css, w: bitmap.width, h: bitmap.height });\n",
+     "      _sizeCanvas(canvas, want);\n"),
+
+    ("a list's width is not watched",
+     "      list._observer.observe(list);\n",
+     ""),
+
+    ("a list is drawn again at any change of width",
+     "      if (Math.abs(want.w - canvas.width) <= canvas.width * _REFIT_CHANGE) continue;\n",
+     ""),
+
+    ("a list not laid out is drawn again at its own size",
+     "    if (!list.isConnected || !room) return;\n",
+     "    if (!list.isConnected) return;\n"),
+
+    ("a list gone is drawn again",
+     "    if (!list.isConnected || !room) return;\n",
+     "    if (!room) return;\n"),
+
+    ("what a list drawn again holds is not counted",
+     "    if (redrawn) _reweigh(el);\n",
+     ""),
+
+    ("a closed block's list goes on watching its width",
+     "      if (list._observer) list._observer.disconnect();\n",
+     ""),
+
+    ("an image that moves does not say it is shown still",
+     "      + (about.animated === true ? ', animated: open it to see it move' : '');\n",
+     "      + '';\n"),
 ]
 
 LAZYRESULTS_BRIDGE_MUTATIONS = [
@@ -13679,8 +13739,8 @@ LAZYDETAIL_CHAT_MUTATIONS = [
      "    return text.split(/\\r\\n|\\r|\\n/).length;\n"),
 
     ("a result that comes again is drawn beside the first",
-     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n    part.replaceChildren();\n",
-     "    el._kept = (el._kept || []).filter(sec => !part.contains(sec.pre));\n"),
+     "    _releaseImages(part);\n    part.replaceChildren();\n",
+     "    _releaseImages(part);\n"),
 
     ("a result that comes while it is open waits for it to open again",
      "    t.result = r;\n    _redrawResult(el);\n",

@@ -5262,18 +5262,34 @@ is a `<canvas>` (`_image`, `_showImage`):
   canvas is given that size and CSS width before the image comes, so it
   takes its place (`max-width: 100%; height: auto` keep it in a narrower
   column later); one whose size the hub did not say takes none until then.
-- *Fetched, decoded at that size, and handed over.* `fetch` reads the bytes
+- *Fetched, decoded at that width, and handed over.* `fetch` reads the bytes
   (`GET /api/image`, with an `AbortController`), `createImageBitmap` decodes
-  them at the drawn size (`resizeWidth`/`resizeHeight`, quality `high`), and
-  the bitmap goes to the canvas's `bitmaprenderer` context
+  them at the drawn width (`resizeWidth` alone, quality `high`), and the
+  bitmap goes to the canvas's `bitmaprenderer` context
   (`transferFromImageBitmap`): the canvas shows the bitmap itself and keeps
-  no copy to draw it into, as a 2D context would. One whose size was not
-  said, or a browser that decodes whole regardless, is fitted from what was
-  decoded by a second `createImageBitmap`, the whole closed.
-- *Let go of entirely on closing* (`_empty`, and `_letGo` for one trimmed
-  away or cleared): its `_release` aborts a fetch on its way, takes the
-  bitmap back (`transferFromImageBitmap(null)`), and zeroes the canvas; a
-  bitmap decoded after that is closed, not shown.
+  no copy to draw it into, as a 2D context would. Its height is the
+  image's to say: the hub reads a JPEG's size from its frame, before the
+  EXIF turn decoding applies, and a phone's portrait photo decoded to the
+  hub's width *and* height came out squashed into a landscape (review;
+  checked in Chromium: a 400x300 JPEG of orientation 6 decodes 300x400,
+  and to width 200 alone 200x267). One that comes out the other way round
+  (`_turned`) has its own size turned (`canvas._natural`), and one decoded
+  whole (its size not said) or at a width that is not the one wanted for
+  its shape is decoded again from its bytes at that width, the first
+  closed; the canvas takes the size decoded (a browser that decodes whole
+  regardless has it scaled). Whether the block was closed meanwhile is
+  looked at after each step.
+- *Drawn again when its list's width changes* (`_refit`): a
+  `ResizeObserver` on the list, once the width has held still
+  `_REFIT_WAIT_MS` (250 ms), draws again each image whose drawn width is
+  more than `_REFIT_CHANGE` (a tenth) off -- the window resized, a side
+  panel opened or closed, or a list not laid out when it was drawn (drawn
+  then at its own size). Its watch goes with its images.
+- *Let go of entirely on closing* (`_releaseImages`, from `_empty`, from
+  `_letGo` for one trimmed away or cleared, and from `_drawResult` for a
+  result drawn again over it): its `_release` aborts a fetch on its way,
+  takes the bitmap back (`transferFromImageBitmap(null)`), and zeroes the
+  canvas; a bitmap decoded after that is closed, not shown.
 - *What it is, and the image itself.* Under each, its size, type and bytes
   and a **save** link (`download`, named `<tool use>-<n>.<ext>`, the hub's
   bytes); the canvas sits in a link to the image (`target="_blank"`), so a
@@ -5284,6 +5300,11 @@ is a `<canvas>` (`_image`, `_showImage`):
   Chromium's own context menu on a canvas offers "Save image as" and "Copy
   image" too, of what is drawn (not checked here: headless, no context menu
   opens).
+- *One that moves* -- an animated GIF or WebP, which the hub says
+  (`result_images.animated`: a WebP's extended header's animation flag, a
+  GIF's looping extension in its first bytes) -- is shown still, its first
+  frame, as a bitmap is one, and its line says so and to open it to see it
+  move.
 - *One the hub no longer keeps* (404) says so in its place; any other
   failure says it could not be shown.
 
@@ -5334,12 +5355,14 @@ an image only when a result says it has one, which only a hub of this code
 says. A page from before this ignores `images`. A page of this code on a hub
 from before it is told of none, as before.
 
-Tests: `tests/test_result_images.py` (what an image is, the formats, a
+Tests: `tests/test_result_images.py` (what an image is, the formats, one
+that moves, a
 result's live images kept and described, the bridge both ways, the store's
 blobs, the history's, the route and its headers, an SVG refused),
 `tests/result_images.test.js` (the page: fetched only when opened, decoded
 at the size shown and in the screen's pixels, handed to a bitmap renderer
-and never copied, counted, let go of -- on its way, decoded or shown --,
+and never copied, a photo its EXIF turns, drawn again at a new width,
+counted, let go of -- on its way, decoded or shown --,
 a few at a time, failures, the links, history, the budget).
 Mutation targets `images-module`, `images-tools`, `images-bridge`,
 `images-store`, `images-history`, `images-server`, `images-chat`.

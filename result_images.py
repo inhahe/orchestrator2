@@ -153,11 +153,32 @@ def _jpeg_size(data: bytes) -> tuple[int, int] | None:
     return None
 
 
+#: The application extensions a GIF that moves carries -- a browser's
+#: (Netscape's) loop count, and the older ANIMEXTS -- right after its colour
+#: table: within the first few hundred bytes.
+_GIF_LOOPS = (b"NETSCAPE2.0", b"ANIMEXTS1.0")
+
+
+def animated(data: bytes) -> bool:
+    """Whether the image *data* says, in its start, that it moves: a WebP
+    whose extended header (VP8X) sets its animation flag, or a GIF with a
+    looping extension -- one a page shows still, as its first frame (a
+    decoded bitmap is one frame).  A GIF that plays its frames once, with
+    no such extension, is not told from a still one by its start."""
+    kind = image_type(data)
+    if kind == "image/webp":
+        return data[12:16] == b"VP8X" and len(data) > 20 and bool(data[20] & 0x02)
+    if kind == "image/gif":
+        return any(tag in data[:_SNIFF_FIRST] for tag in _GIF_LOOPS)
+    return False
+
+
 def describe(data: bytes | None) -> dict[str, Any] | None:
     """What a tab is told of the image *data* before it asks for it:
-    ``type``, its media type; ``bytes``, its size; and ``width`` and
-    ``height`` where its header says them.  None for data that is no image
-    a tab is given (``image_type``)."""
+    ``type``, its media type; ``bytes``, its size; ``width`` and ``height``
+    where its header says them; and ``animated``, for one that moves
+    (``animated``).  None for data that is no image a tab is given
+    (``image_type``)."""
     kind = image_type(data)
     if kind is None:
         return None
@@ -165,6 +186,8 @@ def describe(data: bytes | None) -> dict[str, Any] | None:
     size = dimensions(data)
     if size is not None:
         about["width"], about["height"] = size
+    if animated(data):
+        about["animated"] = True
     return about
 
 

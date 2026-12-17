@@ -36,8 +36,9 @@ function assert(cond, msg) {
 function settle() { return new Promise(r => setImmediate(r)); }
 
 /** A page whose image list is *room* CSS pixels wide (jsdom lays nothing
- *  out: 0 is a list not laid out) on a screen of *dpr* device pixels a CSS
- *  pixel, in a browser that decodes an image at the size asked for -- or,
+ *  out: 0 is a list not laid out; setRoom changes it) on a screen of *dpr*
+ *  device pixels a CSS pixel, in a browser that decodes an image at the
+ *  width asked for, its height following its shape, as Chromium does -- or,
  *  *resizes* false, whole regardless. */
 function makePage({ room = 0, dpr = 1, resizes = true } = {}) {
   const dom = new JSDOM('<!doctype html><html><body><div id="messages"></div></body></html>',
@@ -51,10 +52,18 @@ function makePage({ room = 0, dpr = 1, resizes = true } = {}) {
   win.HTMLElement.prototype.scrollIntoView = () => {};
   win.devicePixelRatio = dpr;
   // The list is *room* wide, with an image's border (2 px) on top.
+  let width = room;
   Object.defineProperty(win.HTMLElement.prototype, 'clientWidth', {
     configurable: true,
-    get() { return this.classList.contains('image-list') && room ? room + 2 : 0; },
+    get() { return this.classList.contains('image-list') && width ? width + 2 : 0; },
   });
+  // Each list's watch on its width: told of a change by setRoom.
+  const observers = [];
+  win.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.off = false; observers.push(this); }
+    observe(target) { this.target = target; }
+    disconnect() { this.off = true; }
+  };
   // The JSON routes, and the images, each answered by the test.
   const asked = [];
   const images = [];
@@ -96,7 +105,17 @@ function makePage({ room = 0, dpr = 1, resizes = true } = {}) {
   win.Chat.init();
   const el = win.document.getElementById('messages');
   const page = {
-    win, el, asked, images, decoding, decodes, bitmaps,
+    win, el, asked, images, decoding, decodes, bitmaps, observers,
+    /** The list is *w* wide now: each watch on one is told, and its wait
+     *  run -- or, *wait* false, left to run (frames). */
+    setRoom(w, wait = true) {
+      width = w;
+      for (const o of observers) if (!o.off && o.target) o.cb([]);
+      if (wait) page.frames();
+    },
+    frames() {
+      for (let g = 0; frames.length && g < 1000; g++) frames.shift()();
+    },
     hear(msg) {
       win.Chat.handleMessage(msg);
       for (let g = 0; frames.length && g < 1000; g++) frames.shift()();
@@ -111,8 +130,11 @@ function makePage({ room = 0, dpr = 1, resizes = true } = {}) {
       block.querySelector(sel).dispatchEvent(new win.MouseEvent('click', { bubbles: true }));
     },
     /** Answer image fetch *i*: its bytes, an image of *w* x *h*. */
-    async serve(i, w, h) {
-      page.images[i].resolve({ ok: true, status: 200, blob: () => Promise.resolve({ w, h }) });
+    /** Answer image fetch *i*: its bytes, an image of *w* x *h* -- which
+     *  decoding *turns* (its EXIF), if said. */
+    async serve(i, w, h, turned = false) {
+      page.images[i].resolve({ ok: true, status: 200,
+                               blob: () => Promise.resolve({ w, h, turned }) });
       await settle();
     },
     /** Answer image fetch *i* with *status*. */
@@ -125,9 +147,11 @@ function makePage({ room = 0, dpr = 1, resizes = true } = {}) {
     async decodeAll() {
       while (page.decoding.length) {
         for (const d of page.decoding.splice(0)) {
-          const own = d.source.width !== undefined ? d.source : { width: d.source.w, height: d.source.h };
-          const b = { width: (resizes && d.opts.resizeWidth) || own.width,
-                      height: (resizes && d.opts.resizeHeight) || own.height,
+          const src = d.source;
+          const own = src.turned ? { width: src.h, height: src.w } : { width: src.w, height: src.h };
+          const rw = resizes && d.opts.resizeWidth;
+          const b = { width: rw || own.width,
+                      height: rw ? Math.ceil(own.height * rw / own.width) : own.height,
                       closed: false, handed: false, close() { b.closed = true; } };
           page.bitmaps.push(b);
           d.resolve(b);
@@ -135,9 +159,21 @@ function makePage({ room = 0, dpr = 1, resizes = true } = {}) {
         await settle();
       }
     },
-    /** Serve and decode image fetch *i*, an image of *w* x *h*. */
-    async show(i, w, h) {
-      await page.serve(i, w, h);
+    /** Decode the first that waits, as decodeAll does. */
+    async decodeOne() {
+      const d = page.decoding.shift();
+      const src = d.source;
+      const rw = d.opts.resizeWidth;
+      const b = { width: rw || src.w, height: rw ? Math.ceil(src.h * rw / src.w) : src.h,
+                  closed: false, handed: false, close() { b.closed = true; } };
+      page.bitmaps.push(b);
+      d.resolve(b);
+      await settle();
+    },
+    /** Serve and decode image fetch *i*, an image of *w* x *h* (*turned* by
+     *  decoding, if said). */
+    async show(i, w, h, turned = false) {
+      await page.serve(i, w, h, turned);
       await page.decodeAll();
     },
     held() { return win.Chat.held().chars; },
@@ -210,9 +246,10 @@ test('it is decoded and drawn at the size it is shown at, not its own', async ()
   const [canvas] = p.canvases('s1');
   await p.serve(0, 1280, 720);
 
+  // By its width alone: its height is the image's to say (EXIF can turn it).
   const asked = p.decoding[0].opts;
-  assert(asked.resizeWidth === 640 && asked.resizeHeight === 360 && asked.resizeQuality === 'high',
-         JSON.stringify(asked));
+  assert(asked.resizeWidth === 640 && asked.resizeHeight === undefined
+         && asked.resizeQuality === 'high', JSON.stringify(asked));
   await p.decodeAll();
   assert(p.decodes.length === 1, `decoded ${p.decodes.length} times`);
   assert(canvas.width === 640 && canvas.height === 360, `${canvas.width}x${canvas.height}`);
@@ -292,14 +329,16 @@ test('an image whose size the hub did not say is shown at its size once it comes
   assert(!p.decoding[0].opts.resizeWidth, 'asked for a size not known');
   await p.decodeAll();
 
-  // Decoded whole, then to the size it is shown at, and the whole let go of.
+  // Decoded whole, then again from its bytes at the width it is shown at,
+  // and the whole let go of.
   const [whole, fit] = p.bitmaps;
-  assert(p.decodes.length === 2 && p.decodes[1].source === whole, 'not decoded again from the first');
+  assert(p.decodes.length === 2 && p.decodes[1].source === p.decodes[0].source
+         && p.decodes[1].opts.resizeWidth === 900, 'not decoded again from its bytes');
   assert(whole.closed && !whole.handed, 'the whole is kept');
-  assert(canvas.width === 900 && canvas.height === 506, `${canvas.width}x${canvas.height}`);
-  assert(canvas._showing === fit && fit.width === 900 && fit.height === 506,
-         `shows ${canvas._showing && canvas._showing.width}`);
-  assert(p.held() === opened + weight(900, 506), `counts ${p.held() - opened} more`);
+  assert(canvas.width === 900 && canvas.height === 507, `${canvas.width}x${canvas.height}`);
+  assert(canvas.style.width === '900px', canvas.style.width);
+  assert(canvas._showing === fit && fit.width === 900, `shows ${canvas._showing && canvas._showing.width}`);
+  assert(p.held() === opened + weight(900, 507), `counts ${p.held() - opened} more`);
 });
 
 test('a browser that decodes it whole regardless has it fitted from what it decoded', async () => {
@@ -309,10 +348,151 @@ test('a browser that decodes it whole regardless has it fitted from what it deco
 
   await p.show(0, 1280, 720);
 
-  assert(p.decodes.length === 2 && p.decodes[1].source === p.bitmaps[0]
-         && p.decodes[1].opts.resizeWidth === 640, JSON.stringify(p.decodes.map(d => d.opts)));
-  assert(p.bitmaps[0].closed && !p.bitmaps[0].handed, 'the whole is kept');
-  assert(canvas._showing === p.bitmaps[1] && canvas.width === 640, 'not shown');
+  // Asked again from its bytes; given whole again, it is shown as decoded,
+  // scaled to the width it is shown at.
+  assert(p.decodes.length === 2 && p.decodes[1].opts.resizeWidth === 640,
+         JSON.stringify(p.decodes.map(d => d.opts)));
+  assert(p.bitmaps[0].closed && !p.bitmaps[0].handed, 'the first is kept');
+  assert(canvas._showing === p.bitmaps[1] && canvas.width === 1280 && canvas.style.width === '640px',
+         `${canvas.width} shown ${canvas.style.width}`);
+});
+
+test('a photo its EXIF turns is shown the right way round, not squashed into the hub\'s shape', async () => {
+  // Review, 2026-12-17: the hub reads a JPEG's size from its frame, before
+  // the EXIF turn decoding applies; decoded to that width and height, a
+  // portrait photo came out squashed into a landscape.
+  const p = makePage({ room: 800 }).hear(use('s1')).hear({ ...shots('s1', 1),
+    images: [{ n: 0, type: 'image/jpeg', bytes: 9, width: 1600, height: 1200 }] });
+  p.toggle(p.block('s1'));
+  const [canvas] = p.canvases('s1');
+
+  await p.show(0, 1600, 1200, true);
+
+  assert(p.decodes.length === 1, `decoded ${p.decodes.length} times`);
+  assert(canvas.width === 800 && canvas.height === 1067, `${canvas.width}x${canvas.height}`);
+  assert(canvas._showing === p.bitmaps[0], 'not shown');
+});
+
+test('one turned narrower than the room is decoded again at its own width', async () => {
+  const p = makePage({ room: 1000 }).hear(use('s1')).hear({ ...shots('s1', 1),
+    images: [{ n: 0, type: 'image/jpeg', bytes: 9, width: 800, height: 600 }] });
+  p.toggle(p.block('s1'));
+  const [canvas] = p.canvases('s1');
+
+  await p.show(0, 800, 600, true);
+
+  // Decoded at 800 wide, it came out 800x1067 -- past its own 600x800.
+  assert(p.decodes.length === 2 && p.decodes[1].opts.resizeWidth === 600,
+         JSON.stringify(p.decodes.map(d => d.opts)));
+  assert(p.bitmaps[0].closed && canvas._showing === p.bitmaps[1], 'the first is shown');
+  assert(canvas.width === 600 && canvas.height === 800 && canvas.style.width === '600px',
+         `${canvas.width}x${canvas.height} shown ${canvas.style.width}`);
+});
+
+test('one closed between its decodings is let go of, its canvas not sized again', async () => {
+  // Review: the second decoding, and sizing the canvas, came before it was
+  // looked at whether the block had been closed.
+  const p = makePage({ room: 900 }).hear(use('s1')).hear({
+    ...shots('s1', 1), images: [{ n: 0, type: 'image/png', bytes: 5000 }] });
+  p.toggle(p.block('s1'));
+  const [canvas] = p.canvases('s1');
+  await p.serve(0, 1920, 1080);
+
+  p.toggle(p.block('s1'));
+  await p.decodeAll();
+
+  assert(p.decodes.length === 1, `decoded ${p.decodes.length} times for a block closed`);
+  assert(canvas.width === 0 && canvas.height === 0, `sized ${canvas.width}x${canvas.height}`);
+  assert(p.bitmaps[0].closed && !p.bitmaps[0].handed, 'what was decoded is kept');
+});
+
+test('one closed between its decodings is not shown when the second comes', async () => {
+  const p = makePage({ room: 900 }).hear(use('s1')).hear({
+    ...shots('s1', 1), images: [{ n: 0, type: 'image/png', bytes: 5000 }] });
+  p.toggle(p.block('s1'));
+  const [canvas] = p.canvases('s1');
+  await p.serve(0, 1920, 1080);
+  await p.decodeOne();
+  assert(p.decoding.length === 1, 'not decoded again at its width');
+
+  p.toggle(p.block('s1'));
+  await p.decodeOne();
+
+  assert(canvas.width === 0 && canvas._showing === undefined, `shown ${canvas.width} wide`);
+  assert(p.bitmaps[1].closed && !p.bitmaps[1].handed, 'the second is kept');
+});
+
+test('a list that grows much draws its images again at its new width', async () => {
+  const p = makePage({ room: 640 }).hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+  const [first] = p.canvases('s1');
+  await p.show(0, 1280, 720);
+  const before = p.held();
+
+  p.setRoom(1200);
+
+  assert(p.held() === before + weight(1200, 675) - weight(640, 360),
+         `counts ${p.held() - before} more`);
+
+  const [again] = p.canvases('s1');
+  assert(again !== first && first.width === 0 && first._showing === null, 'the first is kept');
+  assert(p.images.length === 2 && again.width === 1200 && again.style.width === '1200px',
+         `${p.images.length} fetched, ${again.width} wide`);
+  await p.show(1, 1280, 720);
+  assert(again._showing && again.width === 1200, `${again.width}`);
+});
+
+test('nor a change of less than a tenth, nor a list not laid out', async () => {
+  const p = makePage({ room: 640 }).hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+  await p.show(0, 1280, 720);
+
+  p.setRoom(690);
+  p.setRoom(0);
+
+  assert(p.images.length === 1, `fetched ${p.images.length} times`);
+});
+
+test('one drawn where nothing was laid out is drawn again once it is', () => {
+  const p = makePage().hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+  assert(p.canvases('s1')[0].width === 1280, 'not drawn at its own size');
+
+  p.setRoom(500);
+
+  assert(p.images.length === 2 && p.canvases('s1')[0].width === 500, `${p.canvases('s1')[0].width}`);
+});
+
+test('a wait that ends after its block closed draws nothing', () => {
+  const p = makePage({ room: 640 }).hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+
+  p.setRoom(1200, false);
+  p.toggle(p.block('s1'));
+  p.frames();
+
+  assert(p.images.length === 1, `fetched ${p.images.length} times`);
+});
+
+test('a closed block stops watching its width', () => {
+  const p = makePage({ room: 640 }).hear(use('s1')).hear(shots('s1', 1));
+  p.toggle(p.block('s1'));
+  const [watch] = p.observers;
+
+  p.toggle(p.block('s1'));
+  p.setRoom(1200);
+
+  assert(watch.off, 'it still watches');
+  assert(p.images.length === 1, `fetched ${p.images.length} times`);
+});
+
+test('an image that moves says it is shown still', () => {
+  const p = makePage().hear(use('s1')).hear({ ...shots('s1', 1),
+    images: [{ n: 0, type: 'image/gif', bytes: 2048, width: 64, height: 64, animated: true }] });
+  p.toggle(p.block('s1'));
+
+  const about = p.block('s1').querySelector('.result-image-about').textContent;
+  assert(about === '64×64 gif, 2 KB, animated: open it to see it move · save', about);
 });
 
 test('a block of images opened is the one being read, though another opened since', () => {

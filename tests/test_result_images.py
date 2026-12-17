@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import os
 import struct
@@ -85,6 +86,29 @@ def test_what_each_format_is_and_how_big():
     extended = (b"RIFF\x00\x00\x00\x00WEBPVP8X" + b"\x00" * 8
                 + (1919).to_bytes(3, "little") + (1079).to_bytes(3, "little"))
     assert result_images.dimensions(extended) == (1920, 1080)
+
+
+def _pillow(fmt: str, frames: int, **save) -> bytes:
+    """A real image of *frames* frames in *fmt*, made with Pillow."""
+    from PIL import Image
+    images = [Image.new("RGB", (32, 24), (40 * i, 80, 160)) for i in range(frames)]
+    buf = io.BytesIO()
+    images[0].save(buf, fmt, save_all=frames > 1, append_images=images[1:], **save)
+    return buf.getvalue()
+
+
+def test_an_image_that_moves_says_so():
+    """A page draws a decoded bitmap, one frame: it says an image that moves
+    is shown still (review, 2026-12-17)."""
+    gif = _pillow("GIF", 3, loop=0, duration=100)
+    webp = _pillow("WEBP", 3, loop=0, duration=100)
+    assert result_images.describe(gif)["animated"] is True
+    assert result_images.describe(webp)["animated"] is True
+    assert result_images.describe(webp)["width"] == 32
+    # From the start of its base64 alone, as a live one is described.
+    assert result_images.describe_source(_block(gif, "image/gif")["source"])["animated"] is True
+    for still in (_pillow("GIF", 1), _pillow("WEBP", 1), _png(7, 3), _jpeg(64, 48)):
+        assert "animated" not in result_images.describe(still)
 
 
 def test_what_is_no_image_given_out_is_nothing():

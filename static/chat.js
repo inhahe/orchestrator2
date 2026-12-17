@@ -1036,9 +1036,13 @@ const Chat = (() => {
   }
 
   /** Let go of the images drawn, or coming, in *node*: each canvas's
-   *  bitmap and fetch (_image). */
+   *  bitmap and fetch (_image), and each list's watch on its width
+   *  (_drawImages). */
   function _releaseImages(node) {
     for (const c of node.querySelectorAll('canvas.result-image')) c._release();
+    for (const list of node.querySelectorAll('.image-list')) {
+      if (list._observer) list._observer.disconnect();
+    }
   }
 
   // Let go of the tool blocks in *node*, which is being trimmed away.  Kept in
@@ -1582,9 +1586,10 @@ const Chat = (() => {
   // file read.  The hub says what each is (result_images.describe: its type,
   // its size, its width and height).  While the block is open, each is
   // fetched as its own bytes (GET /api/image), decoded at the size it is
-  // shown at (createImageBitmap), drawn into a <canvas>, and its decoded
-  // copy let go of at once (ImageBitmap.close).  Closing the block empties
-  // the canvas, and nothing of the image is left.
+  // shown at (createImageBitmap), and the bitmap handed to a <canvas>'s
+  // bitmap renderer, which shows it without a copy of its own.  Closing the
+  // block takes it back and empties the canvas, and nothing of the image is
+  // left.  A list whose width changes much draws its images again at it.
   //
   // Not an <img>: Chromium keeps an <img>'s decoded pixels in an image cache
   // of its own after the element is gone, out of the page's reach (100
@@ -1625,6 +1630,12 @@ const Chat = (() => {
     return { css, w: dw, h: Math.max(1, Math.round(h * dw / w)) };
   }
 
+  // How long a list's width must hold still before its images are drawn
+  // again at it (a window dragged wider is drawn again once, not at each
+  // step), and by how much of the width drawn at it must have changed.
+  const _REFIT_WAIT_MS = 250;
+  const _REFIT_CHANGE = 0.1;
+
   /** Give *canvas* the size *size* (_drawnSize): its pixels, and the width
    *  it is shown at -- which also keeps its place before it is drawn. */
   function _sizeCanvas(canvas, size) {
@@ -1656,6 +1667,17 @@ const Chat = (() => {
     part.appendChild(box);
     const list = box.querySelector('.image-list');
     const more = box.querySelector('.kept-more');
+    // Drawn again when the list's width changes much -- the window, a side
+    // panel opened or closed, or a list not laid out when it was drawn --
+    // once it has held still.  Let go of with the images (_releaseImages).
+    if (typeof ResizeObserver === 'function') {
+      let wait = null;
+      list._observer = new ResizeObserver(() => {
+        clearTimeout(wait);
+        wait = setTimeout(() => _refit(el, list), _REFIT_WAIT_MS);
+      });
+      list._observer.observe(list);
+    }
     let shown = 0;
     const next = () => {
       // The width the images are shown in: the list's, less an image's
@@ -1678,19 +1700,39 @@ const Chat = (() => {
     });
   }
 
+  /** Draw again, at the width *list* (of the tool block *el*) has now, each
+   *  image in it drawn, or coming, at a width that is off by more than
+   *  _REFIT_CHANGE -- once its own size is known. */
+  function _refit(el, list) {
+    const room = Math.max(0, list.clientWidth - 2);
+    if (!list.isConnected || !room) return;
+    let redrawn = false;
+    for (const box of list.querySelectorAll('.result-image-box')) {
+      const canvas = box.querySelector('canvas.result-image');
+      if (!canvas._natural) continue;
+      const want = _drawnSize(canvas._natural.w, canvas._natural.h, room);
+      if (Math.abs(want.w - canvas.width) <= canvas.width * _REFIT_CHANGE) continue;
+      canvas._release();
+      box.replaceWith(_image(el, box._about, room));
+      redrawn = true;
+    }
+    if (redrawn) _reweigh(el);
+  }
+
   /** Image *about* of the result of the tool block *el*, fetched now and
    *  drawn into a canvas at the size it is shown at in a place *room* CSS
    *  pixels wide (_drawnSize): the element that shows it, a link to it at
    *  its own size, and what it is with a link to save it.  The canvas is
    *  weighed (_imageWeight) as it will be drawn from the size the hub says,
-   *  then as it is; its _release lets go of all of it, on its way or
-   *  drawn. */
+   *  then as it is; its _natural is its own size as shown, once known; its
+   *  _release lets go of all of it, on its way or drawn. */
   function _image(el, about, room) {
     const url = `/api/image?rid=${encodeURIComponent(Util.rid())}`
       + `&key=${encodeURIComponent(el._tool.id)}&n=${about.n}`;
     const known = about.width > 0 && about.height > 0;
     const box = document.createElement('div');
     box.className = 'result-image-box loading';
+    box._about = about;
     box.innerHTML = '<a class="result-image-link" target="_blank" rel="noopener">'
       + '<canvas class="result-image" role="img"></canvas></a>'
       + '<div class="result-image-about"><span></span> · '
@@ -1702,11 +1744,14 @@ const Chat = (() => {
     save.href = url;
     save.download = `${el._tool.id}-${about.n + 1}.${_IMAGE_EXT[about.type] || 'png'}`;
     const kb = about.bytes > 0 ? `, ${Math.round(about.bytes / 1024).toLocaleString('en-US')} KB` : '';
+    // An image that moves is shown still, its first frame: a bitmap is one.
     box.querySelector('.result-image-about span').textContent =
       (known ? `${about.width}×${about.height} ` : '')
-      + (String(about.type || '').replace('image/', '') || 'image') + kb;
+      + (String(about.type || '').replace('image/', '') || 'image') + kb
+      + (about.animated === true ? ', animated: open it to see it move' : '');
     const canvas = box.querySelector('canvas');
     canvas.setAttribute('aria-label', `image ${about.n + 1} of the result`);
+    canvas._natural = known ? { w: about.width, h: about.height } : null;
     const size = known ? _drawnSize(about.width, about.height, room) : null;
     // Of a size not known, no place until it comes (a canvas is 300x150).
     _sizeCanvas(canvas, size || { w: 0, h: 0, css: 0 });
@@ -1739,30 +1784,39 @@ const Chat = (() => {
 
   /** Fetch the image at *url* and show it in *canvas*, decoded at *size*
    *  (_drawnSize, from the size the hub said; null if it said none: then
-   *  as its own size is shown in *room*).  The canvas shows the decoded
-   *  bitmap itself (an ImageBitmapRenderingContext): it holds no copy of
-   *  its own to draw it into.  A Promise of whether it is shown: not, if
-   *  *signal* aborted meanwhile, and whatever was decoded is let go of.
-   *  Rejected with ``status`` for an answer the hub refused. */
+   *  whole, and again as its own size is shown in *room*).  The canvas
+   *  shows the decoded bitmap itself (an ImageBitmapRenderingContext): it
+   *  holds no copy of its own to draw it into.  A Promise of whether it is
+   *  shown: not, if *signal* aborted meanwhile -- looked at after each step
+   *  -- and whatever was decoded is let go of.  Rejected with ``status``
+   *  for an answer the hub refused. */
   async function _showImage(canvas, url, size, room, signal) {
     const res = await fetch(url, { signal });
     if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { status: res.status });
     const blob = await res.blob();
-    const fit = (s) => ({ resizeWidth: s.w, resizeHeight: s.h, resizeQuality: 'high' });
+    if (signal.aborted) return false;
+    // To the width it is drawn at, its height left to the image: a photo's
+    // EXIF can turn it, which the hub's size does not say and decoding does.
+    const fit = (s) => ({ resizeWidth: s.w, resizeQuality: 'high' });
     let bitmap = await createImageBitmap(blob, size ? fit(size) : {});
     try {
-      if (!size) {
-        size = _drawnSize(bitmap.width, bitmap.height, room);
-        _sizeCanvas(canvas, size);
-      }
-      // Its own size, or a browser that decodes it whole regardless: to the
-      // size it is drawn at, from what was decoded.
-      if (bitmap.width !== size.w || bitmap.height !== size.h) {
-        const whole = bitmap;
-        bitmap = await createImageBitmap(whole, fit(size));
-        whole.close();
-      }
       if (signal.aborted) return false;
+      // Its own size as shown: what was decoded whole, for one the hub did
+      // not size; the other way round, for one decoding turned.
+      const own = canvas._natural;
+      canvas._natural = !own ? { w: bitmap.width, h: bitmap.height }
+        : _turned(bitmap, own) ? { w: own.h, h: own.w } : own;
+      const want = _drawnSize(canvas._natural.w, canvas._natural.h, room);
+      // Decoded whole, or at the width of the shape it does not have: again,
+      // from its bytes, at the width it is drawn at.
+      if (bitmap.width !== want.w) {
+        bitmap.close();
+        bitmap = await createImageBitmap(blob, fit(want));
+        if (signal.aborted) return false;
+      }
+      // As decoded: a browser that decodes whole regardless has it shown
+      // scaled.
+      _sizeCanvas(canvas, { css: want.css, w: bitmap.width, h: bitmap.height });
       const shown = canvas.getContext('bitmaprenderer');
       shown.transferFromImageBitmap(bitmap);
       canvas._shown = shown;
@@ -1771,6 +1825,14 @@ const Chat = (() => {
       // Handed over, it is the canvas's: closing it then does nothing.
       bitmap.close();
     }
+  }
+
+  /** Whether *bitmap*, an image of its own size *own* (as the hub read it)
+   *  decoded, came out the other way round: closer to *own*'s shape turned
+   *  than to its shape -- a photo whose EXIF turns it. */
+  function _turned(bitmap, own) {
+    const shape = bitmap.height / bitmap.width;
+    return Math.abs(shape - own.w / own.h) < Math.abs(shape - own.h / own.w);
   }
 
   /** The result of the tool block *el* is *r* now: drawn at once if its
