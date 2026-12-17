@@ -127,6 +127,8 @@ test('a kept result is read only when its block is opened', async () => {
   assert(!p.asked.length, 'read before it was opened');
   assert(!p.block('t1').textContent.includes('kept by the hub'),
          'the words for an older page were drawn');
+  assert(p.block('t1')._keeps === JSON.stringify({ file_path: 'x' }).length,
+         'it keeps the words for an older page');
   assert(p.shown(p.block('t1')) === '', 'holds text unopened');
   assert(p.block('t1').querySelector('.tool-size-hint').textContent === '9 lines, 70.0k chars');
 });
@@ -188,7 +190,7 @@ test('a block open while its result comes reads it at once', async () => {
   assert(p.shown(p.block('t1')) === 'streamed in');
 });
 
-test('what an open block has read is not read again when another result comes', async () => {
+test('a result that comes again takes the place of the first, read once', async () => {
   const p = makePage().hear(use('t1'));
   p.toggle(p.block('t1'));
   p.hear(kept('t1'));
@@ -198,7 +200,8 @@ test('what an open block has read is not read again when another result comes', 
 
   assert(p.asked.length === 2, `asked ${p.asked.length} times`);
   await p.answer(page(0, 'again', 0, 6));
-  assert(p.shown(p.block('t1')) === 'once|again', p.shown(p.block('t1')));
+  assert(p.shown(p.block('t1')) === 'again', p.shown(p.block('t1')));
+  assert(p.block('t1').querySelectorAll('.kept-text').length === 1, 'drawn twice');
 });
 
 test('one the hub no longer keeps says so', async () => {
@@ -229,8 +232,8 @@ test('an error kept is read the same, and its block says it failed', async () =>
 
   const block = p.block('t1');
   assert(block.querySelector('.tool-status-icon').classList.contains('error'));
-  assert(block.querySelector('.kept-text .detail-label').textContent === 'Result (error)');
   p.toggle(block);
+  assert(block.querySelector('.kept-text .detail-label').textContent === 'Result (error)');
   await p.answer(page(0, 'Exit code 1\nboom', 0, 20));
   assert(p.shown(block) === 'Exit code 1\nboom');
 });
@@ -250,10 +253,12 @@ test('one from the history is read the same way', async () => {
 
 // --- a result sent whole ----------------------------------------------------------
 
-test('a short result is shown at once', () => {
+test('a short result is shown when its block opens, with no request', () => {
   const p = makePage().hear(use('t1'));
 
   p.hear(whole('t1', 'short and whole'));
+  assert(!p.block('t1').querySelector('.tool-detail pre'), 'drawn closed');
+  p.toggle(p.block('t1'));
 
   assert(p.block('t1').querySelector('.tool-detail pre:last-of-type').textContent
          === 'short and whole');
@@ -264,6 +269,7 @@ test('an older hub\'s long result keeps its start and says what went', () => {
   const p = makePage().hear(use('t1'));
 
   p.hear(whole('t1', 'z'.repeat(5 * 1024 * 1024)));
+  p.toggle(p.block('t1'));
 
   const pres = p.block('t1').querySelectorAll('.tool-detail pre');
   assert(pres[pres.length - 1].textContent.length === 64 * 1024, 'not cut to a page');
@@ -351,22 +357,27 @@ function said(i, chars) {
 }
 
 /** The text of the messages in the list: not the line that says how many
- *  went, nor a group's header. */
+ *  went, nor a group's header -- and what a block keeps, not drawn, to draw
+ *  its detail from when it opens (_keeps). */
 function listText(p) {
   return [...p.el.querySelectorAll('.msg:not(.msg-trimmed)')]
-    .reduce((n, c) => n + c.textContent.length, 0);
+    .reduce((n, c) => n + c.textContent.length + (c._keeps || 0), 0);
 }
 
 test('what an opened block reads is counted, and nothing once it is closed', async () => {
   const p = makePage().hear(use('t1')).hear(kept('t1'));
   const before = p.held();
 
+  // What its detail draws, its input with it, and every page it reads.
+  const drawn = () => p.block('t1').querySelector('.tool-detail').textContent.length;
   p.toggle(p.block('t1'));
+  assert(p.held() === before + drawn(), `counts ${p.held() - before}, drew ${drawn()}`);
   await p.answer(page(0, 'A'.repeat(65536), 4464, 70001));
-  assert(p.held() === before + 65536, `counts ${p.held() - before} more, not 65536`);
+  assert(drawn() > 65536 && p.held() === before + drawn(),
+         `counts ${p.held() - before}, drew ${drawn()}`);
   p.clickMore(p.block('t1'));
   await p.answer(page(1, 'B'.repeat(4464), 0, 74600));
-  assert(p.held() === before + LONG);
+  assert(drawn() > LONG && p.held() === before + drawn());
 
   p.toggle(p.block('t1'));
   assert(p.held() === before, `counts ${p.held() - before} closed`);
@@ -455,14 +466,14 @@ test('a block whose result came again is still the one being read', async () => 
   p.hear(use('a'));
   p.toggle(p.block('a'));
   p.hear(kept('a', budget));
-  await p.answer(page(0, 'k'.repeat(budget / 2), 0, 1));
+  await p.answer(page(0, 'once', 0, 1));
   p.hear(kept('a', budget));
-  await p.answer(page(0, 'again', 0, 1));
+  await p.answer(page(0, 'k'.repeat(budget / 2), 0, 1));
 
   // Past the budget without it: it is still the only one open, being read.
   for (let i = 0; i < 11; i++) p.hear(said(i, Math.floor(budget / 10)));
 
-  assert(p.shown(p.block('a')).startsWith('k'.repeat(budget / 2)), 'the only open block let go');
+  assert(p.shown(p.block('a')) === 'k'.repeat(budget / 2), 'the only open block let go');
 });
 
 test('each kind of message counts the text it draws', () => {
@@ -486,8 +497,9 @@ test('each kind of message counts the text it draws', () => {
     p.hear(msg);
     const all = p.el.querySelectorAll('.msg');
     const el = all[all.length - 1];
-    assert(p.held() - before === el.textContent.length,
-           `${msg.type}: counted ${p.held() - before}, drew ${el.textContent.length}`);
+    const held = el.textContent.length + (el._keeps || 0);
+    assert(p.held() - before === held,
+           `${msg.type}: counted ${p.held() - before}, holds ${held}`);
   }
   const before = p.held();
   p.hear({ type: 'btw_delta', id: 'q', text: 'an answer' });

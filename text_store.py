@@ -9,8 +9,8 @@ its latest text, cut to its row's three lines, and counts
 row's list reads it a page at a time.  The second is the chat: a tool's
 result, or a finished background task's output, too long to send with the
 line that shows it is kept here, and its collapsed block reads it when it is
-opened.  The store is neither's: any text of a session can be kept in it, by
-a *kind* of its own.
+opened -- and so are a tool call's long input fields.  The store is
+neither's: any text of a session can be kept in it, by a *kind* of its own.
 
 Layout: one directory per session State (``for_state``), under the hub's
 state directory; in it a directory per kind, and in that one JSON-lines file
@@ -104,9 +104,9 @@ _LEADING_N = re.compile(rb'\{"n": (-?\d+),')
 
 _EMPTY = {"items": [], "more": False, "cursor": 0}
 
-#: The most a State's store keeps of its documents (tool results and task
-#: outputs), in bytes on disk; past it the oldest go, and a block still
-#: showing one says the hub keeps it no longer.  A tab keeps no more than
+#: The most a State's store keeps of its documents (tool results and inputs,
+#: and task outputs), in bytes on disk; past it the oldest go, and a block
+#: still showing one says the hub keeps it no longer.  A tab keeps no more than
 #: 2,000 messages; the 20,400 results longer than RESULT_SENT_CHARS of the
 #: 87,522 measured averaged 3,500 characters, so this keeps some 18,000 of
 #: the newest, many times what a tab can still show.  The same text is in
@@ -125,6 +125,10 @@ TOOL_RESULTS = "result"
 #: long to send with its line in the chat -- and its summary, likewise --
 #: keyed for that one ending (tool_manager.task_end_texts).
 TASK_OUTPUTS = "output"
+
+#: The kind a tool call's long input fields are kept as, keyed by the tool
+#: use: one document, a JSON object of them (tool_manager.kept_input).
+TOOL_INPUTS = "input"
 
 
 def root() -> Path:

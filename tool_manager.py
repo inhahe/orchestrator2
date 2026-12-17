@@ -34,13 +34,16 @@ def format_tool_header(name: str, inp: dict[str, Any]) -> dict[str, Any]:
     header: dict[str, Any] = {"name": name}
 
     if name == "Bash":
-        cmd = inp.get("command", "")
+        cmd = inp.get("command", "") or ""
         desc = inp.get("description", "")
         bg = bool(inp.get("run_in_background"))
         # First non-empty line as preview (up to 80 chars).
-        lines = [ln for ln in (cmd or "").splitlines() if ln.strip()]
+        lines = [ln for ln in cmd.splitlines() if ln.strip()]
         preview = (lines[0][:80] + "…") if lines and len(lines[0]) > 80 else (lines[0] if lines else "")
-        header.update(description=desc, command_preview=preview, is_background=bg)
+        # Its size, for a header that says it in place of a long command,
+        # which a tab is not sent (sent_input): lines as the page counts them.
+        header.update(description=desc, command_preview=preview, is_background=bg,
+                      command_chars=len(cmd), command_lines=len(cmd.split("\n")))
 
     elif name == "Edit":
         path = inp.get("file_path", "?")
@@ -112,6 +115,7 @@ def format_tool_header(name: str, inp: dict[str, Any]) -> dict[str, Any]:
 
 
 def format_tool_use_msg(
+    state: State,
     name: str,
     inp: dict[str, Any],
     tool_use_id: str,
@@ -122,17 +126,25 @@ def format_tool_use_msg(
     """Produce the full ``tool_use`` WebSocket message for a new tool call.
     *seq* is the tool call's number (``register_tool_use``), sent as
     ``tool_seq``: a broadcast's ``seq`` is its place in the session's stream
-    (``session_runtime._record`` sets it), which a tab resumes from."""
-    return {
+    (``session_runtime._record`` sets it), which a tab resumes from.  Its
+    *inp* goes whole but for its long fields, which are kept in *state*'s
+    text store for the block to read when it is opened (``sent_input``)."""
+    sent, kept = sent_input(name, inp)
+    if kept:
+        text_store.put(state, text_store.TOOL_INPUTS, tool_use_id, kept_input(inp, kept))
+    msg = {
         "type": "tool_use",
         "tool_seq": seq,
         "tool_use_id": tool_use_id,
         "name": name,
-        "input": inp,
+        "input": sent,
         "status": "running",
         "is_background": is_background,
         "header": format_tool_header(name, inp),
     }
+    if kept:
+        msg["input_kept"] = kept
+    return msg
 
 
 # What Claude is told when it calls AskUserQuestion, which the hub cannot run
@@ -190,6 +202,57 @@ def sent_result(text: str) -> dict[str, Any]:
     if len(text) <= RESULT_SENT_CHARS:
         return {"content": text}
     return {"content": kept_note(len(text)), "kept": len(text)}
+
+
+# A tool call's input goes with its block whole, but for a field too long to
+# send, kept on the hub as a result is and read when the block is opened.
+# The page builds a block's detail only when it is opened, from what it was
+# sent; what it keeps meanwhile is the input less its long fields.
+#
+# The bound: INPUT_SENT_CHARS, below.  An input is what the model wrote, so
+# it is bounded by what one reply can hold -- a few hundred thousand
+# characters at most -- and a page reads the kept fields whole, a page at a
+# time, to build the detail from (an Edit's diff needs both of its texts).
+INPUT_SENT_CHARS = RESULT_SENT_CHARS
+
+
+def _field_chars(value: Any) -> int:
+    """How long a field of an input is: a string's characters, else its
+    JSON's (a list of todos, of questions)."""
+    if isinstance(value, str):
+        return len(value)
+    return len(json.dumps(value, ensure_ascii=False, default=str))
+
+
+def sent_input(name: str, inp: Any) -> tuple[Any, dict[str, int]]:
+    """The input of a call of the tool *name* as a tab is sent it, and which
+    of its fields the hub keeps instead.  *inp* as the model wrote it;
+    returned whole but for each field longer than ``INPUT_SENT_CHARS``, sent
+    as its ``kept_note`` (words for a page from before this) and named in
+    the second item with its length -- the tab reads those, as
+    ``kept_input`` makes them, when the block is opened.  Anything but a
+    dict goes as it is, and so does a question's (AskUserQuestion): drawn
+    open at once, it is read at once, whole."""
+    if not isinstance(inp, dict) or name == "AskUserQuestion":
+        return inp, {}
+    sent: dict[str, Any] = {}
+    kept: dict[str, int] = {}
+    for field_name, value in inp.items():
+        chars = _field_chars(value)
+        if chars > INPUT_SENT_CHARS:
+            kept[field_name] = chars
+            sent[field_name] = kept_note(chars)
+        else:
+            sent[field_name] = value
+    return sent, kept
+
+
+def kept_input(inp: dict[str, Any], kept: Any) -> str:
+    """The document the fields *kept* (names) of the input *inp* are kept
+    as: a JSON object of them, which a page reads whole and lays over the
+    input it was sent."""
+    return json.dumps({name: inp[name] for name in kept},
+                      ensure_ascii=False, default=str)
 
 
 def format_tool_result_msg(

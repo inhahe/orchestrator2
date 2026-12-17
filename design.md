@@ -126,7 +126,8 @@ Three layers, deliberately separated:
 | `commands.py` | `classify(line)` → `(kind, payload)`, immediate-command dispatch, completions |
 | `plan_usage.py` | `/usage`: fetches the account's plan limits from the usage endpoint (§6f), or says why a session billed to an API key has none (§6g) |
 | `session.py` | Session discovery, JSONL parsing, `render_session_history`, titles, trim, export |
-| `tool_manager.py` | Tool-use / tool-result rendering helpers, registries; what a finished background task's row shows of its output; what a background agent says, kept for its row |
+| `tool_manager.py` | Tool-use / tool-result rendering helpers, registries; what a finished background task's row shows of its output; what a background agent says, kept for its row; what of a tool's input and result a tab is sent, and what is kept for it to read (§7) |
+| `text_store.py` | Texts a session keeps on disk and gives a tab only when it asks: a background agent's texts, and a tool's long result, input fields and a task's output (§7, "A tool's output is read when its block is opened") |
 | `theme.py` | CSS-variable theme system, `load_theme()` |
 | `auth.py` | Claude sign-in through the `claude auth` CLI: status, `/login`'s subscription or Console flow, and what its watcher compares to see it finish (§6g). The LAN-vs-external classification and the external password are in `server.py` (§9) |
 | `proc_guard.py` | Job object tying `claude.exe` children to the server's lifetime; duplicate-session detection |
@@ -4684,7 +4685,7 @@ The rule, and how `chat.js` holds it:
   was open: the cap bounded the DOM but not the memory. `_forgetToolBlocks`
   drops the removed ones; a result that still comes for one is drawn on its
   own, as for any tool the tab never saw. So do the opened blocks' list
-  (`_openedKept`), and the text they held is taken off the list's count
+  (`_opened`), and the text they held is taken off the list's count
   (below, "The list is bounded by its text").
 - **`_scheduleStreamRender` deliberately stays a bare rAF** and must not be
   "fixed" to match. It re-renders the *entire* accumulated `_streamingText`, so
@@ -5043,14 +5044,15 @@ anything. The page's side is `Util.TextReader` (`static/util.js`): it asks
 for the next page, keeps none of the text itself, and says when there is
 more, how much, or that the hub keeps it no longer. `chat.js` gives a kept
 text a section of its block (`_keptSection`: its label, a note such as the
-output's "the first N bytes are not shown", a `<pre>`, and a line under it).
-Opening the block (`_setOpen` -> `_readKept`) reads its first page;
-"load more (N more characters)" reads the next, from where the last
+output's "the first N bytes are not shown", a `<pre>`, and a line under it),
+drawn with the rest of the block's detail when it opens (next section).
+Opening the block (`_setOpen` -> `_build` -> `_readKept`) reads its first
+page; "load more (N more characters)" reads the next, from where the last
 stopped; a page that could not be had says so and can be asked for again;
 one the hub no longer keeps (its runtime gone; a transcript rewritten) says
-that. Closing the block lets go of what it read (`_releaseKept`): an answer
-still on its way reaches nobody. A block open when its result comes reads
-it at once.
+that. Closing the block lets go of what it read (`_empty`): an answer still
+on its way reaches nobody. A block open when its result comes reads it at
+once; a result that comes again takes the first one's place, read again.
 
 **Edge cases.**
 
@@ -5079,8 +5081,12 @@ it at once.
   code, shows `kept_note` in the block, saying to reload. A page of this
   code on a hub from before it is sent every result whole, however long:
   it keeps the first `_SENT_WHOLE_MAX` (64 K) characters of one
-  (`_showSent`) and says how many more it let go, so a 60 MB output can no
-  longer swell it either.
+  (`_sentWhole`, drawn by `_showSent`) and says how many more it let go, so
+  a 60 MB output can no longer swell it either. What it keeps is a copy, not
+  a slice: V8 keeps alive the whole of a string a slice of it was taken
+  from. Measured (`--scenario results --hub old --count 40`, 860 M
+  characters sent whole): kept as slices, the JS heap held 862 MB; as
+  copies, 4.8 MB, the renderer staying at an empty tab's 46 MB.
 
 Tests: `tests/test_kept_results.py` (what is sent and kept, the document
 pages, the bridge, a foreground agent's, a task's ending, the history's
@@ -5089,6 +5095,102 @@ fake hub), and the updated `test_bg_task_output.py` and
 `test_history_read.py`. Mutation targets `lazyresults-tools`,
 `lazyresults-bridge`, `lazyresults-store`, `lazyresults-history`,
 `lazyresults-server`, `lazyresults-reader`, `lazyresults-chat`.
+
+### A tool block's detail is drawn when it is opened
+
+With the output kept on the hub, what was left of a session's tools in a
+tab was their input, drawn whole into every block as it came, closed or
+not: an Edit's side-by-side diff -- a row a line on each side, three
+elements a row -- worked out by an LCS over its lines (O(m·n), as the
+history was drawn), a Write's whole content, a long command, an agent's
+prompt.
+
+Measured 2026-12-17 (`tools/measure_tab_memory.py --scenario history`, the
+history as a hub of each code sends it, `--dump`): a real session's (1,044
+messages, 102 Edits, 22 Writes), and one of the 400 largest Edits in the
+14 largest transcripts (5-31 K characters each, 2.9 M in all):
+
+| | page before, hub before | this page, hub before | this page, this hub |
+|---|---|---|---|
+| real: elements / Blink nodes | 19,938 / 43,939 | 5,737 / 13,956 | 5,737 / 13,956 |
+| real: renderer | 61.5 MB | 55.2 MB | 54.4 MB |
+| real: text sent / held | 0.6 / 0.53 M | 0.6 / 0.52 M | 0.5 / 0.34 M |
+| 400 Edits: elements / nodes | 377,992 / 657,656 | 3,760 / 9,257 | 3,760 / 9,257 |
+| 400 Edits: renderer | 132.4 MB | 51.1 MB | 48.5 MB |
+| 400 Edits: text sent / held | 3.3 / 3.22 M | 3.3 / 3.14 M | 0.4 / 0.17 M |
+| 400 Edits: drawn in | 391 ms | 70 ms | 93 ms |
+
+from an empty tab's 46-49 MB; the JS heap stayed under 6 MB. With the
+newest 20 blocks opened, the 400 Edits' tab was at 168 MB before, and
+89-96 MB now: it draws what is open, and a diff of 30 K characters is
+large. (Run at idle priority beside other work, the times are rough.)
+
+**The page.** A tool block keeps what it was sent and draws its detail
+only when it is opened (`_expandable`'s *build*: `_setOpen` -> `_build`),
+and empties it when it is closed (`_empty`): `el._tool` -- the tool's
+name, its input as sent, which fields the hub keeps (`input_kept`), and
+the result once it comes, its text as much as the tab keeps of it
+(`_sentWhole`). A background task's started and finished rows are built
+the same way (`el._task`), so every section a kept text is read into lives
+in a drawn detail and goes with it. The detail is two parts, the input
+(`.tool-input`) and the result (`.tool-result`): a result that comes while
+the block is open is drawn into its part at once (`_redrawResult`),
+in place of one that came before. A question (AskUserQuestion) is drawn
+open at once, as before, but is not among the blocks the user opened
+(`_opened`), which the budget closes oldest first; its "answer in the
+message box" line is drawn from `el._tool.asking`. A closed block holds its
+header and what it keeps, which counts toward the budget (`_keep`,
+`el._keeps`), and a drawn detail counts while it is drawn (`_reweigh`, after
+every change to it). A Write's header takes its line count from the hub's
+header (`line_count`) now, kept or not, so the two cannot disagree.
+
+**The hub.** An input's field longer than `tool_manager.INPUT_SENT_CHARS`
+(1,000 characters: a string's own, else its JSON's -- a long list of todos)
+is not sent: `sent_input` sends `kept_note` in its place and names it in
+`input_kept`, with its length. Measured on the same 14 largest transcripts
+as the results (2026-12-17): of 111,392 tool calls, 16% had a field that
+long, holding 63% of all the input's characters, so 84% go whole and a tab
+is sent 37% of what it was. The kept fields are one document, a JSON
+object of them (`kept_input`), kind `input` keyed by the tool use: live,
+`format_tool_use_msg` puts it in the session's text store; in the history,
+`render_session_history` marks the call with `at`, its assistant record's
+offset, and `_send_session_history` keeps it in `State.history_inputs` --
+not `history_results`: the result is on another line -- for
+`session.tool_input_text` to read back (`_block_at`, which
+`tool_result_text` now shares), through `_DOCUMENTS["input"]`. A question's
+input is never kept: it is drawn open at once, and read at once. The header
+is drawn from the whole input on the hub, and says what the page cannot
+see of a kept field: a command's size (`command_chars`, `command_lines`,
+new), a Write's lines and a list's todos (`line_count`, `todo_count`). A
+kept field the header shows itself (a Grep's pattern) reads "(N
+characters)".
+
+**Reading it.** The page reads the kept fields *whole*: `_keptSection`
+with a *whole* callback asks for each page as soon as the one before it
+comes, says "loading…" meanwhile, and on the last parses the JSON, lays it
+over the input as sent and draws the detail as from a whole input: an
+Edit's diff needs both its texts. A page that fails says so and resumes
+from where it stopped; one the hub no longer keeps says that. Whole is
+bounded: an input is what the model wrote in one reply. The longest field
+in the 111,392 calls was a Write's content of 51,744 characters, one page.
+
+**A page and a hub of different ages.** No `HUB_HEARS` entry: a page asks
+only when a message names a field kept. A page from before this, on a hub
+of this code, draws `kept_note` in place of the field, saying to reload. A
+page of this code on a hub from before it is sent every input whole, keeps
+it, and draws it when the block opens.
+
+Tests: `tests/tool_detail.test.js` (the page: drawn on opening, let go of
+on closing, the counts, a result while open, a question, a task's row, the
+kept fields read page after page, failures, history, the budget),
+`tests/test_kept_inputs.py` (what is sent and kept, the header, the bridge,
+the history's offsets, the route), and the updated `kept_results.test.js`,
+`bg_complete.test.js` and `activity_collapse.test.js`, whose blocks now
+open before their detail is looked at. Mutation targets
+`keptinputs-tools`, `keptinputs-history`, `keptinputs-server`,
+`keptinputs-bridge`, `lazydetail-chat`; `lazyresults-chat`,
+`scrollback-chat`, `bgchat`, `activity-collapse`, `lazyresults-history`
+and `lazyresults-server` re-anchored.
 
 ### The list is bounded by its text, not only by its count
 
@@ -5101,11 +5203,14 @@ for two costs (`chat.js` `_trimNow`):
 - **How much text** (`SCROLLBACK_CHARS`, 8,000,000 characters; always on).
   The page counts what each message drew (`_weigh`: its `textContent`'s
   length, once drawn; a streamed reply when it ends; a `/btw` answer as it
-  comes) and what each opened block read (`_keptSection`), on the message's
-  own element (`el._held`), less what it let go. So a trim takes off
+  comes), what a block keeps, not drawn, to draw its detail from when it
+  opens (`_keep`, also kept as `el._keeps`), and an opened block's detail
+  as drawn -- what it read with it -- recounted whenever it changes
+  (`_reweigh`), on the message's own element (`el._held`), less what it let
+  go. So a trim takes off
   exactly what it removed (`_heldIn`: the element's and those of the
   messages inside it, a group's). Past the budget, the blocks opened longest
-  ago close first (`_openedKept`, in the order they were opened; a block
+  ago close first (`_opened`, in the order they were opened; a block
   closed leaves it), then the oldest messages go, down to a fifth under the
   budget. The block opened last (`_reading`) is the one being read: the
   budget neither closes it nor takes it, nor anything after it, and does

@@ -838,6 +838,9 @@ class State:
     # (server._send_session_history).  One entry a long result in the
     # history the tabs were sent: no more than the records drawn.
     history_results: dict[str, tuple[str, int]] = field(default_factory=dict)
+    # The same for each tool call sent with the history with input fields
+    # too long to send (tool_manager.sent_input): where its record is.
+    history_inputs: dict[str, tuple[str, int]] = field(default_factory=dict)
     # --verbatim-agent-reports, for this session: each report a background
     # agent makes is shown in the chat word for word.  /verbatim-agent-reports
     # changes it.

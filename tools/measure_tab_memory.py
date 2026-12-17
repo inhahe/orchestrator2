@@ -27,6 +27,12 @@ Scenarios (``--scenario``):
   results sent whole into collapsed blocks (run it with an older ``--page``,
   which bounds neither).  What SCROLLBACK_CHARS in ``static/chat.js`` is
   worked out from.
+* ``history`` -- a real session's history, as a hub sends it on attach: the
+  messages in ``--history FILE`` (which ``--dump`` makes from a transcript,
+  with the hub's code of ``--rev``), the newest 200 as ``history`` and the
+  rest as ``history_prepend``.  Reports once it is drawn, with how long that
+  took, then again with the newest ``--open`` tool blocks opened -- what the
+  hub keeps of their input answered in the page from the file.
 
 Usage (an interpreter with ``playwright`` and ``psutil``; it runs the newest
 full Chromium Playwright has installed)::
@@ -35,10 +41,14 @@ full Chromium Playwright has installed)::
     python tools/measure_tab_memory.py --scenario incident --hub new
     python tools/measure_tab_memory.py --scenario opened --count 160 --more 30 --every 16
     python tools/measure_tab_memory.py --scenario chars --page db0bcd7 --count 40
+    python tools/measure_tab_memory.py --dump SESSION.jsonl --rev 0031c11 --history old.json
+    python tools/measure_tab_memory.py --scenario history --history old.json --page 0031c11
 
 ``--page`` is a git revision whose ``static/`` to load (default: the working
 tree's).  Prints a table; nothing is written but the revision's files, to a
-temporary directory.
+temporary directory, and ``--dump``'s file.  Chromium runs with
+``--disable-gpu``: what is measured is the renderer's own memory, and the GPU
+is left alone.
 """
 from __future__ import annotations
 
@@ -89,19 +99,23 @@ FAKE_SOCKET = r"""
   // The hub's pages of what it keeps (POST /api/text/page), answered here
   // rather than over the network: a browser driven over DevTools keeps the
   // bodies of the responses it saw, which is not the page's memory.
-  // __kept[key] is the length of the text kept under it.
+  // __kept[key] is the length of the text kept under it, made up here;
+  // __keptText['kind:key'], a real text kept under it (the history's).
   window.__kept = {};
+  window.__keptText = {};
   const realFetch = window.fetch.bind(window);
   window.fetch = (url, opts) => {
     if (url !== '/api/text/page') return realFetch(url, opts);
     const asked = JSON.parse(opts.body);
-    const size = window.__kept[asked.key] || 0;
+    const real = window.__keptText[`${asked.kind}:${asked.key}`];
+    const size = real !== undefined ? real.length : (window.__kept[asked.key] || 0);
     const PAGE = 64 * 1024;
     const n = (asked.after ?? -1) + 1;
     const len = Math.min(PAGE, Math.max(0, size - n * PAGE));
     const rest = Math.max(0, size - n * PAGE - len);
+    const text = real !== undefined ? real.slice(n * PAGE, n * PAGE + len) : __text(len);
     const body = { ok: true, more: rest > 0, rest, cursor: n + 1,
-                   items: len ? [{ n, text: __text(len), rest }] : [] };
+                   items: len ? [{ n, text, rest }] : [] };
     return Promise.resolve(new Response(JSON.stringify(body),
                                         { headers: { 'Content-Type': 'application/json' } }));
   };
@@ -109,17 +123,55 @@ FAKE_SOCKET = r"""
 """
 
 
+def _tree_of(rev: str, part: str | None = None) -> Path:
+    """Revision *rev* of the project (or of its *part*, a directory),
+    unpacked into a temporary directory, which is returned."""
+    tar = subprocess.run(["git", "-C", str(ROOT), "archive", rev] + ([part] if part else []),
+                         capture_output=True, check=True).stdout
+    where = Path(tempfile.mkdtemp(prefix="o2-rev-"))
+    with tarfile.open(fileobj=io.BytesIO(tar)) as t:
+        t.extractall(where, filter="data")
+    return where
+
+
 def _static_of(rev: str | None) -> Path:
     """The ``static/`` to serve: the working tree's, or revision *rev*'s,
     unpacked into a temporary directory."""
     if not rev:
         return ROOT / "static"
-    tar = subprocess.run(["git", "-C", str(ROOT), "archive", rev, "static"],
-                         capture_output=True, check=True).stdout
-    where = Path(tempfile.mkdtemp(prefix="o2-static-"))
-    with tarfile.open(fileobj=io.BytesIO(tar)) as t:
-        t.extractall(where, filter="data")
-    return where / "static"
+    return _tree_of(rev, "static") / "static"
+
+
+# Run with the hub's code of a revision: the history it sends for a
+# transcript, and the input fields it keeps (where it has such a thing).
+_DUMP = r"""
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import session
+path = Path(sys.argv[2])
+_n, msgs, _o, _t = session.render_session_history(path)
+kept = {}
+for m in msgs:
+    at = m.pop("at", None)
+    if at is not None and m["type"] == "tool_use":
+        kept["input:" + m["tool_use_id"]] = session.tool_input_text(path, at, m["tool_use_id"])
+with open(sys.argv[3], "w", encoding="utf-8") as f:
+    json.dump({"messages": msgs, "kept": kept}, f, ensure_ascii=False)
+print(f"{len(msgs)} messages, {len(kept)} inputs kept")
+"""
+
+
+def _dump(transcript: str, rev: str | None, out: str) -> int:
+    """Write to *out* the history a hub of revision *rev* (the working tree's
+    code, without one) sends a tab for *transcript*: ``messages``, and
+    ``kept``, the input fields it keeps of them, by ``input:<tool use>``."""
+    code = _tree_of(rev) if rev else ROOT
+    try:
+        return subprocess.run([sys.executable, "-c", _DUMP, str(code), transcript, out]).returncode
+    finally:
+        if rev:
+            shutil.rmtree(code, ignore_errors=True)
 
 
 def _chromium() -> str | None:
@@ -221,8 +273,14 @@ def _messages(scenario: str, hub: str, count: int, size: int):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--scenario", choices=("incident", "results", "opened", "chars"),
+    ap.add_argument("--scenario", choices=("incident", "results", "opened", "chars", "history"),
                     default="incident")
+    ap.add_argument("--history", help="history: the file --dump wrote")
+    ap.add_argument("--open", type=int, default=0,
+                    help="history: how many of the newest tool blocks to open")
+    ap.add_argument("--dump", metavar="TRANSCRIPT",
+                    help="write the history a hub sends for TRANSCRIPT to --history, and stop")
+    ap.add_argument("--rev", default=None, help="--dump: the hub's code of this git revision")
     ap.add_argument("--hub", choices=("old", "new"), default="new")
     ap.add_argument("--page", default=None, help="git revision of static/ (default: working tree)")
     ap.add_argument("--count", type=int, default=40)
@@ -232,6 +290,8 @@ def main() -> int:
     ap.add_argument("--more", type=int, default=0,
                     help="opened: how many times each block's \"load more\" is clicked")
     args = ap.parse_args()
+    if args.dump:
+        return _dump(args.dump, args.rev, args.history)
     static = _static_of(args.page)
     try:
         return _measure(args, static)
@@ -240,10 +300,48 @@ def main() -> int:
             shutil.rmtree(static.parent, ignore_errors=True)
 
 
+def _history(args: argparse.Namespace, page, report) -> None:
+    """The history scenario: draw the file's history as a hub sends it, then
+    open the newest --open tool blocks."""
+    with open(args.history, encoding="utf-8") as f:
+        dumped = json.load(f)
+    msgs = dumped["messages"]
+    tail, head = msgs[-200:], msgs[:-200]
+    took = page.evaluate("""async ([tail, head, kept]) => {
+      Object.assign(__keptText, kept);
+      for (const m of tail.concat(head)) {
+        if (m.type === 'tool_result' && m.kept > 0) __kept[m.tool_use_id] = m.kept;
+      }
+      const t0 = performance.now();
+      __say({type: 'history', messages: tail, more_above: head.length, replace: false});
+      if (head.length) __say({type: 'history_prepend', messages: head});
+      // The newest come in batches, a timer apart: drawn once the end is.
+      const done = () => [...document.querySelectorAll('.msg-system.activity-boundary')]
+        .some(e => e.textContent === '--- End of history ---');
+      while (!done()) await new Promise(r => setTimeout(r, 2));
+      return performance.now() - t0;
+    }""", [tail, head, dumped.get("kept") or {}])
+    chars = sum(len(json.dumps(m, ensure_ascii=False)) for m in msgs)
+    print(f"({len(msgs)} messages, {chars / MB:.1f} M characters of JSON, "
+          f"drawn in {took:.0f} ms)")
+    report("drawn", chars)
+    if args.open:
+        page.evaluate("""async (n) => {
+          const blocks = [...document.querySelectorAll('.msg-tool[data-tool-use-id] .tool-header')];
+          for (const h of blocks.slice(-n)) {
+            h.click();
+            for (let w = 0; w < 400 && h.parentElement.querySelector('.kept-loading'); w++) {
+              await new Promise(r => setTimeout(r, 5));
+            }
+          }
+        }""", args.open)
+        report(f"{args.open} opened", chars)
+
+
 def _measure(args: argparse.Namespace, static: Path) -> int:
     with sync_playwright() as pw:
         browser = pw.chromium.launch(executable_path=_chromium(),
-                                     args=["--js-flags=--expose-gc"])
+                                     args=["--js-flags=--expose-gc", "--disable-gpu"])
         page = browser.new_page(viewport={"width": 1400, "height": 900})
         page.add_init_script(FAKE_SOCKET)
         page.route("http://hub.test/**", _route(static))
@@ -276,6 +374,10 @@ def _measure(args: argparse.Namespace, static: Path) -> int:
         print(f"{'after':>12} {'sent M ch':>10} {'heap MB':>9} {'render MB':>10} "
               f"{'elements':>8} {'nodes':>8} {'held M ch':>8}")
         report("start", 0)
+        if args.scenario == "history":
+            _history(args, page, report)
+            browser.close()
+            return 0
         sent = 0
         scenario = "results" if args.scenario == "opened" else args.scenario
         t0 = time.monotonic()

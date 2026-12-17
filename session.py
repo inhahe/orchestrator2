@@ -26,7 +26,9 @@ from typing import Any, Callable
 
 from account import account_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
-from tool_manager import awaits_reply, content_text, format_tool_header, sent_result
+from tool_manager import (
+    awaits_reply, content_text, format_tool_header, kept_input, sent_input, sent_result,
+)
 
 log = logging.getLogger(__name__)
 
@@ -2992,12 +2994,13 @@ def _result_text(block: dict[str, Any]) -> str:
     return (text or "").strip()
 
 
-def tool_result_text(jsonl: Path, offset: int, tool_use_id: str) -> str | None:
-    """The text of the result of *tool_use_id*, read from the record at byte
-    *offset* of *jsonl* -- where the history found it (``_tail_read_jsonl``)
-    -- as the history shows it; None if that record is not there or holds
-    no such result (the file was rewritten since: from the middle of a line,
-    the rest of it is no JSON object).  One line is read, never the file.
+def _block_at(jsonl: Path, offset: int, kind: str, id_field: str,
+              tool_use_id: str) -> dict[str, Any] | None:
+    """The content block of type *kind* whose *id_field* is *tool_use_id*,
+    in the record at byte *offset* of *jsonl* -- where the history found it
+    (``_tail_read_jsonl``); None if that record is not there or holds no
+    such block (the file was rewritten since: from the middle of a line, the
+    rest of it is no JSON object).  One line is read, never the file.
     Blocking."""
     try:
         with jsonl.open("rb") as fb:
@@ -3008,10 +3011,31 @@ def tool_result_text(jsonl: Path, offset: int, tool_use_id: str) -> str | None:
     msg = rec.get("message") if rec else None
     content = msg.get("content") if isinstance(msg, dict) else None
     for block in content if isinstance(content, list) else ():
-        if (isinstance(block, dict) and block.get("type") == "tool_result"
-                and block.get("tool_use_id") == tool_use_id):
-            return _result_text(block)
+        if (isinstance(block, dict) and block.get("type") == kind
+                and block.get(id_field) == tool_use_id):
+            return block
     return None
+
+
+def tool_result_text(jsonl: Path, offset: int, tool_use_id: str) -> str | None:
+    """The text of the result of *tool_use_id*, read from the record at byte
+    *offset* of *jsonl*, as the history shows it; None if it is not there
+    (``_block_at``).  Blocking."""
+    block = _block_at(jsonl, offset, "tool_result", "tool_use_id", tool_use_id)
+    return None if block is None else _result_text(block)
+
+
+def tool_input_text(jsonl: Path, offset: int, tool_use_id: str) -> str | None:
+    """The fields of the input of the tool call *tool_use_id* that a tab is
+    not sent (``sent_input``), as the hub keeps them (``kept_input``), read
+    from the record at byte *offset* of *jsonl*; None if it is not there
+    (``_block_at``) or keeps none.  Blocking."""
+    block = _block_at(jsonl, offset, "tool_use", "id", tool_use_id)
+    if block is None:
+        return None
+    inp = block.get("input")
+    _sent, kept = sent_input(block.get("name", "?"), inp)
+    return kept_input(inp, kept) if kept else None
 
 
 def last_todos_from_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3079,7 +3103,9 @@ def render_session_history(
     them by ``tool_use_id``.  A result too long to send whole is sent as
     ``tool_manager.sent_result`` says, with ``at``, the byte offset of its
     record, which the caller keeps, and does not send, for the tab to read
-    it back from on opening its block (``tool_result_text``).
+    it back from on opening its block (``tool_result_text``); and a tool
+    call whose input has fields too long to send, as ``sent_input`` says,
+    with ``at`` likewise (``tool_input_text``).
 
     For large JSONL files (> 2 MB), only the tail of the file is read
     to avoid blocking for seconds on 200+ MB files.
@@ -3280,15 +3306,21 @@ def render_session_history(
                 elif bt == "tool_use":
                     name = block.get("name", "?")
                     inp = block.get("input") or {}
-                    messages.append({
+                    sent, kept = sent_input(name, inp)
+                    use = {
                         "type": "tool_use",
                         "name": name,
-                        "input": inp,
+                        "input": sent,
                         "tool_use_id": block.get("id"),
                         "status": "complete",
                         "header": format_tool_header(name, inp),
                         "is_history": True,
-                    })
+                    }
+                    if kept:
+                        # Read back from here, as a long result is.
+                        use["input_kept"] = kept
+                        use["at"] = at
+                    messages.append(use)
                 elif bt == "thinking":
                     thinking_text = (block.get("thinking") or "").strip()
                     if thinking_text:

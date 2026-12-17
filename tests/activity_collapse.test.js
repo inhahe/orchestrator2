@@ -339,6 +339,7 @@ test('only a question\'s block reads as waiting, whatever a result says', () => 
            awaiting_reply: true });
   const b = p.block('b1');
   assert(b.querySelector('.tool-status-icon').classList.contains('error'), 'not a failure');
+  p.click(b, '.tool-header');           // its detail is drawn when it opens
   assert(b.textContent.includes('boom'), 'its error is hidden');
 });
 

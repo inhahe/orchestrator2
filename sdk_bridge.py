@@ -4057,7 +4057,7 @@ class SDKBridge:
                     if todos_changed:
                         state.current_todos = inp["todos"]
                     ws_msg = format_tool_use_msg(
-                        name, inp, block.id, seq,
+                        state, name, inp, block.id, seq,
                         is_background=bool(is_bg),
                     )
                     await self.broadcast(ws_msg)
@@ -6822,7 +6822,7 @@ class SDKBridge:
                                 state.current_todos = inp["todos"]
 
                             ws_msg = format_tool_use_msg(
-                                name, inp, block.id, seq,
+                                state, name, inp, block.id, seq,
                                 is_background=bool(is_bg),
                             )
                             await self.broadcast(ws_msg)

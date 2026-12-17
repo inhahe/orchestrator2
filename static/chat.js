@@ -100,12 +100,20 @@ const Chat = (() => {
   // holding one is grouped open rather than collapsed out from under them
   // (_collapseActivity).  A block drawn open (--show-thinking, a question) is
   // not one the user opened.
+  //
+  // A block whose body is *built* -- a tool's detail, a background task's --
+  // holds nothing in it while it is closed: the body is drawn when the block
+  // opens, from what the block keeps of what the hub sent (el._tool,
+  // el._task), and emptied when it closes.  Of a session's tools the page then
+  // holds their headers and what is open: an Edit's diff -- three elements a
+  // line, on each side -- is worked out and drawn only for one being read.
 
   /** Make *el* open and close at a click on *header*: *body* is what shows
-   *  when open, *icon* the arrow that turns, *onOpen* (optional) runs on each
-   *  opening. */
-  function _expandable(el, header, body, icon, onOpen) {
-    el._expand = { body, icon, onOpen };
+   *  when open, *icon* the arrow that turns.  *build* (optional) draws the
+   *  body's contents into it each time the block opens; closed, the body is
+   *  emptied. */
+  function _expandable(el, header, body, icon, build) {
+    el._expand = { body, icon, build, built: false, held: 0 };
     header.addEventListener('click', () => {
       _setOpen(el, !body.classList.contains('open'));
       _scrollToBottom();
@@ -121,10 +129,14 @@ const Chat = (() => {
     if (x.icon) x.icon.classList.toggle('open', open);
     if (open) el.dataset.userOpen = '1';
     else delete el.dataset.userOpen;
-    if (open && x.onOpen) x.onOpen();
-    if (el._kept) {
-      if (open) _readKept(el);
-      else _releaseKept(el);
+    if (x.build) {
+      _opened = _opened.filter(e => e !== el);
+      if (open) {
+        _opened.push(el);
+        _build(el);
+      } else {
+        _empty(el);
+      }
     }
     const held = !open && el.closest('.activity-group[data-held-open]');
     if (held && !held.querySelector('[data-user-open]')) {
@@ -133,27 +145,67 @@ const Chat = (() => {
     }
   }
 
+  // The built blocks the user has open, the one opened longest ago first: a
+  // list over its budget closes them in that order (_trimNow).  A block drawn
+  // open (a question) is not among them.
+  let _opened = [];
+
+  /** Draw the body of *el*, a built block, unless it is drawn: on opening,
+   *  or for a block drawn open.  What the hub keeps of it is read now. */
+  function _build(el) {
+    const x = el._expand;
+    if (!x.build || x.built) return;
+    x.built = true;
+    x.build(x.body);
+    _readKept(el);
+    _reweigh(el);
+  }
+
+  /** Let go of all the body of *el*, a built block, holds: it is closed. An
+   *  answer still on its way for a text it was reading reaches nobody. */
+  function _empty(el) {
+    const x = el._expand;
+    if (!x.built) return;
+    x.built = false;
+    for (const sec of el._kept || []) sec.reader = null;
+    el._kept = [];
+    x.body.replaceChildren();
+    _reweigh(el);
+  }
+
+  /** Count again what the drawn body of the built block *el* holds, as part
+   *  of what its message holds (_hold): its text, once drawn, or since a
+   *  page came. */
+  function _reweigh(el) {
+    const x = el._expand;
+    const now = x.built ? x.body.textContent.length : 0;
+    _hold(el, now - x.held);
+    x.held = now;
+  }
+
   // --- Texts the hub keeps, read when their block is opened ---
   // A tool's result, or a finished task's output or summary, longer than the
   // hub sends with the line that shows it (tool_manager.RESULT_SENT_CHARS)
   // comes as `kept`, its length.  Its block reads it a page at a time when it
   // is opened (Util.TextReader), "load more" for the next, and lets go of it
-  // when it is closed: the tab holds of each only what is open.
-
-  // The blocks holding what they read, the one opened longest ago first: a
-  // list over its budget closes them in that order (_trimNow).
-  let _openedKept = [];
+  // when it is closed: the tab holds of each only what is open.  A tool
+  // call's long input fields (tool_manager.sent_input) come as `input_kept`,
+  // and are read whole -- every page, one after another -- since the detail
+  // is drawn from all of them at once: an Edit's diff needs both its texts.
 
   /** A place in *detail*, the body of the block *el*, for a text the hub
-   *  keeps: *label* (and *note*, what is left out of it, if anything), then
-   *  what of it has been read.  *kind* and *key* name it to the hub
-   *  (text_store.TOOL_RESULTS by the tool use, TASK_OUTPUTS by the key its
-   *  line was sent). */
-  function _keptSection(el, detail, label, note, kind, key) {
+   *  keeps: *label* (if any; and *note*, what is left out of it, if
+   *  anything), then what of it has been read.  *kind* and *key* name it to
+   *  the hub (text_store.TOOL_RESULTS and TOOL_INPUTS by the tool use,
+   *  TASK_OUTPUTS by the key its line was sent).  *whole* (optional): the
+   *  text is read to its end and handed to it, all at once, rather than
+   *  shown a page at a time. */
+  function _keptSection(el, detail, label, note, kind, key, whole) {
     const box = document.createElement('div');
     box.className = 'kept-text';
-    box.innerHTML = '<div class="detail-label"></div><pre></pre><div class="kept-more"></div>';
-    box.querySelector('.detail-label').textContent = label;
+    box.innerHTML = (label ? '<div class="detail-label"></div>' : '')
+      + '<pre></pre><div class="kept-more"></div>';
+    if (label) box.querySelector('.detail-label').textContent = label;
     if (note) {
       const field = document.createElement('div');
       field.className = 'detail-field';
@@ -162,33 +214,21 @@ const Chat = (() => {
     }
     detail.appendChild(box);
     const sec = { el, kind, key, pre: box.querySelector('pre'),
-                  more: box.querySelector('.kept-more'), reader: null, held: 0 };
+                  more: box.querySelector('.kept-more'), reader: null,
+                  whole: whole || null, got: '' };
     box._kept = sec;
     (el._kept || (el._kept = [])).push(sec);
     return sec;
   }
 
-  /** *el*, opened: each of its kept texts is read from its start. */
+  /** Each kept text of *el*, drawn open, not read yet is read from its
+   *  start. */
   function _readKept(el) {
-    _openedKept = _openedKept.filter(e => e !== el);
-    _openedKept.push(el);
-    for (const sec of el._kept) {
+    for (const sec of el._kept || []) {
       if (sec.reader) continue;
       sec.reader = new Util.TextReader(sec.kind, sec.key,
                                        (r, how, page) => _onKeptPage(sec, r, how, page));
       sec.reader.next();
-      _setKeptMore(sec);
-    }
-  }
-
-  /** *el*, closed: what its kept texts read goes. */
-  function _releaseKept(el) {
-    _openedKept = _openedKept.filter(e => e !== el);
-    for (const sec of el._kept) {
-      sec.reader = null;
-      sec.pre.textContent = '';
-      _hold(el, -sec.held);
-      sec.held = 0;
       _setKeptMore(sec);
     }
   }
@@ -199,13 +239,26 @@ const Chat = (() => {
     if (sec.reader !== reader || !sec.el.isConnected) return;
     if (how === 'page') {
       const text = page.items.map(i => i.text).join('');
-      if (text) {
+      if (sec.whole) {
+        sec.got += text;
+        if (reader.more) {
+          reader.next();
+          _setKeptMore(sec);
+          _reweigh(sec.el);
+          return;
+        }
+        // Read: the section gives way to what is drawn from it.
+        const got = sec.got;
+        sec.got = '';
+        sec.reader = null;
+        sec.el._kept = sec.el._kept.filter(s => s !== sec);
+        sec.whole(got);
+      } else if (text) {
         sec.pre.append(text);
-        sec.held += text.length;
-        _hold(sec.el, text.length);
       }
     }
     _setKeptMore(sec);
+    _reweigh(sec.el);
     _scrollToBottom();
   }
 
@@ -235,15 +288,26 @@ const Chat = (() => {
   // start and says what it let go of.
   const _SENT_WHOLE_MAX = 64 * 1024;
 
-  /** Show *text*, which the hub sent whole, in *box* (a <pre>, or a field,
-   *  which has a parent): its start, if it is longer than the tab keeps. */
-  function _showSent(box, text) {
-    const s = String(text);
-    box.textContent = s.length > _SENT_WHOLE_MAX ? s.slice(0, _SENT_WHOLE_MAX) : s;
-    if (s.length <= _SENT_WHOLE_MAX) return;
+  /** What the tab keeps of *text*, which the hub sent whole, to draw when its
+   *  block opens: ``text``, its start if it is longer than the tab keeps, and
+   *  ``cut``, how many characters it let go of. */
+  function _sentWhole(text) {
+    const s = text == null ? '' : String(text);
+    if (s.length <= _SENT_WHOLE_MAX) return { text: s, cut: 0 };
+    // A copy, not a slice: V8 keeps the whole of a string a slice of it is
+    // taken from.
+    return { text: JSON.parse(JSON.stringify(s.slice(0, _SENT_WHOLE_MAX))),
+             cut: s.length - _SENT_WHOLE_MAX };
+  }
+
+  /** Show *sent* (_sentWhole) in *box* (a <pre>, or a field, which has a
+   *  parent), and after it what the tab let go of, if anything. */
+  function _showSent(box, sent) {
+    box.textContent = sent.text;
+    if (!sent.cut) return;
     const note = document.createElement('div');
     note.className = 'detail-field kept-cut';
-    note.textContent = `… ${(s.length - _SENT_WHOLE_MAX).toLocaleString('en-US')} more `
+    note.textContent = `… ${sent.cut.toLocaleString('en-US')} more `
       + 'characters not kept by this tab: the hub that sent them is older than '
       + 'this page, and sends every result whole.';
     box.after(note);
@@ -257,6 +321,7 @@ const Chat = (() => {
     if (!sec || !sec.reader) return;
     sec.reader.next();
     _setKeptMore(sec);
+    _reweigh(sec.el);
   }
 
   /** *el*, about to be drawn, is something the user asked for or must act on
@@ -278,7 +343,8 @@ const Chat = (() => {
       const icon = el.querySelector('.tool-status-icon');
       icon.textContent = '\u2713';
       icon.className = 'tool-status-icon complete';
-      el.querySelector('.ask-reply-hint').remove();
+      el._tool.asking = false;
+      _redrawResult(el);
     }
     _awaitingAsks = [];
   }
@@ -561,7 +627,7 @@ const Chat = (() => {
     _toolBlocks.clear();
     _awaitingAsks = [];
     _heldChars = 0;
-    _openedKept = [];
+    _opened = [];
     _trimNote = null;
     _trimmed = 0;
     _cancelGap();
@@ -788,9 +854,11 @@ const Chat = (() => {
   function setMaxDomMessages(n) { _maxDomChildren = n; }
 
   // The characters of text the page holds in its messages: what each one
-  // drew (_weigh), and what its opened blocks read from the hub (_keptSection),
-  // less what they let go of.  Each message element (.msg) carries its own
-  // share (el._held), so what a trim removes is taken off exactly.
+  // drew (_weigh), what a built block keeps to draw its body from (el._tool,
+  // el._task), and the body while it is drawn -- what it read from the hub
+  // with it (_reweigh) -- less what they let go of.  Each message element
+  // (.msg) carries its own share (el._held), so what a trim removes is taken
+  // off exactly.
   let _heldChars = 0;
 
   // SCROLLBACK_CHARS: the most text the list keeps, but for what the block
@@ -825,11 +893,19 @@ const Chat = (() => {
     _hold(el, el.textContent.length);
   }
 
+  /** Count *n* more characters the built block *el* keeps, not drawn, to
+   *  draw its body from when it opens (el._keeps: what it holds besides its
+   *  text). */
+  function _keep(el, n) {
+    el._keeps = (el._keeps || 0) + n;
+    _hold(el, n);
+  }
+
   /** The block opened last, still in the list: the one being read, which a
    *  trim for the budget neither closes nor takes, nor counts what it holds
    *  -- that grows only a page a click.  Past the count it goes like any. */
   function _reading() {
-    const el = _openedKept[_openedKept.length - 1];
+    const el = _opened[_opened.length - 1];
     return el && el.isConnected ? el : null;
   }
 
@@ -855,8 +931,8 @@ const Chat = (() => {
   function _trimNow() {
     _trimPending = false;
     // What the blocks opened longest ago read goes before any message does.
-    while (_counted() > SCROLLBACK_CHARS && _openedKept.length > 1) {
-      _setOpen(_openedKept[0], false);
+    while (_counted() > SCROLLBACK_CHARS && _opened.length > 1) {
+      _setOpen(_opened[0], false);
     }
     const kids = elMessages.children;
     const first = _trimNote && kids[0] === _trimNote ? 1 : 0;
@@ -898,7 +974,7 @@ const Chat = (() => {
     range.setEndBefore(kids[first + remove]);
     range.deleteContents();
     _heldChars -= removed;
-    _openedKept = _openedKept.filter(el => el.isConnected);
+    _opened = _opened.filter(el => el.isConnected);
     _noteTrimmed(messages);
     // Removing what is above the view lowers scrollTop by as much: the browser
     // keeps what is on screen in place.  That is not the user scrolling away.
@@ -1354,7 +1430,18 @@ const Chat = (() => {
     if (isAsk) _standApart(el);
     el.dataset.toolUseId = msg.tool_use_id;
 
-    const summary = _toolHeaderSummary(h, msg.input);
+    // What the block keeps to draw its detail from when it opens: the input
+    // as sent, its fields the hub keeps (input_kept: name -> length) standing
+    // for themselves until they are read, and the result once it comes.
+    const input = msg.input && typeof msg.input === 'object' ? { ...msg.input } : {};
+    let kept = msg.input_kept && typeof msg.input_kept === 'object' ? msg.input_kept : null;
+    if (kept && !Object.keys(kept).length) kept = null;
+    for (const field of Object.keys(kept || {})) {
+      input[field] = `(${Number(kept[field]).toLocaleString('en-US')} characters)`;
+    }
+    el._tool = { name, id: msg.tool_use_id, input, kept, result: null, asking: false };
+
+    const summary = _toolHeaderSummary(h, input, kept);
     const statusIcon = msg.status === 'running' ? '\u25B6' :
                        msg.status === 'error' ? '\u2717' : '\u2713';
     const statusCls = msg.status || 'running';
@@ -1368,23 +1455,94 @@ const Chat = (() => {
         <span class="tool-size-hint" data-tool-use-id="${msg.tool_use_id || ''}"></span>
         <span class="tool-expand-icon${openCls}">\u25B8</span>
       </div>
-      <div class="tool-detail${openCls}">
-        ${_toolDetailHtml(name, msg.input || {}, msg)}
-      </div>`;
+      <div class="tool-detail${openCls}"></div>`;
 
-    const detail = el.querySelector('.tool-detail');
-    _expandable(el, el.querySelector('.tool-header'), detail,
-                el.querySelector('.tool-expand-icon'), () => {
-      // Synchronized scrolling for diff viewers, wired on first open.
-      if (detail._diffWired) return;
-      detail._diffWired = true;
-      detail.querySelectorAll('.diff-viewer').forEach(dv => Diff.syncScroll(dv));
-    });
+    _expandable(el, el.querySelector('.tool-header'), el.querySelector('.tool-detail'),
+                el.querySelector('.tool-expand-icon'), (body) => _buildTool(el, body));
 
     _trackToolBlock(el);
     _weigh(el);
+    _keep(el, JSON.stringify(input).length);
+    if (isAsk) _build(el);
     _toolBlocks.set(msg.tool_use_id, el);
     _scrollToBottom();
+  }
+
+  /** Draw the detail of the tool block *el* into *body*: its input, then its
+   *  result -- each a part of its own, so a result that comes while it is
+   *  open is drawn into its place (_redrawResult). */
+  function _buildTool(el, body) {
+    body.innerHTML = '<div class="tool-input"></div><div class="tool-result"></div>';
+    _drawInput(el, body.firstChild);
+    _drawResult(el, body.lastChild);
+  }
+
+  /** Draw the input of the tool block *el* into *part*: from what the hub
+   *  sent, once the fields it keeps (if any) are read whole. */
+  function _drawInput(el, part) {
+    const t = el._tool;
+    const draw = (input) => {
+      part.innerHTML = _toolDetailHtml(t.name, input);
+      part.querySelectorAll('.diff-viewer').forEach(dv => Diff.syncScroll(dv));
+    };
+    if (!t.kept) {
+      draw(t.input);
+      return;
+    }
+    _keptSection(el, part, '', '', 'input', t.id, (text) => {
+      let fields = null;
+      try { fields = JSON.parse(text); } catch (_) { /* drawn from what was sent */ }
+      draw(fields && typeof fields === 'object' ? { ...t.input, ...fields } : t.input);
+    });
+  }
+
+  /** Draw the result of the tool block *el* into *part*, in place of what
+   *  was there: nothing until it comes; then the text the hub sent with it,
+   *  or the place a text it keeps is read into -- or, for a question asked
+   *  and waiting (awaiting_reply), where to answer it. */
+  function _drawResult(el, part) {
+    part.replaceChildren();
+    const t = el._tool;
+    const r = t.result;
+    if (!r) return;
+    if (r.awaiting) {
+      if (!t.asking) return;
+      const hint = document.createElement('div');
+      hint.className = 'ask-reply-hint';
+      hint.textContent = 'Answer in the message box: name an option, or say it '
+                       + 'in your own words.';
+      part.appendChild(hint);
+      return;
+    }
+    const label = `Result${r.isErr ? ' (error)' : ''}`;
+    if (r.kept) {
+      _keptSection(el, part, label, '', 'result', t.id);
+    } else if (r.sent.text) {
+      const box = document.createElement('div');
+      box.innerHTML = `<div class="detail-label"></div><pre></pre>`;
+      box.querySelector('.detail-label').textContent = label;
+      part.appendChild(box);
+      _showSent(box.querySelector('pre'), r.sent);
+    }
+  }
+
+  /** The result of the tool block *el* is *r* now: drawn at once if its
+   *  detail is drawn, else when it opens. */
+  function _setResult(el, r) {
+    const t = el._tool;
+    _keep(el, r.sent.text.length - (t.result ? t.result.sent.text.length : 0));
+    t.result = r;
+    _redrawResult(el);
+  }
+
+  /** Draw again the result of the tool block *el*, if its detail is drawn,
+   *  and read what the hub keeps of it. */
+  function _redrawResult(el) {
+    const part = el._expand.built && el._expand.body.querySelector('.tool-result');
+    if (!part) return;
+    _drawResult(el, part);
+    _readKept(el);
+    _reweigh(el);
   }
 
   function _addToolResult(msg) {
@@ -1393,17 +1551,14 @@ const Chat = (() => {
     if (el && msg.awaiting_reply && el.classList.contains('msg-ask')) {
       // The hub's answer to Claude for a question it cannot run (tool_manager
       // .awaits_reply): not a failure, the question asked and waiting.  Known
-      // by its text, so only a question's block is taken for one.
-      if (_awaitingAsks.includes(el)) return;   // the same result again
+      // by its text, so only a question's block is taken for one.  The same
+      // result again takes the first one's place (_setResult).
       const iconEl = el.querySelector('.tool-status-icon');
       iconEl.textContent = '?';
       iconEl.className = 'tool-status-icon asking';
-      const hint = document.createElement('div');
-      hint.className = 'ask-reply-hint';
-      hint.textContent = 'Answer in the message box: name an option, or say it '
-                       + 'in your own words.';
-      el.querySelector('.tool-detail').appendChild(hint);
-      _awaitingAsks.push(el);
+      el._tool.asking = true;
+      if (!_awaitingAsks.includes(el)) _awaitingAsks.push(el);
+      _setResult(el, { awaiting: true, isErr, kept: 0, sent: _sentWhole('') });
     } else if (el) {
       // Update status icon (▶ → ✓ or ✗).
       const iconEl = el.querySelector('.tool-status-icon');
@@ -1423,24 +1578,17 @@ const Chat = (() => {
       // Show size hint in the header.
       if (msg.size_hint) {
         const hintEl = el.querySelector('.tool-size-hint');
-        if (hintEl) hintEl.textContent = msg.size_hint;
+        if (hintEl) {
+          _hold(el, String(msg.size_hint).length - hintEl.textContent.length);
+          hintEl.textContent = msg.size_hint;
+        }
       }
 
-      // Add result content to the expandable detail area: read when it is
-      // opened, if the hub kept it -- at once, if it is open already.
-      const detail = el.querySelector('.tool-detail');
-      const label = `Result${isErr ? ' (error)' : ''}`;
-      if (detail && msg.kept > 0) {
-        _keptSection(el, detail, label, '', 'result', msg.tool_use_id);
-        if (detail.classList.contains('open')) _readKept(el);
-      } else if (detail && msg.content) {
-        const resultDiv = document.createElement('div');
-        resultDiv.innerHTML = `<div class="detail-label"></div><pre></pre>`;
-        resultDiv.querySelector('.detail-label').textContent = label;
-        _showSent(resultDiv.querySelector('pre'), msg.content);
-        detail.appendChild(resultDiv);
-        _hold(el, resultDiv.textContent.length);
-      }
+      // Its text, drawn when the block opens -- at once, if it is open: read
+      // then, if the hub keeps it.
+      const kept = msg.kept > 0;
+      _setResult(el, { awaiting: false, isErr, kept,
+                       sent: _sentWhole(kept ? '' : msg.content) });
     } else {
       // Orphaned result — render minimal inline.
       const standalone = document.createElement('div');
@@ -1541,33 +1689,48 @@ const Chat = (() => {
 
   // --- Background task events ---
 
+  /** A section of the body of the built block *el*: *title*, then *note* if
+   *  any, then *sent* (_sentWhole) -- in a <pre> if *pre*, else a field --
+   *  or, for a text the hub keeps, the place it is read into: *keptAs*, its
+   *  kind and key. */
+  function _section(el, body, title, note, sent, pre, keptAs) {
+    if (keptAs) {
+      _keptSection(el, body, title, note, keptAs[0], keptAs[1]);
+      return;
+    }
+    const box = document.createElement('div');
+    box.innerHTML = `<div class="detail-label"></div>${note ? '<div class="detail-field"></div>' : ''}`
+      + (pre ? '<pre></pre>' : '<div class="detail-field"></div>');
+    box.querySelector('.detail-label').textContent = title;
+    if (note) box.querySelector('.detail-field').textContent = note;
+    body.appendChild(box);
+    _showSent(box.lastElementChild, sent);
+  }
+
   function _addBgStarted(msg) {
     const el = document.createElement('div');
     const name = _esc(msg.name || msg.task_type || '');
-    const cmd = msg.command;
+    const cmd = msg.command ? _sentWhole(msg.command) : null;
 
     el.className = 'msg msg-tool';
-    let detailHtml = '';
-    if (cmd) {
-      detailHtml = `<div class="detail-label">Command</div>
-                    <pre>${_esc(cmd)}</pre>`;
-    }
     el.innerHTML = `
       <div class="tool-header">
         <span class="tool-status-icon running">\u25B6</span>
         <span class="tool-name">Background task started</span>
         <span class="tool-summary">${name}</span>
-        ${detailHtml ? '<span class="tool-expand-icon">\u25B8</span>' : ''}
+        ${cmd ? '<span class="tool-expand-icon">\u25B8</span>' : ''}
       </div>
-      ${detailHtml ? `<div class="tool-detail">${detailHtml}</div>` : ''}`;
-    if (detailHtml) {
+      ${cmd ? '<div class="tool-detail"></div>' : ''}`;
+    if (cmd) {
       _expandable(el, el.querySelector('.tool-header'), el.querySelector('.tool-detail'),
-                  el.querySelector('.tool-expand-icon'));
+                  el.querySelector('.tool-expand-icon'),
+                  (body) => _section(el, body, 'Command', '', cmd, true));
     }
 
     if (msg.task_id) el.dataset.bgTaskId = msg.task_id;
     elMessages.appendChild(el);
     _weigh(el);
+    if (cmd) _keep(el, cmd.text.length);
     _scrollToBottom();
   }
 
@@ -1619,38 +1782,42 @@ const Chat = (() => {
         ${hasDetail ? '<span class="tool-expand-icon">\u25B8</span>' : ''}
       </div>
       ${hasDetail ? '<div class="tool-detail"></div>' : ''}`;
-    const detail = el.querySelector('.tool-detail');
-    /** A section of the detail: *title*, then *note* if any, then *text*
-     *  -- in a <pre>, or a field -- or, kept on the hub, the place it is
-     *  read into under *key*'s *field*. */
-    const section = (title, note, text, pre, kept, field) => {
-      if (kept) {
-        _keptSection(el, detail, title, note, 'output', `${msg.key}.${field}`);
-        return;
-      }
-      const box = document.createElement('div');
-      box.innerHTML = `<div class="detail-label"></div>${note ? '<div class="detail-field"></div>' : ''}`
-        + (pre ? '<pre></pre>' : '<div class="detail-field"></div>');
-      box.querySelector('.detail-label').textContent = title;
-      if (note) box.querySelector('.detail-field').textContent = note;
-      detail.appendChild(box);
-      _showSent(box.lastElementChild, text);
-    };
-    if (cmd) section('Command', '', cmd, true);
-    if (hasSummary) section('Summary', '', summary, false, keptSummary, 'summary');
-    // What of the output is left out, and where all of it is (read_task_output).
-    if (hasOutput) {
-      section('Output', msg.output_note || '', output, true, keptOutput, 'output');
-    }
     if (hasDetail) {
-      _expandable(el, el.querySelector('.tool-header'), detail,
-                  el.querySelector('.tool-expand-icon'));
+      // What the detail is drawn from when it opens: what was sent, as much
+      // as the tab keeps of it, and where what the hub keeps is.  Not *msg*,
+      // whose texts from an older hub can be as long as anything.
+      const task = {
+        cmd: cmd ? _sentWhole(cmd) : null,
+        summary: hasSummary && !keptSummary ? _sentWhole(summary) : null,
+        output: hasOutput && !keptOutput ? _sentWhole(output) : null,
+        // What of the output is left out, and where all of it is
+        // (read_task_output).
+        note: msg.output_note || '',
+        summaryAt: keptSummary ? ['output', `${msg.key}.summary`] : null,
+        outputAt: keptOutput ? ['output', `${msg.key}.output`] : null,
+      };
+      el._task = task;
+      _expandable(el, el.querySelector('.tool-header'), el.querySelector('.tool-detail'),
+                  el.querySelector('.tool-expand-icon'), (body) => {
+        if (task.cmd) _section(el, body, 'Command', '', task.cmd, true);
+        if (task.summary || task.summaryAt) {
+          _section(el, body, 'Summary', '', task.summary, false, task.summaryAt);
+        }
+        if (task.output || task.outputAt) {
+          _section(el, body, 'Output', task.note, task.output, true, task.outputAt);
+        }
+      });
     }
     if (isErr) el.style.borderColor = 'var(--red)';
     if (msg.task_id) el.dataset.bgTaskId = msg.task_id;
 
     elMessages.appendChild(el);
     _weigh(el);
+    const t = el._task;
+    if (t) {
+      _keep(el, (t.cmd ? t.cmd.text.length : 0) + (t.summary ? t.summary.text.length : 0)
+                + (t.output ? t.output.text.length : 0) + t.note.length);
+    }
     _scrollToBottom();
   }
 
@@ -2148,14 +2315,18 @@ const Chat = (() => {
   // Tool header summaries — render full content and let CSS
   // text-overflow: ellipsis on .tool-summary handle truncation.
 
-  function _toolHeaderSummary(h, input) {
+  /** The one line a tool block's header shows: from its *input* as the block
+   *  keeps it, and from the hub's header *h* (tool_manager.format_tool_header)
+   *  what a field the hub keeps (*kept*, name -> length) would have said. */
+  function _toolHeaderSummary(h, input, kept) {
     if (!h) return '';
     const inp = input || {};
 
-    if (h.name === 'Bash')  return _bashSummary(inp);
+    if (h.name === 'Bash')  return _bashSummary(inp, kept && kept.command ? h : null);
     if (h.name === 'Edit')  return `<span class="sum-path">${_esc(inp.file_path || '')}</span>`;
     if (h.name === 'Write') {
-      const lines = (inp.content || '').split('\n').length;
+      const lines = typeof h.line_count === 'number' ? h.line_count
+        : (inp.content || '').split('\n').length;
       return `<span class="sum-path">${_esc(inp.file_path || '')}</span> <span class="sum-dim">(${lines} lines)</span>`;
     }
     if (h.name === 'Read')  return _readSummary(inp);
@@ -2167,7 +2338,8 @@ const Chat = (() => {
       return `<span class="sum-dim">${_esc(inp.description || '')}</span>`;
     }
     if (h.name === 'TodoWrite') {
-      const n = Array.isArray(inp.todos) ? inp.todos.length : 0;
+      const n = Array.isArray(inp.todos) ? inp.todos.length
+        : typeof h.todo_count === 'number' ? h.todo_count : 0;
       return `<span class="sum-dim">${n} items</span>`;
     }
     if (h.name === 'AskUserQuestion') {
@@ -2180,8 +2352,14 @@ const Chat = (() => {
     return '';
   }
 
-  /** Bash: show command if single-line; multi-line → size hint. */
-  function _bashSummary(inp) {
+  /** Bash: show command if single-line; multi-line → size hint.  A command
+   *  the hub keeps is told of by its header *h*: its first line, or its
+   *  size. */
+  function _bashSummary(inp, h) {
+    if (h) {
+      if (h.command_lines === 1) return `<span class="sum-cmd">${_esc(h.command_preview || '')}</span>`;
+      return `<span class="sum-dim">(${h.command_chars} chars, ${h.command_lines} lines)</span>`;
+    }
     const cmd = inp.command || '';
     const lines = cmd.split('\n');
     if (lines.length === 1) {
@@ -2206,7 +2384,9 @@ const Chat = (() => {
     return `<span class="sum-pattern">"${_esc(pattern)}"</span> <span class="sum-dim">in</span> <span class="sum-path">${_esc(rawPath)}</span>`;
   }
 
-  function _toolDetailHtml(name, input, msg) {
+  /** The HTML of the detail of a call of the tool *name* with *input*,
+   *  whole: drawn when the block opens. */
+  function _toolDetailHtml(name, input) {
     let html = '';
 
     if (name === 'Bash') {

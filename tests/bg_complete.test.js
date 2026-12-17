@@ -87,6 +87,8 @@ test('an output cut short says so above it, and its header is the output', () =>
     output: 'GET / 200\nGET /x 404\n',
     output_note: 'The first 1,934,211 bytes are not shown; all of the output is in C:\\t\\b1.output.',
   });
+  // Its detail is drawn when it is opened.
+  el.querySelector('.tool-header').dispatchEvent(new el.ownerDocument.defaultView.MouseEvent('click'));
   const note = el.querySelector('.tool-detail .detail-field');
   assert(note && /1,934,211 bytes are not shown/.test(note.textContent), 'no note');
   assert(note.nextElementSibling.tagName === 'PRE', 'the note is not above the output');

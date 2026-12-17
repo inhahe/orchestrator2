@@ -40,6 +40,16 @@ The two hardening items, settled:
   as U+FFFD (review). design.md §7, "A tool's output is
   read when its block is opened" and "The list is bounded by its text";
   tests `tests/test_kept_results.py`, `tests/kept_results.test.js`.
+* **A tool's input was drawn into every block, opened or not — FIXED
+  2026-12-17.** With the output kept on the hub, a tab's largest remaining
+  part was every tool call's detail, drawn as it came: an Edit's diff (an
+  LCS over its lines, then three elements a line on each side), a Write's
+  content, a long command. Now a tool block draws its detail only when it is
+  opened and lets go of it when it is closed, and an input field longer than
+  1,000 characters stays on the hub until then (16% of 111,392 calls had
+  one, 63% of the input's text). design.md §7, "A tool block's detail is
+  drawn when it is opened"; tests `tests/tool_detail.test.js`,
+  `tests/test_kept_inputs.py`.
 * **The lobby and the session tabs it opens share one renderer — WON'T
   FIX, the user's decision (2026-12-17).** `lobby.js` `_openInTab` /
   `_focusOrOpen` call `window.open(url, name)` without `noopener`, so Chrome

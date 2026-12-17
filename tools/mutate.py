@@ -7401,12 +7401,12 @@ ACTIVITY_COLLAPSE_MUTATIONS = [
      "      iconEl.className = 'tool-status-icon error';\n"),
 
     ("nothing says where to answer it",
-     "      el.querySelector('.tool-detail').appendChild(hint);\n",
-     ""),
+     "      part.appendChild(hint);\n      return;\n",
+     "      return;\n"),
 
     ("the same result again says it twice",
-     "      if (_awaitingAsks.includes(el)) return;   // the same result again\n",
-     ""),
+     "  function _drawResult(el, part) {\n    part.replaceChildren();\n",
+     "  function _drawResult(el, part) {\n"),
 
     ("a question answered still waits",
      "    _collapseActivity();\n"
@@ -7414,12 +7414,12 @@ ACTIVITY_COLLAPSE_MUTATIONS = [
      "    _collapseActivity();\n"),
 
     ("a question waiting is never noted",
-     "      _awaitingAsks.push(el);\n",
+     "      if (!_awaitingAsks.includes(el)) _awaitingAsks.push(el);\n",
      ""),
 
     ("a question answered still says where to answer it",
-     "      el.querySelector('.ask-reply-hint').remove();\n",
-     ""),
+     "      el._tool.asking = false;\n      _redrawResult(el);\n",
+     "      _redrawResult(el);\n"),
 
     ("older history answers the question waiting now",
      "    const awaiting = _awaitingAsks;\n"
@@ -10248,8 +10248,8 @@ BGPANEL_MUTATIONS = [
 
 BGCHAT_MUTATIONS = [
     ("an output cut short does not say so, nor where the rest is",
-     "      section('Output', msg.output_note || '', output, true, keptOutput, 'output');\n",
-     "      section('Output', '', output, true, keptOutput, 'output');\n"),
+     "          _section(el, body, 'Output', task.note, task.output, true, task.outputAt);\n",
+     "          _section(el, body, 'Output', '', task.output, true, task.outputAt);\n"),
 
     ("a task the CLI reports killed is drawn as completed",
      "    const isStopped = msg.status === 'stopped' || msg.status === 'killed'\n",
@@ -12656,6 +12656,106 @@ LAZYRESULTS_TOOLS_MUTATIONS = [
      ""),
 ]
 
+# A tool call's long input fields are kept on the hub and read when its block
+# is opened.  tests/test_kept_inputs.py.
+KEPTINPUTS_TOOLS_MUTATIONS = [
+    ("a long field is sent whole",
+     "        if chars > INPUT_SENT_CHARS:\n",
+     "        if False:\n"),
+
+    ("a field as long as the bound is kept",
+     "        if chars > INPUT_SENT_CHARS:\n",
+     "        if chars >= INPUT_SENT_CHARS:\n"),
+
+    ("a kept field is sent whole as well",
+     "            sent[field_name] = kept_note(chars)\n",
+     "            sent[field_name] = value\n"),
+
+    ("a question's long input is kept",
+     "    if not isinstance(inp, dict) or name == \"AskUserQuestion\":\n",
+     "    if not isinstance(inp, dict):\n"),
+
+    ("a field that is no string is never kept",
+     "    return len(json.dumps(value, ensure_ascii=False, default=str))\n",
+     "    return 0\n"),
+
+    ("the document holds the whole input",
+     "    return json.dumps({name: inp[name] for name in kept},\n",
+     "    return json.dumps(inp,\n"),
+
+    ("a long input is kept nowhere",
+     "        text_store.put(state, text_store.TOOL_INPUTS, tool_use_id, kept_input(inp, kept))\n",
+     "        pass\n"),
+
+    ("the tab is not told what is kept",
+     "        msg[\"input_kept\"] = kept\n",
+     "        pass\n"),
+
+    ("a header says not how long a command is",
+     "                      command_chars=len(cmd), command_lines=len(cmd.split(\"\\n\")))\n",
+     "                      command_chars=0, command_lines=len(cmd.split(\"\\n\")))\n"),
+
+    ("a header miscounts a command's lines",
+     "                      command_chars=len(cmd), command_lines=len(cmd.split(\"\\n\")))\n",
+     "                      command_chars=len(cmd), command_lines=len(cmd.splitlines()))\n"),
+]
+
+KEPTINPUTS_HISTORY_MUTATIONS = [
+    ("the history sends a long input whole",
+     "                    sent, kept = sent_input(name, inp)\n",
+     "                    sent, kept = inp, {}\n"),
+
+    ("where it is is not said",
+     "                        use[\"at\"] = at\n",
+     "                        pass\n"),
+
+    ("the tab is not told what is kept",
+     "                        use[\"input_kept\"] = kept\n",
+     "                        pass\n"),
+
+    ("an input is read from the first block of its kind",
+     "        if (isinstance(block, dict) and block.get(\"type\") == kind\n"
+     "                and block.get(id_field) == tool_use_id):\n",
+     "        if (isinstance(block, dict) and block.get(\"type\") == kind):\n"),
+
+    ("an input is read back with a question's rules",
+     "    _sent, kept = sent_input(block.get(\"name\", \"?\"), inp)\n",
+     "    _sent, kept = sent_input(\"AskUserQuestion\", inp)\n"),
+]
+
+KEPTINPUTS_SERVER_MUTATIONS = [
+    ("the history's inputs are taken for results",
+     "            where = (state.history_inputs if m[\"type\"] == \"tool_use\"\n"
+     "                     else state.history_results)\n",
+     "            where = state.history_results\n"),
+
+    ("an input is read from nowhere but the store",
+     "    text_store.TOOL_INPUTS: _input_in_transcript,\n",
+     "    text_store.TOOL_INPUTS: lambda _st, _key: None,\n"),
+
+    ("a tab may not ask for an input",
+     "    text_store.TOOL_INPUTS: _input_in_transcript,\n",
+     ""),
+
+    ("an input is looked for among the results",
+     "    where = st.history_inputs.get(key)\n",
+     "    where = st.history_results.get(key)\n"),
+]
+
+KEPTINPUTS_BRIDGE_MUTATIONS = [
+    ("a long input the CLI sends is kept in a store not the session's",
+     "                    ws_msg = format_tool_use_msg(\n"
+     "                        state, name, inp, block.id, seq,\n",
+     "                    ws_msg = format_tool_use_msg(\n"
+     "                        State(), name, inp, block.id, seq,\n"),
+
+    ("a long input in a turn is kept in a store not the session's",
+     "                            ws_msg = format_tool_use_msg(\n"
+     "                                state, name, inp, block.id, seq,\n",
+     "                            ws_msg = format_tool_use_msg(\n"
+     "                                State(), name, inp, block.id, seq,\n"),
+]
+
 LAZYRESULTS_BRIDGE_MUTATIONS = [
     ("a task's ending is sent whole",
      "            **task_end_texts(state, cmd, summary, output),\n",
@@ -12754,18 +12854,18 @@ LAZYRESULTS_HISTORY_MUTATIONS = [
      "            fb.readline()\n            at = 0\n"),
 
     ("another tool's result in the record is taken for it",
-     "        if (isinstance(block, dict) and block.get(\"type\") == \"tool_result\"\n"
-     "                and block.get(\"tool_use_id\") == tool_use_id):\n",
-     "        if (isinstance(block, dict) and block.get(\"type\") == \"tool_result\"):\n"),
+     "        if (isinstance(block, dict) and block.get(\"type\") == kind\n"
+     "                and block.get(id_field) == tool_use_id):\n",
+     "        if (isinstance(block, dict) and block.get(\"type\") == kind):\n"),
 ]
 
 LAZYRESULTS_SERVER_MUTATIONS = [
     ("the history's offsets go to the tab",
-     "            state.history_results[m[\"tool_use_id\"]] = (str(jsonl), m.pop(\"at\"))\n",
-     "            state.history_results[m[\"tool_use_id\"]] = (str(jsonl), m[\"at\"])\n"),
+     "            where[m[\"tool_use_id\"]] = (str(jsonl), m.pop(\"at\"))\n",
+     "            where[m[\"tool_use_id\"]] = (str(jsonl), m[\"at\"])\n"),
 
     ("the history's offsets are not kept",
-     "            state.history_results[m[\"tool_use_id\"]] = (str(jsonl), m.pop(\"at\"))\n",
+     "            where[m[\"tool_use_id\"]] = (str(jsonl), m.pop(\"at\"))\n",
      "            pass\n"),
 
     ("a result from the history is not read from its transcript",
@@ -12845,21 +12945,25 @@ LAZYRESULTS_READER_MUTATIONS = [
 ]
 
 LAZYRESULTS_CHAT_MUTATIONS = [
-    ("a kept result is drawn from the words for an older page",
-     "      if (detail && msg.kept > 0) {\n",
-     "      if (false) {\n"),
+    ("a kept result is not read",
+     "    if (r.kept) {\n",
+     "    if (false) {\n"),
+
+    ("a kept result keeps the words for an older page",
+     "                       sent: _sentWhole(kept ? '' : msg.content) });\n",
+     "                       sent: _sentWhole(msg.content) });\n"),
 
     ("a block open when its result comes does not read it",
-     "        if (detail.classList.contains('open')) _readKept(el);\n",
-     ""),
+     "    _drawResult(el, part);\n    _readKept(el);\n",
+     "    _drawResult(el, part);\n"),
 
     ("opening a block reads nothing",
-     "      if (open) _readKept(el);\n",
-     "      if (open) {}\n"),
+     "    x.build(x.body);\n    _readKept(el);\n",
+     "    x.build(x.body);\n"),
 
     ("closing a block keeps what it read",
-     "      else _releaseKept(el);\n",
-     "      else {}\n"),
+     "    x.body.replaceChildren();\n",
+     ""),
 
     ("what an open block read is read again",
      "      if (sec.reader) continue;\n",
@@ -12869,9 +12973,9 @@ LAZYRESULTS_CHAT_MUTATIONS = [
      "    if (sec.reader !== reader || !sec.el.isConnected) return;\n",
      "    if (!sec.el.isConnected) return;\n"),
 
-    ("what was read is not let go of on closing",
-     "      sec.reader = null;\n      sec.pre.textContent = '';\n",
-     "      sec.reader = null;\n"),
+    ("what a closed block was reading goes on being read",
+     "    for (const sec of el._kept || []) sec.reader = null;\n",
+     ""),
 
     ("the page that came is not shown",
      "        sec.pre.append(text);\n",
@@ -12890,15 +12994,15 @@ LAZYRESULTS_CHAT_MUTATIONS = [
      "    } else if (false) {\n"),
 
     ("\"load more\" asks for nothing",
-     "    sec.reader.next();\n    _setKeptMore(sec);\n  }\n",
-     "    _setKeptMore(sec);\n  }\n"),
+     "    sec.reader.next();\n    _setKeptMore(sec);\n    _reweigh(sec.el);\n  }\n",
+     "    _setKeptMore(sec);\n    _reweigh(sec.el);\n  }\n"),
 
     ("an older hub's long result is kept whole",
-     "    box.textContent = s.length > _SENT_WHOLE_MAX ? s.slice(0, _SENT_WHOLE_MAX) : s;\n",
-     "    box.textContent = s;\n"),
+     "    if (s.length <= _SENT_WHOLE_MAX) return { text: s, cut: 0 };\n",
+     "    return { text: s, cut: 0 };\n"),
 
     ("what an older hub's long result lost is not said",
-     "    if (s.length <= _SENT_WHOLE_MAX) return;\n",
+     "    if (!sent.cut) return;\n",
      "    return;\n"),
 
     ("a task's kept output is drawn from the words for an older page",
@@ -12914,8 +13018,8 @@ LAZYRESULTS_CHAT_MUTATIONS = [
      "    let headerOneLine = null;\n"),
 
     ("a kept output loses its note",
-     "        _keptSection(el, detail, title, note, 'output', `${msg.key}.${field}`);\n",
-     "        _keptSection(el, detail, title, '', 'output', `${msg.key}.${field}`);\n"),
+     "      _keptSection(el, body, title, note, keptAs[0], keptAs[1]);\n",
+     "      _keptSection(el, body, title, '', keptAs[0], keptAs[1]);\n"),
 ]
 
 # The list is bounded by the text it holds, not only by its count.
@@ -12946,28 +13050,24 @@ SCROLLBACK_CHAT_MUTATIONS = [
      ""),
 
     ("what the blocks read is never let go of first",
-     "    while (_counted() > SCROLLBACK_CHARS && _openedKept.length > 1) {\n",
+     "    while (_counted() > SCROLLBACK_CHARS && _opened.length > 1) {\n",
      "    while (false) {\n"),
 
     ("the block being read lets go too",
-     "    while (_counted() > SCROLLBACK_CHARS && _openedKept.length > 1) {\n",
-     "    while (_counted() > SCROLLBACK_CHARS && _openedKept.length > 0) {\n"),
+     "    while (_counted() > SCROLLBACK_CHARS && _opened.length > 1) {\n",
+     "    while (_counted() > SCROLLBACK_CHARS && _opened.length > 0) {\n"),
 
     ("the blocks opened are not kept in order",
-     "    _openedKept.push(el);\n",
-     "    _openedKept.unshift(el);\n"),
+     "        _opened.push(el);\n",
+     "        _opened.unshift(el);\n"),
 
-    ("a block whose result came again is in the order twice",
-     "    _openedKept = _openedKept.filter(e => e !== el);\n    _openedKept.push(el);\n",
-     "    _openedKept.push(el);\n"),
+    ("a block opened again, or closed, keeps its place in the order",
+     "      _opened = _opened.filter(e => e !== el);\n      if (open) {\n",
+     "      if (open) {\n"),
 
     ("a backfill counts its results as messages",
      "      _noteTrimmed(messages.filter(m => (m.type || m.role) !== 'tool_result').length);\n",
      "      _noteTrimmed(messages.length);\n"),
-
-    ("a block closed stays in the order",
-     "    _openedKept = _openedKept.filter(e => e !== el);\n    for (const sec of el._kept) {\n",
-     "    for (const sec of el._kept) {\n"),
 
     ("the line that says how many went is trimmed too",
      "    const first = _trimNote && kids[0] === _trimNote ? 1 : 0;\n",
@@ -13010,16 +13110,117 @@ SCROLLBACK_CHAT_MUTATIONS = [
      ""),
 
     ("a result sent whole is not counted",
-     "        _hold(el, resultDiv.textContent.length);\n",
+     "    _keep(el, r.sent.text.length - (t.result ? t.result.sent.text.length : 0));\n",
      ""),
 
     ("what an opened block reads is not counted",
-     "        _hold(sec.el, text.length);\n",
-     ""),
+     "    _setKeptMore(sec);\n    _reweigh(sec.el);\n    _scrollToBottom();\n",
+     "    _setKeptMore(sec);\n    _scrollToBottom();\n"),
 
     ("what a closed block read is still counted",
-     "      _hold(el, -sec.held);\n",
+     "    x.body.replaceChildren();\n    _reweigh(el);\n",
+     "    x.body.replaceChildren();\n"),
+
+    ("what a block draws is counted as it was",
+     "    _hold(el, now - x.held);\n    x.held = now;\n",
+     "    _hold(el, now - x.held);\n"),
+]
+
+# A tool block's detail is drawn when it is opened, from what the block
+# keeps, and let go of when it is closed; an input's long fields are read
+# whole from the hub then.  tests/tool_detail.test.js.
+LAZYDETAIL_CHAT_MUTATIONS = [
+    ("a tool block's detail is drawn as it comes",
+     "    if (isAsk) _build(el);\n",
+     "    _build(el);\n"),
+
+    ("a question is not drawn open",
+     "    if (isAsk) _build(el);\n",
      ""),
+
+    ("opening draws nothing",
+     "        _opened.push(el);\n        _build(el);\n",
+     "        _opened.push(el);\n"),
+
+    ("closing keeps the detail",
+     "      } else {\n        _empty(el);\n      }\n",
+     "      } else {\n      }\n"),
+
+    ("what a block keeps to draw from is not counted",
+     "    _keep(el, JSON.stringify(input).length);\n",
+     ""),
+
+    ("a result's size in the header is not counted",
+     "          _hold(el, String(msg.size_hint).length - hintEl.textContent.length);\n",
+     ""),
+
+    ("a kept field is drawn as the hub's words for an older page",
+     "      input[field] = `(${Number(kept[field]).toLocaleString('en-US')} characters)`;\n",
+     ""),
+
+    ("a kept input is drawn as sent, not read",
+     "    if (!t.kept) {\n      draw(t.input);\n",
+     "    if (true) {\n      draw(t.input);\n"),
+
+    ("what was read of an input is laid over nothing",
+     "      draw(fields && typeof fields === 'object' ? { ...t.input, ...fields } : t.input);\n",
+     "      draw(t.input);\n"),
+
+    ("a whole text is drawn from its first page",
+     "        if (reader.more) {\n          reader.next();\n",
+     "        if (false) {\n          reader.next();\n"),
+
+    ("a whole text is shown a page at a time",
+     "      if (sec.whole) {\n",
+     "      if (false) {\n"),
+
+    ("the place a whole text was read into stays",
+     "        sec.el._kept = sec.el._kept.filter(s => s !== sec);\n",
+     ""),
+
+    ("a result that comes again is drawn beside the first",
+     "  function _drawResult(el, part) {\n    part.replaceChildren();\n",
+     "  function _drawResult(el, part) {\n"),
+
+    ("a result that comes while it is open waits for it to open again",
+     "    t.result = r;\n    _redrawResult(el);\n",
+     "    t.result = r;\n"),
+
+    ("a question answered still says where to answer it",
+     "      el._tool.asking = false;\n      _redrawResult(el);\n",
+     "      _redrawResult(el);\n"),
+
+    ("a question answered says where to answer it when drawn again",
+     "    if (r.awaiting) {\n      if (!t.asking) return;\n",
+     "    if (r.awaiting) {\n"),
+
+    ("the denial meant for Claude is drawn",
+     "    if (r.awaiting) {\n",
+     "    if (false) {\n"),
+
+    ("a kept command's header says nothing of it",
+     "    if (h.name === 'Bash')  return _bashSummary(inp, kept && kept.command ? h : null);\n",
+     "    if (h.name === 'Bash')  return _bashSummary(inp, null);\n"),
+
+    ("a kept command of one line is told of by its size",
+     "      if (h.command_lines === 1) return `<span class=\"sum-cmd\">${_esc(h.command_preview || '')}</span>`;\n",
+     ""),
+
+    ("a Write's lines are counted here, not by the hub",
+     "      const lines = typeof h.line_count === 'number' ? h.line_count\n",
+     "      const lines = false ? h.line_count\n"),
+
+    ("kept todos are counted as none",
+     "        : typeof h.todo_count === 'number' ? h.todo_count : 0;\n",
+     "        : 0;\n"),
+
+    ("a task's detail is drawn without its command",
+     "        if (task.cmd) _section(el, body, 'Command', '', task.cmd, true);\n",
+     ""),
+
+    ("what a task keeps to draw from is not counted",
+     "      _keep(el, (t.cmd ? t.cmd.text.length : 0) + (t.summary ? t.summary.text.length : 0)\n",
+     "      (0 + (t.summary ? t.summary.text.length : 0)\n"),
 ]
 
 TARGETS = {
@@ -13632,10 +13833,22 @@ TARGETS = {
                            LAZYRESULTS_SERVER_MUTATIONS, "pytest"),
     "lazyresults-reader": ("static/util.js", "tests/kept_results.test.js",
                            LAZYRESULTS_READER_MUTATIONS, "node"),
-    "lazyresults-chat": ("static/chat.js", "tests/kept_results.test.js",
+    "lazyresults-chat": ("static/chat.js",
+                         "tests/kept_results.test.js tests/tool_detail.test.js",
                          LAZYRESULTS_CHAT_MUTATIONS, "node"),
-    "scrollback-chat": ("static/chat.js", "tests/kept_results.test.js",
+    "scrollback-chat": ("static/chat.js",
+                        "tests/kept_results.test.js tests/tool_detail.test.js",
                         SCROLLBACK_CHAT_MUTATIONS, "node"),
+    "keptinputs-tools": ("tool_manager.py", "tests/test_kept_inputs.py",
+                         KEPTINPUTS_TOOLS_MUTATIONS, "pytest"),
+    "keptinputs-history": ("session.py", "tests/test_kept_inputs.py",
+                           KEPTINPUTS_HISTORY_MUTATIONS, "pytest"),
+    "keptinputs-server": ("server.py", "tests/test_kept_inputs.py",
+                          KEPTINPUTS_SERVER_MUTATIONS, "pytest"),
+    "keptinputs-bridge": ("sdk_bridge.py", "tests/test_kept_inputs.py",
+                          KEPTINPUTS_BRIDGE_MUTATIONS, "pytest"),
+    "lazydetail-chat": ("static/chat.js", "tests/tool_detail.test.js",
+                        LAZYDETAIL_CHAT_MUTATIONS, "node"),
 }
 
 

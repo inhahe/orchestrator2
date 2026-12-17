@@ -152,6 +152,7 @@ from session import (
     save_session_settings_soon,
     sessions_anywhere,
     sessions_titled,
+    tool_input_text,
     tool_result_text,
     trash_session,
     write_session_title,
@@ -5299,6 +5300,16 @@ def _in_transcript(st: Any, key: str) -> Callable[[], str | None] | None:
     return functools.partial(tool_result_text, Path(where[0]), where[1], key)
 
 
+def _input_in_transcript(st: Any, key: str) -> Callable[[], str | None] | None:
+    """Where else the kept input fields of the tool call *key* may be read
+    from: in the session's transcript, for one the history sent
+    (``State.history_inputs``)."""
+    where = st.history_inputs.get(key)
+    if where is None:
+        return None
+    return functools.partial(tool_input_text, Path(where[0]), where[1], key)
+
+
 #: The kinds of text kept as documents (text_store.put), each one text read
 #: from its start a page at a time (text_store.read), with where else a key
 #: of it may be read from than the store (None: nowhere).  Any key is the
@@ -5307,6 +5318,7 @@ def _in_transcript(st: Any, key: str) -> Callable[[], str | None] | None:
 #: neither table is refused.
 _DOCUMENTS: dict[str, Callable[[Any, str], Callable[[], str | None] | None]] = {
     text_store.TOOL_RESULTS: _in_transcript,
+    text_store.TOOL_INPUTS: _input_in_transcript,
     text_store.TASK_OUTPUTS: lambda _st, _key: None,
 }
 
@@ -5343,9 +5355,10 @@ async def api_text_page(body: dict[str, Any]) -> dict[str, Any]:
     ``count``).
 
     Of a document (``_DOCUMENTS``: ``result``, a tool's result, keyed by
-    its tool use; ``output``, a finished task's output or summary, by the
-    key its line was sent), ``after``, the ``n`` of the last page the tab
-    has, none for the first.  Answers that page, ``items`` (one, or none
+    its tool use; ``input``, the long fields of a tool call's input, likewise;
+    ``output``, a finished task's output or summary, by the key its line was
+    sent), ``after``, the ``n`` of the last page the tab has, none for the
+    first.  Answers that page, ``items`` (one, or none
     past the end), with ``more`` and ``rest`` (whether characters come
     after it, and how many) -- or ``not kept``."""
     asked = _text_asked(body)
@@ -6074,11 +6087,14 @@ async def _send_session_history(ws: WebSocket, state: State, jsonl: Path, *,
         log.info("[history] seeded %d todo(s) for %s", len(todos), sid)
     log.info("[history] rendered %d msgs (%d records) for %s",
              len(history_msgs), count, sid)
-    # Where each result too long to send is, for the tab that opens its
-    # block to read it (api_text_page); the offset is the hub's, not sent.
+    # Where each result, or tool call's input, too long to send is, for the
+    # tab that opens its block to read it (api_text_page); the offset is the
+    # hub's, not sent.
     for m in history_msgs:
         if "at" in m:
-            state.history_results[m["tool_use_id"]] = (str(jsonl), m.pop("at"))
+            where = (state.history_inputs if m["type"] == "tool_use"
+                     else state.history_results)
+            where[m["tool_use_id"]] = (str(jsonl), m.pop("at"))
     if not history_msgs:
         await send_to(ws, {"type": "session_loading", "on": False})
         return "info", "No history to display."
