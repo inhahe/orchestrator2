@@ -1,5 +1,22 @@
 # Known issues / tech debt — orchestrator2
 
+## More code that nothing calls — OPEN (found 2026-12-16)
+
+Found by a scan for top-level functions no other file names, while deleting
+`tool_manager`'s `/show` helpers; left out of that batch, as asked, for a
+batch of its own. Called by nothing at all: `server._try_shutdown_old_server`,
+`session.list_sessions`, `session.session_cost_file`. Called only by tests,
+which pin code the hub never runs: `config.model_cache_is_stale`,
+`proc_guard.reaper_active`, `server._resolve_external_password` (check
+whether the external-access path resolves its password some other way, in
+which case the test pins a copy) and `wakeup_store.wakeup_file_for`. And
+configurability nothing sets: `Config.panel_delay` and `Config.panel_grace`
+have no flag, so `panel_delay` is always 0 -- every task's `first_shown_at`
+is set at once, and its None branches (`register_bg_task`,
+`complete_bg_task`, `_show_finished`) never run. The fix is to delete each,
+with the tests that exist only for it, after checking it is not reached by
+name (a route, a `getattr`).
+
 ## `/thinking off` was lost by `/move` and by the reopen after a usage limit — FIXED (2026-12-16)
 
 Both carry what a session runs with to the runtime they open -- its model,
