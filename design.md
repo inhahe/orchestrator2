@@ -6399,8 +6399,12 @@ known-issues.md, "Launching was slow because the interpreter was on a hard
 disk".
 
 ```
-C:/Users/inhah/AppData/Local/Python/pythoncore-3.14-64/python.exe -m pytest tests/ -q
+"$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" -m pytest tests/ -q
 ```
+
+(In Git Bash; the profile directory is not named here, as it is not the same
+on every machine this runs on -- `C:/Users/inhah/...`, written here before,
+does not exist on the current one.)
 
 **The mutation sweep works in a copy.** `tools/mutate.py` undoes one part of
 a fix at a time and checks that a test notices. Until 2026-10-02 it wrote each
