@@ -894,11 +894,12 @@ const Chat = (() => {
   const _TRIM_SLACK = 0.2;
 
   /** Count *n* more characters of text held by the message element *el*
-   *  (negative: let go of). */
+   *  (negative: let go of).  *el* is in the list: one trimmed away or
+   *  cleared was taken off whole, and what still comes for it must count
+   *  for nothing -- a page checks its block is still in the list
+   *  (_onKeptPage), an image is stopped (_letGo), a /btw delta checks. */
   function _hold(el, n) {
-    // One trimmed away or cleared was taken off whole (_gone): an image or a
-    // page that still comes for it counts for nothing.
-    if (!n || el._gone) return;
+    if (!n) return;
     el._held = (el._held || 0) + n;
     _heldChars += n;
   }
@@ -1025,12 +1026,10 @@ const Chat = (() => {
       + 'memory bounded. /export saves the whole conversation as markdown.';
   }
 
-  /** *node*, a child of the list, is going: what it held is taken off the
-   *  count with it, so it and the messages in it count nothing more
-   *  (_hold), and an image still coming for it stops. */
+  /** *node*, a child of the list, is going, what it held taken off the
+   *  count with it: an image still coming for it stops, so it cannot count
+   *  again (_hold), and one drawn is let go of. */
   function _letGo(node) {
-    node._gone = true;
-    for (const m of node.querySelectorAll('.msg')) m._gone = true;
     for (const c of node.querySelectorAll('canvas.result-image')) c._release();
   }
 

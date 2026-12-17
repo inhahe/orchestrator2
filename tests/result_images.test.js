@@ -333,6 +333,7 @@ test('a block of images opened is the one being read, though another opened sinc
   }
 
   assert(p.block('x') && p.canvases('x').length === 1, 'the block being read let go of its image');
+  assert(p.block('y').querySelector('.tool-detail.open'), 'the block opened last was closed');
   assert(p.win.Chat.held().trimmed === 3, `${p.win.Chat.held().trimmed} went, not the 3 before it`);
 });
 

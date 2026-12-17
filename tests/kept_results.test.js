@@ -473,6 +473,23 @@ test('a block the user closed is out of the order', async () => {
   assert(p.shown(p.block('a')).length === budget / 2, 'the block being read let go');
 });
 
+test('so the block opened before a closed one is still the one opened last', () => {
+  const p = makePage();
+  const tenth = Math.floor(p.Chat.held().budget / 10);
+  for (let i = 0; i < 9; i++) p.hear(said(i, tenth));
+  p.hear(use('c'));
+  p.toggle(p.block('c'));
+  p.hear(use('b'));
+  p.toggle(p.block('b'));
+  p.toggle(p.block('b'));
+  assert(p.Chat.held().trimmed === 0, 'trimmed before the budget was passed');
+
+  p.hear(said(9, 2 * tenth));
+
+  assert(p.Chat.held().trimmed > 0, 'nothing was trimmed');
+  assert(p.block('c').querySelector('.tool-detail.open'), 'the block opened last was closed');
+});
+
 test('a block whose result came again is still the one being read', async () => {
   const p = makePage();
   const budget = p.Chat.held().budget;
