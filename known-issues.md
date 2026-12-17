@@ -1,5 +1,20 @@
 # Known issues / tech debt — orchestrator2
 
+## The mutation sweep counted a JS suite that stopped short as passing — FIXED (2026-12-17)
+
+`tools/mutate.py` `run` judged a suite by its exit code alone. A JS suite's
+runner awaits each test in turn and then prints "<n>/<n> passed" and exits
+with its count of failures; a test that awaits what never settles leaves
+node nothing to wait on, so node exits 0 before the summary, whatever the
+tests before it printed as FAIL. A mutant that made a test hang so was
+counted as surviving: `lazydetail-chat`'s "a tool block's detail is drawn
+as it comes" survived with eight tests failing. `run` now also requires the
+summary, every test passed, as `tests/test_frontend_js.py` already did.
+
+Found beside it: `scrollback-chat`'s mutants of the block being read, of
+images and of a cleared view (seven, added 2026-12-17) have their tests in
+`tests/result_images.test.js`, which the target did not run; it does now.
+
 ## .pytest_cache in the live tree belongs to another account — git FIXED; the directory OPEN, needs an administrator (2026-12-17)
 
 `git status` warned "could not open directory '.pytest_cache/': Permission

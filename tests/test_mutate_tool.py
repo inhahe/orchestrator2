@@ -463,6 +463,26 @@ def test_a_javascript_mutant_that_does_not_parse_is_not_run(mutate, tmp_path,
             "[mutant does not parse: SyntaxError") in out, out
 
 
+@pytest.mark.parametrize("script,passes", [
+    # The suites' runner: each test awaited in turn, then a summary.
+    ("console.log('\\n2/2 passed'); process.exit(0);", True),
+    ("console.log('\\n1/2 passed'); process.exit(0);", False),
+    ("console.log('\\n2/2 passed'); process.exit(1);", False),
+    # A test that awaits what never settles: the runner never gets to its
+    # summary, and node, with nothing left to wait on, exits 0.
+    ("console.log('  FAIL  x'); (async () => { await new Promise(() => {}); "
+     "console.log('\\n1/1 passed'); process.exit(0); })();", False),
+])
+def test_a_node_suite_passes_only_when_it_says_all_passed(mutate, tmp_path, script, passes):
+    """A mutant whose suite stopped short at a test that never finished was
+    counted as surviving: run() went by node's exit code alone."""
+    if not shutil.which("node"):
+        pytest.skip("node is not installed")
+    (tmp_path / "s.test.js").write_text(script, encoding="utf-8")
+
+    assert mutate.run("node", "s.test.js", tmp_path) is passes
+
+
 def test_a_javascript_mutant_that_parses_is_run(mutate, tmp_path, monkeypatch):
     seen = _sweep_js(mutate, tmp_path, monkeypatch,
                      ("add subtracts", "return a + b;", "return a - b;"))

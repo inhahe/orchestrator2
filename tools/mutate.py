@@ -123,6 +123,7 @@ import functools
 import importlib.util
 import locale
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -14491,6 +14492,9 @@ def run(runner: str, test_rel: str, root: Path, timeout: float = 300.0, *,
     match, so a mutant the same size as the version before it, written within
     the same second, would otherwise run the old bytecode.
 
+    A node suite passes only if it also says every test passed
+    (``_all_passed``), as ``tests/test_frontend_js.py`` requires.
+
     *show_failure* prints the end of a failing run's output: a baseline that
     fails is something someone has to go and read.
     """
@@ -14503,12 +14507,21 @@ def run(runner: str, test_rel: str, root: Path, timeout: float = 300.0, *,
             if show_failure:
                 print(f"timed out after {timeout:.0f}s: {' '.join(cmd)}")
             return False
-        if p.returncode != 0:
+        if p.returncode != 0 or (runner == "node" and not _all_passed(_decoded(p.stdout))):
             if show_failure:
                 tail = _decoded(p.stdout) + _decoded(p.stderr)
                 print("\n".join(tail.splitlines()[-30:]))
             return False
     return True
+
+
+def _all_passed(output: str) -> bool:
+    """Whether a node suite's *output* has its "<n>/<n> passed" summary,
+    every test passed.  A suite one of whose tests awaits something that
+    never settles stops before it, yet exits 0 -- node exits once nothing is
+    left to wait on -- whatever it printed failed before that."""
+    m = re.search(r"(\d+)/(\d+) passed", output)
+    return bool(m) and int(m.group(1)) == int(m.group(2)) > 0
 
 
 def _decoded(output: bytes) -> str:
