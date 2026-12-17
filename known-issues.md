@@ -167,7 +167,28 @@ they should stay accepted and be ignored, with a line in the log, instead.
 long result read from the hub as it is drawn, against reading them when
 opened.
 
-## The first JS suite of a full run can take minutes on a busy D: — runner FIXED, the slowness OPEN (2026-12-17)
+## The tests delete a real launch-error.log — OPEN (2026-12-17)
+
+`tests/test_launch_errors.py`'s autouse fixture `_clean_log` deletes
+`server.LAUNCH_ERROR_LOG` -- `launch-error.log` beside `server.py` -- before
+and after every test, and its subprocess tests write there. Run in the live
+tree (`D:\visual studio projects\orchestrator2`), the suite deletes the
+record a real failed launch left, which is what the file is for. The fix:
+let the log's place come from the environment (say
+`ORCH2_LAUNCH_ERROR_LOG`), and have the tests point it, and the servers they
+start, at `tmp_path`.
+
+## The side panel sends a running tool's whole input every time it is sent — OPEN (2026-12-17)
+
+`state.state_to_panels_dict` puts each running tool's `input`, and each
+just-finished one's, whole into every panel broadcast, and `panels.js` shows
+it (`_toolDetail`, the title attribute). A tool block's input is now sent
+bounded (`tool_manager.sent_input`), but a long Write or an agent's prompt
+still goes whole to every tab, again on every panel update while it runs.
+The fix: send the panel `sent_input`'s version, and let its detail say how
+long a kept field is (or read it, as the chat's block does).
+
+## The first JS suite of a full run can take minutes on a busy D: — runner FIXED; the slowness FIXED (2026-12-17)
 
 In one full run (`pytest tests/`, with a `claude -p` review starting beside
 it and the machine's video upscaling running) `tests/test_frontend_js.py`
@@ -182,10 +203,10 @@ work had at 960% busy. Alone, with the files in the cache, it takes 1 s.
   process started meanwhile inherits stays open after node exits, so the
   run waited out its timeout and lost the output. It now writes to a file
   and reads it once node has exited (`_run`), as UTF-8.
-* Open: a cold `node_modules` on a saturated D: makes the first suite slow
-  enough to near the 300 s limit. The project could keep `node_modules` on
-  C: (an NTFS junction), as design.md §10 already advises for the Python
-  interpreter; that is the user's machine's layout to decide. Why node
+* Fixed: a cold `node_modules` on a saturated D: made the first suite slow
+  enough to near the 300 s limit. `node_modules` is now a junction to
+  `%LOCALAPPDATA%\orchestrator2-node_modules\node_modules` on C:, the NVMe
+  drive (design.md §10; `tools/npm_install.py` installs there). Why node
   exited with 1 that once is unknown: its output was the part lost.
 
 ## Scripts were served without a charset; the start's text-store clean had no test — FIXED (2026-12-17)
