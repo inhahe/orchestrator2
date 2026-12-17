@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 import base64
+import codecs
 import hashlib
 import hmac
 import datetime
@@ -40,6 +41,7 @@ import math
 import os
 import re
 import socket as _socket
+import stat
 import sys
 import time
 from collections import OrderedDict, deque
@@ -179,6 +181,7 @@ from theme import (
     PRESET_THEMES,
 )
 import auth
+import commands
 import plan_usage
 
 log = logging.getLogger("orchestrator2")
@@ -3265,10 +3268,10 @@ def _check_handler(fn: Any, route: str) -> None:
 # ---------------------------------------------------------------------------
 #
 # Connections from private/loopback IPs pass through freely.  Connections from
-# public IPs require HTTP Basic Auth (password set via ``--external-password``
-# or the ``ORCH2_EXTERNAL_PASSWORD`` environment variable; defaults to None
-# which blocks ALL external access).  This protects the hub from the internet
-# while keeping the LAN workflow frictionless.
+# public IPs require HTTP Basic Auth, once external access is switched on, with
+# the password _resolve_external_auth settles on (none blocks ALL external
+# access).  This protects the hub from the internet while keeping the LAN
+# workflow frictionless.
 
 _PRIVATE_NETS = [
     ipaddress.ip_network("127.0.0.0/8"),
@@ -3734,6 +3737,9 @@ def build_app() -> Any:
 
     # Wrap the app with authentication for external connections.
     _ext = _resolve_external_auth(config)
+    # What /status reports, from this one reading: commands.py cannot ask this
+    # module, which in a running hub is __main__ (see hub_external_auth).
+    commands.hub_external_auth = _ext
     # Always say which of the three states we're in.  Silence here is how an
     # operator ends up believing remote access works when it doesn't — or, far
     # worse, not noticing that it does.
@@ -3741,10 +3747,13 @@ def build_app() -> Any:
         log.warning("SECURITY: %s", _ext.warn)
     elif _ext.enabled:
         log.info("external access: ON — non-LAN clients must supply the "
-                 "configured password")
+                 "password%s", (f" in {config.external_password_file}"
+                                if config.external_password_file else ""))
     else:
         log.info("external access: off (LAN/loopback only). %s",
                  EXTERNAL_HOWTO.replace("\n", " "))
+    if _ext.caution:
+        log.warning("SECURITY: %s", _ext.caution)
     app = _ExternalAuthMiddleware(
         app, password=_ext.password,
         disabled_message=(
@@ -3761,11 +3770,14 @@ def build_app() -> Any:
 #: it — startup log, refusal body, ``/status``.  One string so the instructions
 #: cannot drift apart between the places a user might actually read them.
 EXTERNAL_HOWTO = (
-    "To allow access from outside the LAN, set BOTH a password and the switch:\n"
-    "  --external-access on --external-password \"<your password>\"\n"
+    "To allow access from outside the LAN, set BOTH the switch and a password,\n"
+    "best kept in a file only you can read:\n"
+    "  --external-access on --external-password-file \"<file>\"\n"
     "or the equivalent environment variables:\n"
     "  ORCH2_EXTERNAL_ACCESS=on\n"
-    "  ORCH2_EXTERNAL_PASSWORD=<your password>"
+    "  ORCH2_EXTERNAL_PASSWORD_FILE=<file>\n"
+    "(--external-password \"<password>\" or ORCH2_EXTERNAL_PASSWORD=<password>\n"
+    "give it as it is; on a command line, any process can read it)"
 )
 
 
@@ -3775,13 +3787,15 @@ class ExternalAuthPolicy(NamedTuple):
     *password* is None whenever external access is refused, which is what the
     middleware keys off — so a policy that is off, or on-but-passwordless,
     cannot accidentally authenticate anyone.  *warn* is set only for the
-    misconfiguration (on, no password): "off" is the intended default and must
-    not nag.
+    misconfiguration (on, no password), and says why there is none: "off" is
+    the intended default and must not nag.  *caution* is said of a password in
+    force that is kept unsafely (_password_file_caution).
     """
 
     enabled: bool
     password: str | None
     warn: str | None
+    caution: str | None = None
 
 
 def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
@@ -3792,27 +3806,25 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
 
     * the switch — ``--external-access on|off``, else ``ORCH2_EXTERNAL_ACCESS``,
       else **off**;
-    * the password — ``--external-password``, else ``ORCH2_EXTERNAL_PASSWORD``,
-      else none.  **There is no built-in default.**  Shipping one (this was
-      ``"uncommon11"``) means every install is reachable from the internet with
-      a password published in the source.
+    * the password — the value or the file *config* carries
+      (config._launch_external_password), else none.  The file is read here,
+      and only when the switch is on.  **There is no built-in default.**
+      Shipping one (this was ``"uncommon11"``) means every install is
+      reachable from the internet with a password published in the source.
 
     Outcomes:
 
     * off → refused.  The default, and silent: it is what the user asked for.
     * on + password → allowed.
-    * on + no password → **refused, with a warning.**  Turning the switch on is
-      a clear statement of intent, so failing open would be indefensible and
-      failing silently would be baffling; the operator is told, and stays shut.
+    * on + no password → **refused, with a warning** saying why: none given,
+      or its file unreadable, empty or more than one line.  Turning the switch
+      on is a clear statement of intent, so failing open would be indefensible
+      and failing silently would be baffling; the operator is told, and stays
+      shut.
 
-    A whitespace-only password counts as no password: it is a typo or an empty
-    environment variable, never a deliberate secret.
+    Called once, at startup (build_app): what ``/status`` reports is that
+    result, not a second reading of a file that may have changed since.
     """
-    cfg_pw = getattr(config, "external_password", None) if config is not None else None
-    if cfg_pw is None:
-        cfg_pw = os.environ.get("ORCH2_EXTERNAL_PASSWORD")
-    password = (cfg_pw or "").strip() or None
-
     cfg_access = getattr(config, "external_access", None) if config is not None else None
     if cfg_access is None:
         cfg_access = (os.environ.get("ORCH2_EXTERNAL_ACCESS") or "").strip().lower()
@@ -3820,11 +3832,73 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
 
     if not enabled:
         return ExternalAuthPolicy(False, None, None)
+    password, why = _configured_password(config)
     if password is None:
         return ExternalAuthPolicy(False, None, (
-            "external access is ON but no password is set — refusing all "
+            f"external access is ON but {why} — refusing all "
             "non-LAN connections.\n" + EXTERNAL_HOWTO))
-    return ExternalAuthPolicy(True, password, None)
+    path = getattr(config, "external_password_file", None)
+    caution = None
+    if path and os.name == "posix":
+        with contextlib.suppress(OSError):      # gone since: nothing to say
+            caution = _password_file_caution(path, os.stat(path).st_mode)
+    return ExternalAuthPolicy(True, password, None, caution)
+
+
+def _configured_password(config: Config | None) -> tuple[str | None, str]:
+    """The password *config* gives -- the one in its file, read now, else its
+    value -- and, when it gives none, why: ``(password, "")`` or ``(None,
+    reason)``, the reason worded to follow "external access is ON but".
+
+    A whitespace-only value counts as no password: it is a typo or an empty
+    environment variable, never a deliberate secret.
+    """
+    path = getattr(config, "external_password_file", None) if config is not None else None
+    if path:
+        return _read_password_file(path)
+    value = getattr(config, "external_password", None) if config is not None else None
+    password = (value or "").strip() or None
+    return password, "" if password else "no password is set"
+
+
+def _read_password_file(path: str) -> tuple[str | None, str]:
+    """The password held in the file *path*, as ``_configured_password``
+    returns it.
+
+    The file holds the password and nothing else: UTF-8 (a BOM allowed), or
+    UTF-16 with a BOM, which Windows PowerShell 5's ``>`` writes.  Whitespace
+    around it -- the newline an editor or ``echo`` ends it with -- is not part
+    of it, as for the flag.  A file that cannot be read, is not text, is empty
+    or holds more than one line gives no password rather than a guess at one,
+    and the reason names the file but never quotes it.
+    """
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError as exc:
+        return None, (f"its password file {path} could not be read "
+                      f"({exc.strerror or type(exc).__name__})")
+    utf16 = data[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+    try:
+        password = data.decode("utf-16" if utf16 else "utf-8-sig").strip()
+    except UnicodeDecodeError:
+        return None, f"its password file {path} is not UTF-8 text"
+    if not password:
+        return None, f"its password file {path} is empty"
+    if len(password.splitlines()) > 1:
+        return None, f"its password file {path} holds more than one line"
+    return password, ""
+
+
+def _password_file_caution(path: str, mode: int) -> str | None:
+    """What to say of the password file *path*, whose permission bits are
+    *mode*, when users other than its owner may read it; else None.  POSIX
+    only: on Windows the bits say nothing of who may read a file, and its ACL
+    is not checked."""
+    if mode & (stat.S_IRGRP | stat.S_IROTH):
+        return (f"the external password file {path} can be read by other users "
+                f"({stat.filemode(mode)}); make it yours alone: chmod 600 {path}")
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -8973,9 +9047,11 @@ _REDACTED = "<redacted>"
 
 def _is_secret_flag(arg: str) -> bool:
     """Whether *arg* (``--flag`` or ``--flag=value``) is ``--external-password``,
-    a prefix argparse takes for it, or a flag that looks meant for it: one
-    mistyped (``--external-passwrd``) fails the launch, and is written down
-    then."""
+    a prefix of it, or a flag that looks meant for it: one mistyped
+    (``--external-passwrd``), or a prefix, which ``--external-password-file``
+    makes ambiguous, fails the launch, and is written down then.
+    ``--external-password-file`` is taken too: its path is no secret, but
+    hiding it costs nothing."""
     name = arg.split("=", 1)[0].lower()
     if not name.startswith("--"):
         return False

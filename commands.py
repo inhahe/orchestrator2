@@ -424,7 +424,7 @@ def _cmd_status(_payload: str, state: State, config: Config) -> CommandResult:
         # Whether this hub is reachable from outside the LAN, and if not, how to
         # make it so.  Surfaced here because /status is where people actually
         # look; --help only helps someone who already suspects the flag exists.
-        "external_access": _external_access_summary(config),
+        "external_access": _external_access_summary(),
         "status": status,
     }
     return CommandResult(messages=[_data_msg(info, label="status")])
@@ -442,20 +442,27 @@ def _billing_summary(state: State) -> str:
     return "neither an API key nor a subscription: a cloud provider, or a token"
 
 
-def _external_access_summary(config: Config) -> str:
+#: The hub's policy for clients outside the LAN, as its middleware enforces
+#: it (``server.ExternalAuthPolicy``): set once, by ``server.build_app``; None
+#: in a process that serves no hub.  Handed here rather than asked of
+#: ``server``: a running hub's module is ``__main__``, so ``import server``
+#: would load a second copy, with none of the hub's state, and resolving the
+#: policy again would read a password file that may have changed since.
+hub_external_auth: Any = None
+
+
+def _external_access_summary() -> str:
     """One line describing non-LAN reachability, with the fix when it's off."""
-    try:
-        import server
-        policy = server._resolve_external_auth(config)
-    except Exception:
+    policy = hub_external_auth
+    if policy is None:
         return "unknown"
     if policy.enabled:
         return "on (password required for non-LAN clients)"
     if policy.warn:
-        return ("ON BUT REFUSED — no password set. Set "
-                "--external-password / ORCH2_EXTERNAL_PASSWORD")
+        # Its first line says why there is no password.
+        return "ON BUT REFUSED — " + policy.warn.split("\n", 1)[0]
     return ("off (LAN/loopback only). Enable with --external-access on "
-            "--external-password \"<pw>\"")
+            "--external-password-file \"<file>\"")
 
 
 _LOGIN_FORCE_WORDS = frozenset({"force", "relogin", "-f", "--force"})

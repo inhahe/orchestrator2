@@ -256,24 +256,40 @@ blank; only the password is checked).
 
 **External access is off by default, and there is no built-in password.** To
 reach the hub from outside the LAN you must set *both* the switch and a
-password — either as flags:
+password. Keep the password in a file only you can read, and name it:
 
 ```
---external-access on --external-password "<your password>"
+--external-access on --external-password-file "<path to the file>"
 ```
 
-or as environment variables (handy from a launcher script):
+or, as environment variables (handy from a launcher script):
 
 ```
 ORCH2_EXTERNAL_ACCESS=on
-ORCH2_EXTERNAL_PASSWORD=<your password>
+ORCH2_EXTERNAL_PASSWORD_FILE=<path to the file>
 ```
+
+The file holds the password and nothing else, as UTF-8 text; the newline
+after it doesn't count. Write it with an editor rather than an `echo` in a
+shell, which keeps the command in its history. On Windows, put it in your
+user folder (`C:\Users\<you>`), which other users of the machine can't read; a
+folder on a shared drive or inside the project may be readable by everyone.
+On Linux or macOS, `chmod 600` it: the hub warns at startup if others can read
+it. The file is read when the hub starts, so after changing the password in
+it, restart the hub (⟳ Restart will do).
+
+You can also give the password itself, `--external-password "<password>"` or
+`ORCH2_EXTERNAL_PASSWORD=<password>`, but a command line can be read by every
+program running on the machine. Of the four, the first given wins, in this
+order: `--external-password`, `--external-password-file` (giving both is an
+error), `ORCH2_EXTERNAL_PASSWORD`, `ORCH2_EXTERNAL_PASSWORD_FILE`.
 
 Setting only one keeps external access **disabled**: turning it on without a
 password is refused with a warning (in the startup log, in `/status`, and in
-the page served to the refused client) rather than left open. A blank or
-whitespace-only password does not count as one. `/status` always reports the
-current state and how to change it.
+the page served to the refused client) rather than left open. So is a password
+file that is missing, can't be read, is empty or holds more than one line, and
+the warning says which. A blank or whitespace-only password does not count as
+one. `/status` always reports the current state and how to change it.
 
 > Earlier versions shipped a default password of `uncommon11`, used whenever
 > the flag and env var were unset. That made every install reachable from the
@@ -579,6 +595,9 @@ The status bar grows a `cli` field once memory approaches the threshold.
 | `--auto-shutdown` | off | Shut the server down when all browser tabs close (auto-set by `--open`/`--detach`) |
 | `--no-auto-shutdown` | off | Never auto-shut-down when tabs close, even under `--open`/`--detach`; the server runs until stopped explicitly |
 | `--standalone` | off | Start a separate server instead of joining a running hub on the same port/account |
+| `--external-access on\|off` | off | Allow connections from outside the LAN, with a password (see [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan)). Env: `ORCH2_EXTERNAL_ACCESS` |
+| `--external-password-file PATH` | -- | A file holding the password outside connections must give, read at startup. Env: `ORCH2_EXTERNAL_PASSWORD_FILE` |
+| `--external-password PW` | -- | The password itself. A command line can be read by every program on the machine: prefer the file. Env: `ORCH2_EXTERNAL_PASSWORD` |
 | `--session-idle-timeout SECS` | 300 | Seconds a session with zero viewers lingers before teardown (`0` disables) |
 | `--mobile-idle-timeout SECONDS` | `0` | Idle teardown when the last viewer was put to sleep by its browser: a phone or tablet, or a tab whose connection ended without it saying it was leaving (Chrome freezing or discarding it, the computer sleeping, the network dropping). `0` = never — a sleeping viewer is not one who left |
 | `--config-dir PATH` | -- | Override `CLAUDE_CONFIG_DIR` (session/credential storage). Use to run under a different Claude account. Give the full path, or one starting with `~`. A relative path, here or in `CLAUDE_CONFIG_DIR` when this is not given, stops the launch: inside a project, `.claude` is the project's settings folder, which would quietly become a new, empty account |

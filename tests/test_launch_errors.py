@@ -153,7 +153,8 @@ SECRET = "hunter2-not-real"
 @pytest.mark.parametrize("given", [
     ["--external-password", SECRET],
     [f"--external-password={SECRET}"],
-    ["--external-pass", SECRET],                 # argparse takes a prefix too
+    ["--external-pass", SECRET],                 # a prefix: ambiguous since
+                                                 # --external-password-file
     ["--external-passwrd", SECRET],              # review: mistyped, it fails the launch
 ])
 def test_the_record_keeps_no_external_password(given):

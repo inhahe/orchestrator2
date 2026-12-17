@@ -24,6 +24,10 @@ Targets:
              who may reach the hub from outside the LAN, what counts
              as a failed password attempt, and what a refusal tells
              the page and the log
+  extpass-   config.py, server.py, commands.py x test_external_password.py
+   config/   where the external password comes from (a file, the flags,
+   server/   the variables), and what is said of a file that gives none
+   commands
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -608,19 +612,21 @@ EXTAUTH_MUTATIONS = [
      "        return ExternalAuthPolicy(False, None, ("),
 
     ("a blank/whitespace password counts as a real one",
-     '    password = (cfg_pw or "").strip() or None',
-     '    password = cfg_pw'),
+     '    password = (value or "").strip() or None',
+     '    password = value'),
 
     ("the misconfiguration is refused but never announced",
      '        return ExternalAuthPolicy(False, None, (\n'
-     '            "external access is ON but no password is set',
-     '        return ExternalAuthPolicy(False, None, (\n'
-     '            "'),
+     '            f"external access is ON but {why} — refusing all "\n'
+     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO))',
+     '        return ExternalAuthPolicy(False, None, None)'),
 
     ("a password alone switches external access on",
-     "    if not enabled:\n        return ExternalAuthPolicy(False, None, None)",
+     "    if not enabled:\n        return ExternalAuthPolicy(False, None, None)\n"
+     "    password, why = _configured_password(config)\n",
+     "    password, why = _configured_password(config)\n"
      "    if not enabled and password is None:\n"
-     "        return ExternalAuthPolicy(False, None, None)"),
+     "        return ExternalAuthPolicy(False, None, None)\n"),
 
     ("a refused client is not told how to enable it",
      '        self.disabled_message = disabled_message or (\n'
@@ -12809,6 +12815,94 @@ LAUNCHSECRET_MUTATIONS = [
      "            pass\n"),
 ]
 
+# Where the external password comes from: which of the two flags and two
+# variables wins, and the file made absolute.  tests/test_external_password.py.
+EXTPASS_CONFIG_MUTATIONS = [
+    ("both flags may be given at once",
+     "    password_flags = ap.add_mutually_exclusive_group()\n",
+     "    password_flags = ap\n"),
+
+    ("the flag no longer wins",
+     "    if flag is not None:\n        return flag, None\n",
+     ""),
+    ("the file flag loses to the variable",
+     '    if file_flag is None and (env_value or "").strip():\n',
+     '    if (env_value or "").strip():\n'),
+    ("a blank variable counts as given",
+     '    if file_flag is None and (env_value or "").strip():\n',
+     "    if file_flag is None and env_value is not None:\n"),
+    ("the file variable is never read",
+     '    path = file_flag if file_flag is not None else (env_file or "").strip()\n',
+     '    path = file_flag if file_flag is not None else ""\n'),
+    ("the file is kept as given, relative",
+     "    return None, os.path.abspath(path)\n",
+     "    return None, path\n"),
+
+    ("the value is written in the Config's repr",
+     "    external_password: str | None = field(default=None, repr=False)\n",
+     "    external_password: str | None = None\n"),
+]
+
+# Reading the external password file, and what is said of it.
+# tests/test_external_password.py.
+EXTPASS_SERVER_MUTATIONS = [
+    ("the file is never read",
+     "    if path:\n        return _read_password_file(path)\n",
+     ""),
+    ("an unreadable file opens up with an empty password",
+     '        return None, (f"its password file {path} could not be read "\n',
+     '        return "", (f"its password file {path} could not be read "\n'),
+    ("the reason does not name the file",
+     '        return None, (f"its password file {path} could not be read "\n',
+     '        return None, (f"its password file could not be read "\n'),
+    ("the newline after it is part of the password",
+     '        password = data.decode("utf-16" if utf16 else "utf-8-sig").strip()\n',
+     '        password = data.decode("utf-16" if utf16 else "utf-8-sig")\n'),
+    ("a UTF-8 BOM is part of the password",
+     '        password = data.decode("utf-16" if utf16 else "utf-8-sig").strip()\n',
+     '        password = data.decode("utf-16" if utf16 else "utf-8").strip()\n'),
+    ("UTF-16 is read as UTF-8",
+     "    utf16 = data[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)\n",
+     "    utf16 = False\n"),
+    ("a file that is not text stops the hub",
+     "    except UnicodeDecodeError:\n"
+     '        return None, f"its password file {path} is not UTF-8 text"\n',
+     "    except ZeroDivisionError:\n"
+     '        return None, f"its password file {path} is not UTF-8 text"\n'),
+    ("an empty file is an empty password",
+     "    if not password:\n"
+     '        return None, f"its password file {path} is empty"\n',
+     ""),
+    ("two lines are one password",
+     "    if len(password.splitlines()) > 1:\n",
+     "    if False:\n"),
+
+    ("the mode is checked on Windows too",
+     '    if path and os.name == "posix":\n',
+     "    if path:\n"),
+    ("a file its group can read is not cautioned about",
+     "    if mode & (stat.S_IRGRP | stat.S_IROTH):\n",
+     "    if mode & stat.S_IROTH:\n"),
+    ("the caution is never logged",
+     "    if _ext.caution:\n"
+     '        log.warning("SECURITY: %s", _ext.caution)\n',
+     ""),
+    ("the startup line does not name the file",
+     '                 "password%s", (f" in {config.external_password_file}"\n',
+     '                 "password%s", (f""\n'),
+
+    ("/status is not told what the hub enforces",
+     "    commands.hub_external_auth = _ext\n",
+     ""),
+]
+
+# /status says why external access is refused.  tests/test_external_password.py.
+EXTPASS_COMMANDS_MUTATIONS = [
+    ("/status says only that there is no password",
+     '        return "ON BUT REFUSED — " + policy.warn.split("\\n", 1)[0]\n',
+     '        return "ON BUT REFUSED — no password set"\n'),
+]
+
 # The suite's failed launches write where it says, never over the record a
 # real failed launch left.  tests/test_launch_errors.py.
 LAUNCHRECORD_MUTATIONS = [
@@ -14527,6 +14621,12 @@ TARGETS = {
                      LAUNCHSECRET_MUTATIONS, "pytest"),
     "launchrecord": ("server.py", "tests/test_launch_errors.py",
                      LAUNCHRECORD_MUTATIONS, "pytest"),
+    "extpass-config": ("config.py", "tests/test_external_password.py",
+                       EXTPASS_CONFIG_MUTATIONS, "pytest"),
+    "extpass-server": ("server.py", "tests/test_external_password.py",
+                       EXTPASS_SERVER_MUTATIONS, "pytest"),
+    "extpass-commands": ("commands.py", "tests/test_external_password.py",
+                         EXTPASS_COMMANDS_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

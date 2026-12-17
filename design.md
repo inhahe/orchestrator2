@@ -6635,8 +6635,9 @@ clients pass without credentials.
 | on | missing/blank | **refused, with a warning** |
 
 The switch is `--external-access on|off` / `ORCH2_EXTERNAL_ACCESS`; the secret
-is `--external-password` / `ORCH2_EXTERNAL_PASSWORD`. A whitespace-only value
-is not a password (an empty env var and a fat-fingered flag both land there).
+is given as a file holding it or as the value itself (below). A
+whitespace-only value is not a password (an empty env var and a fat-fingered
+flag both land there).
 
 **There is no built-in default password.** There used to be —
 `DEFAULT_EXTERNAL_PASSWORD = "uncommon11"`, applied automatically whenever the
@@ -6653,6 +6654,51 @@ refused client) and stays shut.
 Discoverability is deliberate, because a refusal the user can't act on is just
 a wall: `EXTERNAL_HOWTO` is defined once and quoted in all three places, so the
 instructions can't drift apart.
+
+### The password: best in a file
+
+Until 2026-12-17 the password came only from `--external-password` or
+`ORCH2_EXTERNAL_PASSWORD`, and a command line is readable by every process on
+the machine (`Win32_Process`, `ps`). Now four sources, the first given winning
+(`config._launch_external_password`):
+
+1. `--external-password PW`
+2. `--external-password-file PATH` (both flags at once is an argparse error:
+   one mutually exclusive group)
+3. `ORCH2_EXTERNAL_PASSWORD`
+4. `ORCH2_EXTERNAL_PASSWORD_FILE`
+
+A blank flag is given, and means no password; a blank variable is not given,
+as an empty one is unset in a shell. The `Config` carries the winner and only
+it: `external_password` (the value, kept out of `repr`) or
+`external_password_file`, made absolute at parse time against the directory
+the launch runs in, since the hub changes directory later (`/cwd`) and hands
+the path on (below).
+
+`_resolve_external_auth` reads the file, and only when the switch is on
+(`_configured_password`, `_read_password_file`). The file holds the password
+and nothing else: UTF-8, a BOM allowed, or UTF-16 with a BOM, which Windows
+PowerShell 5's `>` writes. Whitespace around it, the newline an editor ends it
+with included, is not part of it, as for the flag. A file that cannot be read,
+is not text, is empty or holds more than one line is **no password**: the
+policy is refused, never a guess at one, and the warning's first line says
+why, naming the file but never quoting it ("external access is ON but its
+password file X is empty — refusing all non-LAN connections"). On POSIX a
+file its group or others can read gets a `caution` in the policy, logged at
+startup as a `SECURITY:` warning with the `chmod 600` that fixes it
+(`_password_file_caution`); on Windows the mode bits say nothing of who may
+read a file, and its ACL is not checked.
+
+The file is read **once**, at startup (`build_app`). `/status` reports that
+reading, which `build_app` hands to `commands.hub_external_auth`. It used to
+resolve the policy again, through `import server` -- which in a running hub,
+whose module is `__main__`, loaded a second copy of `server.py` -- and would
+now have re-read a file that may have changed since: a password rotated in
+the file takes effect at the next start or ⟳ Restart, and `/status` says what
+is enforced until then.
+
+Tests: `tests/test_external_password.py`; mutation targets `extpass-config`,
+`extpass-server` and `extpass-commands`.
 
 ### Only a wrong password is a failed attempt
 

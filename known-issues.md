@@ -84,7 +84,7 @@ was changed in it: the running hub writes to it. Scrub those lines, or
 delete the file, once that hub has stopped -- and change the password if
 the file has been anywhere but this machine.
 
-## The external password comes only from the command line or an inherited environment variable — OPEN, the user's decision (2026-12-17)
+## The external password comes only from the command line or an inherited environment variable — PARTLY FIXED: a file (2026-12-17)
 
 `server._resolve_external_auth` takes the password from
 `--external-password`, else `ORCH2_EXTERNAL_PASSWORD`; there is no file
@@ -99,6 +99,16 @@ environment after reading it, as `ANTHROPIC_API_KEY` is; and take it from a
 file (`--external-password-file`, readable by the user alone), handing it
 to a detached child or a restart in its environment rather than its
 command line.
+
+* Fixed: the file. `--external-password-file` / `ORCH2_EXTERNAL_PASSWORD_FILE`
+  name a file holding it, read once at startup; one that is missing,
+  unreadable, empty or more than one line is no password, and the warning
+  says which. `/status` reports what the hub read rather than reading again
+  (it went through `import server`, a second copy of the module in a running
+  hub). design.md §9, "The password: best in a file"; tests
+  `tests/test_external_password.py`.
+* Open: the variable is still inherited, and the hand-off still puts the
+  password on the next hub's command line.
 
 ## A detached hub's command line said both --no-auto-shutdown and --auto-shutdown — FIXED (2026-12-17)
 

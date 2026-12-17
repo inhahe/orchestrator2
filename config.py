@@ -196,12 +196,16 @@ DEFAULT_PORT = 8420
 # Two independent knobs, because "on with no password" has to be a *refusal*
 # rather than an accident:
 #   * ``--external-access on|off`` / ``ORCH2_EXTERNAL_ACCESS`` -- the switch.
-#   * ``--external-password PW``   / ``ORCH2_EXTERNAL_PASSWORD`` -- the secret.
+#   * the secret: ``--external-password-file PATH`` / ``ORCH2_EXTERNAL_PASSWORD_FILE``
+#     (a file holding it), or ``--external-password PW`` / ``ORCH2_EXTERNAL_PASSWORD``
+#     (see _launch_external_password for which wins).
 # On + a password  -> allowed.  On + no password -> warned, and kept disabled.
 # Off (the default) -> blocked, quietly; that is the intended state.
 # LAN/loopback clients never need either.
 EXTERNAL_ACCESS_CHOICES = ("on", "off")
 DEFAULT_EXTERNAL_ACCESS = "off"
+EXTERNAL_PASSWORD_ENV = "ORCH2_EXTERNAL_PASSWORD"
+EXTERNAL_PASSWORD_FILE_ENV = "ORCH2_EXTERNAL_PASSWORD_FILE"
 
 # ---------------------------------------------------------------------------
 # Model / context-window helpers
@@ -662,7 +666,12 @@ class Config:
     # Idle teardown when the last viewer was mobile; 0 = never.
     mobile_idle_timeout: int = 0    # secs a viewer-less session lingers before teardown
     standalone: bool = False           # don't reuse a running hub; force a separate server
-    external_password: str | None = None  # non-LAN password; None = unspecified (→ env var); "" = no password
+    # The non-LAN password as this launch was given it: the value itself, or
+    # the file holding it (absolute), never both (_launch_external_password).
+    # None = not given; a blank value = no password.  The value is kept out
+    # of repr() so no log line can carry it.
+    external_password: str | None = field(default=None, repr=False)
+    external_password_file: str | None = None
     external_access: str | None = None    # "on"/"off"; None = unspecified (→ env var, else off)
     # Opening a session whose last turn was cut off finishes that turn by
     # itself.  Off: the tab says it was cut off and waits (see
@@ -717,6 +726,31 @@ def _launch_agent_name(flag: str | None) -> str | None:
     """
     env = os.environ.pop("ORCH2_AGENT_NAME", None)
     return (flag or "").strip() or (env or "").strip() or None
+
+
+def _launch_external_password(flag: str | None,
+                              file_flag: str | None) -> tuple[str | None, str | None]:
+    """The non-LAN password as this launch was given it -- ``(value, None)``,
+    ``(None, file)`` or ``(None, None)`` -- from the first given of
+    ``--external-password``, ``--external-password-file``,
+    ``ORCH2_EXTERNAL_PASSWORD`` and ``ORCH2_EXTERNAL_PASSWORD_FILE``.  The file
+    is made absolute here, against the directory the launch runs in: the hub
+    changes directory later, and hands the path to the hubs it starts.
+
+    *flag* and *file_flag* are the two flags as argparse gave them (None: not
+    given).  A blank flag is given, and means no password; a blank variable is
+    not, as an empty one is unset in a shell.
+    """
+    env_value = os.environ.get(EXTERNAL_PASSWORD_ENV)
+    env_file = os.environ.get(EXTERNAL_PASSWORD_FILE_ENV)
+    if flag is not None:
+        return flag, None
+    if file_flag is None and (env_value or "").strip():
+        return env_value, None
+    path = file_flag if file_flag is not None else (env_file or "").strip()
+    if not path.strip():
+        return None, None
+    return None, os.path.abspath(path)
 
 
 def _parse_labels(pairs: list[str] | None) -> dict[str, str]:
@@ -1339,21 +1373,42 @@ def parse_args(argv: list[str] | None = None) -> Config:
         help=(
             "Allow connections from outside the LAN.  Default: off — public "
             "IPs are refused outright.  Turning it on ALSO requires a password "
-            "(--external-password / ORCH2_EXTERNAL_PASSWORD); on without one is "
+            "(--external-password-file or --external-password); on without one is "
             "refused with a warning rather than left open.  Falls back to the "
             "ORCH2_EXTERNAL_ACCESS env var when omitted.  Private/loopback "
             "clients are unaffected and never need a password."
         ),
     )
-    ap.add_argument(
+    # Two ways of giving one password: both at once is a mistake.
+    password_flags = ap.add_mutually_exclusive_group()
+    password_flags.add_argument(
+        "--external-password-file",
+        default=None,
+        metavar="PATH",
+        help=(
+            "A file holding the password for non-LAN access, required by "
+            "--external-access on: the password and nothing else, as UTF-8 "
+            "text (whitespace around it, the newline after it included, does "
+            "not count).  Read at startup.  Better "
+            "than --external-password, which puts the password on the command "
+            "line, where every process on the machine can read it.  Keep the "
+            "file where only you can read it.  Falls back to the "
+            "ORCH2_EXTERNAL_PASSWORD_FILE env var.  A file that is missing, "
+            "unreadable or empty is no password: external access is refused."
+        ),
+    )
+    password_flags.add_argument(
         "--external-password",
         default=None,
         help=(
             "Password for non-LAN access, required by --external-access on.  "
             "Connections from private/loopback IPs are always allowed; public "
             "IPs need HTTP Basic Auth with this password (leave the username "
-            "blank).  Falls back to the ORCH2_EXTERNAL_PASSWORD env var.  There "
-            "is no built-in default: a shipped password is not a secret."
+            "blank).  On the command line any process on the machine can read "
+            "it: --external-password-file is better.  Falls back to the "
+            "ORCH2_EXTERNAL_PASSWORD env var, which wins over "
+            "ORCH2_EXTERNAL_PASSWORD_FILE.  There is no built-in default: a "
+            "shipped password is not a secret."
         ),
     )
     ap.add_argument(
@@ -1399,6 +1454,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
     if compact_at is None:
         compact_at = default_compact_at(args.model)
     no_compact = True if args.no_compact is None else args.no_compact
+    external_password, external_password_file = _launch_external_password(
+        args.external_password, args.external_password_file)
 
     return Config(
         initial_prompt=args.initial_prompt,
@@ -1458,7 +1515,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
         session_idle_timeout=args.session_idle_timeout,
         mobile_idle_timeout=args.mobile_idle_timeout,
         standalone=args.standalone,
-        external_password=args.external_password,
+        external_password=external_password,
+        external_password_file=external_password_file,
         external_access=args.external_access,
         resume_interrupted_turn=args.resume_interrupted_turn,
         resume_after_limit=bool(args.resume_after_limit),
