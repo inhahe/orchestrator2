@@ -11,15 +11,16 @@ Logged 2026-12-16 (known-issues.md): a session switched with ``/model`` or
 ``state.session_settings`` says what they are, for the move and the limit
 record alike; the move's own tests are in test_move_stops_original.py.
 
-Of the model, effort and thinking, only what the session was given for
-itself (``state.own_settings``): what it takes from the hub, the runtime
+Of the model, effort, thinking and bell set, only what the session was given
+for itself (``state.own_settings``): what it takes from the hub, the runtime
 opened from it takes from the hub too, rather than keep the hub's of the
-day as its own.  Those three are also kept by the session's id
+day as its own.  Those four are also kept by the session's id
 (test_settings_per_session.py), so the limit record no longer holds them.
 
 "None" has to be said: a session put on the CLI's own default model or effort
-hands on ``"auto"``, which opens the runtime with none, where saying nothing
-would have it take the hub's.
+hands on ``"auto"``, and one whose bell rings on nothing ``"none"``, which
+opens the runtime with none, where saying nothing would have it take the
+hub's.
 """
 
 from __future__ import annotations
@@ -50,7 +51,7 @@ def test_what_the_sessions_own_commands_made_them():
                      "--cli-path", "C:/cc/claude.exe")
     give_setting(st, "model", "claude-fable-5")           # /model
     give_setting(st, "effort", "xhigh")                   # /effort
-    st.bell_events = {"turn-done", "interrupt"}           # /bell
+    give_setting(st, "bell_on", "turn-done interrupt")    # /bell
     give_setting(st, "thinking", "off")                   # /thinking off
 
     got = session_settings(st, cfg)
@@ -66,7 +67,7 @@ def test_none_is_said():
     give_setting(st, "model", "auto")
     give_setting(st, "effort", "auto")
     give_setting(st, "thinking", "on")
-    st.bell_events = set()
+    give_setting(st, "bell_on", "none")
 
     got = session_settings(st, cfg)
     assert (got["model"], got["effort"], got["bell_on"]) == ("auto", "auto", "none")
@@ -76,10 +77,11 @@ def test_none_is_said():
 
 def test_what_it_takes_from_the_hub_is_left_to_the_hub():
     st, cfg = _state("--model", "claude-opus-5-5", "--effort", "high",
-                     "--no-thinking")
+                     "--no-thinking", "--bell", "none")
 
     got = session_settings(st, cfg)
-    assert (got["model"], got["effort"], got["thinking"]) == (None, None, None)
+    assert (got["model"], got["effort"], got["thinking"], got["bell_on"]) == (
+        None, None, None, None)
 
 
 def test_a_state_without_them_hands_on_the_hubs():
@@ -109,23 +111,26 @@ def test_auto_is_no_model_and_no_effort(given):
 
 def test_a_runtime_opened_with_auto_takes_none_of_the_hubs(monkeypatch, tmp_path):
     """The hub runs on --model and --effort of its own; a session that ran
-    on neither opens on neither."""
+    on neither opens on neither, and one that rang on nothing rings on
+    nothing."""
     monkeypatch.setattr(server, "config", parse_args(
         ["--model", "claude-opus-5-5", "--effort", "high"]))
+    monkeypatch.setattr(server, "runtimes", {})
     seen = {}
 
-    def stop(cfg):
-        seen["cfg"] = cfg
+    def stop(cfg, st, _broadcast):
+        seen.update(cfg=cfg, st=st)
         raise RuntimeError("stop here")
 
-    monkeypatch.setattr(server, "init_state_from_config", stop)
+    monkeypatch.setattr(server, "_new_bridge", stop)
     with pytest.raises(RuntimeError):
         asyncio.run(server._create_runtime(
             cwd=str(tmp_path), no_continue=True, model="auto", effort="auto",
             bell_on="none", thinking="off"))
-    st = init_state_from_config(seen["cfg"])
+    st = seen["st"]
     assert st.model is None and st.effort is None and st.bell_events == set()
     assert st.thinking_enabled is False
+    assert session_settings(st, seen["cfg"])["bell_on"] == "none"
 
 
 @pytest.mark.parametrize("hub, given, on", [

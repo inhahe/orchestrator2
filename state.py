@@ -27,6 +27,7 @@ from config import (
     SESSION_OPTIONS,
     SUBSCRIPTION_RL_TYPES,
     Config,
+    bell_spec,
     model_context_window,
     parse_bell_events,
 )
@@ -722,9 +723,9 @@ class State:
     effort: str | None = None
     model: str | None = None
     active_model: str | None = None      # discovered from AssistantMessage.model
-    # Which of OWN_SETTINGS (model, effort, thinking) the session was given
-    # for itself -- by its launch, a slash command, or what was kept of them
-    # by its id -- rather than taking the hub's (give_setting).
+    # Which of OWN_SETTINGS (model, effort, thinking, bell set) the session
+    # was given for itself -- by its launch, a slash command, or what was kept
+    # of them by its id -- rather than taking the hub's (give_setting).
     given_settings: set[str] = field(default_factory=set)
 
     # Busy flags
@@ -970,20 +971,24 @@ def init_state_from_config(config: Config) -> State:
 
 
 #: The settings a session can be given for itself -- by its launch, by
-#: ``/model``, ``/effort`` and ``/thinking``, or by what was kept of them by
-#: its id -- rather than take the hub's ``--model``, ``--effort`` and
-#: ``--no-thinking``.  ``State.given_settings`` names those it has; they are
-#: kept by session id (``session.save_session_settings``), as its compaction
-#: is, and merged with its State before the CLI that resumes the id starts
-#: (``server._sync_session_settings``).
-OWN_SETTINGS = ("model", "effort", "thinking")
+#: ``/model``, ``/effort``, ``/thinking`` and ``/bell``, or by what was kept of
+#: them by its id -- rather than take the hub's ``--model``, ``--effort``,
+#: ``--no-thinking`` and ``--bell``.  ``State.given_settings`` names those it
+#: has; they are kept by session id (``session.save_session_settings``), as
+#: its compaction is, and merged with its State before the CLI that resumes
+#: the id starts (``server._sync_session_settings``).  Named as
+#: ``_create_runtime``'s arguments are, which a runtime opened from the
+#: session is given them by (``session_settings``).
+OWN_SETTINGS = ("model", "effort", "thinking", "bell_on")
 
 
 def own_settings(state: Any) -> dict[str, str]:
     """What *state*'s session was given for itself of ``OWN_SETTINGS``, by
     name, as said: ``model`` and ``effort``, ``"auto"`` for none;
-    ``thinking``, ``"on"`` or ``"off"``.  What it takes from the hub is left
-    out.  Read defensively: a state without the fields has none."""
+    ``thinking``, ``"on"`` or ``"off"``; ``bell_on``, the events its bell
+    rings on (``config.bell_spec``: ``"none"`` for none).  What it takes from
+    the hub is left out.  Read defensively: a state without the fields has
+    none."""
     given = getattr(state, "given_settings", None) or ()
     out: dict[str, str] = {}
     if "model" in given:
@@ -992,6 +997,8 @@ def own_settings(state: Any) -> dict[str, str]:
         out["effort"] = getattr(state, "effort", None) or "auto"
     if "thinking" in given:
         out["thinking"] = "on" if getattr(state, "thinking_enabled", True) else "off"
+    if "bell_on" in given:
+        out["bell_on"] = bell_spec(getattr(state, "bell_events", set()))
     return out
 
 
@@ -999,8 +1006,9 @@ def give_setting(state: State, name: str, value: str) -> None:
     """Give *state*'s session *value* for its setting *name*, one of
     ``OWN_SETTINGS``, as its own: over the hub's, and kept by its id.
     *value* as said: a model or an effort level, ``"auto"`` for none (the
-    CLI's own default); ``"on"`` or ``"off"`` for thinking.  The CLI takes
-    it when it next starts."""
+    CLI's own default); ``"on"`` or ``"off"`` for thinking; a bell spec, as
+    ``--bell`` takes it.  The CLI takes the first three when it next starts;
+    the bell set is read each time it might ring."""
     put_setting(state, name, value)
     state.given_settings.add(name)
 
@@ -1015,6 +1023,8 @@ def put_setting(state: State, name: str, value: str) -> None:
         state.effort = None if value == "auto" else value
     elif name == "thinking" and value in ("on", "off"):
         state.thinking_enabled = value == "on"
+    elif name == "bell_on" and isinstance(value, str) and value.strip():
+        state.bell_events = parse_bell_events(value)
     else:
         raise ValueError(f"{name}={value!r} is no setting of a session's own")
 
@@ -1032,28 +1042,23 @@ def settings_merged_for(state: Any) -> str | None:
 def session_settings(state: State, config: Config) -> dict[str, str | None]:
     """What the session of *state* and *config* runs with of its own -- so
     that a runtime opened from it runs as it did, and not on the hub's
-    ``--cli-path`` and ``--bell``, nor its ``--model``, ``--effort`` and
-    ``--no-thinking`` where the session has its own: the copy ``/move``
-    makes, the original a failed move reopens, and a session the hub reopens
-    when its usage limit resets (``limit_resume.SETTINGS``: those of these
-    that are not kept by the session's id anyway).
+    ``--cli-path``, nor its ``--model``, ``--effort``, ``--no-thinking`` and
+    ``--bell`` where the session has its own: the copy ``/move`` makes, the
+    original a failed move reopens, and a session the hub reopens when its
+    usage limit resets (``limit_resume.SETTINGS``: those of these that are
+    not kept by the session's id anyway).
 
-    By ``_create_runtime``'s argument names: ``model``, ``effort`` and
-    ``thinking``, what the session was given for itself (``own_settings``:
-    ``"auto"`` for no model or effort, which must be said, as unsaid the
-    hub's would be taken), None for what it takes from the hub, which the
-    runtime opened from it takes too; ``cli_path``, the Claude Code binary,
-    or None for the bundled one (a session has the hub's unless its launch
-    gave one); ``bell_on``, the set ``/bell`` made, ``"none"`` for none.
-    Read defensively, as ``/move`` reads the rest: what a state does not
-    have is None, the hub's."""
+    By ``_create_runtime``'s argument names: each of ``OWN_SETTINGS``, what
+    the session was given for itself (``own_settings``: ``"auto"`` for no
+    model or effort, ``"none"`` for no bell, which must be said, as unsaid
+    the hub's would be taken), None for what it takes from the hub, which
+    the runtime opened from it takes too; ``cli_path``, the Claude Code
+    binary, or None for the bundled one (a session has the hub's unless its
+    launch gave one).  Read defensively, as ``/move`` reads the rest: what a
+    state does not have is None, the hub's."""
     own = own_settings(state)
-    bells = getattr(state, "bell_events", None)
-    return {"model": own.get("model"),
-            "effort": own.get("effort"),
-            "cli_path": getattr(config, "cli_path", None),
-            "bell_on": None if bells is None else " ".join(sorted(bells)) or "none",
-            "thinking": own.get("thinking")}
+    return {**{name: own.get(name) for name in OWN_SETTINGS},
+            "cli_path": getattr(config, "cli_path", None)}
 
 
 def bg_row_kept(state: State, info: dict[str, Any]) -> bool:

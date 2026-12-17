@@ -1435,21 +1435,22 @@ def save_session_compaction_soon(session_id: str, compact_at: int | None,
                   config_dir)
 
 
-# What a session was given for itself of its model, effort and thinking
-# (``state.OWN_SETTINGS``) is kept by session id, as its compaction is, so that
-# it runs on them again when reopened without what gave them: from the session
-# list, by a hub restart, with /resume.  The record holds each only if the
-# session was given it, as said: a model or effort level, "auto" for none;
-# "on" or "off" for thinking.
+# What a session was given for itself of its model, effort, thinking and bell
+# set (``state.OWN_SETTINGS``) is kept by session id, as its compaction is, so
+# that it runs on them again when reopened without what gave them: from the
+# session list, by a hub restart, with /resume.  The record holds each only if
+# the session was given it, as said: a model or effort level, "auto" for none;
+# "on" or "off" for thinking; the bell's events as ``config.bell_spec`` says
+# them, "none" for none.
 
 
 def load_session_settings(session_id: str,
                           config_dir: str | None = None) -> dict[str, str]:
     """What ``save_session_settings`` kept of *session_id*'s own model,
-    effort and thinking, by name; what it never had, or a value none of them
-    can have, is left out."""
+    effort, thinking and bell set, by name; what it never had, or a value
+    none of them can have, is left out."""
     rec = _load_session_record("settings", session_id, config_dir) or {}
-    out = {name: rec[name].strip() for name in ("model", "effort")
+    out = {name: rec[name].strip() for name in ("model", "effort", "bell_on")
            if isinstance(rec.get(name), str) and rec[name].strip()}
     if rec.get("thinking") in ("on", "off"):
         out["thinking"] = rec["thinking"]
@@ -1459,9 +1460,10 @@ def load_session_settings(session_id: str,
 def save_session_settings(session_id: str, settings: dict[str, str],
                           config_dir: str | None = None) -> None:
     """Keep *settings* -- the whole of what *session_id* was given for itself
-    of its model, effort and thinking, by name, as said -- as its record.
-    The caller holds the whole of it (the session's state, merged with the
-    record when the session got its id), so nothing is read back here."""
+    of its model, effort, thinking and bell set, by name, as said -- as its
+    record.  The caller holds the whole of it (the session's state, merged
+    with the record when the session got its id), so nothing is read back
+    here."""
     _save_session_record("settings", session_id, dict(settings), config_dir)
 
 
@@ -1472,8 +1474,8 @@ def save_session_settings_soon(session_id: str, settings: dict[str, str],
 
 
 def keep_own_settings(state: Any, config_dir: str | None) -> None:
-    """Keep what *state*'s session was given for itself of its model, effort
-    and thinking by its id, in its account *config_dir*, for when it is
+    """Keep what *state*'s session was given for itself of its model, effort,
+    thinking and bell set by its id, in its account *config_dir*, for when it is
     opened again -- once what was kept before has been merged into it
     (``state.settings_merged_for``); until then that merge keeps it."""
     sid = settings_merged_for(state)

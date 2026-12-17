@@ -21,6 +21,7 @@ from config import (
     EFFORT_CHOICES,
     SLASH_COMMANDS,
     Config,
+    bell_spec,
     compaction_env,
     get_known_models,
     model_cache_age,
@@ -30,6 +31,7 @@ from state import (
     State,
     api_key_source_name,
     billed_to_api_key,
+    give_setting,
     session_compaction,
     set_session_option,
     state_to_status_dict,
@@ -38,6 +40,7 @@ from session import (
     read_session_title,
     render_session_markdown,
     keep_own_compaction,
+    keep_own_settings,
     write_session_title,
 )
 import auth
@@ -956,7 +959,7 @@ def _cmd_recycle_show(payload: str, state: State, config: Config) -> CommandResu
     )
 
 
-def _cmd_bell(payload: str, state: State, _config: Config) -> CommandResult:
+def _cmd_bell(payload: str, state: State, config: Config) -> CommandResult:
     """View or change which events ring the bell.
 
     Semantics:
@@ -967,6 +970,10 @@ def _cmd_bell(payload: str, state: State, _config: Config) -> CommandResult:
       /bell +<e>              — add to current set (preserve others)
       /bell -<e>              — remove from current set
       Mixed +/- tokens use modify mode; bare names in mixed mode add.
+
+    A set it makes is the session's own (``state.give_setting``), kept by
+    its id like ``/model``'s, over the hub's ``--bell``.  One that names no
+    event it knows changes nothing and is not kept.
     """
     payload = (payload or "").strip()
     avail = ", ".join(sorted(BELL_EVENT_NAMES))
@@ -1018,13 +1025,17 @@ def _cmd_bell(payload: str, state: State, _config: Config) -> CommandResult:
         return CommandResult(messages=[_msg(_usage_message())])
 
     before = set(state.bell_events)
+    after = set(before)
     invalid: list[str] = []
+    # Whether the command named anything it knows: only then is the set it
+    # leaves the session's own.
+    named = True
 
     p = payload.lower()
     if p in ("all", "*"):
-        state.bell_events = set(BELL_EVENT_NAMES)
+        after = set(BELL_EVENT_NAMES)
     elif p in ("none", "off", "disable"):
-        state.bell_events = set()
+        after = set()
     else:
         # Tokenize, accepting both commas and whitespace as separators.
         tokens = [t for t in p.replace(",", " ").split() if t]
@@ -1050,9 +1061,10 @@ def _cmd_bell(payload: str, state: State, _config: Config) -> CommandResult:
                     invalid.append(tok)
                     continue
                 if op == "add":
-                    state.bell_events.add(name)
+                    after.add(name)
                 else:
-                    state.bell_events.discard(name)
+                    after.discard(name)
+            named = len(invalid) < len(tokens)
         else:
             # REPLACE mode — only the listed events stay on.
             new_set: set[str] = set()
@@ -1061,7 +1073,7 @@ def _cmd_bell(payload: str, state: State, _config: Config) -> CommandResult:
                     new_set.add(tok)
                 else:
                     invalid.append(tok)
-            if not new_set and invalid:
+            if not new_set:
                 return CommandResult(messages=[_msg(
                     f"bell: no valid events in '{payload}'\n"
                     f"  unknown: {', '.join(invalid)}\n"
@@ -1069,9 +1081,11 @@ def _cmd_bell(payload: str, state: State, _config: Config) -> CommandResult:
                     f"  (use /bell none to disable the bell entirely)",
                     level="error",
                 )])
-            state.bell_events = new_set
+            after = new_set
 
-    after = set(state.bell_events)
+    if named:
+        give_setting(state, "bell_on", bell_spec(after))
+        keep_own_settings(state, getattr(config, "config_dir", None))
     added = sorted(after - before)
     removed = sorted(before - after)
     current_str = ", ".join(sorted(after)) or "(none -- bell disabled)"

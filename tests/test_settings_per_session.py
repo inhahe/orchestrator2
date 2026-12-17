@@ -1,6 +1,7 @@
-"""A session's own model, effort and thinking, kept by its id.
+"""A session's own model, effort, thinking and bell set, kept by its id.
 
-``/model``, ``/effort`` and ``/thinking`` change what one session runs on.
+``/model``, ``/effort``, ``/thinking`` and ``/bell`` change what one session
+runs on, and how it calls you.
 Until 2026-12-16 a session reopened -- from the session list, by a hub
 restart, with ``/resume`` -- came back on the hub's ``--model``, ``--effort``
 and ``--no-thinking``.  Now what a session is given for itself, by its launch
@@ -82,7 +83,8 @@ def test_what_it_takes_from_the_hub_is_not_its_own():
 
 def test_there_is_nothing_else_to_give():
     st = State()
-    for name, value in (("bell", "none"), ("thinking", "sideways")):
+    for name, value in (("bell", "none"), ("thinking", "sideways"), ("bell_on", " "),
+                        ("cli_path", "C:/cc/claude.exe")):
         try:
             give_setting(st, name, value)
         except ValueError:
@@ -240,8 +242,8 @@ def test_what_no_setting_can_be_is_left_out(monkeypatch, tmp_path):
     """A record is read from disk: what it says that no setting can be does
     not stop the session opening."""
     _cfg, st = _new_runtime(monkeypatch, tmp_path, ["--no-thinking"], resume="S1",
-                            unkept_settings={"thinking": "maybe", "bell_on": "none",
-                                             "effort": ""})
+                            unkept_settings={"thinking": "maybe", "effort": "",
+                                             "cli_path": "C:/cc/claude.exe"})
 
     assert (st.thinking_enabled, st.effort, own_settings(st)) == (False, None, {})
 
@@ -581,3 +583,165 @@ def test_a_refused_effort_likewise():
 
     assert st.effort is None
     assert load_session_settings(SID) == {"effort": "auto"}
+
+
+# --- The bell set, kept like the rest -------------------------------------------------
+#
+# Until 2026-12-16 a session's /bell set was lost when it was reopened, and a
+# launch that joined the hub without --bell put the default set back even on a
+# session open already.  Now it is one of the session's own settings: kept
+# when the session sets it, and only then; a launch's --bell for the session
+# wins over what it kept, which wins over the hub's.
+
+def test_bell_is_kept_by_the_sessions_id():
+    br, st, sent, connects = _merged_bridge()
+
+    commands._cmd_bell("turn-done interrupt", st, br.config)
+
+    assert st.bell_events == {"turn-done", "interrupt"}
+    assert load_session_settings(SID) == {"bell_on": "interrupt turn-done"}
+    assert not connects, "a bell set needs no new CLI"
+
+
+def test_bell_none_is_kept_as_none():
+    """Not as nothing: the hub's would then come back on the next reopen."""
+    br, st, sent, connects = _merged_bridge()
+
+    commands._cmd_bell("none", st, br.config)
+
+    assert load_session_settings(SID) == {"bell_on": "none"}
+
+
+def test_bell_changed_by_plus_and_minus_is_kept_whole():
+    br, st, sent, connects = _merged_bridge()
+    st.bell_events = {"turn-done", "bg-done"}            # the hub's
+
+    commands._cmd_bell("+interrupt -bg-done", st, br.config)
+
+    assert load_session_settings(SID) == {"bell_on": "interrupt turn-done"}
+
+
+def test_a_bell_command_that_names_nothing_it_knows_keeps_nothing():
+    br, st, sent, connects = _merged_bridge()
+
+    commands._cmd_bell("+ringing", st, br.config)
+    commands._cmd_bell("ringing", st, br.config)          # refused, said
+    commands._cmd_bell("", st, br.config)                 # only shows it
+
+    assert own_settings(st) == {}
+    assert not session._session_record_file("settings", SID, None).exists()
+
+
+def test_bell_set_before_the_merge_is_kept_by_it():
+    cfg = parse_args([])
+    st = init_state_from_config(cfg)
+
+    commands._cmd_bell("rate-hit", st, cfg)
+
+    assert load_session_settings(SID) == {}
+    _got_id(SID, cfg, st)
+    assert load_session_settings(SID) == {"bell_on": "rate-hit"}
+
+
+def test_a_session_reopened_rings_as_it_did(monkeypatch, tmp_path):
+    save_session_settings(SID, {"bell_on": "none"})
+    cfg, st = _new_runtime(monkeypatch, tmp_path, ["--bell", "all"], resume=SID)
+    assert st.bell_events, "the hub's, until the record is merged"
+
+    _got_id(SID, cfg, st)
+
+    assert st.bell_events == set()
+    assert own_settings(st) == {"bell_on": "none"}
+
+
+def test_a_launchs_bell_beats_what_was_kept_and_is_kept(monkeypatch, tmp_path):
+    save_session_settings(SID, {"bell_on": "none", "model": FABLE})
+    cfg, st = _new_runtime(monkeypatch, tmp_path, [], resume=SID, bell_on="rate-hit")
+
+    _got_id(SID, cfg, st)
+
+    assert st.bell_events == {"rate-hit"} and st.model == FABLE
+    assert load_session_settings(SID) == {"bell_on": "rate-hit", "model": FABLE}
+
+
+def test_the_hubs_bell_is_not_kept_as_the_sessions(monkeypatch, tmp_path):
+    cfg, st = _new_runtime(monkeypatch, tmp_path, ["--bell", "none"])
+    assert st.bell_events == set()
+
+    _got_id("S8", cfg, st)
+
+    assert not session._session_record_file("settings", "S8", None).exists()
+
+
+def test_a_new_transcript_keeps_the_bell_under_its_new_id(monkeypatch, tmp_path):
+    cfg, st = _new_runtime(monkeypatch, tmp_path, [])
+    _got_id("S1", cfg, st)
+    commands._cmd_bell("interrupt", st, cfg)
+
+    _got_id("S2", cfg, st)                                # /clear
+
+    assert load_session_settings("S2") == {"bell_on": "interrupt"}
+
+
+def test_a_launch_onto_an_open_session_gives_and_keeps_its_bell(monkeypatch):
+    """No reconnect: the bell set is read each time it might ring."""
+    st, br = _open_session(monkeypatch, {"bell_on": "interrupt"})
+
+    assert st.bell_events == {"interrupt"}
+    assert own_settings(st) == {"bell_on": "interrupt"}
+    assert load_session_settings("S1") == {"bell_on": "interrupt"}
+    assert br.event_queue.empty()
+
+
+def test_a_launch_without_bell_leaves_the_open_sessions(monkeypatch):
+    """Before, a launch that joined the hub always handed over a bell set --
+    the default, when it was given none -- and it went over the session's
+    own /bell."""
+    hub = parse_args([])
+    st = init_state_from_config(hub)
+    st.session_id = st._settings_merged = "S1"
+    commands._cmd_bell("none", st, hub)                   # /bell none
+    br = types.SimpleNamespace(event_queue=asyncio.Queue(), config=hub)
+    rt = types.SimpleNamespace(rid="R1", state=st, config=hub, bridge=br)
+    monkeypatch.setattr(server, "runtimes", {"R1": rt})
+    monkeypatch.setattr(server, "config", hub)
+    monkeypatch.setattr(server, "_session_to_open", lambda *a, **k: "S1")
+    launch = server._hub_launch_kwargs(parse_args(["--resume", "S1"]), None)
+
+    asyncio.run(server.api_session_launch(launch))
+
+    assert st.bell_events == set() and own_settings(st) == {"bell_on": "none"}
+
+
+def test_a_launch_that_joins_a_hub_hands_over_only_a_bell_it_was_given():
+    assert server._hub_launch_kwargs(parse_args([]), None)["bell_on"] is None
+    assert server._hub_launch_kwargs(parse_args(["--bell", "none"]), None)["bell_on"] == "none"
+    assert server._hub_launch_kwargs(
+        parse_args(["--bell", "turn-done", "interrupt"]), None)["bell_on"] == "turn-done interrupt"
+
+
+def test_the_hubs_launch_gives_its_session_its_bell():
+    cfg = parse_args(["--bell", "rate-hit"])
+    st = init_state_from_config(cfg)
+
+    server._launch_settings_to_state(cfg, st)
+
+    assert own_settings(st) == {"bell_on": "rate-hit"}
+
+
+def test_but_a_bell_left_to_the_default_is_not_given():
+    cfg = parse_args([])
+    st = init_state_from_config(cfg)
+
+    server._launch_settings_to_state(cfg, st)
+
+    assert own_settings(st) == {}
+
+
+def test_nor_a_restarts_replacements_bell():
+    cfg = parse_args(["--bell", "rate-hit", "--wait-port"])
+    st = init_state_from_config(cfg)
+
+    server._launch_settings_to_state(cfg, st)
+
+    assert own_settings(st) == {} and st.bell_events == {"rate-hit"}

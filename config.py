@@ -528,6 +528,13 @@ def parse_bell_events(spec: str) -> set[str]:
     return {tok for tok in tokens if tok in BELL_EVENT_NAMES}
 
 
+def bell_spec(events: set[str]) -> str:
+    """The spec ``parse_bell_events`` reads back as exactly *events*: their
+    names, sorted, or ``"none"`` for no event -- what a session's own bell set
+    is kept and handed on as."""
+    return " ".join(sorted(events)) or "none"
+
+
 # ---------------------------------------------------------------------------
 # Config dataclass
 # ---------------------------------------------------------------------------
@@ -607,8 +614,12 @@ class Config:
     # Closing a tab whose session is not resting idle asks first (--confirm-close).
     confirm_close: bool = False
 
-    # Bell
+    # Bell.  ``bell_on`` is the hub's default for every session it opens;
+    # given (``bell_on_given``), it is also the own bell set of the session
+    # the launch opens, which a launch that joins a hub hands over only then
+    # (as ``compact_at_given``).
     bell_on: str = DEFAULT_BELL_EVENTS
+    bell_on_given: bool = False
 
     # CLI memory recycling.
     #
@@ -1422,11 +1433,13 @@ def parse_args(argv: list[str] | None = None) -> Config:
         collapse_threshold=max(1, args.collapse_threshold),
         max_dom_messages=max(0, args.max_dom_messages),
         confirm_close=bool(args.confirm_close),
+        # A list when given (nargs="+"); the default, a string, when not.
         bell_on=(
             " ".join(args.bell_on)
             if isinstance(args.bell_on, list)
             else args.bell_on
         ),
+        bell_on_given=isinstance(args.bell_on, list),
         append_system_prompt=args.append_system_prompt,
         mcp_config=args.mcp_config,
         auto_reconnect=args.auto_reconnect,

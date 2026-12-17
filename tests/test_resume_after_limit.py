@@ -445,13 +445,12 @@ def test_with_no_prompt_to_repeat_there_is_no_block():
 def test_a_record_round_trips_and_is_cleared(tmp_path):
     limit_resume.save(str(tmp_path), SID, due_at=RESET + 60, resets_at=RESET,
                       settings={"model": "claude-opus-5-5", "effort": "max",
-                                "bell_on": "none", "cli_path": None})
+                                "bell_on": "none", "cli_path": "C:/cc/claude.exe"})
     rec = limit_resume.load(str(tmp_path), SID)
     assert rec["due_at"] == RESET + 60 and rec["session_id"] == SID
-    assert rec["bell_on"] == "none"
-    assert "cli_path" not in rec
+    assert rec["cli_path"] == "C:/cc/claude.exe"
     # Kept by the session's id instead (test_settings_per_session.py).
-    assert "model" not in rec and "effort" not in rec
+    assert "model" not in rec and "effort" not in rec and "bell_on" not in rec
     assert [r["session_id"] for r in limit_resume.iter_records()] == [SID]
     limit_resume.clear(str(tmp_path), SID)
     assert limit_resume.load(str(tmp_path), SID) is None
@@ -1343,34 +1342,36 @@ def _reopen(monkeypatch, rec, live=()):
 
 def test_a_due_session_is_reopened_as_it_ran(tmp_path, monkeypatch):
     """Review: it was reopened on the hub's model, effort and CLI.  Its own
-    model, effort and thinking it gets from what is kept by its id, when its
-    CLI starts (test_settings_per_session.py): passed here as they stood
-    when the record was written, they would undo a /model made since."""
+    model, effort, thinking and bell set it gets from what is kept by its id,
+    when its CLI starts (test_settings_per_session.py): passed here as they
+    stood when the record was written, they would undo a /model or /bell
+    made since."""
     limit_resume.save(str(tmp_path), SID, due_at=NOW - 5, resets_at=NOW - 65,
                       settings={"model": "claude-opus-5-5", "effort": "max",
                                 "cli_path": "C:/claude-new.exe", "bell_on": "none",
                                 "thinking": "off"})
     opened = _reopen(monkeypatch, limit_resume.load(str(tmp_path), SID))
     assert opened == [{"cwd": str(tmp_path), "resume": SID, "config_dir": None,
-                       "cli_path": "C:/claude-new.exe", "bell_on": "none",
+                       "cli_path": "C:/claude-new.exe",
                        "unkept_settings": {},
                        "resume_after_limit": True, "session_options": {}}]
     assert limit_resume.load(str(tmp_path), SID)["reopens"] == 1
 
 
 def test_a_record_from_before_the_store_reopens_it_as_it_ran(tmp_path, monkeypatch):
-    """A hub before 2026-12-16 kept the model, effort and thinking in the
-    record, and nothing by the session's id: it runs on them, but not as
-    its own -- they may have been the hub's then (review: given as its own,
-    they stayed the session's for good)."""
+    """A hub before 2026-12-16 kept the model, effort, thinking and bell set
+    in the record, and nothing by the session's id: it runs on them, but not
+    as its own -- they may have been the hub's then (review: given as its
+    own, they stayed the session's for good)."""
     limit_resume._store.save(str(tmp_path), SID, {
         "config_dir": None, "due_at": NOW - 5, "resets_at": int(NOW - 65),
         "reopens": 0, "attempts": 0, "model": "claude-opus-5-5", "effort": "max",
-        "thinking": "off", "session_options": {}})
+        "thinking": "off", "bell_on": "none", "session_options": {}})
     opened = _reopen(monkeypatch, limit_resume.load(str(tmp_path), SID))
     assert [kw["unkept_settings"] for kw in opened] == [
-        {"model": "claude-opus-5-5", "effort": "max", "thinking": "off"}]
-    assert "model" not in opened[0]
+        {"model": "claude-opus-5-5", "effort": "max", "thinking": "off",
+         "bell_on": "none"}]
+    assert "model" not in opened[0] and "bell_on" not in opened[0]
 
 
 def test_a_due_session_is_reopened_with_its_own_options(tmp_path, monkeypatch):
@@ -1494,9 +1495,8 @@ def test_the_retries_go_on_counting_across_a_reopen(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
-def test_the_record_keeps_the_attempts_and_the_bell(tmp_path, monkeypatch):
+def test_the_record_keeps_the_attempts(tmp_path, monkeypatch):
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
-    st.bell_events = set()                    # /bell none
 
     async def go():
         br._limit_attempts = 2
@@ -1507,7 +1507,6 @@ def test_the_record_keeps_the_attempts_and_the_bell(tmp_path, monkeypatch):
     asyncio.run(go())
     rec = limit_resume.load(str(tmp_path), SID)
     assert rec["attempts"] == 2
-    assert rec["bell_on"] == "none", "the launch's set, not the one /bell made"
 
 
 def test_the_record_leaves_the_model_to_the_sessions_id(tmp_path, monkeypatch):
@@ -1520,6 +1519,7 @@ def test_the_record_leaves_the_model_to_the_sessions_id(tmp_path, monkeypatch):
                         "--model", "claude-opus-5-5")
     give_setting(st, "model", "auto")
     give_setting(st, "thinking", "off")          # /thinking off
+    give_setting(st, "bell_on", "none")          # /bell none
 
     async def go():
         br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
@@ -1528,7 +1528,7 @@ def test_the_record_leaves_the_model_to_the_sessions_id(tmp_path, monkeypatch):
 
     asyncio.run(go())
     rec = limit_resume.load(str(tmp_path), SID)
-    assert not {"model", "effort", "thinking"} & set(rec)
+    assert not {"model", "effort", "thinking", "bell_on"} & set(rec)
 
 
 def test_the_record_keeps_the_sessions_own_options(tmp_path, monkeypatch):

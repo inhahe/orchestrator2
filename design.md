@@ -249,29 +249,38 @@ record speaks for it. The hub's own launch is its own session's: `/resume` and
 defaults. Ending a session's earlier compaction therefore takes `--no-compact`
 (or `/autocompact off`), not just dropping the flags.
 
-**A session's model, effort and thinking are kept the same way.** Until
-2026-12-16 they went back to the hub's `--model`, `--effort` and
-`--no-thinking` whenever a session was reopened. Now what a session is given
-for itself (`state.OWN_SETTINGS`; `State.given_settings` names which, and
-`state.give_setting` gives one) -- by a launch that opens it or lands on it
-(`_create_runtime`'s and `api_session_launch`'s `model`, `effort`,
-`thinking`; a launch that joins a hub hands over its `--no-thinking` too,
-which until 2026-12-16 was dropped), by `/model`, `/effort` and `/thinking`
-(`SDKBridge._take_setting`),
-or by its record -- is kept in `<account>/orchestrator2/settings/<id>.json`
-(`session.save_session_settings`), each only if given, as said: a model or a
-level, `auto` for none, which must be kept as `auto` or the hub's would come
-back; `on` or `off` for thinking. The same merge reads and writes both
-records, so the order of what wins is compaction's: what a launch gives the
-session, then what it kept, then the hub's. What a session takes from the
-hub is not kept as its own: kept, the hub's model of the day would stay the
-session's after the hub's changed. The hub's own launch gives its session
-its `--model`, `--effort` and `--no-thinking` too
+**A session's model, effort, thinking and bell set are kept the same way.**
+Until 2026-12-16 they went back to the hub's `--model`, `--effort`,
+`--no-thinking` and `--bell` whenever a session was reopened. Now what a
+session is given for itself (`state.OWN_SETTINGS`; `State.given_settings`
+names which, and `state.give_setting` gives one) -- by a launch that opens it
+or lands on it (`_create_runtime`'s and `api_session_launch`'s `model`,
+`effort`, `thinking`, `bell_on`; a launch that joins a hub hands over its
+`--no-thinking` too, which until 2026-12-16 was dropped), by `/model`,
+`/effort` and `/thinking` (`SDKBridge._take_setting`) and `/bell`
+(`commands._cmd_bell`), or by its record -- is kept in
+`<account>/orchestrator2/settings/<id>.json` (`session.save_session_settings`),
+each only if given, as said: a model or a level, `auto` for none, which must
+be kept as `auto` or the hub's would come back; `on` or `off` for thinking;
+the bell's events (`config.bell_spec`, `none` for none, for the same reason).
+The same merge reads and writes both records, so the order of what wins is
+compaction's: what a launch gives the session, then what it kept, then the
+hub's. What a session takes from the hub is not kept as its own: kept, the
+hub's model of the day would stay the session's after the hub's changed. The
+hub's own launch gives its session its `--model`, `--effort`, `--no-thinking`
+and a `--bell` it was given (`Config.bell_on_given`) too
 (`_launch_settings_to_state`), which are also the hub's defaults for every
 session it opens later -- so a ⟳ Restart, which runs the launch's command
 line again, cannot drop them as it drops the compaction flags; its
 replacement (`--wait-port`) instead does not take them as the resumed
-session's own, whose record speaks for it. A model the API refuses, or an
+session's own, whose record speaks for it. A launch that joins a hub hands
+over its `--bell` only when given, like `--compact-at`: until 2026-12-16 it
+always handed over a set, the default when it had none, which went over the
+`/bell` of a session open already. The bell set reaches the session at once
+(it is read each time the bell might ring), so a launch onto an open session
+that changes only it does not reconnect. `/move` and the reopen after a usage
+limit carry it through the same path as the model (`state.session_settings`,
+below), and the limit record no longer keeps it. A model the API refuses, or an
 effort level the CLI does not know, is let go of for `auto`, given as the
 session's own, so a reopen does not ask for it again -- not even when it was
 the hub's (§6). Writes made off the event loop go through
@@ -283,7 +292,7 @@ Each record is written under a lock of its own, so a write that retries a
 refused rename holds up no other session's.
 Tests: `tests/test_settings_per_session.py`; mutation targets
 `ownsettings-state`, `ownsettings-session`, `ownsettings-server`,
-`ownsettings-bridge`.
+`ownsettings-bridge`, `ownsettings-cmd` (`/bell`), `ownsettings-config`.
 
 **The CLI does the compacting; orchestrator2 only tells it where.** A session
 with auto-compact on starts its CLI with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set
@@ -1127,7 +1136,7 @@ the CLI does not know it ignores, warning on stderr ("Unknown --effort value
 'x' … Valid values: …"); `_on_sdk_stderr` spots that line
 (`_EFFORT_UNKNOWN_RE`), shows it in the tab, and sets the session back to
 `auto` — what the CLI is running at, given as the session's own and kept by
-its id (§4, "A session's model, effort and thinking are kept the same way"),
+its id (§4, "A session's model, effort, thinking and bell set are kept the same way"),
 so a reopen does not pass the level again — unless the user has since picked
 another level, which a warning from the CLI started before it does not undo. Through
 `on_effort_refused` the hub drops the level from the session's Config too
@@ -1251,9 +1260,11 @@ The `bell` message carries `session_id`/`session_title` for the same reason.
 And `--bell` is forwarded in the `/api/session/launch` payload: a launch that
 finds a hub already running never builds its own `Config`, so **any flag not in
 that payload is silently dropped** and the session inherits the hub process's
-value. `bell_on` joins `model`/`effort`/`config_dir` there, and is applied to an
-already-live runtime too (no reconnect needed — `bell_events` is read at ring
-time).
+value. `bell_on` joins `model`/`effort`/`config_dir` there -- when the launch
+was given one: the default filled in would undo the session's own `/bell` --
+and is applied to an already-live runtime too, as the session's own (§4, "A
+session's model, effort, thinking and bell set are kept the same way"; no
+reconnect needed — `bell_events` is read at ring time).
 
 One piece was deliberately **kept**: `session.py`'s prefix match on the old
 prompt text ("If you need input from me before continuing…"). History replay
@@ -3602,14 +3613,14 @@ about 30 ms each.
 **Closed while waiting.** The schedule is mirrored to
 `<hub account>/orchestrator2/limit-resumes/<cwd>__<sid>.json` (`cwd`,
 `session_id`, `config_dir`, `due_at`, `resets_at`, `reopens`, `attempts`, and
-the Claude Code binary and bell set it runs with (`limit_resume.SETTINGS`,
-of `state.session_settings`; the bell set `/bell` made, not the launch's) --
-and its own options, `session_options`
-(`config.SESSION_OPTIONS`, as it has them). Its model, effort and thinking are
-not in it: they are kept by the session's id, which the reopen reads like any
-other (§4), and kept here too, as they stood when the record was written,
-they would undo a `/model` made while the session waits. A record written
-before that store (2026-12-16) has them, and nothing is kept by its id yet,
+the Claude Code binary it runs with (`limit_resume.SETTINGS`, of
+`state.session_settings`) -- and its own options, `session_options`
+(`config.SESSION_OPTIONS`, as it has them). Its model, effort, thinking and
+bell set are not in it: they are kept by the session's id, which the reopen
+reads like any other (§4), and kept here too, as they stood when the record
+was written, they would undo a `/model` or `/bell` made while the session
+waits. A record written before that store (2026-12-16) has them, and nothing
+is kept by its id yet,
 so the reopen still runs on them -- but not as the session's own
 (`_create_runtime`'s `unkept_settings`): the record cannot say whether they
 were the session's or the hub's then, and given as its own they would stay
@@ -5049,11 +5060,11 @@ about how it does so matter:
   - *What it runs on*: its model, effort, Claude Code binary, bell set and
     extended thinking, as `/model`, `/effort`, `/bell`, `/thinking` and its
     launch left them, not the hub's
-    (`state.session_settings`; `auto` for no model or effort, which said
-    keeps the copy off the hub's). Of the model, effort and thinking only
-    what the session was given for itself, which the copy is given likewise
-    and keeps under its own id when it gets one (§4): what the original took
-    from the hub, the copy takes from the hub. Logged
+    (`state.session_settings`; `auto` for no model or effort, `none` for no
+    bell, which said keeps the copy off the hub's). Of the model, effort,
+    thinking and bell set only what the session was given for itself, which
+    the copy is given likewise and keeps under its own id when it gets one
+    (§4): what the original took from the hub, the copy takes from the hub. Logged
     2026-12-16: a session switched with `/model` went on in its copy on the
     hub's `--model`. The binary goes with the model, a session's own binary
     being for a model the bundled one refuses. A model the copy's account

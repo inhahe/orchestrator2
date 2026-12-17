@@ -538,18 +538,20 @@ def _valid(rec: Any) -> bool:
 _store = RecordStore(lambda: _state_dir(), _valid)
 
 #: The per-session settings a record keeps, so a session the hub reopens runs
-#: as it did -- on the Claude Code binary it had, ringing the bell it rang --
-#: and not on the hub's (``state.session_settings``, among whose keys these
-#: are).  Its own model, effort and thinking are kept by its id for every
-#: reopen (``session.save_session_settings``), and kept again here, as they
-#: stood when the record was written, they would undo a ``/model`` since.
-SETTINGS = ("cli_path", "bell_on")
+#: as it did -- on the Claude Code binary it had -- and not on the hub's
+#: (``state.session_settings``, among whose keys these are).  Its own model,
+#: effort, thinking and bell set are kept by its id for every reopen
+#: (``session.save_session_settings``), and kept again here, as they stood
+#: when the record was written, they would undo a ``/model`` or ``/bell``
+#: since.
+SETTINGS = ("cli_path",)
 
 #: What a record written before the per-session store (2026-12-16) keeps
 #: besides, which the store does not have for such a session: still passed on
 #: when there.  A record lasts at most MAX_AHEAD_S + LATE_S (8.5 days), so
-#: this can go once none from before then can be left (2026-12-25).
-SETTINGS_BEFORE_THE_STORE = ("model", "effort", "thinking")
+#: this can go once none from before then can be left (2026-12-25).  The bell
+#: set joined the store the same day, and its records end the same day.
+SETTINGS_BEFORE_THE_STORE = ("model", "effort", "thinking", "bell_on")
 
 
 def save(cwd: str, session_id: str | None, *, due_at: float, resets_at: float,

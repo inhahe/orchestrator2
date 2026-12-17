@@ -98,7 +98,6 @@ from config import (
     fetch_available_models,
     model_cache_age,
     parse_args,
-    parse_bell_events,
 )
 from state import (
     OWN_KEY_SOURCE,
@@ -425,12 +424,13 @@ async def _await_session_settings(sid: str, cfg: Config, st: Any) -> None:
 def _launch_settings_to_state(cfg: Config, st: Any) -> None:
     """Make what the hub's own launch gave (*cfg*, parsed from its command
     line) the own settings of the session that launch opens (*st*): its
-    compaction, and its ``--model``, ``--effort`` and ``--no-thinking`` --
-    which are the hub's defaults besides, for every session it opens after.
-    Those three not for a ⟳ Restart's replacement (``--wait-port``), which is
-    not that launch again: the session it resumes has its own kept by its
-    id, what the launch gave it among them, and a /model since over it.  (A
-    restart drops the compaction flags instead, which are no default.)"""
+    compaction, and its ``--model``, ``--effort``, ``--no-thinking`` and
+    ``--bell`` -- which are the hub's defaults besides, for every session it
+    opens after.  Those four not for a ⟳ Restart's replacement
+    (``--wait-port``), which is not that launch again: the session it resumes
+    has its own kept by its id, what the launch gave it among them, and a
+    /model since over it.  (A restart drops the compaction flags instead,
+    which are no default.)"""
     if getattr(cfg, "compact_at_given", False):
         st._compact_at = cfg.compact_at
     if getattr(cfg, "auto_compact_given", False):
@@ -438,7 +438,8 @@ def _launch_settings_to_state(cfg: Config, st: Any) -> None:
     if getattr(cfg, "wait_port", False):
         return
     for name, value in (("model", cfg.model), ("effort", cfg.effort),
-                        ("thinking", "off" if cfg.no_thinking else None)):
+                        ("thinking", "off" if cfg.no_thinking else None),
+                        ("bell_on", cfg.bell_on if cfg.bell_on_given else None)):
         if value:
             give_setting(st, name, value)
 
@@ -2284,9 +2285,9 @@ async def _create_runtime(
       session, ``"auto"`` for none: its own (``state.give_setting``), over
       what it kept from before (``_sync_session_settings``).  None: what it
       kept, else the hub's.
-    * ``bell_on`` — ``--bell`` spec from the launcher; without it the session
-      silently inherits the *hub process's* bell set, which is wrong whenever
-      the hub was started before (or with different flags than) this launch.
+    * ``bell_on`` — the bell set the launch gives this session, as ``--bell``
+      takes it (``"none"`` for none): its own, like ``model``, over what it
+      kept.  None: what it kept, else the hub's.
     * ``thinking`` — ``"on"`` or ``"off"``: extended thinking, as a session
       it is opened from had it (``/thinking``), its own likewise.  Anything
       else: what it kept, else the hub's.
@@ -2367,8 +2368,6 @@ async def _create_runtime(
         overrides["effort"] = effort
     if config_dir:
         overrides["config_dir"] = config_dir
-    if bell_on:
-        overrides["bell_on"] = bell_on
     if thinking in ("on", "off"):
         overrides["no_thinking"] = thinking == "off"
     # A launch's one-shot inputs are set every time, never inherited.
@@ -2436,9 +2435,10 @@ async def _create_runtime(
     for name, value in (unkept_settings or {}).items():
         if name in OWN_SETTINGS and value and (name != "thinking" or value in ("on", "off")):
             put_setting(st, name, value)
-    # The model, effort and thinking this launch gives the session are its
-    # own likewise, over what it kept, which joins them the same way.
-    for name, value in (("model", model), ("effort", effort), ("thinking", thinking)):
+    # The model, effort, thinking and bell set this launch gives the session
+    # are its own likewise, over what it kept, which joins them the same way.
+    for name, value in (("model", model), ("effort", effort), ("thinking", thinking),
+                        ("bell_on", bell_on)):
         if value and (name != "thinking" or value in ("on", "off")):
             give_setting(st, name, value)
     rt = SessionRuntime(config=cfg, state=st)
@@ -4627,8 +4627,11 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
         need_reconnect = False
         ex_st = existing.state
         ex_dir = getattr(existing.config, "config_dir", None)
+        # Its bell set likewise, which needs no reconnect: it is read each
+        # time the bell might ring.
         given = {name: value for name, value in
-                 (("model", model), ("effort", effort), ("thinking", thinking)) if value}
+                 (("model", model), ("effort", effort), ("thinking", thinking),
+                  ("bell_on", bell_on)) if value}
         if given and ex_st is not None:
             before = (ex_st.model, ex_st.effort, ex_st.thinking_enabled)
             for name, value in given.items():
@@ -4647,18 +4650,6 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
                 log.info("hub launch: auto-compact for rid=%s -> %s at %s",
                          existing.rid, auto_compact, compact_at)
                 keep_own_compaction(ex_st, ex_dir)
-        # Same reasoning as model/effort: the launcher asked for a bell
-        # set, so honour it on the session it actually lands on.  No
-        # reconnect needed — bell_events is read at ring time.
-        if bell_on and existing.state is not None:
-            new_bells = parse_bell_events(bell_on)
-            if existing.state.bell_events != new_bells:
-                log.info(
-                    "hub launch: bell set for rid=%s %s -> %s",
-                    existing.rid, sorted(existing.state.bell_events),
-                    sorted(new_bells),
-                )
-                existing.state.bell_events = new_bells
         # And the CLI binary, which is fixed at connect time like the
         # model.  Config is frozen and shared by the runtime and its
         # bridge, so both get the replacement.
@@ -8044,7 +8035,9 @@ def _hub_launch_kwargs(cfg: Config, config_dir: str | None) -> dict[str, Any]:
         "effort": cfg.effort,
         "thinking": "off" if cfg.no_thinking else None,
         "config_dir": config_dir,
-        "bell_on": cfg.bell_on,
+        # Given, it is the session's own set; filled in from the default, it
+        # would undo the session's own /bell.
+        "bell_on": cfg.bell_on if cfg.bell_on_given else None,
         "cli_path": cfg.cli_path,
         "agent_name": cfg.agent_name,
         "agent_labels": dict(cfg.agent_labels or {}),

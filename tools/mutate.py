@@ -11348,32 +11348,24 @@ SETTINGS_STATE_MUTATIONS = [
      "        out[\"effort\"] = getattr(state, \"effort\", None)\n"),
 
     ("the session's own Claude Code binary stays behind",
-     "            \"cli_path\": getattr(config, \"cli_path\", None),\n",
-     "            \"cli_path\": None,\n"),
-
-    ("a reopened session rings the launch's bell, not the one /bell set",
-     "            \"bell_on\": None if bells is None else \" \".join(sorted(bells)) or \"none\",\n",
-     "            \"bell_on\": getattr(config, \"bell_on\", None),\n"),
-
-    ("a session with no bell hands on nothing, and rings the hub's",
-     "            \"bell_on\": None if bells is None else \" \".join(sorted(bells)) or \"none\",\n",
-     "            \"bell_on\": None if bells is None else \" \".join(sorted(bells)),\n"),
+     "            \"cli_path\": getattr(config, \"cli_path\", None)}\n",
+     "            \"cli_path\": None}\n"),
 
     ("/thinking off is left behind",
-     "            \"thinking\": own.get(\"thinking\")}\n",
-     "            \"thinking\": None}\n"),
+     "    return {**{name: own.get(name) for name in OWN_SETTINGS},\n",
+     "    return {**{name: own.get(name) if name != \"thinking\" else None for name in OWN_SETTINGS},\n"),
 
-    ("a state without one of them fails the move",
-     "    bells = getattr(state, \"bell_events\", None)\n",
-     "    bells = state.bell_events\n"),
+    ("the bell set /bell made is left behind, and the copy rings the hub's",
+     "    return {**{name: own.get(name) for name in OWN_SETTINGS},\n",
+     "    return {**{name: own.get(name) if name != \"bell_on\" else None for name in OWN_SETTINGS},\n"),
 
     ("a state without its own settings fails the move",
      "    given = getattr(state, \"given_settings\", None) or ()\n",
      "    given = state.given_settings\n"),
 
     ("what a session takes from the hub is handed on as its own",
-     "    return {\"model\": own.get(\"model\"),\n",
-     "    return {\"model\": own.get(\"model\") or getattr(state, \"model\", None) or \"auto\",\n"),
+     "    return {**{name: own.get(name) for name in OWN_SETTINGS},\n",
+     "    return {**{name: own.get(name) or getattr(state, name, None) or \"auto\" for name in OWN_SETTINGS},\n"),
 
     ("--model auto is sent to the CLI as a model id",
      "        model=None if config.model in (None, \"auto\") else config.model,\n",
@@ -11918,6 +11910,22 @@ OWNSETTINGS_STATE_MUTATIONS = [
     ("a command writes the record before the merge",
      "    return sid if sid and getattr(state, \"_settings_merged\", None) == sid else None\n",
      "    return sid\n"),
+
+    ("a bell set given is not rung on",
+     "        state.bell_events = parse_bell_events(value)\n",
+     "        pass\n"),
+
+    ("a blank bell set is given, and rings the defaults",
+     "    elif name == \"bell_on\" and isinstance(value, str) and value.strip():\n",
+     "    elif name == \"bell_on\":\n"),
+
+    ("the bell set a session was given is not its own",
+     "    if \"bell_on\" in given:\n",
+     "    if False:\n"),
+
+    ("the bell set a session was given is said as none",
+     "        out[\"bell_on\"] = bell_spec(getattr(state, \"bell_events\", set()))\n",
+     "        out[\"bell_on\"] = \"none\"\n"),
 ]
 
 OWNSETTINGS_SESSION_MUTATIONS = [
@@ -11952,6 +11960,10 @@ OWNSETTINGS_SESSION_MUTATIONS = [
     ("an /autocompact is kept before the merge",
      "    sid = settings_merged_for(state)\n    if sid:\n        save_session_compaction_soon(",
      "    sid = getattr(state, \"session_id\", None)\n    if sid:\n        save_session_compaction_soon("),
+
+    ("a kept bell set is not read back",
+     "    out = {name: rec[name].strip() for name in (\"model\", \"effort\", \"bell_on\")\n",
+     "    out = {name: rec[name].strip() for name in (\"model\", \"effort\")\n"),
 ]
 
 OWNSETTINGS_SERVER_MUTATIONS = [
@@ -12048,8 +12060,28 @@ OWNSETTINGS_SERVER_MUTATIONS = [
      "                                   model=model, effort=effort,\n"),
 
     ("a session open already does not get a launch's thinking",
-     "                 ((\"model\", model), (\"effort\", effort), (\"thinking\", thinking)) if value}\n",
-     "                 ((\"model\", model), (\"effort\", effort)) if value}\n"),
+     "                 ((\"model\", model), (\"effort\", effort), (\"thinking\", thinking),\n                  (\"bell_on\", bell_on)) if value}\n",
+     "                 ((\"model\", model), (\"effort\", effort),\n                  (\"bell_on\", bell_on)) if value}\n"),
+
+    ("a session open already does not get a launch's bell",
+     "                 ((\"model\", model), (\"effort\", effort), (\"thinking\", thinking),\n                  (\"bell_on\", bell_on)) if value}\n",
+     "                 ((\"model\", model), (\"effort\", effort), (\"thinking\", thinking),\n                  ) if value}\n"),
+
+    ("the session a launch opens does not get its bell as its own",
+     "    for name, value in ((\"model\", model), (\"effort\", effort), (\"thinking\", thinking),\n                        (\"bell_on\", bell_on)):\n",
+     "    for name, value in ((\"model\", model), (\"effort\", effort), (\"thinking\", thinking),\n                        ):\n"),
+
+    ("the hub's launch does not give its session its --bell",
+     "                        (\"bell_on\", cfg.bell_on if cfg.bell_on_given else None)):\n",
+     "                        (\"bell_on\", None)):\n"),
+
+    ("the hub's launch gives its session the default bell as its own",
+     "                        (\"bell_on\", cfg.bell_on if cfg.bell_on_given else None)):\n",
+     "                        (\"bell_on\", cfg.bell_on)):\n"),
+
+    ("a launch that joins a hub hands over the default bell, over the session's own",
+     "        \"bell_on\": cfg.bell_on if cfg.bell_on_given else None,\n",
+     "        \"bell_on\": cfg.bell_on,\n"),
 ]
 
 OWNSETTINGS_BRIDGE_MUTATIONS = [
@@ -12076,6 +12108,43 @@ OWNSETTINGS_BRIDGE_MUTATIONS = [
     ("the CLI starts before the session's kept settings are known",
      "        if target and self.sync_settings is not None:\n",
      "        if False:\n"),
+]
+
+# /bell makes the session's own bell set, kept by its id (ownsettings).
+OWNSETTINGS_CMD_MUTATIONS = [
+    ("/bell's set is not the session's own",
+     "        give_setting(state, \"bell_on\", bell_spec(after))\n",
+     "        state.bell_events = after\n"),
+
+    ("/bell's set is not kept by the session's id",
+     "        keep_own_settings(state, getattr(config, \"config_dir\", None))\n    added = sorted(after - before)\n",
+     "    added = sorted(after - before)\n"),
+
+    ("a /bell that names nothing it knows is kept as the session's own",
+     "    if named:\n",
+     "    if True:\n"),
+
+    ("a /bell +x of an unknown x is taken for a choice",
+     "            named = len(invalid) < len(tokens)\n",
+     "            named = True\n"),
+
+    ("/bell rings as before, whatever it was told",
+     "    if named:\n        give_setting(state, \"bell_on\", bell_spec(after))\n",
+     "    if False:\n        give_setting(state, \"bell_on\", bell_spec(after))\n"),
+]
+
+OWNSETTINGS_CONFIG_MUTATIONS = [
+    ("a bell set of no event is said as nothing",
+     "    return \" \".join(sorted(events)) or \"none\"\n",
+     "    return \" \".join(sorted(events))\n"),
+
+    ("a --bell given is taken for the default",
+     "        bell_on_given=isinstance(args.bell_on, list),\n",
+     "        bell_on_given=False,\n"),
+
+    ("the default --bell is taken for one given",
+     "        bell_on_given=isinstance(args.bell_on, list),\n",
+     "        bell_on_given=True,\n"),
 ]
 
 # How long a finished tool stays on its panel: PANEL_GRACE_S from its start.
@@ -12666,6 +12735,10 @@ TARGETS = {
                            OWNSETTINGS_SERVER_MUTATIONS, "pytest"),
     "ownsettings-bridge": ("sdk_bridge.py", "tests/test_settings_per_session.py",
                            OWNSETTINGS_BRIDGE_MUTATIONS, "pytest"),
+    "ownsettings-cmd": ("commands.py", "tests/test_settings_per_session.py",
+                        OWNSETTINGS_CMD_MUTATIONS, "pytest"),
+    "ownsettings-config": ("config.py", "tests/test_settings_per_session.py",
+                           OWNSETTINGS_CONFIG_MUTATIONS, "pytest"),
 }
 
 

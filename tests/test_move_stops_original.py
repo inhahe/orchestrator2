@@ -339,7 +339,7 @@ def _switched(move):
     st = move["state"]
     give_setting(st, "model", "claude-fable-5")          # /model
     give_setting(st, "effort", "xhigh")                  # /effort
-    st.bell_events = {"turn-done"}
+    give_setting(st, "bell_on", "turn-done")             # /bell turn-done
     give_setting(st, "thinking", "off")                  # /thinking off
     move["orig"].config = dataclasses.replace(move["orig"].config,
                                               cli_path="C:/cc/claude.exe")
@@ -375,7 +375,7 @@ def test_none_comes_along_as_none(move):
     st = move["state"]
     give_setting(st, "model", "auto")
     give_setting(st, "effort", "auto")
-    st.bell_events = set()
+    give_setting(st, "bell_on", "none")                  # /bell none
 
     move["run"]()
 
@@ -388,11 +388,13 @@ def test_what_it_took_from_the_hub_the_copy_takes_from_the_hub(move):
     would stay the copy's after the hub's changed.  The copy's record is the
     original's: what it was given for itself (test_settings_per_session.py)."""
     move["state"].model = "claude-opus-5-5"               # the hub's --model
+    move["state"].bell_events = {"rate-hit"}              # the hub's --bell
 
     move["run"]()
 
     kw = next(kw for kw in move["created"] if kw["resume"] != SID)
-    assert (kw["model"], kw["effort"], kw["thinking"]) == (None, None, None)
+    assert (kw["model"], kw["effort"], kw["thinking"], kw["bell_on"]) == (
+        None, None, None, None)
 
 
 def test_an_original_put_back_after_a_failed_move_keeps_them(move):

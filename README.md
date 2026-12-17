@@ -451,7 +451,7 @@ You can see which a session uses. The status bar's plan field reads **`API $1.23
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--model NAME` | auto | Model to use (see `--list-models` for available models). The default for every session the hub opens that has none of its own; the session the launch opens takes it as its own, over what it had (see *Each session keeps its own model, effort and thinking*). Likewise `--effort` and `--no-thinking` |
+| `--model NAME` | auto | Model to use (see `--list-models` for available models). The default for every session the hub opens that has none of its own; the session the launch opens takes it as its own, over what it had (see *Each session keeps its own model, effort, thinking and bell*). Likewise `--effort` and `--no-thinking` |
 | `--list-models` | -- | List available models and exit |
 | `--effort LEVEL` | auto | Thinking effort: `auto`, `low`, `medium`, `high`, `xhigh`, `max`, or any other level the CLI knows (see `/effort`) |
 | `--no-thinking` | off | Disable extended thinking entirely |
@@ -510,7 +510,7 @@ The link expires after 5 minutes. While a sign-in is in progress, `/mcp` shows h
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--bell EVENTS` | `turn-done,bg-done,requires-action,rate-hit` | Comma- or space-separated bell events to ring on. Shortcuts: `all`, `none`. (`--bell-on` is accepted as an alias.) |
+| `--bell EVENTS` | `turn-done,bg-done,requires-action,rate-hit` | Comma- or space-separated bell events to ring on. Shortcuts: `all`, `none`. The default for every session the hub opens that has no bell set of its own; the session the launch opens takes it as its own. (`--bell-on` is accepted as an alias.) |
 
 Valid events: `turn-done`, `interrupt`, `bg-done`, `requires-action`, `rate-hit`
 
@@ -527,7 +527,7 @@ The flag accepts the same three forms as the `/bell` command:
 - **Modify** — `+`/`-` prefixed tokens start from the defaults, then add or remove: `--bell +interrupt` (defaults **plus** `interrupt`), `--bell=-bg-done` (defaults **minus** `bg-done`; use the `=` form for a leading `-` so it isn't parsed as a flag)
 - **Shortcuts** — `--bell all` (every event) or `--bell none` (disable the bell)
 
-At runtime, use the `/bell` slash command to view or change the bell events without restarting:
+At runtime, use the `/bell` slash command to view or change the bell events without restarting. What it sets is that session's own, and is remembered by the session's id, as its `/model` is (see *Each session keeps its own model, effort, thinking and bell*); the hub's `--bell` is the default for sessions that never set theirs, and a launch's `--bell` is the bell of the session it opens:
 
 - `/bell` — show current settings and usage
 - `/bell <e1> <e2>...` — REPLACE: ring on **only** these events (e.g. `/bell turn-done` silences everything except `turn-done`)
@@ -632,13 +632,15 @@ background tasks are running, these three are **applied when the tasks finish**
 rather than immediately — you're told so, and `/connect` reconnects right away
 if you'd rather not wait. Any reconnect that does orphan tasks now says which.
 
-**Each session keeps its own model, effort and thinking.** What `/model`,
-`/effort` and `/thinking` set -- `auto` included -- is remembered by the
-session's id, like its `/autocompact`: opened again from the session list,
-after a hub restart or with `/resume`, it runs on them again, not on the hub's
-`--model`, `--effort` and `--no-thinking`. So does what a launch's own
-`--model` and `--effort` gave it, which win over what it had. A trim, `/clear`
-and `/move` carry them. A session that never set one follows the hub's. A
+**Each session keeps its own model, effort, thinking and bell.** What `/model`,
+`/effort`, `/thinking` and `/bell` set -- `auto` and `/bell none` included --
+is remembered by the session's id, like its `/autocompact`: opened again from
+the session list, after a hub restart or with `/resume`, it runs on them
+again, not on the hub's `--model`, `--effort`, `--no-thinking` and `--bell`.
+So does what a launch's own `--model`, `--effort` and `--bell` gave it, which
+win over what it had; a launch without `--bell` leaves the session's bell as
+it is. A trim, `/clear` and `/move` carry them. A session that never set one
+follows the hub's. A
 model the session's account cannot use, or an effort level the CLI does not
 know, is remembered as `auto`, so the session is not refused again each time
 it is reopened.

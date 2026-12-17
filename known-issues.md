@@ -49,14 +49,15 @@ on each computer removes the multiplier.
   `seq` on one of those messages gets the wrong number. Renaming the
   message field (e.g. `task_seq`) is the fix.
 
-## Limit records from before the per-session store are still read for model, effort and thinking — OPEN, until 2026-12-25
+## Limit records from before the per-session store are still read for model, effort, thinking and bell — OPEN, until 2026-12-25
 
-A session's own model, effort and thinking are kept by its id now
+A session's own model, effort, thinking and bell set are kept by its id now
 (`session.save_session_settings`, design.md §4), so the record of a session
 waiting on a usage limit no longer holds them (`limit_resume.SETTINGS` is the
-binary and the bell set). Kept there too, as they stood when the record was
-written, they would undo a `/model` made while the session waits. A record
-written by a hub before 2026-12-16 still has them, and nothing is kept by
+binary alone). Kept there too, as they stood when the record was
+written, they would undo a `/model` or `/bell` made while the session waits. A
+record written by a hub from before that (the bell joined the store later the
+same day, 2026-12-16) still has them, and nothing is kept by
 that session's id yet, so `server._reopen_for_limit` runs the session on
 them (`limit_resume.SETTINGS_BEFORE_THE_STORE`), though not as its own
 (`_create_runtime`'s `unkept_settings`): such a record cannot tell the
@@ -70,6 +71,27 @@ delete `SETTINGS_BEFORE_THE_STORE` and `unkept_settings` with their use in
 `test_session_settings.py`), and their mutants ("a record from before the
 per-session store loses the model it kept", "what an old limit record
 says ..."). It is open only because that date has not come.
+
+## A session's `/bell` set was lost on reopen, and a launch without `--bell` undid it — FIXED (2026-12-16)
+
+`/bell` changed `state.bell_events` and nothing else: a session reopened from
+the session list, by a hub restart or with `/resume` rang the hub's `--bell`
+again. Worse, a launch that joined a running hub always handed over a bell
+set -- `Config.bell_on`, the default when it was given no `--bell` -- and the
+hub put it on the session it landed on, so relaunching an open session
+silently undid its `/bell`. `/move` and the limit reopen carried the bell set
+on a path of their own (`state.session_settings` read `bell_events` whatever
+set them, and `limit_resume.SETTINGS` kept it), handing the hub's set on as if
+it were the session's. Now the bell set is one of the session's own settings
+(`state.OWN_SETTINGS`, `bell_on`), kept by its id with its model, effort and
+thinking, with their rules: kept only when the session set it (`/bell`, or a
+launch's `--bell` for it); a launch's own `--bell` wins over what was kept,
+which wins over the hub's; a launch hands `--bell` over only when given
+(`Config.bell_on_given`). `/move`, `/clear`, a trim and the limit reopen carry
+it the same way as the model, and the limit record no longer keeps it. Tests
+in `tests/test_settings_per_session.py`; mutation targets `ownsettings-cmd`,
+`ownsettings-config` and additions to the `ownsettings-*` and
+`settings-state` targets.
 
 ## Two writes of one session record off the event loop could land out of order — FIXED (2026-12-16)
 
