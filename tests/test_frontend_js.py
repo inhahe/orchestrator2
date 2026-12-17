@@ -11,7 +11,8 @@ change to this file.  Mutation-checked by ``tools/mutate.py``.
 
 Skips -- rather than fails -- when node or the jsdom dependency is absent, so
 the Python suite still runs on a machine that has never had npm run in it.
-Install with: npm install   (in the project root)
+Install with: python tools/npm_install.py   (it keeps node_modules on the
+fast drive, design.md section 10), or npm install in the project root.
 """
 import re
 import shutil
@@ -51,7 +52,7 @@ def _run(suite: str, out: Path) -> tuple[int, str]:
 @pytest.mark.parametrize("suite", SUITES)
 def test_frontend_js_suite(suite: str, tmp_path: Path):
     if not (ROOT / "node_modules" / "jsdom").is_dir():
-        pytest.skip("jsdom not installed -- run `npm install` in the project root")
+        pytest.skip("jsdom not installed -- run `python tools/npm_install.py`")
 
     code, output = _run(suite, tmp_path / "out.txt")
     assert code == 0, "\n" + output

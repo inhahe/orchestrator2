@@ -136,7 +136,7 @@ Three layers, deliberately separated:
 | `copy_session_tui.py` | The full-screen `textual` wizards (`--resume` / `--copy` picker, standalone copy wizard). The only module that needs `textual` |
 | `static/` | Frontend ES modules — see §7 |
 | `tests/` | Pytest suite (offline; no real SDK) |
-| `tools/` | Diagnostics run by hand, not part of the suite: `measure_tab_cpu.py`, `probe_mutations.py`, `probe_animations.py`, `profile_idle_tab.py` (against a live hub; see §7 "An idle tab must cost nothing"), `probe_lobby_card.py` (renders the lobby's cards standalone and measures the title box — jsdom does no layout; §8), `probe_mobile_sidebar.py` (loads the real page at a phone viewport against a live hub and measures whether the panels are reachable; §8), `mutate.py` (the mutation sweep; §10), `agents.py` (the old path to agent-comms' command line, `python -m agent_comms`; §9a). The Playwright ones need the D: interpreter |
+| `tools/` | Diagnostics run by hand, not part of the suite: `measure_tab_cpu.py`, `probe_mutations.py`, `probe_animations.py`, `profile_idle_tab.py` (against a live hub; see §7 "An idle tab must cost nothing"), `probe_lobby_card.py` (renders the lobby's cards standalone and measures the title box — jsdom does no layout; §8), `probe_mobile_sidebar.py` (loads the real page at a phone viewport against a live hub and measures whether the panels are reachable; §8), `mutate.py` (the mutation sweep; §10), `npm_install.py` (installs the JS suites' dependencies where `node_modules`' junction points; §10), `agents.py` (the old path to agent-comms' command line, `python -m agent_comms`; §9a). The Playwright ones need the D: interpreter |
 
 ---
 
@@ -4790,8 +4790,8 @@ suppression (a harness that let frames run while claiming to be hidden would
 test nothing), the second against a fake WebSocket and a manual clock so the
 backoff is steppable. `pytest tests/` picks up every `tests/*.test.js`
 automatically via `tests/test_frontend_js.py` (skipped if `node` or
-`node_modules/` is absent; `npm install` provides jsdom, the repo's only JS
-dependency and a test-only one).
+`node_modules/` is absent; `python tools/npm_install.py` provides jsdom, the
+repo's only JS dependency and a test-only one: section 10).
 
 Every mechanism above is pinned by a **mutation sweep**, `tools/mutate.py`
 (targets `chat` and `app`; the `reconnect` target of section 6d rides the same
@@ -6954,6 +6954,23 @@ goes to, and that it is shown and kept out of the CLI's own turns
 launch starts or joins anything (`test_launch_resume.py`, section 4), and that a
 mistyped launch flag leaves a trace instead of
 evaporating (`test_launch_errors.py`, section 10a).
+
+**The JS suites' `node_modules` is on C:.** The project's `node_modules` is a
+directory junction to `%LOCALAPPDATA%\orchestrator2-node_modules\node_modules`
+(made 2026-12-17; a `README.txt` beside it says what it is and how to remake
+it): D: is a spinning disk the machine's video jobs keep saturated, C: the
+NVMe drive (checked: `Get-Partition` puts them on different physical disks),
+and jsdom's 1,840 files loading from D: made the JS suites crawl. `node`
+resolves through the junction to the real path, as does the mutation
+sweep's copy (`make_scratch` copies what the junction points to), and git
+ignores it either way (`node_modules/`). **Don't run `npm install` in the
+project:** npm does not install through a junction -- it removes it
+("Removing non-directory") and makes a real folder on D: in its place.
+`python tools/npm_install.py` runs npm where the junction points, with the
+project's `package.json` and lock copied there (the lock brought back if npm
+changed it), and remakes the junction if it is missing or npm replaced it.
+On a machine without the junction a plain `npm install` still works, on the
+project's own drive.
 
 Both interpreters need the dependencies in `requirements.txt`. `textual` is
 listed there but only the session-picker TUI uses it; `test_move_directory.py`
