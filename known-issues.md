@@ -33,9 +33,11 @@ The two hardening items, settled:
   from the transcript, by the offset of its record. A page on a hub from
   before this keeps 64 K characters of anything sent whole. And the list
   counts the text it holds: past 8 M characters, the blocks opened longest
-  ago close, then the oldest messages go, and a line at the top says how
-  many. Measured on this incident's messages, the renderer went from
-  1,257 MB to 45 MB (60 MB on an old hub). design.md §7, "A tool's output is
+  ago close (not the one being read), then the oldest messages go, and a
+  line at the top says how many. Measured on this incident's messages, the
+  renderer went from 1,264 MB to 46 MB (69 MB on an old hub). The hub keeps
+  the newest 64 MB of such texts a session; a lone surrogate in one is kept
+  as U+FFFD (review). design.md §7, "A tool's output is
   read when its block is opened" and "The list is bounded by its text";
   tests `tests/test_kept_results.py`, `tests/kept_results.test.js`.
 * **The lobby and the session tabs it opens share one renderer — WON'T
@@ -47,6 +49,34 @@ The two hardening items, settled:
 
 Outside orchestrator2: excluding its addresses from TraceMind's site access
 on each computer removes the multiplier.
+
+## Seven display options do nothing — OPEN, awaiting the user's decision (2026-12-17)
+
+Found while looking for how the page draws tool output. These are parsed,
+stored, and read by nothing (leftovers of the terminal orchestrator this
+one grew from); README.md documents most of them as if they worked:
+
+* `--show-full-commands`, `--show-tool-output`, `--show-tool-everything`
+  (`Config.show_full_commands`, `show_tool_output`; read in `config.py`
+  only).
+* `--show-tasks`, `--show-edits` (`Config`/`State.show_tasks`,
+  `show_edits`: set on the State, never read).
+* `--ascii-only` (`Config.ascii_only`), and `state.mark`, the marker table
+  it was for, which nothing calls.
+* `--collapse-threshold` and `/collapse-threshold`
+  (`State.collapse_threshold`): the command sets and reports a number and
+  sends it in `state_updates`, but no page reads it; the chat's collapse
+  has its own rule (two or more items after a boundary, one after a turn's
+  end).
+* `inline_all_tools` (`Config`/`State`), shown only in `/debug`.
+
+The fix is to delete them, with their README rows. It waits on a decision
+because deleting a flag makes a launch that passes it fail
+(`unrecognized arguments`): if a launch script or shortcut passes one,
+they should stay accepted and be ignored, with a line in the log, instead.
+`--show-tool-output`'s idea -- results drawn open -- would now mean every
+long result read from the hub as it is drawn, against reading them when
+opened.
 
 ## Scripts were served without a charset; the start's text-store clean had no test — FIXED (2026-12-17)
 

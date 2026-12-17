@@ -5149,17 +5149,19 @@ Measured before and after, the session that crashed (107 finished tasks,
 
 | | page before | this page, old hub | this page, this hub |
 |---|---|---|---|
-| the 107 tasks | 1,257 MB | 60 MB | 45 MB |
-| 40 results | 901 MB | 48 MB | 49 MB |
+| the 107 tasks | 1,264 MB | 69 MB | 46 MB |
+| 40 results | 903 MB | 46 MB | 49 MB |
 
-renderer private memory after the last message; the JS heap stayed under
-30 MB throughout. Every one of 160 results of 1-60 MB opened and "load
-more" clicked 30 times on each (2 M characters read into each, 320 M in
-all) held 7.1 M characters from the 16th on; the renderer was at 221 MB
-then and 310 MB at the 160th, with the JS heap at 2.4 MB and Blink's nodes
-only those of the messages still listed. What it gained meanwhile, under
-1 MB a result, is not text or nodes the page holds; Chromium's own caches
-are the likely holder. (Measured first with `/api/text/page` answered over
+renderer private memory after the last message, from an empty tab's
+45-50 MB (measured again on the code as committed, after the review); the
+JS heap stayed under 30 MB throughout. Every one of 160 results of 1-60 MB
+opened and "load more" clicked 30 times on each (2 M characters read into
+each, 320 M in all) held 9.1 M characters from the 32nd on -- 7.1 M
+counted, and the 2 M of the block being read -- and the renderer was at
+275 MB then and 346 MB at the 160th, with the JS heap at 2.4 MB and Blink's
+nodes only those of the messages still listed. What it gained meanwhile,
+under 1 MB a result, is not text or nodes the page holds; Chromium's own
+caches are the likely holder. (Measured first with `/api/text/page` answered over
 the DevTools protocol, the renderer kept every response body it saw and
 read 610 MB; the probe now answers it in the page.)
 
