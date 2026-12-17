@@ -91,6 +91,8 @@ from account import (
     set_hub_account,
 )
 from config import (
+    EXTERNAL_PASSWORD_ENV,
+    EXTERNAL_PASSWORD_FILE_ENV,
     WAKEUP_DEFAULT_DELAY,
     WAKEUP_MAX_DELAY,
     WAKEUP_MIN_DELAY,
@@ -287,7 +289,33 @@ def _detach_child_env(cfg: Config) -> dict[str, str]:
     env = child_env(cfg.config_dir)
     if cfg.api_key:
         env["ANTHROPIC_API_KEY"] = cfg.api_key
+    _hand_password_over(env, cfg)
     return env
+
+
+def _hand_password_over(env: dict[str, str], cfg: Config | None) -> None:
+    """Give a hub this one starts -- a ``--detach`` launch's headless child,
+    a ⟳ Restart's replacement -- the external password *cfg* was given, in
+    *env*, its environment, and nothing else of it there.  The environment is
+    the only place it goes: on the new hub's command line any process on the
+    machine could read it, so the flags are left off that
+    (_without_password_flags).
+
+    The file's path when the password came from a file, so that the new hub
+    reads it afresh and a password changed in it takes effect at the next
+    restart; else the value as given; neither when none was given.  The
+    variable that did not win is removed, so that the new hub, reading them
+    in its order (config._launch_external_password), takes the one this hub
+    did.
+    """
+    env.pop(EXTERNAL_PASSWORD_ENV, None)
+    env.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
+    path = getattr(cfg, "external_password_file", None)
+    value = getattr(cfg, "external_password", None)
+    if path:
+        env[EXTERNAL_PASSWORD_FILE_ENV] = path
+    elif value:
+        env[EXTERNAL_PASSWORD_ENV] = value
 
 
 def _env_api_key_notice(key: str | None) -> str | None:
@@ -4269,8 +4297,9 @@ async def api_restart() -> dict[str, Any]:
     port = config.port if config is not None else 8420
 
     # Rebuild argv from our own launch command, normalising the bits that
-    # must change for an in-place restart.
-    argv = sys.argv
+    # must change for an in-place restart.  The external password goes in
+    # its environment instead (below).
+    argv = _without_password_flags(sys.argv)
     # The session the restart resumes.  The new process follows it to its own
     # directory (_settle_launch_resume), so the launch's --cwd is dropped with
     # it: after /cwd or /resume it can name a directory since deleted, which
@@ -4400,6 +4429,7 @@ async def api_restart() -> dict[str, Any]:
     keys = _session_keys_to_hand_over()
     if keys:
         env[HANDOVER_KEYS_ENV] = json.dumps(keys)
+    _hand_password_over(env, config)
 
     # Give the replacement its OWN visible console rather than running it
     # headless.  Two reasons, both learned the hard way:
@@ -8441,7 +8471,9 @@ def _detach_child_argv(argv: list[str], cfg: Config, actual_port: int) -> list[s
     # Rebuild argv: drop --detach, --open, override --port with actual.
     # --open is stripped because the PARENT opens the browser (the child
     # runs with CREATE_NO_WINDOW and webbrowser.open() doesn't reliably
-    # work from a hidden-console process on Windows).
+    # work from a hidden-console process on Windows).  The external password
+    # goes in its environment instead (_detach_child_env).
+    argv = _without_password_flags(argv)
     child_argv = [sys.executable, argv[0]]
     i = 1
     while i < len(argv):
@@ -9057,6 +9089,40 @@ def _is_secret_flag(arg: str) -> bool:
         return False
     return "passw" in name or (len(name) > len("--external-")
                                and "--external-password".startswith(name))
+
+
+def _is_password_flag(arg: str) -> bool:
+    """Whether *arg*, in a command line argparse accepted, is one of the
+    external password's flags as argparse reads it: ``--external-password``,
+    or ``--external-password-file`` or a prefix only it has, either with its
+    value attached by ``=`` or not.
+
+    Narrower than _is_secret_flag, which also takes what a failed launch may
+    have meant.  Here an argument that only looks like one is another flag's
+    value -- argparse takes ``-p "--password reset is broken"``, a value with
+    a space -- and must stay, as must the argument after it.
+    """
+    name = arg.split("=", 1)[0]
+    return name == "--external-password" or (
+        name.startswith("--external-password-")
+        and "--external-password-file".startswith(name))
+
+
+def _without_password_flags(argv: list[str]) -> list[str]:
+    """*argv*, a launch's command line, without the external password's
+    flags and their values: the command line of a hub this one starts, who
+    is given the password in its environment instead (_hand_password_over).
+    Every other argument stays as it was."""
+    kept: list[str] = []
+    its_value = False
+    for arg in argv:
+        if its_value:
+            its_value = False
+        elif _is_password_flag(arg):
+            its_value = "=" not in arg
+        else:
+            kept.append(arg)
+    return kept
 
 
 def _shown_launch(argv: list[str], text: str) -> tuple[str, str]:

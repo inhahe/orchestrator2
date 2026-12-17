@@ -84,7 +84,7 @@ was changed in it: the running hub writes to it. Scrub those lines, or
 delete the file, once that hub has stopped -- and change the password if
 the file has been anywhere but this machine.
 
-## The external password comes only from the command line or an inherited environment variable — PARTLY FIXED: a file (2026-12-17)
+## The external password comes only from the command line or an inherited environment variable — PARTLY FIXED: a file, and handed on off the command line (2026-12-17)
 
 `server._resolve_external_auth` takes the password from
 `--external-password`, else `ORCH2_EXTERNAL_PASSWORD`; there is no file
@@ -107,8 +107,10 @@ command line.
   (it went through `import server`, a second copy of the module in a running
   hub). design.md §9, "The password: best in a file"; tests
   `tests/test_external_password.py`.
-* Open: the variable is still inherited, and the hand-off still puts the
-  password on the next hub's command line.
+* Fixed: the hand-off. A `--detach` child's and a ⟳ Restart replacement's
+  command lines leave both password flags off, and the new hub is given the
+  file's path, else the value, in its environment.
+* Open: the variable is still inherited.
 
 ## A detached hub's command line said both --no-auto-shutdown and --auto-shutdown — FIXED (2026-12-17)
 

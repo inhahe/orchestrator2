@@ -26,8 +26,9 @@ Targets:
              the page and the log
   extpass-   config.py, server.py, commands.py x test_external_password.py
    config/   where the external password comes from (a file, the flags,
-   server/   the variables), and what is said of a file that gives none
-   commands
+   server/   the variables), what is said of a file that gives none, and
+   commands  that the next hub gets it in its environment, never on its
+             command line
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -12843,8 +12844,9 @@ EXTPASS_CONFIG_MUTATIONS = [
      "    external_password: str | None = None\n"),
 ]
 
-# Reading the external password file, and what is said of it.
-# tests/test_external_password.py.
+# Reading the external password file, what is said of it, and handing the
+# password to the next hub (--detach, ⟳ Restart) in its environment, never on
+# its command line.  tests/test_external_password.py.
 EXTPASS_SERVER_MUTATIONS = [
     ("the file is never read",
      "    if path:\n        return _read_password_file(path)\n",
@@ -12893,6 +12895,46 @@ EXTPASS_SERVER_MUTATIONS = [
 
     ("/status is not told what the hub enforces",
      "    commands.hub_external_auth = _ext\n",
+     ""),
+
+    ("a detached child is given it on its command line",
+     "    argv = _without_password_flags(argv)\n",
+     ""),
+    ("a restart's replacement is given it on its command line",
+     "    argv = _without_password_flags(sys.argv)\n",
+     "    argv = sys.argv\n"),
+    ("what only looks like a password flag is left off too, and the next "
+     "argument with it",
+     "        elif _is_password_flag(arg):\n",
+     "        elif _is_secret_flag(arg):\n"),
+    ("a prefix only the file flag has stays on the next hub's command line",
+     '        name.startswith("--external-password-")\n'
+     '        and "--external-password-file".startswith(name))\n',
+     '        name == "--external-password-file")\n'),
+    ("a value that begins with the file flag's name is left off",
+     '        name.startswith("--external-password-")\n'
+     '        and "--external-password-file".startswith(name))\n',
+     '        name.startswith("--external-password-"))\n'),
+    ("a flag's value is left on the next hub's command line",
+     '            its_value = "=" not in arg\n',
+     "            its_value = False\n"),
+    ("a flag with its value attached takes the next argument with it",
+     '            its_value = "=" not in arg\n',
+     "            its_value = True\n"),
+    ("a detached child is not given it",
+     "    _hand_password_over(env, cfg)\n    return env\n",
+     "    return env\n"),
+    ("a restart's replacement is not given it",
+     "    _hand_password_over(env, config)\n",
+     ""),
+    ("the next hub is given no file",
+     "        env[EXTERNAL_PASSWORD_FILE_ENV] = path\n",
+     "        pass\n"),
+    ("the value this hub's flag outranked reaches the next hub",
+     "    env.pop(EXTERNAL_PASSWORD_ENV, None)\n",
+     ""),
+    ("the file this hub's flag outranked reaches the next hub",
+     "    env.pop(EXTERNAL_PASSWORD_FILE_ENV, None)\n",
      ""),
 ]
 

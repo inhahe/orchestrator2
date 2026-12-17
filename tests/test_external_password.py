@@ -265,7 +265,8 @@ def test_status_without_a_hub_does_not_guess(monkeypatch):
 
 
 def _startup_log(monkeypatch, caplog, policy, argv=()):
-    """What a hub logs at startup of *policy*, at WARNING and above."""
+    """What a hub launched with *argv* logs at startup when it resolves
+    *policy*."""
     monkeypatch.setattr(server, "_resolve_external_auth", lambda _cfg: policy)
     monkeypatch.setattr(commands, "hub_external_auth", None)
     monkeypatch.setattr(server, "config", parse_args(list(argv)))
@@ -287,3 +288,189 @@ def test_the_startup_line_names_the_file(monkeypatch, caplog, tmp_path):
                         ["--external-password-file", f])
     assert any(m.startswith("external access: ON") and f in m for m in said), said
     assert not any(PW in m for m in said)
+
+
+# ---------------------------------------------------------------------------
+# The next hub is given it in its environment, never on its command line
+# ---------------------------------------------------------------------------
+#
+# A --detach launch hands off to a headless child, and a ⟳ Restart to a
+# replacement; both used to be given the launch's flags as they were, the
+# password among them.
+
+#: The ways a launch can be given it.  "<file>" stands for a file holding PW.
+GIVEN = {
+    "flag": (["--external-password", PW], {}),
+    "flag=": ([f"--external-password={PW}"], {}),
+    "variable": ([], {"ORCH2_EXTERNAL_PASSWORD": PW}),
+    "file flag": (["--external-password-file", "<file>"], {}),
+    "file flag=": (["--external-password-file=<file>"], {}),
+    "file variable": ([], {"ORCH2_EXTERNAL_PASSWORD_FILE": "<file>"}),
+}
+#: The rest of the launch, which must reach the next hub as it was.
+AROUND = (["server.py", "--external-access", "on", "--model", "claude-test"],
+          ["--log-file", "hub.log", "--no-auto-shutdown"])
+
+
+def _launch(tmp_path, how):
+    """(argv, env) of a launch given the password *how*, with what else it
+    was given around it."""
+    f = str(_pw_file(tmp_path, PW + "\n"))
+    flags, env = GIVEN[how]
+    flags = [a.replace("<file>", f) for a in flags]
+    env = {k: v.replace("<file>", f) for k, v in env.items()}
+    return AROUND[0] + flags + AROUND[1], env
+
+
+def _detached(monkeypatch, argv, env):
+    """(argv, env) the headless child of a --detach launch of *argv* in *env*
+    is started with."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    cfg = parse_args(argv[1:] + ["--detach"])
+    return (server._detach_child_argv(argv + ["--detach"], cfg, 8420),
+            server._detach_child_env(cfg))
+
+
+def _restarted(monkeypatch, argv, env):
+    """(argv, env) ⟳ Restart of a hub launched as *argv* in *env* starts its
+    replacement with."""
+    import asyncio
+    import subprocess
+
+    from state import State
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    seen = {}
+
+    def fake_popen(args, **kw):
+        seen["argv"], seen["env"] = list(args), dict(kw["env"])
+        raise OSError("not started: a test")
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(sys, "argv", list(argv))
+    monkeypatch.setattr(server, "config", parse_args(argv[1:]))
+    st = State()
+    st.session_id = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "_picker_mode", False)
+    asyncio.run(server.api_restart())
+    return seen["argv"], seen["env"]
+
+
+def _as_the_new_hub(monkeypatch, argv, env):
+    """The policy a hub started as *argv* (interpreter first) in *env*
+    serves with."""
+    for name in ("ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"):
+        if name in env:
+            monkeypatch.setenv(name, env[name])
+        else:
+            monkeypatch.delenv(name, raising=False)
+    return server._resolve_external_auth(parse_args(argv[2:]))
+
+
+@pytest.mark.parametrize("handoff", [_detached, _restarted], ids=["detach", "restart"])
+@pytest.mark.parametrize("how", list(GIVEN))
+def test_the_next_hub_gets_it_in_its_environment_only(monkeypatch, tmp_path, handoff, how):
+    argv, env = _launch(tmp_path, how)
+    child_argv, child_env = handoff(monkeypatch, argv, env)
+
+    assert not any(PW in a for a in child_argv), child_argv
+    assert not any(server._is_secret_flag(a) for a in child_argv), child_argv
+    if "file" in how:
+        # Its path, so that the new hub reads it afresh; never its content.
+        assert child_env["ORCH2_EXTERNAL_PASSWORD_FILE"] == str(tmp_path / "pw.txt")
+        assert "ORCH2_EXTERNAL_PASSWORD" not in child_env
+        assert PW not in child_env.values()
+    else:
+        assert child_env["ORCH2_EXTERNAL_PASSWORD"] == PW
+        assert "ORCH2_EXTERNAL_PASSWORD_FILE" not in child_env
+    policy = _as_the_new_hub(monkeypatch, child_argv, child_env)
+    assert (policy.enabled, policy.password) == (True, PW)
+
+
+@pytest.mark.parametrize("handoff", [_detached, _restarted], ids=["detach", "restart"])
+@pytest.mark.parametrize("how", ["flag", "flag=", "file flag", "file flag="])
+def test_every_other_flag_goes_as_it_did(monkeypatch, tmp_path, handoff, how):
+    argv, env = _launch(tmp_path, how)
+    with_it = handoff(monkeypatch, argv, env)[0]
+    without = handoff(monkeypatch, AROUND[0] + AROUND[1], {})[0]
+    assert with_it == without
+
+
+def test_a_restarted_hub_hands_it_on_again(monkeypatch, tmp_path):
+    """The detached child's own restart: given it in its environment, it
+    gives it on the same way."""
+    for how in ("flag", "file flag"):
+        child_argv, child_env = _detached(monkeypatch, *_launch(tmp_path, how))
+        again_argv, again_env = _restarted(monkeypatch, ["server.py"] + child_argv[2:],
+                                           child_env)
+        assert not any(PW in a for a in again_argv)
+        assert _as_the_new_hub(monkeypatch, again_argv, again_env).password == PW
+
+
+def test_a_restart_reads_the_file_again(monkeypatch, tmp_path):
+    """Change the password in the file, restart, and the new one is in force."""
+    argv, env = _launch(tmp_path, "file flag")
+    child_argv, child_env = _restarted(monkeypatch, argv, env)
+    _pw_file(tmp_path, OTHER + "\n")
+    assert _as_the_new_hub(monkeypatch, child_argv, child_env).password == OTHER
+
+
+def test_the_file_is_found_from_wherever_the_hub_is_by_then(monkeypatch, tmp_path):
+    """A relative path, resolved where the launch ran; the hub may be in
+    another directory by the time it restarts (/cwd)."""
+    _pw_file(tmp_path, PW)
+    monkeypatch.chdir(tmp_path)
+    argv = AROUND[0] + ["--external-password-file", "pw.txt"] + AROUND[1]
+    child_argv, child_env = _restarted(monkeypatch, argv, {})
+    monkeypatch.chdir(tmp_path.parent)
+    assert _as_the_new_hub(monkeypatch, child_argv, child_env).password == PW
+
+
+def test_the_next_hub_takes_the_password_this_one_did(monkeypatch, tmp_path):
+    """A variable this hub's flag outranked must not reach the next hub,
+    where, with the flag gone, it would win."""
+    argv, env = _launch(tmp_path, "file flag")
+    child_argv, child_env = _restarted(
+        monkeypatch, argv, {**env, "ORCH2_EXTERNAL_PASSWORD": OTHER})
+    assert "ORCH2_EXTERNAL_PASSWORD" not in child_env
+    assert _as_the_new_hub(monkeypatch, child_argv, child_env).password == PW
+
+
+def test_a_launch_without_one_hands_none_on(monkeypatch, tmp_path):
+    for handoff in (_detached, _restarted):
+        _, child_env = handoff(monkeypatch, AROUND[0] + AROUND[1], {})
+        assert not {"ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"} & set(child_env)
+
+
+def test_only_the_password_flags_are_left_off():
+    argv = ["server.py", "--external-password", PW, "--model", "m",
+            "--external-password-f=f.txt", "--port", "1",
+            "--external-password-file", "g.txt", "--debug",
+            "-p", "--password reset is broken", "--effort", "high",
+            "--append-system-prompt", "--external-password-file is new",
+            "--session-note=--external-password-file note"]
+    parse_args(argv[3:])            # argparse takes these values as values
+    assert server._without_password_flags(argv) == [
+        "server.py", "--model", "m", "--port", "1", "--debug",
+        "-p", "--password reset is broken", "--effort", "high",
+        "--append-system-prompt", "--external-password-file is new",
+        "--session-note=--external-password-file note"]
+
+
+def test_the_next_hub_is_given_one_of_them_and_only_that():
+    """Whatever the environment it is handed already holds."""
+    import dataclasses
+    stale = {"ORCH2_EXTERNAL_PASSWORD": OTHER, "ORCH2_EXTERNAL_PASSWORD_FILE": "/old",
+             "KEEP": "1"}
+    base = parse_args([])
+    for cfg, want in (
+            (dataclasses.replace(base, external_password_file="/f"),
+             {"ORCH2_EXTERNAL_PASSWORD_FILE": "/f"}),
+            (dataclasses.replace(base, external_password=PW),
+             {"ORCH2_EXTERNAL_PASSWORD": PW}),
+            (base, {})):
+        env = dict(stale)
+        server._hand_password_over(env, cfg)
+        assert env == {"KEEP": "1", **want}

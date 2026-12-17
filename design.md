@@ -6697,6 +6697,30 @@ now have re-read a file that may have changed since: a password rotated in
 the file takes effect at the next start or ⟳ Restart, and `/status` says what
 is enforced until then.
 
+**The next hub is given it in its environment, never on its command line.**
+A `--detach` launch hands off to a headless child, and ⟳ Restart to a
+replacement, both started with the launch's own flags (§10a). Those flags
+used to carry `--external-password` and its value. Now both command lines
+are built from `_without_password_flags(argv)`, which drops the two flags and
+their values, and `_hand_password_over` puts the password in that one
+child's environment: `ORCH2_EXTERNAL_PASSWORD_FILE` with the file's absolute
+path when it came from a file, so the new hub reads it afresh and a password
+changed in the file takes effect at the restart; else
+`ORCH2_EXTERNAL_PASSWORD` with the value. It also removes the variable that
+did not win, so the new hub, reading them in its order, takes the one this
+hub took. Every other flag goes as it did. A hub given it so hands it on the
+same way at its own restart.
+
+Which arguments are the flags is `_is_password_flag`'s question, answered as
+argparse reads them: `--external-password`, or `--external-password-file` or
+a prefix only it has, with or without `=value`. It is narrower than
+`_is_secret_flag`, which redacts a failed launch's record and also takes
+what such a launch may have meant (`--external-passwrd`, any word with
+"passw"). In a command line argparse accepted, an argument that only looks
+like a flag is another flag's value: argparse takes `-p "--password reset is
+broken"`, a value with a space in it, and the broad test would have dropped
+it and the argument after it.
+
 Tests: `tests/test_external_password.py`; mutation targets `extpass-config`,
 `extpass-server` and `extpass-commands`.
 
@@ -7356,7 +7380,9 @@ errors, an ASGI app's traceback among them, had never reached the file).
 Without a `--log-file` a detached hub keeps no record, as before, when its
 only record was a randomly named temp file nobody knew to read.
 
-The child's command line (`_detach_child_argv`) is the user's own flags, then
+The child's command line (`_detach_child_argv`) is the user's own flags, but
+the external password's (which go in its environment: §9, "The password: best
+in a file"), then
 what the launch resolved: its port, `--skip-auto-login`, its directory, the
 session, the agent name and the account -- and `--auto-shutdown` only when
 the launch resolved it on (`--detach` turns it on unless
