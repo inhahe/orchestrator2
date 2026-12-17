@@ -14279,7 +14279,8 @@ TARGETS = {
                          "tests/kept_results.test.js tests/tool_detail.test.js",
                          LAZYRESULTS_CHAT_MUTATIONS, "node"),
     "scrollback-chat": ("static/chat.js",
-                        "tests/kept_results.test.js tests/tool_detail.test.js",
+                        "tests/kept_results.test.js tests/tool_detail.test.js "
+                        "tests/result_images.test.js",
                         SCROLLBACK_CHAT_MUTATIONS, "node"),
     "keptinputs-tools": ("tool_manager.py", "tests/test_kept_inputs.py",
                          KEPTINPUTS_TOOLS_MUTATIONS, "pytest"),
