@@ -5281,7 +5281,8 @@ is a `<canvas>` (`_image`, `_showImage`):
   lets go of it. The route's `Content-Security-Policy: default-src 'none';
   sandbox` still shows it there (checked in Chromium: 1920x1080, whole).
   Chromium's own context menu on a canvas offers "Save image as" and "Copy
-  image" too, of what is drawn.
+  image" too, of what is drawn (not checked here: headless, no context menu
+  opens).
 - *One the hub no longer keeps* (404) says so in its place; any other
   failure says it could not be shown.
 
