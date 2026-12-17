@@ -10246,8 +10246,8 @@ BGPANEL_MUTATIONS = [
 
 BGCHAT_MUTATIONS = [
     ("an output cut short does not say so, nor where the rest is",
-     "      const note = msg.output_note\n",
-     "      const note = false\n"),
+     "      section('Output', msg.output_note || '', output, true, keptOutput, 'output');\n",
+     "      section('Output', '', output, true, keptOutput, 'output');\n"),
 
     ("a task the CLI reports killed is drawn as completed",
      "    const isStopped = msg.status === 'stopped' || msg.status === 'killed'\n",
@@ -12396,8 +12396,12 @@ PAGER_MUTATIONS = [
      "        this.items = got.concat(this.items);\n"),
 
     ("earlier texts are never offered",
-     "      this.more = !!page.more;\n",
-     "      this.more = false;\n"),
+     "      this.more = !!page.more;\n"
+     "      this.cursor = typeof page.cursor === 'number' ? page.cursor : null;\n"
+     "      this.onChange(",
+     "      this.more = false;\n"
+     "      this.cursor = typeof page.cursor === 'number' ? page.cursor : null;\n"
+     "      this.onChange("),
 
     ("a page that could not be had is not said",
      "        this.failed = true;\n        this.onChange(this, 'failed', page);\n",
@@ -12466,8 +12470,8 @@ TEXTSTORE_MUTATIONS = [
      "        cut = buf.rfind(b\"\\n\", 0, len(buf) - 1) if pos == 0 else buf.find(b\"\\n\")\n"),
 
     ("a closed store writes all the same",
-     "        if self.closed:\n            return\n        data =",
-     "        data ="),
+     "        if self.closed:\n            return\n        data = (json.dumps",
+     "        data = (json.dumps"),
 
     ("a store dropped whole stays open",
      "        store.closed = True\n",
@@ -12579,6 +12583,309 @@ PANELGRACE_MUTATIONS = [
     ("a completed tool's grace runs from its end",
      "            \"grace_end\": active[\"started_at\"] + PANEL_GRACE_S,\n",
      "            \"grace_end\": time.monotonic() + PANEL_GRACE_S,\n"),
+]
+
+# A tool's output too long to send with its line is kept on the hub and read
+# when its block is opened.  tests/test_kept_results.py,
+# tests/kept_results.test.js.
+LAZYRESULTS_TOOLS_MUTATIONS = [
+    ("a long result is sent whole",
+     "    if len(text) <= RESULT_SENT_CHARS:\n        return {\"content\": text}\n",
+     "    if True:\n        return {\"content\": text}\n"),
+
+    ("a result as long as the bound is kept",
+     "    if len(text) <= RESULT_SENT_CHARS:\n        return {\"content\": text}\n",
+     "    if len(text) < RESULT_SENT_CHARS:\n        return {\"content\": text}\n"),
+
+    ("a kept result is sent whole as well",
+     "    return {\"content\": kept_note(len(text)), \"kept\": len(text)}\n",
+     "    return {\"content\": text, \"kept\": len(text)}\n"),
+
+    ("a kept result's line does not say so",
+     "    return {\"content\": kept_note(len(text)), \"kept\": len(text)}\n",
+     "    return {\"content\": kept_note(len(text))}\n"),
+
+    ("a long result is kept nowhere",
+     "        text_store.put(state, text_store.TOOL_RESULTS, tool_use_id, text)\n",
+     "        pass\n"),
+
+    ("a kept result's size is what was sent",
+     "        \"size_hint\": humanize_size(text),\n",
+     "        \"size_hint\": humanize_size(sent[\"content\"]),\n"),
+
+    ("what only repeats the command is the headline",
+     "             \"output\": output if output and output != command else None}\n",
+     "             \"output\": output}\n"),
+
+    ("the headline is the output's though there is a summary",
+     "    shown = texts[\"summary\"] or texts[\"output\"] or \"\"\n",
+     "    shown = texts[\"output\"] or texts[\"summary\"] or \"\"\n"),
+
+    ("the headline is not run together",
+     "    line = \" \".join(shown.lstrip()[:TASK_HEADLINE_CHARS * 8].split())\n",
+     "    line = shown[:TASK_HEADLINE_CHARS * 8]\n"),
+
+    ("a long headline is not cut",
+     "                     if len(line) > TASK_HEADLINE_CHARS else line)}\n",
+     "                     if False else line)}\n"),
+
+    ("a task's long output is sent whole",
+     "        if text is None or len(text) <= RESULT_SENT_CHARS:\n",
+     "        if True:\n"),
+
+    ("each ending is kept under one key",
+     "        key = key or f\"bg-{uuid.uuid4().hex[:16]}\"\n",
+     "        key = \"bg-1\"\n"),
+
+    ("a task's output and summary are kept as one",
+     "        text_store.put(state, text_store.TASK_OUTPUTS, f\"{key}.{name}\", text)\n",
+     "        text_store.put(state, text_store.TASK_OUTPUTS, key, text)\n"),
+
+    ("a task's long output is kept nowhere",
+     "        text_store.put(state, text_store.TASK_OUTPUTS, f\"{key}.{name}\", text)\n",
+     "        pass\n"),
+
+    ("how long a kept one is is not said",
+     "        fields[f\"{name}_kept\"] = len(text)\n",
+     ""),
+
+    ("the key it is kept under is not said",
+     "    if key:\n        fields[\"key\"] = key\n",
+     ""),
+]
+
+LAZYRESULTS_BRIDGE_MUTATIONS = [
+    ("a task's ending is sent whole",
+     "            **task_end_texts(state, cmd, summary, output),\n",
+     "            \"summary\": summary, \"output\": output,\n"),
+]
+
+LAZYRESULTS_STORE_MUTATIONS = [
+    ("a document kept again is added to, not replaced",
+     "            with open(path, \"wb\") as f:\n",
+     "            with open(path, \"ab\") as f:\n"),
+
+    ("a closed store keeps a document",
+     "        if self.closed:\n            return\n        data = \"\".join(",
+     "        data = \"\".join("),
+
+    ("a page is read from the start whatever its cursor",
+     "                start = cursor\n",
+     "                pass\n"),
+
+    ("the page asked for is the one read last",
+     "                if item is not None and item[\"n\"] > after:\n",
+     "                if item is not None and item[\"n\"] >= after:\n"),
+
+    ("more is always said to come",
+     "                    more = item.get(\"rest\", 0) > 0\n",
+     "                    more = True\n"),
+
+    ("the next page is read from the start",
+     "                            \"rest\": item.get(\"rest\", 0), \"cursor\": start}\n",
+     "                            \"rest\": item.get(\"rest\", 0), \"cursor\": 0}\n"),
+
+    ("a piece runs past its page",
+     "        end = at + PAGE_CHARS\n        out.append(",
+     "        end = at + PAGE_CHARS + 1\n        out.append("),
+
+    ("a piece says the whole text comes after it",
+     "        out.append({\"n\": n, \"text\": text[at:end], \"rest\": max(0, len(text) - end)})\n",
+     "        out.append({\"n\": n, \"text\": text[at:end], \"rest\": len(text)})\n"),
+
+    ("an empty text is no page",
+     "    for n, at in enumerate(range(0, max(len(text), 1), PAGE_CHARS)):\n",
+     "    for n, at in enumerate(range(0, len(text), PAGE_CHARS)):\n"),
+
+    ("a page past the end of one read elsewhere is the last again",
+     "    if n and at >= len(text):\n",
+     "    if False:\n"),
+
+    ("one kept elsewhere is never read there",
+     "            text = elsewhere()\n",
+     "            text = None\n"),
+
+    ("the store is not read first",
+     "        page = None if store is None else store.read_now(kind, key, after, cursor)\n",
+     "        page = None\n"),
+]
+
+LAZYRESULTS_HISTORY_MUTATIONS = [
+    ("the history sends a long result whole",
+     "                        sent = sent_result(text)\n",
+     "                        sent = {\"content\": text}\n"),
+
+    ("the history does not say where a kept one is",
+     "                            sent[\"at\"] = at\n",
+     "                            pass\n"),
+
+    ("a line's offset is where it ends",
+     "            line_at, at = at, at + len(raw)\n",
+     "            line_at, at = at + len(raw), at + len(raw)\n"),
+
+    ("a tail read counts its offsets from where it began, not the file's start",
+     "            at += len(fb.readline())        # the partial line before\n",
+     "            fb.readline()\n            at = 0\n"),
+
+    ("another tool's result in the record is taken for it",
+     "        if (isinstance(block, dict) and block.get(\"type\") == \"tool_result\"\n"
+     "                and block.get(\"tool_use_id\") == tool_use_id):\n",
+     "        if (isinstance(block, dict) and block.get(\"type\") == \"tool_result\"):\n"),
+]
+
+LAZYRESULTS_SERVER_MUTATIONS = [
+    ("the history's offsets go to the tab",
+     "            state.history_results[m[\"tool_use_id\"]] = (str(jsonl), m.pop(\"at\"))\n",
+     "            state.history_results[m[\"tool_use_id\"]] = (str(jsonl), m[\"at\"])\n"),
+
+    ("the history's offsets are not kept",
+     "            state.history_results[m[\"tool_use_id\"]] = (str(jsonl), m.pop(\"at\"))\n",
+     "            pass\n"),
+
+    ("a result from the history is not read from its transcript",
+     "    where = st.history_results.get(key)\n",
+     "    where = None\n"),
+
+    ("a document is read as a list",
+     "    if kind in _DOCUMENTS:\n        after = _sent_int(body.get(\"after\"))\n",
+     "    if False:\n        after = _sent_int(body.get(\"after\"))\n"),
+
+    ("a document's first page is its second",
+     "-1 if after is None else after,",
+     "0 if after is None else after,"),
+
+    ("what nothing keeps is given as nothing",
+     "        if page is None:\n            return {\"ok\": False, \"error\": \"not kept\"}\n",
+     "        if page is None:\n            page = {\"items\": []}\n"),
+
+    ("a document is given whole",
+     "    if kind in _DOCUMENTS:\n        # Read a page at a time",
+     "    if False:\n        # Read a page at a time"),
+
+    ("a task's output is not given",
+     "    text_store.TASK_OUTPUTS: _kept_by_the_session,\n}\n",
+     "}\n"),
+]
+
+LAZYRESULTS_READER_MUTATIONS = [
+    ("two pages are asked for at once",
+     "    if (this.loading || !this.more) return Promise.resolve();\n",
+     "    if (!this.more) return Promise.resolve();\n"),
+
+    ("a page is asked for without the one before it",
+     "    const body = { rid: rid(), kind: this.kind, key: this.key, after: this.last };\n",
+     "    const body = { rid: rid(), kind: this.kind, key: this.key };\n"),
+
+    ("the next page is asked for without where to read from",
+     "after: this.last };\n    if (this.cursor !== null) body.cursor = this.cursor;\n",
+     "after: this.last };\n"),
+
+    ("a text not kept is taken for a failure",
+     "      if (page && page.ok === false && page.error === 'not kept') {\n",
+     "      if (false) {\n"),
+
+    ("an answer that is no page is not a failure",
+     "        this.failed = true;\n        this.onPage(this, 'failed', page);\n",
+     "        this.onPage(this, 'failed', page);\n"),
+
+    ("a request that failed is not a failure",
+     "      this.failed = true;\n      this.onPage(this, 'failed', null);\n",
+     "      this.onPage(this, 'failed', null);\n"),
+
+    ("a page already read is taken again",
+     "typeof i.n === 'number' && i.n > this.last\n",
+     "typeof i.n === 'number'\n"),
+
+    ("the last page read is not remembered",
+     "      if (got.length) this.last = got[got.length - 1].n;\n",
+     ""),
+
+    ("more is never offered",
+     "      this.more = !!page.more;\n      this.rest =",
+     "      this.more = false;\n      this.rest ="),
+
+    ("how much is left is not said",
+     "      this.rest = typeof page.rest === 'number' ? page.rest : null;\n",
+     "      this.rest = null;\n"),
+
+    ("where the next page starts is not kept",
+     "      this.cursor = typeof page.cursor === 'number' ? page.cursor : null;\n"
+     "      this.onPage(",
+     "      this.cursor = null;\n      this.onPage("),
+]
+
+LAZYRESULTS_CHAT_MUTATIONS = [
+    ("a kept result is drawn from the words for an older page",
+     "      if (detail && msg.kept > 0) {\n",
+     "      if (false) {\n"),
+
+    ("a block open when its result comes does not read it",
+     "        if (detail.classList.contains('open')) _readKept(el);\n",
+     ""),
+
+    ("opening a block reads nothing",
+     "      if (open) _readKept(el);\n",
+     "      if (open) {}\n"),
+
+    ("closing a block keeps what it read",
+     "      else _releaseKept(el);\n",
+     "      else {}\n"),
+
+    ("what an open block read is read again",
+     "      if (sec.reader) continue;\n",
+     ""),
+
+    ("an answer for a block closed since is taken",
+     "    if (sec.reader !== reader || !sec.el.isConnected) return;\n",
+     "    if (!sec.el.isConnected) return;\n"),
+
+    ("what was read is not let go of on closing",
+     "      sec.reader = null;\n      sec.pre.textContent = '';\n",
+     "      sec.reader = null;\n"),
+
+    ("the page that came is not shown",
+     "        sec.pre.append(text);\n",
+     ""),
+
+    ("a text the hub keeps no longer is not said",
+     "    if (r && r.gone) {\n",
+     "    if (false) {\n"),
+
+    ("one that could not be had cannot be asked for again",
+     "    } else if (r && r.failed) {\n",
+     "    } else if (false) {\n"),
+
+    ("more is never offered",
+     "    } else if (r && r.more) {\n",
+     "    } else if (false) {\n"),
+
+    ("\"load more\" asks for nothing",
+     "    sec.reader.next();\n    _setKeptMore(sec);\n  }\n",
+     "    _setKeptMore(sec);\n  }\n"),
+
+    ("an older hub's long result is kept whole",
+     "    box.textContent = s.length > _SENT_WHOLE_MAX ? s.slice(0, _SENT_WHOLE_MAX) : s;\n",
+     "    box.textContent = s;\n"),
+
+    ("what an older hub's long result lost is not said",
+     "    if (s.length <= _SENT_WHOLE_MAX) return;\n",
+     "    return;\n"),
+
+    ("a task's kept output is drawn from the words for an older page",
+     "    const keptOutput = msg.output_kept > 0 && msg.key;\n",
+     "    const keptOutput = false;\n"),
+
+    ("a task's kept summary is drawn from the words for an older page",
+     "    const keptSummary = msg.summary_kept > 0 && msg.key;\n",
+     "    const keptSummary = false;\n"),
+
+    ("the hub's headline is not taken",
+     "    let headerOneLine = typeof msg.headline === 'string' ? msg.headline : null;\n",
+     "    let headerOneLine = null;\n"),
+
+    ("a kept output loses its note",
+     "        _keptSection(el, detail, title, note, 'output', `${msg.key}.${field}`);\n",
+     "        _keptSection(el, detail, title, '', 'output', `${msg.key}.${field}`);\n"),
 ]
 
 TARGETS = {
@@ -13179,6 +13486,20 @@ TARGETS = {
                           KEPTRESULTS_TOOLS_MUTATIONS, "pytest"),
     "keptresults-bridge": ("sdk_bridge.py", "tests/test_bg_stall.py",
                            KEPTRESULTS_BRIDGE_MUTATIONS, "pytest"),
+    "lazyresults-tools": ("tool_manager.py", "tests/test_kept_results.py",
+                          LAZYRESULTS_TOOLS_MUTATIONS, "pytest"),
+    "lazyresults-bridge": ("sdk_bridge.py", "tests/test_bg_task_output.py",
+                           LAZYRESULTS_BRIDGE_MUTATIONS, "pytest"),
+    "lazyresults-store": ("text_store.py", "tests/test_kept_results.py",
+                          LAZYRESULTS_STORE_MUTATIONS, "pytest"),
+    "lazyresults-history": ("session.py", "tests/test_kept_results.py",
+                            LAZYRESULTS_HISTORY_MUTATIONS, "pytest"),
+    "lazyresults-server": ("server.py", "tests/test_kept_results.py",
+                           LAZYRESULTS_SERVER_MUTATIONS, "pytest"),
+    "lazyresults-reader": ("static/util.js", "tests/kept_results.test.js",
+                           LAZYRESULTS_READER_MUTATIONS, "node"),
+    "lazyresults-chat": ("static/chat.js", "tests/kept_results.test.js",
+                         LAZYRESULTS_CHAT_MUTATIONS, "node"),
 }
 
 

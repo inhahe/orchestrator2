@@ -24,7 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from config import parse_args                                   # noqa: E402
 from sdk_bridge import PermissionResultDeny, SDKBridge          # noqa: E402
 from session import render_session_history                     # noqa: E402
-from state import init_state_from_config                       # noqa: E402
+from state import State, init_state_from_config                # noqa: E402
 from tool_manager import (                                      # noqa: E402
     ASK_DENIAL, awaits_reply, format_tool_result_msg,
 )
@@ -78,9 +78,9 @@ def test_and_nothing_else_is():
 
 
 def test_a_live_result_says_so():
-    msg = format_tool_result_msg("tu-1", 3, "AskUserQuestion", ASK_DENIAL, True)
+    msg = format_tool_result_msg(State(), "tu-1", 3, "AskUserQuestion", ASK_DENIAL, True)
     assert msg["awaiting_reply"] is True
-    assert format_tool_result_msg("tu-2", 4, "Bash", "boom", True)["awaiting_reply"] is False
+    assert format_tool_result_msg(State(), "tu-2", 4, "Bash", "boom", True)["awaiting_reply"] is False
 
 
 def test_so_does_one_from_history(tmp_path: Path):

@@ -215,6 +215,7 @@ from tool_manager import (
     register_tool_use,
     show_ended_agent_row,
     summarize_tool_result,
+    task_end_texts,
 )
 
 log = logging.getLogger(__name__)
@@ -4170,7 +4171,7 @@ class SDKBridge:
                             state, tool_use_id, result_text, is_err,
                         )
                         ws_msg = format_tool_result_msg(
-                            tool_use_id, seq, tool_name or "?",
+                            state, tool_use_id, seq, tool_name or "?",
                             result_text, is_err,
                         )
                         await self.broadcast(ws_msg)
@@ -5919,7 +5920,9 @@ class SDKBridge:
         first completion, after the duplicate check, in a thread, and bounded
         (``read_task_output``): the file can be tens of MB -- a background
         agent's is its whole transcript -- and every tab on the session is
-        sent the row, serialised and compressed on the event loop.
+        sent the row, serialised and compressed on the event loop.  Of that,
+        a long one is kept on the hub, not sent: the row's block reads it
+        when it is opened (``task_end_texts``).
 
         Both callers (``task_notification`` and ``task_updated``) used to be
         ``if entry: ...`` with no ``else``, so a completion for a task this
@@ -5988,10 +5991,10 @@ class SDKBridge:
                             task_id[:12] or "?", path, exc_info=True)
             if output is not None:
                 break
-        # Send the model's summary and the task's actual stdout as *separate*
-        # fields so the UI can show command, summary AND output.  Drop a
-        # "summary" that's just the command repeated.
-        model_summary = summary if (summary and summary != cmd) else None
+        # The model's summary and the task's actual output go as *separate*
+        # fields, so the UI can show command, summary AND output -- each
+        # whole if short, else kept for the line's block to read when it is
+        # opened (task_end_texts).
         await self.broadcast({
             "type": "bg_complete",
             "task_id": task_id,
@@ -5999,8 +6002,7 @@ class SDKBridge:
             "task_seq": (entry or {}).get("seq"),
             "name": (entry or {}).get("name"),
             "status": status,
-            "summary": model_summary,
-            "output": output,
+            **task_end_texts(state, cmd, summary, output),
             "output_note": output_note,
             "command": cmd,
         })
@@ -6901,7 +6903,7 @@ class SDKBridge:
                                     state, tool_use_id, result_text, is_err,
                                 )
                                 ws_msg = format_tool_result_msg(
-                                    tool_use_id, seq, tool_name or "?",
+                                    state, tool_use_id, seq, tool_name or "?",
                                     result_text, is_err,
                                 )
                                 await self.broadcast(ws_msg)

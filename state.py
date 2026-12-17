@@ -832,6 +832,12 @@ class State:
     # disk (text_store.for_state): made when first needed, and dropped with
     # the session's runtime.
     text_store: Any = None
+    # Where each tool result sent with the history as too long to send whole
+    # is in its transcript: tool use id -> (the transcript's path, the byte
+    # offset of the record), for a tab to read it when it opens its block
+    # (server._send_session_history).  One entry a long result in the
+    # history the tabs were sent: no more than the records drawn.
+    history_results: dict[str, tuple[str, int]] = field(default_factory=dict)
     # --verbatim-agent-reports, for this session: each report a background
     # agent makes is shown in the chat word for word.  /verbatim-agent-reports
     # changes it.

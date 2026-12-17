@@ -48,6 +48,13 @@ def _big_transcript(tmp_path, *, records: int, pad: int) -> Path:
     return p
 
 
+def _records(p: Path, n: int) -> tuple[list[dict], int]:
+    """The records ``_tail_read_jsonl`` reads of *p*, without their offsets,
+    and how many it says it skipped."""
+    read, skipped = S._tail_read_jsonl(p, n)
+    return [rec for _at, rec in read], skipped
+
+
 # ---------------------------------------------------------------------------
 # The cap
 # ---------------------------------------------------------------------------
@@ -77,10 +84,10 @@ def test_a_huge_transcript_is_not_read_in_full(tmp_path, monkeypatch):
     assert size > 8 * 1024 * 1024, "fixture too small to be meaningful"
 
     # Uncapped, the estimate reads half the file -- ~2000 of the 4000 records.
-    uncapped, _ = S._tail_read_jsonl(p, 2000)
+    uncapped, _ = _records(p, 2000)
 
     monkeypatch.setattr(S, "MAX_TAIL_BYTES", 1024 * 1024)
-    capped, _ = S._tail_read_jsonl(p, 2000)
+    capped, _ = _records(p, 2000)
 
     assert capped, "the cap read nothing at all"
     assert len(capped) < len(uncapped) / 4, (
@@ -93,7 +100,7 @@ def test_a_huge_transcript_is_not_read_in_full(tmp_path, monkeypatch):
 def test_the_newest_records_are_the_ones_kept(tmp_path):
     """A bounded read is only acceptable if it keeps the *end* of the file."""
     p = _big_transcript(tmp_path, records=3000, pad=3000)
-    records, _ = S._tail_read_jsonl(p, 2000)
+    records, _ = _records(p, 2000)
     contents = [r["message"]["content"].split()[0] for r in records]
     assert contents[-1] == "m2999", "the tail read did not reach the end"
 
@@ -101,7 +108,7 @@ def test_the_newest_records_are_the_ones_kept(tmp_path):
 def test_a_small_transcript_is_still_read_whole(tmp_path):
     """The cap must not disturb ordinary sessions."""
     p = _big_transcript(tmp_path, records=20, pad=10)
-    records, skipped = S._tail_read_jsonl(p, 2000)
+    records, skipped = _records(p, 2000)
     assert len(records) == 20
     assert skipped == 0
 
@@ -110,7 +117,7 @@ def test_a_useful_amount_of_history_still_survives(tmp_path):
     """A cap tight enough to bound the read must still leave a backscroll: a
     fast attach that shows three messages has solved the wrong problem."""
     p = _big_transcript(tmp_path, records=5000, pad=2000)   # ~10 MB, ~2 KB/rec
-    records, _ = S._tail_read_jsonl(p, 2000)
+    records, _ = _records(p, 2000)
     assert len(records) >= 500, (
         f"only {len(records)} records survived the cap")
 
@@ -119,7 +126,7 @@ def test_the_estimate_is_still_a_lower_bound(tmp_path):
     """The cap replaces an over-estimate, not the estimate itself: a file whose
     lines are small must not be truncated to the cap for no reason."""
     p = _big_transcript(tmp_path, records=300, pad=100)
-    records, _ = S._tail_read_jsonl(p, 2000)
+    records, _ = _records(p, 2000)
     assert len(records) == 300
 
 
@@ -130,7 +137,7 @@ def test_the_estimate_is_still_a_lower_bound(tmp_path):
 def test_records_are_parsed_not_truncated(tmp_path):
     """Seeking into the middle of a line must not yield a half-record."""
     p = _big_transcript(tmp_path, records=2000, pad=5000)
-    records, _ = S._tail_read_jsonl(p, 2000)
+    records, _ = _records(p, 2000)
     for r in records:
         assert isinstance(r, dict) and "message" in r
 

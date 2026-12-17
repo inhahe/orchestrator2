@@ -47,7 +47,7 @@ def test_a_tool_calls_number_survives_the_streams():
     async def go():
         await rt.broadcast({"type": "assistant_text", "content": "a"})
         await rt.broadcast(format_tool_use_msg("Bash", {"command": "ls"}, "tu1", 7))
-        await rt.broadcast(format_tool_result_msg("tu1", 7, "Bash", "x", False))
+        await rt.broadcast(format_tool_result_msg(rt.state, "tu1", 7, "Bash", "x", False))
 
     asyncio.run(go())
     use, result = _kept(rt)[1:]

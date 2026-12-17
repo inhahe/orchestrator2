@@ -2769,11 +2769,12 @@ tested through the hub's own `lifespan`, with what else it starts made
 inert: `test_the_hub_cleans_them_when_it_starts`). The page's side is
 `Util.TextPager` (`static/util.js`): one list of one kind and key -- its
 loaded run of texts, oldest first; `loadNewest`, `loadEarlier`, `loadWhole`;
-`add` for a text said meanwhile, which a page coming later does not double;
-`release`. Built to be reused: a tool result's full output, loaded when its
-collapsed block is opened, is another kind with its own key -- a line kept
-for it as it comes, its own entry in `_TEXT_KINDS`, and a `TextPager` per
-opened block.
+`add` for a text said meanwhile, which a page coming later does not double.
+Dropping the pager lets go of what it loaded. The store's second user is the
+chat: a tool's result, or a finished task's output, too long to send with
+its line is kept as a *document* -- one text, read from its start a page at a
+time, by `Util.TextReader` -- §7, "A tool's output is read when its block is
+opened".
 
 Why the hub's own file and not the CLI's transcript of the agent, measured
 against Claude Code 2.1.321 on 2026-12-16: the CLI keeps each subagent's
@@ -4971,6 +4972,109 @@ Tests: `tests/test_resume_stream.py` (the stream, `_resume_ws`, and the real
 `reconnect_on_show.test.js` (the position and resume in the reconnect URL, the
 close report, and the name kept through a drop and a reload). Mutation
 targets: `resume-runtime`, `resume-server`, `resume-app`, `resume-status`.
+
+### A tool's output is read when its block is opened
+
+Three tabs on one session ran out of memory on 2026-12-16 (known-issues.md,
+"Tabs on one session ran out of memory"). The hub had sent each finished
+background agent's whole transcript, and the page kept every result and
+output it was sent, whole, in its collapsed block, opened or not. `28cc4d1`
+bounded what a finished task sends; this makes the page hold of a tool's
+output only what is open, from a hub of any age.
+
+**What a tab is sent.** A tool's result goes with its line in the chat only
+when it is short: `tool_manager.RESULT_SENT_CHARS`, 1,000 characters. Of
+87,522 results in 14 of this machine's largest transcripts (2026-12-17),
+77% were that short, and they were 19% of all the results' text: three
+blocks in four open with no request, for a fifth of what was sent before. A
+longer one comes as `kept`, its length (`tool_manager.sent_result`), its
+`size_hint` still the whole text's; `content` then holds `kept_note`, the
+words a page from before this shows instead ("reload it to read them
+here"), which a page that knows `kept` never draws. A finished background
+task's `summary` and `output` go the same way, each on its own
+(`task_end_texts`): kept under one key per ending (`key`, `bg-` and a random
+id; `.summary`, `.output`), their lengths as `summary_kept` and
+`output_kept`; and `headline`, the line's one-liner -- the summary's start,
+else the output's, run together and cut at 120 characters -- so a page
+draws the line without either text. An error's text is no exception: shown
+in its block, as it always was, and opened at once when it is short, which
+most are. Not drawn open unasked: every failing `grep` would then put its
+"exit code 1" in the reading flow.
+
+**Where a kept one is.** A live result is put in the session's text store
+as it comes (`text_store.put`, a *document*: a JSON line a page of it,
+`PAGE_CHARS`, each with `rest`, how many characters follow). One sent with
+the history is not copied anywhere: it is in the transcript already. The
+history reader keeps each record's byte offset (`session._tail_read_jsonl`,
+`_records_from`), marks a long result `at` it, and `_send_session_history`
+keeps that offset on the State (`State.history_results`, tool use id ->
+(transcript, offset)) and sends the tab none of it. Opening the block reads
+that one line back (`session.tool_result_text`), and takes it only if it is
+a record holding that tool use's result (a file rewritten since puts the
+offset in some other line, or in the middle of one, whose rest is no
+record) -- never a scan of the file, which can be 600 MB. The index is one entry per long result in a history the tabs were
+sent, no more than the records drawn; it keeps the transcript's path, so a
+result drawn before a context trim, which starts a new transcript, still
+reads from the old one.
+
+**Reading it.** `POST /api/text/page` with a document kind
+(`server._DOCUMENTS`: `result`, keyed by the tool use; `output`, by the
+key its ending was sent) and `after`, the number of the last page the tab
+has (none: the first), answers that page, `rest` and `more`, and a `cursor`
+to start the next read from. A result is read from the store first, else
+from the transcript (`text_store.read`, whose *elsewhere* is that read; all
+of it on the store's one thread, off the event loop), else is "not kept".
+`/api/text/whole` refuses a document: whole, one could be as long as
+anything. The page's side is `Util.TextReader` (`static/util.js`): it asks
+for the next page, keeps none of the text itself, and says when there is
+more, how much, or that the hub keeps it no longer. `chat.js` gives a kept
+text a section of its block (`_keptSection`: its label, a note such as the
+output's "the first N bytes are not shown", a `<pre>`, and a line under it).
+Opening the block (`_setOpen` -> `_readKept`) reads its first page;
+"load more (N more characters)" reads the next, from where the last
+stopped; a page that could not be had says so and can be asked for again;
+one the hub no longer keeps (its runtime gone; a transcript rewritten) says
+that. Closing the block lets go of what it read (`_releaseKept`): an answer
+still on its way reaches nobody. A block open when its result comes reads
+it at once.
+
+**Edge cases.**
+
+- *Reconnect and replay* carry the same small messages; a replayed `kept`
+  draws the same section.
+- *`/clear`* keeps the session's documents and the history index: the hub's
+  `/clear` leaves the old conversation on screen in every tab, and those
+  blocks still open. They go with the State (its runtime's teardown, a hub
+  restart). The previous batch's advice was to drop the kind on `/clear`;
+  that would have broken the blocks still shown.
+- *Foreground agents* draw their steps as the session's own tool blocks,
+  so their results are kept and read the same way; an agent's *verbatim
+  report* (`agent_report`) is meant to be read at once and stays inline,
+  bounded by the hub at 64 K characters.
+- *Images* in a result (screenshots) were never sent to a page:
+  `content_text` reads text blocks only, live and in history, and the size
+  hint counts the text alone.
+- *Copying* copies what is loaded: all of almost every result, which fits
+  in one page; past it, "load more" first. *Search*: the page has no search
+  of its own, and the browser's Ctrl+F never found text in a closed block
+  (`display: none`), loaded or not; an opened one is searchable as far as it
+  has loaded.
+- *A page and a hub of different ages.* A page that knows `kept` asks only
+  when a message says so, and only a hub that keeps a text says it: no
+  `HUB_HEARS` entry is needed. A page from before this, on a hub of this
+  code, shows `kept_note` in the block, saying to reload. A page of this
+  code on a hub from before it is sent every result whole, however long:
+  it keeps the first `_SENT_WHOLE_MAX` (64 K) characters of one
+  (`_showSent`) and says how many more it let go, so a 60 MB output can no
+  longer swell it either.
+
+Tests: `tests/test_kept_results.py` (what is sent and kept, the document
+pages, the bridge, a foreground agent's, a task's ending, the history's
+offsets, the route), `tests/kept_results.test.js` (the page, against a
+fake hub), and the updated `test_bg_task_output.py` and
+`test_history_read.py`. Mutation targets `lazyresults-tools`,
+`lazyresults-bridge`, `lazyresults-store`, `lazyresults-history`,
+`lazyresults-server`, `lazyresults-reader`, `lazyresults-chat`.
 
 ### A run of activity collapses, but not what you are reading
 

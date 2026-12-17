@@ -184,6 +184,67 @@ const Util = (() => {
       }, () => {});
   };
 
+  /**
+   * One text the hub keeps and gives only on asking, read from its start a
+   * page at a time (text_store.py, a document; ``POST /api/text/page`` with
+   * ``after``): a tool's result, *kind* ``'result'`` and *key* its tool
+   * use, or a finished task's output or summary, ``'output'``.  A list of
+   * texts read newest first is a TextPager's.
+   *
+   * ``next()`` asks for the page after the last one read -- the first, at
+   * first, from where the last stopped (``cursor``) -- and hands it to
+   * *onPage(reader, how, page)*: *how* ``'page'`` (``page.items``, the page,
+   * or none past the end), ``'gone'`` (the hub keeps it no longer) or
+   * ``'failed'`` (asked again by ``next()``).  It keeps none of the text:
+   * whoever shows it does.  ``more`` and ``rest``: whether characters come
+   * after what was read, and how many (null until a page has said).  One
+   * load at a time; nothing here waits on a timer.
+   */
+  function TextReader(kind, key, onPage) {
+    this.kind = kind;
+    this.key = key;
+    this.onPage = onPage;
+    this.last = -1;             // the n of the last page read
+    this.cursor = null;
+    this.more = true;
+    this.rest = null;
+    this.loading = false;
+    this.failed = false;
+    this.gone = false;
+  }
+
+  TextReader.prototype.next = function () {
+    if (this.loading || !this.more) return Promise.resolve();
+    this.loading = true;
+    this.failed = false;
+    const body = { rid: rid(), kind: this.kind, key: this.key, after: this.last };
+    if (this.cursor !== null) body.cursor = this.cursor;
+    return postJSON('/api/text/page', body).then(page => {
+      this.loading = false;
+      if (page && page.ok === false && page.error === 'not kept') {
+        this.gone = true;
+        this.onPage(this, 'gone', page);
+        return;
+      }
+      if (!page || !page.ok || !Array.isArray(page.items)) {
+        this.failed = true;
+        this.onPage(this, 'failed', page);
+        return;
+      }
+      const got = page.items.filter(i => i && typeof i.n === 'number' && i.n > this.last
+                                     && typeof i.text === 'string');
+      if (got.length) this.last = got[got.length - 1].n;
+      this.more = !!page.more;
+      this.rest = typeof page.rest === 'number' ? page.rest : null;
+      this.cursor = typeof page.cursor === 'number' ? page.cursor : null;
+      this.onPage(this, 'page', { ...page, items: got });
+    }, () => {
+      this.loading = false;
+      this.failed = true;
+      this.onPage(this, 'failed', null);
+    });
+  };
+
   return { formatDuration, STATE_COLOUR_VARS, restsIdle, stateColourVar, knowsState,
-           rid, postJSON, TextPager };
+           rid, postJSON, TextPager, TextReader };
 })();

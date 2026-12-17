@@ -1074,6 +1074,26 @@ html, body {
   padding: 2px 0;
 }
 
+/* A result or an output the hub keeps, read when its block is opened
+   (chat.js _keptSection): nothing drawn until the first page comes, then
+   "load more" under it while there is more. */
+.kept-text pre:empty { display: none; }
+.kept-more:empty { display: none; }
+.kept-more, .tool-detail .kept-cut {
+  font-size: 11px;
+  font-style: italic;
+  color: var(--text-muted);
+}
+.kept-next {
+  font: inherit;
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline;
+}
+
 /* --- AskUserQuestion: rendered expanded so the question is always visible --- */
 .msg-ask {
   border-left: 2px solid var(--accent, #6ea8fe);

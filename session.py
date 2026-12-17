@@ -25,8 +25,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 from account import account_dir, same_account
-from state import own_settings, settings_merged_for
-from tool_manager import awaits_reply, content_text, format_tool_header
+from state import humanize_size, own_settings, settings_merged_for
+from tool_manager import awaits_reply, content_text, format_tool_header, sent_result
 
 log = logging.getLogger(__name__)
 
@@ -40,16 +40,6 @@ _TRIM_MARKER_TYPE = "orch-trim-metadata"
 # ---------------------------------------------------------------------------
 # Internal helpers
 # ---------------------------------------------------------------------------
-
-def _humanize_size(text: str) -> str:
-    """Return a human-readable size hint like ``42 lines, 1.2k chars``."""
-    lines = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
-    if lines == 0 and text:
-        lines = 1
-    chars = len(text)
-    char_str = f"{chars / 1000:.1f}k chars" if chars >= 1000 else f"{chars} chars"
-    return f"{lines} line{'s' if lines != 1 else ''}, {char_str}"
-
 
 # ---------------------------------------------------------------------------
 # Path helpers
@@ -2883,16 +2873,20 @@ MAX_TAIL_BYTES = 32 * 1024 * 1024
 def _tail_read_jsonl(
     jsonl: Path,
     max_records: int,
-) -> tuple[list[dict[str, Any]], int]:
-    """Read the last *max_records* JSON records from a JSONL file.
+) -> tuple[list[tuple[int, dict[str, Any]]], int]:
+    """Read the last *max_records* JSON records from a JSONL file, each with
+    the byte offset its line starts at: where a tool result too long to send
+    with the history is read back from when its block is opened
+    (``tool_result_text``).
 
     For small files (< 2 MB) reads the whole thing.  For large files,
     seeks near the end and reads only the tail — avoiding the multi-second
     stall of parsing a 200+ MB file when we only need the last 2000 lines.
 
-    Returns ``(records, total_skipped)`` where *total_skipped* is a lower
-    bound on how many records were before the returned window (exact for
-    small files, approximate for tail-read files).
+    Returns ``(records, total_skipped)`` -- *records* as ``(offset, record)``
+    -- where *total_skipped* is a lower bound on how many records were before
+    the returned window (exact for small files, approximate for tail-read
+    files).
     """
     SMALL_THRESHOLD = 2 * 1024 * 1024  # 2 MB
 
@@ -2903,23 +2897,10 @@ def _tail_read_jsonl(
 
     if file_size <= SMALL_THRESHOLD:
         # Small file — read the whole thing (fast enough).
-        records: list[dict[str, Any]] = []
         try:
-            f = jsonl.open(encoding="utf-8", errors="replace")
+            records = _records_from(jsonl, 0)
         except OSError:
             return [], 0
-        with f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    rec = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                records.append(rec)
         total = len(records)
         if max_records and total > max_records:
             return records[-max_records:], total - max_records
@@ -2949,23 +2930,8 @@ def _tail_read_jsonl(
     avg_line_bytes = max(file_size // max(max_records * 8, 1), 2048)
     seek_bytes = min(max_records * avg_line_bytes * 4, file_size, MAX_TAIL_BYTES)
 
-    records = []
     try:
-        with jsonl.open("rb") as fb:
-            if seek_bytes < file_size:
-                fb.seek(file_size - seek_bytes)
-                fb.readline()  # discard partial first line
-            for raw in fb:
-                raw = raw.strip()
-                if not raw:
-                    continue
-                try:
-                    rec = json.loads(raw)
-                except (json.JSONDecodeError, UnicodeDecodeError):
-                    continue
-                if not isinstance(rec, dict):
-                    continue
-                records.append(rec)
+        records = _records_from(jsonl, file_size - seek_bytes)
     except OSError:
         return [], 0
 
@@ -2984,6 +2950,68 @@ def _tail_read_jsonl(
         skipped += approx_skipped_before_seek
 
     return records, skipped
+
+
+def _records_from(jsonl: Path, start: int) -> list[tuple[int, dict[str, Any]]]:
+    """The records of *jsonl* from byte *start* on -- past the line *start*
+    falls in, unless it is 0 -- each as ``(offset of its line, record)``.
+    A line that is no JSON object is passed over; bytes that are not UTF-8
+    are read as U+FFFD.  Blocking; raises OSError."""
+    records: list[tuple[int, dict[str, Any]]] = []
+    with jsonl.open("rb") as fb:
+        at = start
+        if start:
+            fb.seek(start)
+            at += len(fb.readline())        # the partial line before
+        for raw in fb:
+            line_at, at = at, at + len(raw)
+            rec = _parsed_record(raw)
+            if rec is not None:
+                records.append((line_at, rec))
+    return records
+
+
+def _parsed_record(raw: bytes) -> dict[str, Any] | None:
+    """The record a transcript line *raw* holds, or None."""
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        rec = json.loads(raw.decode("utf-8", errors="replace"))
+    except json.JSONDecodeError:
+        return None
+    return rec if isinstance(rec, dict) else None
+
+
+def _result_text(block: dict[str, Any]) -> str:
+    """The text of a ``tool_result`` content *block* of a transcript, as the
+    history shows it: its text parts (``content_text``; an image adds
+    nothing), stripped."""
+    inner = block.get("content")
+    text = inner if isinstance(inner, str) else content_text(inner)
+    return (text or "").strip()
+
+
+def tool_result_text(jsonl: Path, offset: int, tool_use_id: str) -> str | None:
+    """The text of the result of *tool_use_id*, read from the record at byte
+    *offset* of *jsonl* -- where the history found it (``_tail_read_jsonl``)
+    -- as the history shows it; None if that record is not there or holds
+    no such result (the file was rewritten since: from the middle of a line,
+    the rest of it is no JSON object).  One line is read, never the file.
+    Blocking."""
+    try:
+        with jsonl.open("rb") as fb:
+            fb.seek(offset)
+            rec = _parsed_record(fb.readline())
+    except (OSError, ValueError):
+        return None
+    msg = rec.get("message") if rec else None
+    content = msg.get("content") if isinstance(msg, dict) else None
+    for block in content if isinstance(content, list) else ():
+        if (isinstance(block, dict) and block.get("type") == "tool_result"
+                and block.get("tool_use_id") == tool_use_id):
+            return _result_text(block)
+    return None
 
 
 def last_todos_from_records(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -3048,7 +3076,10 @@ def render_session_history(
     Reads the JSONL, keeps the last *max_history* records, and emits
     structured messages the frontend can render.  tool_use and
     tool_result are emitted as separate messages — the frontend pairs
-    them by ``tool_use_id``.
+    them by ``tool_use_id``.  A result too long to send whole is sent as
+    ``tool_manager.sent_result`` says, with ``at``, the byte offset of its
+    record, which the caller keeps, and does not send, for the tab to read
+    it back from on opening its block (``tool_result_text``).
 
     For large JSONL files (> 2 MB), only the tail of the file is read
     to avoid blocking for seconds on 200+ MB files.
@@ -3057,7 +3088,7 @@ def render_session_history(
 
     # --- Read and truncate ---
     try:
-        records, truncated = _tail_read_jsonl(jsonl, max_history)
+        read, truncated = _tail_read_jsonl(jsonl, max_history)
     except OSError as e:
         return 0, [{
             "type": "system",
@@ -3079,10 +3110,11 @@ def render_session_history(
     # A prompt the CLI passed to a running turn is recorded as a
     # ``queued_command`` attachment naming it (``source_uuid``) -- and, were it
     # ever also recorded as a turn of its own, it must not show twice.
+    records = [rec for _at, rec in read]
     user_uuids = {r.get("uuid") for r in records
                   if r.get("type") == "user" and r.get("uuid")}
 
-    for rec in records:
+    for at, rec in read:
         t = rec.get("type")
         msg = rec.get("message")
 
@@ -3198,19 +3230,19 @@ def render_session_history(
                             })
                             rendered += 1
                     elif bt == "tool_result" and block.get("tool_use_id"):
-                        inner = block.get("content")
-                        text = (
-                            inner if isinstance(inner, str)
-                            else content_text(inner)
-                        )
-                        text = (text or "").strip()
+                        text = _result_text(block)
                         is_error = bool(block.get("is_error"))
+                        sent = sent_result(text)
+                        if "kept" in sent:
+                            # Read back from here when its block is opened:
+                            # the hub keeps it with the history it sent.
+                            sent["at"] = at
                         messages.append({
                             "type": "tool_result",
                             "tool_use_id": block["tool_use_id"],
-                            "content": text,
+                            **sent,
                             "is_error": is_error,
-                            "size_hint": _humanize_size(text),
+                            "size_hint": humanize_size(text),
                             "awaiting_reply": awaits_reply(text, is_error),
                             "is_history": True,
                         })

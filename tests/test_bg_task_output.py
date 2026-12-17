@@ -27,11 +27,13 @@ import threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import sdk_bridge  # noqa: E402
+import text_store  # noqa: E402
 from claude_agent_sdk.types import SystemMessage, TaskNotificationMessage  # noqa: E402
 from config import parse_args  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
 from state import init_state_from_config  # noqa: E402
 from tool_manager import (  # noqa: E402
+    RESULT_SENT_CHARS,
     TASK_OUTPUT_SHOWN_BYTES,
     read_task_output,
     register_bg_task,
@@ -263,7 +265,12 @@ def test_a_shell_tasks_long_output_is_cut_to_its_end(tmp_path):
     asyncio.run(br._route(_notified("b1", path, "exit 0")))
 
     done = _completions(sent)[0]
-    out = done["output"]
+    # Too long to send: kept for the row's block, which reads it when opened.
+    assert done["output_kept"] > RESULT_SENT_CHARS
+    text_store.flush()
+    page = state.text_store.read_now(text_store.TASK_OUTPUTS, done["key"] + ".output", -1, None)
+    out = page["items"][0]["text"]
+    assert not page["more"] and len(out) == done["output_kept"]
     assert len(out) <= TASK_OUTPUT_SHOWN_BYTES
     assert out.endswith("step 199999: ok\n")
     assert out.startswith("step "), "starts mid-line"

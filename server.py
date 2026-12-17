@@ -152,6 +152,7 @@ from session import (
     save_session_settings_soon,
     sessions_anywhere,
     sessions_titled,
+    tool_result_text,
     trash_session,
     write_session_title,
 )
@@ -5266,9 +5267,9 @@ def _sent_int(value: Any) -> int | None:
 #
 # A tab is sent, as things happen and when it attaches, only what is drawn at
 # once; what the user opens is asked for then, a page at a time, from the
-# session's text store.  Two routes serve every kind: a page, and one text
-# whole.  Each answer is one request's, never a broadcast, and at most a page
-# of text, or the one text asked for.
+# session's text store.  Two routes serve every kind: a page, and one text of
+# a list whole.  Each answer is one request's, never a broadcast, and at most
+# a page of text, or the one text asked for.
 
 
 def _agent_texts_of(st: Any, key: str) -> dict[str, Any] | None:
@@ -5280,11 +5281,39 @@ def _agent_texts_of(st: Any, key: str) -> dict[str, Any] | None:
     return None if rec is None else {"count": rec["count"]}
 
 
+def _kept_by_the_session(_st: Any, _key: str) -> dict[str, Any]:
+    """A kind of document (a tool's result, a task's output): any key is the
+    session's to give -- its store is its own State's, and holds only what
+    it kept -- and whether it is kept is found when it is read."""
+    return {}
+
+
 #: The kinds of text a tab may ask for, each with what says whether a key of
 #: it is the session's to give (None: it is not), and what the answer carries
 #: besides.  A kind not here is refused.
 _TEXT_KINDS: dict[str, Callable[[Any, str], dict[str, Any] | None]] = {
     text_store.AGENT_TEXTS: _agent_texts_of,
+    text_store.TOOL_RESULTS: _kept_by_the_session,
+    text_store.TASK_OUTPUTS: _kept_by_the_session,
+}
+
+
+def _in_transcript(st: Any, key: str) -> Callable[[], str | None] | None:
+    """Where else the tool result *key* may be read from: a result the
+    history sent as too long to send whole is in the session's transcript,
+    where the history found it (``State.history_results``)."""
+    where = st.history_results.get(key)
+    if where is None:
+        return None
+    return functools.partial(tool_result_text, Path(where[0]), where[1], key)
+
+
+#: The kinds of text that are documents, each one text read from its start a
+#: page at a time (text_store.read), with where else a key of it may be read
+#: from than the store.
+_DOCUMENTS: dict[str, Callable[[Any, str], Callable[[], str | None] | None]] = {
+    text_store.TOOL_RESULTS: _in_transcript,
+    text_store.TASK_OUTPUTS: lambda _st, _key: None,
 }
 
 
@@ -5307,19 +5336,37 @@ def _text_asked(body: dict[str, Any]) -> tuple[Any, str, str, dict[str, Any]] | 
 @_route("post", "/api/text/page")
 async def api_text_page(body: dict[str, Any]) -> dict[str, Any]:
     """A page of the texts a session keeps on disk of one thing (text_store),
-    for a tab that opens it: ``kind`` (``agent``, a background agent's, for
-    its row's list) and ``key`` (the agent's tool use); for an earlier page,
-    ``before``, the oldest ``n`` the tab has, and ``cursor``, as the page
-    before said.  Answers ``items`` -- oldest first, each with ``n``,
-    ``text``, ``cut`` (characters left out of a text longer than a page) and
-    what else its kind keeps -- ``more`` (whether there are earlier ones),
-    ``cursor``, and what the kind says besides (an agent's ``count``)."""
+    for a tab that opens it: ``kind`` and ``key``, and ``cursor``, as the
+    page before said.
+
+    Of a list (``agent``, a background agent's texts, for its row's list,
+    keyed by the agent's tool use), for an earlier page, ``before``, the
+    oldest ``n`` the tab has.  Answers ``items`` -- oldest first, each with
+    ``n``, ``text``, ``cut`` (characters left out of a text longer than a
+    page) and what else its kind keeps -- ``more`` (whether there are
+    earlier ones), ``cursor``, and what the kind says besides (an agent's
+    ``count``).
+
+    Of a document (``_DOCUMENTS``: ``result``, a tool's result, keyed by
+    its tool use; ``output``, a finished task's output or summary, by the
+    key its line was sent), ``after``, the ``n`` of the last page the tab
+    has, none for the first.  Answers that page, ``items`` (one, or none
+    past the end), with ``more`` and ``rest`` (whether characters come
+    after it, and how many) -- or ``not kept``."""
     asked = _text_asked(body)
     if isinstance(asked, dict):
         return asked
     st, kind, key, about = asked
-    page = await text_store.page(st, kind, key, _sent_int(body.get("before")),
-                                 _sent_int(body.get("cursor")))
+    if kind in _DOCUMENTS:
+        after = _sent_int(body.get("after"))
+        page = await text_store.read(st, kind, key, -1 if after is None else after,
+                                     _sent_int(body.get("cursor")),
+                                     _DOCUMENTS[kind](st, key))
+        if page is None:
+            return {"ok": False, "error": "not kept"}
+    else:
+        page = await text_store.page(st, kind, key, _sent_int(body.get("before")),
+                                     _sent_int(body.get("cursor")))
     return {"ok": True, **about, **page}
 
 
@@ -5333,6 +5380,9 @@ async def api_text_whole(body: dict[str, Any]) -> dict[str, Any]:
     if isinstance(asked, dict):
         return asked
     st, kind, key, _about = asked
+    if kind in _DOCUMENTS:
+        # Read a page at a time: whole, one could be as long as anything.
+        return {"ok": False, "error": "a document is read a page at a time"}
     n = _sent_int(body.get("n"))
     text = None if n is None else await text_store.whole(st, kind, key, n)
     if text is None:
@@ -6029,6 +6079,11 @@ async def _send_session_history(ws: WebSocket, state: State, jsonl: Path, *,
         log.info("[history] seeded %d todo(s) for %s", len(todos), sid)
     log.info("[history] rendered %d msgs (%d records) for %s",
              len(history_msgs), count, sid)
+    # Where each result too long to send is, for the tab that opens its
+    # block to read it (api_text_page); the offset is the hub's, not sent.
+    for m in history_msgs:
+        if "at" in m:
+            state.history_results[m["tool_use_id"]] = (str(jsonl), m.pop("at"))
     if not history_msgs:
         await send_to(ws, {"type": "session_loading", "on": False})
         return "info", "No history to display."

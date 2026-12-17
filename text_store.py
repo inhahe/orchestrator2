@@ -6,29 +6,43 @@ drawn at once, and the rest is here, read when the user opens it.  The first
 user is the background panel: of each background agent the hub keeps only
 its latest text, cut to its row's three lines, and counts
 (``tool_manager.keep_agent_text``); every text it said, whole, is here, and a
-row's list reads it a page at a time.  The store is not the agents': any
-list of texts of a session can be kept in it, by a *kind* of its own.
+row's list reads it a page at a time.  The second is the chat: a tool's
+result, or a finished background task's output, too long to send with the
+line that shows it is kept here, and its collapsed block reads it when it is
+opened.  The store is neither's: any text of a session can be kept in it, by
+a *kind* of its own.
 
 Layout: one directory per session State (``for_state``), under the hub's
 state directory; in it a directory per kind, and in that one JSON-lines file
-per key -- for ``"agent"``, the Agent tool use that started the agent.  Each
-line is one text: ``n``, its number, rising through the file; ``text``; and
-whatever else the kind keeps of it (an agent's ``tools``, the tool calls
-before it).  A tab is sent a text's ``n`` as it happens, so what it already
-has and what a page brings are told apart by it.
+per key -- for ``"agent"``, the Agent tool use that started the agent.  A key
+is either of two shapes:
 
-Reading (``page``): the newest texts numbered below ``before`` that fit in
-``PAGE_CHARS``, read back from the end of the file a chunk at a time, or from
-where the last page stopped (``cursor``), so a page costs what it holds, not
-what was said after it.  A single text longer than a page comes cut, saying by
-how much (``cut``); ``whole`` reads that one text, on the user's asking.  Each
-is an answer to one request, never a WebSocket broadcast.
+* **a list of texts** (``append``; an agent's): each line one text, ``n``
+  its number, rising through the file; ``text``; and whatever else the kind
+  keeps of it (an agent's ``tools``, the tool calls before it).  A tab is
+  sent a text's ``n`` as it happens, so what it already has and what a page
+  brings are told apart by it.
+* **one text, a document** (``put``; a tool's result): written whole at
+  once, a line a page of it (``pieces``), each with ``rest``, how many
+  characters come after it.
+
+Reading a list (``page``): the newest texts numbered below ``before`` that fit
+in ``PAGE_CHARS``, read back from the end of the file a chunk at a time, or
+from where the last page stopped (``cursor``), so a page costs what it holds,
+not what was said after it.  A single text longer than a page comes cut,
+saying by how much (``cut``); ``whole`` reads that one text, on the user's
+asking.  Reading a document (``read``): its next page from the start, from
+where the last stopped (``cursor``) -- or, for one this store does not keep,
+from wherever the caller says it is (a tool result in the session's
+transcript, ``page_of``).  Each is an answer to one request, never a
+WebSocket broadcast.
 
 Lifetime: the State's.  ``drop`` forgets a key (a dismissed row), ``drop_kind``
-a kind (``/clear``, ``/bg-agent-messages off``), ``drop_all`` the State's
-directory (its runtime's teardown), and ``clean_stale`` at the hub's start the
-directories of hubs no longer running: a hub restart keeps none of a session's
-State, so nothing reads them.
+a kind (``/bg-agent-messages off``, and ``/clear`` an agent's), ``drop_all``
+the State's directory (its runtime's teardown), and ``clean_stale`` at the
+hub's start the directories of hubs no longer running: a hub restart keeps
+none of a session's State, so nothing reads them.  ``/clear`` keeps the
+documents: the chat it leaves on screen still opens its blocks.
 
 Everything runs on one worker thread (``_IO``), in the order it is asked for:
 a read asked for after an append sees it, a delete comes after the appends
@@ -76,7 +90,10 @@ _CHUNK = 64 * 1024
 #: background panel's is at most 40% of the window's height, styles.css
 #: ``.agent-log``: about a hundred lines of a hundred characters), so a second
 #: page is seldom needed.  It decides how often "load earlier" is clicked,
-#: never what is kept.
+#: never what is kept.  A document comes a page at a time too: of 87,522
+#: tool results in 14 of this machine's largest transcripts (2026-12-17),
+#: the longest held 70,075 characters and 99.9% fewer than 24,012, so all but
+#: a handful open in one page, and the rest say "load more".
 PAGE_CHARS = 64 * 1024
 
 #: A line as ``append_now`` writes it begins with its number: read from
@@ -88,6 +105,15 @@ _EMPTY = {"items": [], "more": False, "cursor": 0}
 #: The kind a background agent's texts are kept as, keyed by the Agent tool
 #: use that started it (tool_manager.keep_agent_text).
 AGENT_TEXTS = "agent"
+
+#: The kind a tool's result is kept as when it is too long to send with the
+#: line that shows it, keyed by the tool use (tool_manager.sent_result).
+TOOL_RESULTS = "result"
+
+#: The kind a finished background task's output is kept as when it is too
+#: long to send with its line in the chat -- and its summary, likewise --
+#: keyed for that one ending (tool_manager.task_end_texts).
+TASK_OUTPUTS = "output"
 
 
 def root() -> Path:
@@ -174,6 +200,49 @@ class TextStore:
         items.reverse()
         return {"items": items, "more": more, "cursor": oldest}
 
+    def put_now(self, kind: str, key: str, text: str) -> None:
+        """Keep *text* as the one text of *key* -- a document, read from its
+        start (``read_now``) -- in place of any kept for it before: a line a
+        page of it (``pieces``)."""
+        if self.closed:
+            return
+        data = "".join(json.dumps(line, ensure_ascii=False) + "\n"
+                       for line in pieces(text)).encode("utf-8")
+        path = self.path(kind, key)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "wb") as f:
+                f.write(data)
+        except OSError:
+            log.warning("text store: could not keep %s %s", kind, key, exc_info=True)
+
+    def read_now(self, kind: str, key: str, after: int,
+                 cursor: int | None) -> dict[str, Any] | None:
+        """The page of the document *key* (``put_now``) after its piece
+        numbered *after* (-1 for its start), as ``page_of`` gives one; read
+        from *cursor*, where the piece before it ended, else from the file's
+        start.  (Read from the middle of a line, the rest of it is no JSON
+        object, and is passed over.)  None if it is not kept."""
+        try:
+            f = open(self.path(kind, key), "rb")
+        except OSError:
+            return None
+        with f:
+            size = f.seek(0, os.SEEK_END)
+            start = 0
+            if (isinstance(cursor, int) and not isinstance(cursor, bool)
+                    and 0 < cursor <= size):
+                start = cursor
+            f.seek(start)
+            for raw in f:
+                start += len(raw)
+                item = _parsed(raw.rstrip(b"\n"))
+                if item is not None and item["n"] > after:
+                    more = item.get("rest", 0) > 0
+                    return {"items": [item], "more": more,
+                            "rest": item.get("rest", 0), "cursor": start}
+        return {"items": [], "more": False, "rest": 0, "cursor": size}
+
     def whole_now(self, kind: str, key: str, n: int) -> str | None:
         """Text *n* of *key*, whole; None if it is not kept."""
         try:
@@ -204,6 +273,33 @@ class TextStore:
     def drop_all_now(self) -> None:
         """Forget every text the State kept."""
         shutil.rmtree(self.directory, ignore_errors=True)
+
+
+def pieces(text: str) -> list[dict[str, Any]]:
+    """*text* as the pages a document is read in: ``n`` from 0, ``text``, at
+    most ``PAGE_CHARS`` characters of it, and ``rest``, how many come after
+    it.  An empty text is one empty piece."""
+    out = []
+    for n, at in enumerate(range(0, max(len(text), 1), PAGE_CHARS)):
+        end = at + PAGE_CHARS
+        out.append({"n": n, "text": text[at:end], "rest": max(0, len(text) - end)})
+    return out
+
+
+def page_of(text: str, after: int) -> dict[str, Any]:
+    """The page of the document *text*, not kept here but read from where it
+    is (a tool result in a session's transcript), after its piece numbered
+    *after*: ``items`` (that piece, or none past the end), ``more`` and
+    ``rest`` (whether characters come after it, and how many), as
+    ``read_now`` gives a kept one's."""
+    n = max(after + 1, 0)
+    at = n * PAGE_CHARS
+    if n and at >= len(text):
+        return {"items": [], "more": False, "rest": 0, "cursor": None}
+    end = at + PAGE_CHARS
+    rest = max(0, len(text) - end)
+    return {"items": [{"n": n, "text": text[at:end], "rest": rest}],
+            "more": rest > 0, "rest": rest, "cursor": None}
 
 
 def _at_line_start(f: Any, offset: int) -> bool:
@@ -334,6 +430,28 @@ async def page(state: Any, kind: str, key: str, before: int | None,
         return dict(_EMPTY)
     return await asyncio.get_running_loop().run_in_executor(
         _IO, store.page_now, kind, key, before, cursor)
+
+
+def put(state: Any, kind: str, key: str, text: str) -> None:
+    """Keep *text*, a document, as the text of *key* for *state*."""
+    _queue(for_state(state).put_now, kind, key, text)
+
+
+async def read(state: Any, kind: str, key: str, after: int, cursor: int | None,
+               elsewhere: Any = None) -> dict[str, Any] | None:
+    """The page of the document *key* after its piece *after*, off the event
+    loop: kept by *state* (``TextStore.read_now``), else read by
+    *elsewhere*, a blocking function giving the whole text or None, for one
+    kept where it was written (a transcript).  None if neither has it."""
+    store = getattr(state, "text_store", None)
+
+    def run() -> dict[str, Any] | None:
+        page = None if store is None else store.read_now(kind, key, after, cursor)
+        if page is None and elsewhere is not None:
+            text = elsewhere()
+            page = None if text is None else page_of(text, after)
+        return page
+    return await asyncio.get_running_loop().run_in_executor(_IO, run)
 
 
 async def whole(state: Any, kind: str, key: str, n: int) -> str | None:

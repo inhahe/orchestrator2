@@ -1,6 +1,6 @@
 # Known issues / tech debt — orchestrator2
 
-## Tabs on one session ran out of memory — cause FIXED, two hardening items OPEN (2026-12-16)
+## Tabs on one session ran out of memory — cause FIXED, one hardening item half FIXED, one closed (2026-12-16, 2026-12-17)
 
 Three tabs on "Unreal room 2" (s2) crashed with out-of-memory on 2026-12-16:
 two on this machine (07:12, 19:44) and one on 192.168.1.186 (12:21), which
@@ -22,19 +22,26 @@ current hub's capped messages (`read_task_output`) stays at 140-170 MB over
 the hub is restarted and the tabs reloaded; reloading against the old hub
 does nothing.
 
-Open, awaiting the user's decision:
+The two hardening items, settled:
 
-* **The page bounds how many messages it keeps, not how much text.**
-  `chat.js` `_addBgComplete` and `_addToolResult` put a result's whole text
-  in a collapsed block. Building a block's contents only when it is first
-  opened, and capping the text a block holds, would keep one huge result
-  (from a future hub bug, or a tool that really returns that much) from
-  swelling a tab again.
-* **The lobby and the session tabs it opens share one renderer.**
-  `lobby.js` `_openInTab` / `_focusOrOpen` call `window.open(url, name)`
-  without `noopener`, so Chrome runs both in one process and one crash
-  takes both. `noopener` would separate them, but `window.open('', name)`
-  could then no longer find and focus a session's open tab.
+* **The page bounds how many messages it keeps, not how much text — half
+  FIXED 2026-12-17, the rest OPEN.** `chat.js` `_addBgComplete` and
+  `_addToolResult` put a result's whole text in a collapsed block. Now a
+  result or a task's output longer than 1,000 characters stays on the hub
+  (`kept`) and its block reads it a page at a time when it is opened, and
+  lets go of it when it is closed: a live one from the session's text
+  store, one from the history from the transcript, by the offset of its
+  record. A page on a hub from before this keeps 64 K characters of
+  anything sent whole. design.md §7, "A tool's output is read when its
+  block is opened"; tests `tests/test_kept_results.py`,
+  `tests/kept_results.test.js`. Still open: the list counts the messages
+  it keeps, not the text in them.
+* **The lobby and the session tabs it opens share one renderer — WON'T
+  FIX, the user's decision (2026-12-17).** `lobby.js` `_openInTab` /
+  `_focusOrOpen` call `window.open(url, name)` without `noopener`, so Chrome
+  runs both in one process and one crash takes both. `noopener` would
+  separate them, but `window.open('', name)` could then no longer find and
+  focus a session's open tab. The user decided against the change; closed.
 
 Outside orchestrator2: excluding its addresses from TraceMind's site access
 on each computer removes the multiplier.

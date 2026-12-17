@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import uuid
 from typing import Any
 
 import text_store
@@ -158,7 +159,42 @@ def awaits_reply(text: str, is_error: bool) -> bool:
     return bool(is_error) and (text or "").lstrip().startswith(ASK_DENIAL_LEAD)
 
 
+# A tool's result, or a finished background task's output, goes to a tab
+# with the line that shows it only when it is short; a longer one is kept on
+# the hub (text_store, a document) and its collapsed block reads it when it is
+# opened.  Before 2026-12-17 every result went whole, and a tab kept each in
+# its block, opened or not: a tab on a busy session held hundreds of MB it
+# never showed (known-issues.md, "Tabs on one session ran out of memory").
+#
+# The bound: of 87,522 tool results in 14 of this machine's largest
+# transcripts (2026-12-17), 77% held at most 1,000 characters, and those were
+# 19% of all their text.  So three blocks in four open at once, with no
+# request, for a fifth of the text a tab was sent before.
+RESULT_SENT_CHARS = 1000
+
+
+def kept_note(chars: int) -> str:
+    """What a tab is sent in place of a text of *chars* characters that is
+    kept on the hub instead: words a page from before this shows as the text
+    itself.  A page that knows reads the text when it is opened."""
+    return (f"[{chars:,} characters, kept by the hub: this tab's page is older "
+            f"than its hub -- reload it to read them here]")
+
+
+def sent_result(text: str) -> dict[str, Any]:
+    """The fields of a ``tool_result`` that carry its *text*: ``content``,
+    the text itself, when a tab is sent it whole -- else, for one longer than
+    ``RESULT_SENT_CHARS``, ``kept``, its length in characters, which says the
+    tab reads it on asking (``POST /api/text/page``, kind
+    ``text_store.TOOL_RESULTS``, keyed by the tool use), and in ``content``
+    the ``kept_note`` for a page from before that."""
+    if len(text) <= RESULT_SENT_CHARS:
+        return {"content": text}
+    return {"content": kept_note(len(text)), "kept": len(text)}
+
+
 def format_tool_result_msg(
+    state: State,
     tool_use_id: str,
     seq: int | None,
     name: str,
@@ -166,18 +202,62 @@ def format_tool_result_msg(
     is_error: bool,
 ) -> dict[str, Any]:
     """Produce the ``tool_result`` WebSocket message for a completed tool,
-    its number as ``tool_seq`` (see ``format_tool_use_msg``)."""
+    its number as ``tool_seq`` (see ``format_tool_use_msg``): its *text*
+    whole if short, else kept in *state*'s text store for its block to read
+    when it is opened (``sent_result``)."""
+    sent = sent_result(text)
+    if "kept" in sent:
+        text_store.put(state, text_store.TOOL_RESULTS, tool_use_id, text)
     return {
         "type": "tool_result",
         "tool_seq": seq,
         "tool_use_id": tool_use_id,
         "name": name,
         "is_error": is_error,
-        "content": text,
+        **sent,
         "size_hint": humanize_size(text),
         "status": "error" if is_error else "complete",
         "awaiting_reply": awaits_reply(text, is_error),
     }
+
+
+#: How much of a finished background task's summary, or else its output, its
+#: line in the chat shows (``task_end_texts``'s ``headline``), whitespace run
+#: together; the line's own CSS ellipsis cuts it to the width there is.
+TASK_HEADLINE_CHARS = 120
+
+
+def task_end_texts(state: State, command: str | None, summary: str | None,
+                   output: str | None) -> dict[str, Any]:
+    """The fields of a ``bg_complete`` that carry what a finished background
+    task said, for its line in the chat: ``headline``, the start of its
+    *summary* (the model's, or the CLI's) or else of its *output* (the end
+    of what it wrote, or an agent's last reply) -- neither counted when it
+    is only the *command* again -- and ``summary`` and ``output``, each sent
+    whole if short (``RESULT_SENT_CHARS``), else kept in *state*'s text
+    store under ``key`` plus ``.summary`` or ``.output`` and sent as
+    ``kept_note``, its length as ``summary_kept`` or ``output_kept``: read
+    when the line's block is opened."""
+    texts = {"summary": summary if summary and summary != command else None,
+             "output": output if output and output != command else None}
+    shown = texts["summary"] or texts["output"] or ""
+    # Its start only: run together, a long text is cut here anyway.
+    line = " ".join(shown.lstrip()[:TASK_HEADLINE_CHARS * 8].split())
+    fields: dict[str, Any] = {
+        "headline": (line[:TASK_HEADLINE_CHARS] + "…"
+                     if len(line) > TASK_HEADLINE_CHARS else line)}
+    key = None
+    for name, text in texts.items():
+        if text is None or len(text) <= RESULT_SENT_CHARS:
+            fields[name] = text
+            continue
+        key = key or f"bg-{uuid.uuid4().hex[:16]}"
+        text_store.put(state, text_store.TASK_OUTPUTS, f"{key}.{name}", text)
+        fields[name] = kept_note(len(text))
+        fields[f"{name}_kept"] = len(text)
+    if key:
+        fields["key"] = key
+    return fields
 
 
 # ---------------------------------------------------------------------------
