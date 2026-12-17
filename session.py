@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from account import account_dir, same_account
+from state import own_settings, settings_merged_for
 from tool_manager import awaits_reply, content_text, format_tool_header
 
 log = logging.getLogger(__name__)
@@ -1470,15 +1471,36 @@ def save_session_settings_soon(session_id: str, settings: dict[str, str],
     _off_the_loop(save_session_settings, session_id, dict(settings), config_dir)
 
 
-#: One record written at a time by ``_off_the_loop``, and which request was
-#: the last for each record (one entry per record the hub writes for, held
-#: under its own lock, briefly, as the loop takes it): worker threads can run
-#: two writes out of the order they were asked in, and a ``/model`` then an
-#: ``/effort`` a moment later must not leave the record without the effort.
-_RECORD_WRITES = threading.Lock()
+def keep_own_settings(state: Any, config_dir: str | None) -> None:
+    """Keep what *state*'s session was given for itself of its model, effort
+    and thinking by its id, in its account *config_dir*, for when it is
+    opened again -- once what was kept before has been merged into it
+    (``state.settings_merged_for``); until then that merge keeps it."""
+    sid = settings_merged_for(state)
+    if sid:
+        save_session_settings_soon(sid, own_settings(state), config_dir)
+
+
+def keep_own_compaction(state: Any, config_dir: str | None) -> None:
+    """``keep_own_settings`` for the session's compaction: what a launch or
+    ``/autocompact`` set on it."""
+    sid = settings_merged_for(state)
+    if sid:
+        save_session_compaction_soon(sid, getattr(state, "_compact_at", None),
+                                     getattr(state, "_auto_compact", None), config_dir)
+
+
+#: For each record ``_off_the_loop`` writes, the last request for it and a
+#: lock it is written under, so one record is written by one thread at a
+#: time, and others are not held up by it: worker threads can run two writes
+#: out of the order they were asked in, and a ``/model`` then an ``/effort``
+#: a moment later must not leave the record without the effort.  One entry
+#: per record the hub writes for, made and read under ``_RECORD_REQUESTS``,
+#: held briefly, as the event loop takes it.
 _RECORD_REQUESTS = threading.Lock()
 _record_requests = itertools.count()
 _last_record_request: dict[tuple, int] = {}
+_record_locks: dict[tuple, threading.Lock] = {}
 
 
 def _off_the_loop(save: Callable[..., None], session_id: str, *args: Any) -> None:
@@ -1492,9 +1514,10 @@ def _off_the_loop(save: Callable[..., None], session_id: str, *args: Any) -> Non
     with _RECORD_REQUESTS:
         asked = next(_record_requests)
         _last_record_request[key] = asked
+        lock = _record_locks.setdefault(key, threading.Lock())
 
     def write() -> None:
-        with _RECORD_WRITES:
+        with lock:
             with _RECORD_REQUESTS:
                 if _last_record_request[key] != asked:
                     return          # a later one writes it

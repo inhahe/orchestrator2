@@ -3613,14 +3613,14 @@ LIMITRESUME_SERVER_MUTATIONS = [
      "            if len(headless) >= LIMIT_REOPEN_MAX_OPEN:",
      "            if False:"),
 
-    ("a reopened session runs on the hub's model, effort, CLI, bell and thinking",
-     "                **{name: now_rec.get(name) for name in\n"
-     "                   limit_resume.SETTINGS + limit_resume.SETTINGS_BEFORE_THE_STORE},\n",
+    ("a reopened session runs on the hub's CLI and bell",
+     "                **{name: now_rec.get(name) for name in limit_resume.SETTINGS},\n",
      ""),
 
     ("a record from before the per-session store loses the model it kept",
-     "                   limit_resume.SETTINGS + limit_resume.SETTINGS_BEFORE_THE_STORE},\n",
-     "                   limit_resume.SETTINGS},\n"),
+     "                                 limit_resume.SETTINGS_BEFORE_THE_STORE\n"
+     "                                 if now_rec.get(name)},\n",
+     "                                 ()},\n"),
 
     ("a session that never connects is never closed",
      "        connecting = rt.idle_connecting_defers <= IDLE_CONNECTING_DEFERS",
@@ -3803,8 +3803,8 @@ ASLEEP_SERVER_MUTATIONS = [
      ""),
 
     ("the hub never says it hears visibility, so no page sends it",
-     "HUB_HEARS = [\"visibility\", \"leaving\"]",
-     "HUB_HEARS = [\"leaving\"]"),
+     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\"]",
+     "HUB_HEARS = [\"leaving\", \"dismiss-finished\"]"),
 ]
 
 ASLEEP_APP_MUTATIONS = [
@@ -3817,8 +3817,8 @@ ASLEEP_APP_MUTATIONS = [
      "    if (document.hidden) { _hiddenAt"),
 
     ("a tab attaching in the background never says so",
-     "      _hubHears = Array.isArray(msg.hears) ? msg.hears : [];\n      _sendVisibility();",
-     "      _hubHears = Array.isArray(msg.hears) ? msg.hears : [];"),
+     "      Panels.hubHears(_hubHears);\n      _sendVisibility();",
+     "      Panels.hubHears(_hubHears);"),
 
     ("a new socket keeps what the last hub heard",
      "    _hubHears = [];                // until this socket's hub says otherwise\n",
@@ -6190,8 +6190,8 @@ BYE_SERVER_MUTATIONS = [
      ''),
 
     ("the hub does not say it hears leaving",
-     'HUB_HEARS = ["visibility", "leaving"]',
-     'HUB_HEARS = ["visibility"]'),
+     'HUB_HEARS = ["visibility", "leaving", "dismiss-finished"]',
+     'HUB_HEARS = ["visibility", "dismiss-finished"]'),
 
     ("a page that says bye is judged by the old rule",
      '    if ws in _says_bye_ws:\n        if ws in _leaving_ws:\n',
@@ -11396,8 +11396,8 @@ SETTINGS_SERVER_MUTATIONS = [
      "                session_options=carry[\"session_options\"])\n"),
 
     ("a launch of --model auto at an open session pins \"auto\"",
-     "            if model:\n                give_setting(ex_st, \"model\", model)\n",
-     "            if model:\n                ex_st.model = model\n"),
+     "                give_setting(ex_st, name, value)\n",
+     "                setattr(ex_st, name, value)\n"),
 
     ("a runtime opened from a session thinks as the hub does",
      "    if thinking in (\"on\", \"off\"):\n"
@@ -11697,8 +11697,8 @@ BGKEPT_PANEL_MUTATIONS = [
      "      const dismissHtml = (!isRunning)\n"),
 
     ("a row the hub comes to keep is not drawn again",
-     "      + `:${t.kept ? 1 : 0}`\n",
-     ""),
+     "      + `:${t.kept ? 1 : 0}:${t.seq ?? ''}`\n",
+     "      + `:${t.seq ?? ''}`\n"),
 
     ("dismissing opens the row too",
      "        // The row itself opens what the agent said; dismissing is not that.\n"
@@ -11767,6 +11767,10 @@ BGDISMISS_BRIDGE_MUTATIONS = [
 ]
 
 BGDISMISS_SERVER_MUTATIONS = [
+    ("the hub does not say it takes a dismissal of every finished row",
+     "HUB_HEARS = [\"visibility\", \"leaving\", \"dismiss-finished\"]",
+     "HUB_HEARS = [\"visibility\", \"leaving\"]"),
+
     ("a request without rows is taken",
      "    if not isinstance(rows, list):\n        return {\"ok\": False, \"error\": \"rows required\"}\n",
      "    if False:\n        return {\"ok\": False, \"error\": \"rows required\"}\n"),
@@ -11804,16 +11808,28 @@ BGDISMISS_SERVER_MUTATIONS = [
      "    await br.dismiss_bg_rows(named)\n    return {\"ok\": True, \"dismissed\": 0}\n"),
 ]
 
-BGDISMISS_STATE_MUTATIONS = [
-    ("the panels do not say the hub can dismiss them all",
-     "        \"dismiss_finished\": True,\n",
-     ""),
+BGDISMISS_PAGE_MUTATIONS = [
+    ("the page does not tell the panel what the hub hears",
+     "      Panels.hubHears(_hubHears);\n      _sendVisibility();",
+     "      _sendVisibility();"),
 ]
 
 BGDISMISS_PANEL_MUTATIONS = [
     ("the hub's word is not read",
-     "      _hubDismissesAll = panels.dismiss_finished === true;\n",
+     "    _hubDismissesAll = Array.isArray(list) && list.includes('dismiss-finished');\n",
+     "    _hubDismissesAll = false;\n"),
+
+    ("any hub is taken to take it",
+     "    _hubDismissesAll = Array.isArray(list) && list.includes('dismiss-finished');\n",
+     "    _hubDismissesAll = true;\n"),
+
+    ("the hub's word comes and the panel does not offer it",
+     "    _offerDismissAll(_lastBgTasks.some(t => t.status !== 'running'));\n",
      ""),
+
+    ("a task that ended again is not drawn again",
+     "      + `:${t.kept ? 1 : 0}:${t.seq ?? ''}`\n",
+     "      + `:${t.kept ? 1 : 0}`\n"),
 
     ("it is offered to a hub that cannot take it",
      "    const hide = !(any && _hubDismissesAll);\n",
@@ -11924,6 +11940,18 @@ OWNSETTINGS_SESSION_MUTATIONS = [
     ("a write for one record overtakes one for another",
      "    key = (save, session_id, args[-1])\n",
      "    key = save\n"),
+
+    ("one record's write holds up another's",
+     "        lock = _record_locks.setdefault(key, threading.Lock())\n",
+     "        lock = _record_locks.setdefault(save, threading.Lock())\n"),
+
+    ("a setting is kept before the merge",
+     "    sid = settings_merged_for(state)\n    if sid:\n        save_session_settings_soon(",
+     "    sid = getattr(state, \"session_id\", None)\n    if sid:\n        save_session_settings_soon("),
+
+    ("an /autocompact is kept before the merge",
+     "    sid = settings_merged_for(state)\n    if sid:\n        save_session_compaction_soon(",
+     "    sid = getattr(state, \"session_id\", None)\n    if sid:\n        save_session_compaction_soon("),
 ]
 
 OWNSETTINGS_SERVER_MUTATIONS = [
@@ -11979,27 +12007,55 @@ OWNSETTINGS_SERVER_MUTATIONS = [
      "    if _picker_mode:\n        _launch_settings_to_state(config, state)\n",
      "    _launch_settings_to_state(config, state)\n"),
 
-    ("a launch onto an open session is not kept",
-     "            if sid:\n                save_session_settings_soon(sid, own_settings(ex_st), ex_dir)\n",
-     ""),
-
     ("a launch onto an open session reconnects it though nothing changed",
-     "            need_reconnect = (ex_st.model, ex_st.effort) != before\n",
+     "            need_reconnect = (ex_st.model, ex_st.effort, ex_st.thinking_enabled) != before\n",
      "            need_reconnect = True\n"),
 
-    ("a launch onto an open session writes the record before the merge",
-     "            sid = settings_merged_for(ex_st)\n            if sid:\n                save_session_settings_soon",
-     "            sid = ex_st.session_id\n            if sid:\n                save_session_settings_soon"),
+    ("a launch onto an open session is not kept",
+     "            keep_own_settings(ex_st, ex_dir)\n",
+     ""),
+
+    ("a merge that failed is never tried again",
+     "            if getattr(st, \"_settings_sid\", None) == sid:\n                st._settings_sid = None\n",
+     "            if False:\n                st._settings_sid = None\n"),
+
+    ("what an old limit record says the session ran on is not run on",
+     "        overrides[\"model\"] = unkept[\"model\"]\n",
+     "        pass\n"),
+
+    ("what an old limit record says beats the launch's model",
+     "    if unkept.get(\"model\") and not model:\n",
+     "    if unkept.get(\"model\"):\n"),
+
+    ("what an old limit record says beats the launch's thinking",
+     "    if unkept.get(\"thinking\") in (\"on\", \"off\") and thinking not in (\"on\", \"off\"):\n",
+     "    if unkept.get(\"thinking\") in (\"on\", \"off\"):\n"),
+
+    ("a launch that joins a hub drops --no-thinking",
+     "        \"thinking\": \"off\" if cfg.no_thinking else None,\n",
+     "        \"thinking\": None,\n"),
+
+    ("--no-thinking does not go on the wire",
+     "        \"thinking\": thinking,\n",
+     ""),
+
+    ("a launch's thinking of any word is taken",
+     "    thinking = body.get(\"thinking\") if body.get(\"thinking\") in (\"on\", \"off\") else None\n",
+     "    thinking = body.get(\"thinking\")\n"),
+
+    ("the session a launch opens does not get its thinking",
+     "                                   model=model, effort=effort, thinking=thinking,\n",
+     "                                   model=model, effort=effort,\n"),
+
+    ("a session open already does not get a launch's thinking",
+     "                 ((\"model\", model), (\"effort\", effort), (\"thinking\", thinking)) if value}\n",
+     "                 ((\"model\", model), (\"effort\", effort)) if value}\n"),
 ]
 
 OWNSETTINGS_BRIDGE_MUTATIONS = [
     ("a setting is not kept",
      "        give_setting(self.state, kind, payload)\n        self._keep_own_settings()\n",
      "        give_setting(self.state, kind, payload)\n"),
-
-    ("a setting is kept before the merge",
-     "        sid = settings_merged_for(self.state)\n        if sid:\n            save_session_settings_soon",
-     "        sid = self.state.session_id\n        if sid:\n            save_session_settings_soon"),
 
     ("/thinking toggle is taken as a word",
      "        if kind == \"thinking\" and payload not in (\"on\", \"off\"):\n",
@@ -12597,8 +12653,8 @@ TARGETS = {
                          BGDISMISS_BRIDGE_MUTATIONS, "pytest"),
     "bgdismiss-server": ("server.py", "tests/test_bg_dismiss_finished.py",
                          BGDISMISS_SERVER_MUTATIONS, "pytest"),
-    "bgdismiss-state": ("state.py", "tests/test_bg_dismiss_finished.py",
-                        BGDISMISS_STATE_MUTATIONS, "pytest"),
+    "bgdismiss-page": ("static/app.js", "tests/bg_agent_texts.test.js",
+                       BGDISMISS_PAGE_MUTATIONS, "node"),
     "bgdismiss-panel": ("static/panels.js", "tests/bg_panel.test.js",
                         BGDISMISS_PANEL_MUTATIONS, "node"),
     "ownsettings-state": ("state.py",

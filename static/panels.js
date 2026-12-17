@@ -10,7 +10,7 @@ const Panels = (() => {
   let elBgBody, elBgCount;
   // Beside the background panel's count: dismisses every finished row.
   let elBgDismissAll = null;
-  // Whether the hub can take that (`dismiss_finished` in its panels).
+  // Whether the hub can take that ('dismiss-finished' in what it hears).
   let _hubDismissesAll = false;
   let elQueueSection, elQueueBody, elQueueCount;
   let elTodosBody, elTodosCount;
@@ -59,7 +59,6 @@ const Panels = (() => {
 
     // Merge running + grace-period completed bg tasks.
     if (panels.background_tasks != null || panels.completed_bg != null) {
-      _hubDismissesAll = panels.dismiss_finished === true;
       const running = (panels.background_tasks || []).map(t => ({
         ...t, status: 'running'
       }));
@@ -75,6 +74,14 @@ const Panels = (() => {
 
     if (panels.queued_prompts != null) _renderQueue(panels.queued_prompts);
     if (panels.todos != null) _renderTodos(panels.todos);
+  }
+
+  /** What the hub this tab's socket reaches understands (``attached.hears``,
+   *  or none until it says): it is offered to dismiss every finished row at
+   *  once only if 'dismiss-finished' is among them. */
+  function hubHears(list) {
+    _hubDismissesAll = Array.isArray(list) && list.includes('dismiss-finished');
+    _offerDismissAll(_lastBgTasks.some(t => t.status !== 'running'));
   }
 
   /** Called directly by App when a queue_update WS message arrives. */
@@ -461,10 +468,13 @@ const Panels = (() => {
     // it is written into its line in place (_patchBgActivity).  Nor what an
     // agent says, written in place too (_patchAgentText), which rebuilds the
     // panel itself when a row needs a line and a list it was drawn without.
+    // A row's seq is in it too: a task that started and ended again between
+    // two updates is another ending, and what a dismissal names (its seq)
+    // must be the one drawn.
     const sig = tasks.map(t =>
       `${t.task_id || ''}:${t.status || ''}:${(t.command || '').length}`
       + `:${t.stall_note || ''}:${t.kill_note || ''}:${t.stop_with || ''}`
-      + `:${t.kept ? 1 : 0}`
+      + `:${t.kept ? 1 : 0}:${t.seq ?? ''}`
     ).join('|');
     if (sig === _lastBgSig) {
       _patchBgActivity(tasks);
@@ -1086,5 +1096,5 @@ const Panels = (() => {
   }
 
   return { init, update, updateQueue, setBusy, agentTexts, agentText,
-           agentDismissed };
+           agentDismissed, hubHears };
 })();

@@ -532,12 +532,18 @@ test('a row\'s ✕ names the ending it dismisses', () => {
 // --- Dismissing every finished row at once ----------------------------------
 //
 // Beside the panel's count, offered only while the panel has a finished row
-// and the hub can dismiss them all (`dismiss_finished` in its panels): one
+// and the hub can dismiss them all ('dismiss-finished' in what it said it
+// hears when the tab attached): one
 // request with the finished rows this tab shows, each by task and seq.  A
 // task that finishes after the click -- whose row, and report, the user has
 // not seen -- stays; a running row is never sent.
 
-const ALL = { dismiss_finished: true };
+/** A page on a hub that takes the request (attached's `hears`). */
+function onAHubThatDismisses(opts) {
+  const p = makePage(opts);
+  p.Panels.hubHears(['visibility', 'dismiss-finished']);
+  return p;
+}
 const GRACED = { task_id: 'b2', name: 'build', task_type: 'local_bash',
                  status: 'completed', duration: 4, seq: 5 };
 
@@ -546,7 +552,7 @@ function dismissAll(p) {
 }
 
 test('every finished row can be dismissed at once, in one request', () => {
-  const p = makePage().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED], ALL);
+  const p = onAHubThatDismisses().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED]);
   const btn = dismissAll(p);
   assert(btn && !btn.hidden, 'no way to dismiss them all');
   btn.click();
@@ -562,11 +568,11 @@ test('every finished row can be dismissed at once, in one request', () => {
 });
 
 test('it is offered only with something finished to dismiss', () => {
-  const p = makePage().show([SHELL], [], ALL);
+  const p = onAHubThatDismisses().show([SHELL], []);
   assert(dismissAll(p).hidden, 'offered with only a running task');
-  p.show([SHELL], [GRACED], ALL);
+  p.show([SHELL], [GRACED]);
   assert(!dismissAll(p).hidden, 'not offered with a finished row');
-  p.show([], [], ALL);
+  p.show([], []);
   assert(dismissAll(p).hidden, 'still offered on an empty panel');
 });
 
@@ -575,19 +581,38 @@ test('a hub that cannot dismiss them all is offered nothing', () => {
   assert(dismissAll(p).hidden, 'offered against a hub without the route');
 });
 
+test('what the hub hears decides it, whenever it comes', () => {
+  // The panels can come before `attached`, and another socket reaches
+  // another hub: [] until it says.
+  const p = makePage().show([], [GRACED]);
+  p.Panels.hubHears(['visibility', 'dismiss-finished']);
+  assert(!dismissAll(p).hidden, 'not offered once the hub said it takes it');
+  p.Panels.hubHears([]);
+  assert(dismissAll(p).hidden, 'still offered on a socket whose hub said nothing');
+});
+
+test('a task that ended again is drawn again, so a dismissal names what is shown', () => {
+  const p = onAHubThatDismisses().show([], [{ ...KEPT, seq: 3 }]);
+  const before = p.row('a1');
+  p.show([], [{ ...KEPT, seq: 9 }]);          // started and ended between updates
+  assert(p.row('a1') !== before, 'the ending drawn is not the one a click names');
+  dismissBtn(p, 'a1').click();
+  assert(p.posts[0].body.seq === 9, JSON.stringify(p.posts[0].body));
+});
+
 test('once the rows have gone, it is not offered', () => {
-  const p = makePage().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED], ALL);
+  const p = onAHubThatDismisses().show([SHELL], [{ ...KEPT, seq: 3 }, GRACED]);
   dismissAll(p).click();
   p.Panels.agentDismissed({ type: 'bg_agent_dismissed', task_id: 'a1', agent: AGENT_TU });
   assert(!dismissAll(p).hidden, 'gone with a row still finished');
   p.Panels.agentDismissed({ type: 'bg_agent_dismissed', task_id: 'b2', agent: '' });
   assert(dismissAll(p).hidden, 'offered with nothing finished left');
-  p.show([SHELL], [GRACED], ALL);
+  p.show([SHELL], [GRACED]);
   assert(!dismissAll(p).disabled, 'offered again, it cannot be used');
 });
 
 test('it sits in the panel\'s title, before the count, and does not fold it', () => {
-  const p = makePage({ titled: true }).show([], [GRACED], ALL);
+  const p = onAHubThatDismisses({ titled: true }).show([], [GRACED]);
   const btn = dismissAll(p);
   const count = p.win.document.getElementById('panel-bg-count');
   assert(btn.parentElement === count.parentElement && btn.nextElementSibling === count,
@@ -635,7 +660,7 @@ async function testAsync(name, fn) {
   await testAsync('dismissing them all can be done again once the hub answers', async () => {
     // Nothing gone (each row ended again, or went, before the hub had it):
     // the rows stay and so does the way to dismiss them.
-    const p = makePage().show([], [GRACED], ALL);
+    const p = onAHubThatDismisses().show([], [GRACED]);
     p.win.fetch = (url, opts) => {
       p.posts.push({ url, body: JSON.parse(opts.body) });
       return Promise.resolve({ json: () => Promise.resolve({ ok: true, dismissed: 0 }) });
@@ -647,7 +672,7 @@ async function testAsync(name, fn) {
   });
 
   await testAsync('and after a request that failed', async () => {
-    const p = makePage().show([], [GRACED], ALL);
+    const p = onAHubThatDismisses().show([], [GRACED]);
     p.win.fetch = () => Promise.reject(new Error('the hub is gone'));
     p.win.console.error = () => {};
     const btn = dismissAll(p);

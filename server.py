@@ -114,7 +114,6 @@ from state import (
     reset_rate_limit,
     session_settings,
     set_session_option,
-    settings_merged_for,
     stops_model,
     state_to_panels_dict,
     state_to_status_dict,
@@ -124,6 +123,8 @@ from session import (
     find_most_recent_session_for_cwd,
     find_session_cwd,
     find_session_dir,
+    keep_own_compaction,
+    keep_own_settings,
     list_projects,
     list_sessions_for_project,
     load_moved_record,
@@ -387,7 +388,13 @@ def _sync_session_settings(sid: str, cfg: Config, st: Any) -> None:
     async def merge_off_the_loop() -> None:
         try:
             merge(await asyncio.to_thread(read))
-        except Exception:
+        except BaseException as exc:
+            # Tried again when the id is next reported: until it is merged,
+            # nothing the session sets is kept (state.settings_merged_for).
+            if getattr(st, "_settings_sid", None) == sid:
+                st._settings_sid = None
+            if not isinstance(exc, Exception):
+                raise
             log.warning("session %s: its kept settings could not be merged",
                         sid[:8], exc_info=True)
 
@@ -2265,6 +2272,7 @@ async def _create_runtime(
     seed_id: str | None = None,
     resume_after_limit: bool | None = None,
     session_options: dict[str, bool] | None = None,
+    unkept_settings: dict[str, str] | None = None,
 ) -> SessionRuntime:
     """Spin up a fresh live session runtime (config clone + state + bridge).
 
@@ -2300,6 +2308,11 @@ async def _create_runtime(
     * ``session_options`` — the session's own on/off options
       (``config.SESSION_OPTIONS``) the launch gave, by name; one it leaves
       out keeps the hub's setting.  ``/move`` passes all of the original's.
+    * ``unkept_settings`` — a model, effort or thinking (by name, as said)
+      the session runs on in place of the hub's, but not as its own: what
+      it kept by its id wins, and nothing is kept of these.  What a limit
+      record from before the per-session store says it ran on, which may
+      have been the hub's then (``limit_resume.SETTINGS_BEFORE_THE_STORE``).
     * ``api_key`` — this session's own API key (the launch's
       ``ANTHROPIC_API_KEY``).  Without one, a session the hub remembers a
       key for (``_session_api_keys``) gets that; a launch without a key has
@@ -2355,6 +2368,13 @@ async def _create_runtime(
         overrides["bell_on"] = bell_on
     if thinking in ("on", "off"):
         overrides["no_thinking"] = thinking == "off"
+    unkept = unkept_settings or {}
+    if unkept.get("model") and not model:
+        overrides["model"] = unkept["model"]
+    if unkept.get("effort") and not effort:
+        overrides["effort"] = unkept["effort"]
+    if unkept.get("thinking") in ("on", "off") and thinking not in ("on", "off"):
+        overrides["no_thinking"] = unkept["thinking"] == "off"
     # A launch's one-shot inputs are set every time, never inherited.
     # ``config`` is the *hub's*, and the hub's --initial-prompt and
     # --session-note were for the one session the hub's own launch opened.
@@ -2774,8 +2794,10 @@ async def _reopen_for_limit(rec: dict, delay: float) -> None:
             rt = await _create_runtime(
                 cwd=now_rec["cwd"], resume=sid,
                 config_dir=now_rec.get("config_dir") or None,
-                **{name: now_rec.get(name) for name in
-                   limit_resume.SETTINGS + limit_resume.SETTINGS_BEFORE_THE_STORE},
+                **{name: now_rec.get(name) for name in limit_resume.SETTINGS},
+                unkept_settings={name: now_rec[name] for name in
+                                 limit_resume.SETTINGS_BEFORE_THE_STORE
+                                 if now_rec.get(name)},
                 resume_after_limit=True,
                 session_options=_session_options(now_rec.get("session_options")))
             _limit_reopened.add(rt.rid)
@@ -2942,9 +2964,11 @@ async def close_runtime(rid: str | None) -> dict[str, Any]:
 _mobile_ws: set[Any] = set()
 
 #: Messages this hub understands that an older one would answer with
-#: "unknown message type" in the chat; the page sends them only if listed in
-#: ``attached``.
-HUB_HEARS = ["visibility", "leaving"]
+#: "unknown message type" in the chat, and requests an older one has no
+#: route for; the page sends them only if listed in ``attached``.
+#: ``dismiss-finished``: ``POST /api/bg/dismiss-finished``, which the page's
+#: background panel offers only on a hub that takes it.
+HUB_HEARS = ["visibility", "leaving", "dismiss-finished"]
 
 #: Sockets whose page says "leaving" when it really goes (closed, reloaded,
 #: navigated away).  Declared by ``?bye=1`` on the connection URL, so it is
@@ -4501,6 +4525,9 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
     no_continue = bool(body.get("no_continue"))
     model = (body.get("model") or "").strip() or None
     effort = (body.get("effort") or "").strip().lower() or None
+    # "on" or "off" (a launch's --no-thinking); anything else leaves the
+    # session's own, else the hub's.
+    thinking = body.get("thinking") if body.get("thinking") in ("on", "off") else None
     config_dir = (body.get("config_dir") or "").strip() or None
     bell_on = (body.get("bell_on") or "").strip() or None
     cli_path = (body.get("cli_path") or "").strip() or None
@@ -4589,27 +4616,24 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
             log.info("hub launch: session %s is no longer remembered with an "
                      "API key (a launch without one)", target_sid)
     if existing is not None:
-        # Apply model/effort overrides from this launch to the existing
-        # runtime so the launcher's --model / --effort take effect even
-        # when the session is already live: as the session's own, on its
-        # State alone, where /model and /effort put them -- not its Config,
-        # which for the hub's own session is the hub's.  Reconnect the
-        # bridge so the new options are picked up by the SDK immediately.
+        # Apply model/effort/thinking overrides from this launch to the
+        # existing runtime so the launcher's --model / --effort /
+        # --no-thinking take effect even when the session is already live:
+        # as the session's own, on its State alone, where /model, /effort
+        # and /thinking put them -- not its Config, which for the hub's own
+        # session is the hub's.  Reconnect the bridge so the new options are
+        # picked up by the SDK immediately.
         need_reconnect = False
         ex_st = existing.state
         ex_dir = getattr(existing.config, "config_dir", None)
-        if (model or effort) and ex_st is not None:
-            before = (ex_st.model, ex_st.effort)
-            if model:
-                give_setting(ex_st, "model", model)
-            if effort:
-                give_setting(ex_st, "effort", effort)
-            need_reconnect = (ex_st.model, ex_st.effort) != before
-            # Kept now if the session's records have been merged in;
-            # otherwise the merge, when its id comes, keeps them.
-            sid = settings_merged_for(ex_st)
-            if sid:
-                save_session_settings_soon(sid, own_settings(ex_st), ex_dir)
+        given = {name: value for name, value in
+                 (("model", model), ("effort", effort), ("thinking", thinking)) if value}
+        if given and ex_st is not None:
+            before = (ex_st.model, ex_st.effort, ex_st.thinking_enabled)
+            for name, value in given.items():
+                give_setting(ex_st, name, value)
+            need_reconnect = (ex_st.model, ex_st.effort, ex_st.thinking_enabled) != before
+            keep_own_settings(ex_st, ex_dir)
         # Compaction likewise, on the session alone.  Its CLI takes it with
         # the reconnect below, if there is one, else before the session's
         # next turn (SDKBridge._apply_compaction_before_turn).
@@ -4621,9 +4645,7 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
             if compact_at or auto_compact is not None:
                 log.info("hub launch: auto-compact for rid=%s -> %s at %s",
                          existing.rid, auto_compact, compact_at)
-                sid = settings_merged_for(ex_st)
-                if sid:
-                    save_session_compaction_soon(sid, *own_compaction(ex_st), ex_dir)
+                keep_own_compaction(ex_st, ex_dir)
         # Same reasoning as model/effort: the launcher asked for a bell
         # set, so honour it on the session it actually lands on.  No
         # reconnect needed — bell_events is read at ring time.
@@ -4714,7 +4736,7 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "rid": existing.rid, "reused": True}
     try:
         rt = await _create_runtime(cwd=cwd, resume=resume, no_continue=no_continue,
-                                   model=model, effort=effort,
+                                   model=model, effort=effort, thinking=thinking,
                                    config_dir=config_dir, bell_on=bell_on,
                                    cli_path=cli_path, agent_name=agent_name,
                                    agent_labels=agent_labels,
@@ -8019,6 +8041,7 @@ def _hub_launch_kwargs(cfg: Config, config_dir: str | None) -> dict[str, Any]:
         "no_continue": cfg.no_continue,
         "model": cfg.model,
         "effort": cfg.effort,
+        "thinking": "off" if cfg.no_thinking else None,
         "config_dir": config_dir,
         "bell_on": cfg.bell_on,
         "cli_path": cfg.cli_path,
@@ -8137,6 +8160,7 @@ def _announce_joined(port: int, rid: str, open_browser: bool) -> None:
 def _launch_into_hub(
     port: int, *, cwd: str, resume: str | None, no_continue: bool,
     model: str | None = None, effort: str | None = None,
+    thinking: str | None = None,
     config_dir: str | None = None, bell_on: str | None = None,
     cli_path: str | None = None, agent_name: str | None = None,
     agent_labels: dict[str, str] | None = None,
@@ -8183,7 +8207,9 @@ def _launch_into_hub(
     (``config.SESSION_OPTIONS``) the launch was given, on or off, by name,
     for the session it opens, open already or not.
     And ``confirm_close``, which a launch can only turn on, for the whole hub
-    (_turn_on_confirm_close).
+    (_turn_on_confirm_close).  And ``thinking``, ``"off"`` for the launch's
+    ``--no-thinking``, which was dropped the same way until 2026-12-16; like
+    the model and effort, it is the session's own.
     """
     import urllib.request
 
@@ -8193,6 +8219,7 @@ def _launch_into_hub(
         "no_continue": no_continue,
         "model": model,
         "effort": effort,
+        "thinking": thinking,
         "config_dir": config_dir,
         "bell_on": bell_on,
         "cli_path": cli_path,

@@ -143,5 +143,19 @@ test('a finished row dismissed in another tab goes from this one', (p) => {
          'drawn in the chat');
 });
 
+test('dismissing every finished row is offered by what the hub hears', (p) => {
+  // Said once, when the tab attaches, not in every panels snapshot; a hub
+  // older than it says nothing of it, and has no route for it.
+  const done = { ...ROW, status: 'completed', duration: 4, seq: 2 };
+  const panels = { type: 'status_update', status: { busy: false },
+                   panels: { background_tasks: [], completed_bg: [done] } };
+  const offered = () => !p.win.document.querySelector('.bg-dismiss-all-btn').hidden;
+  p.hear({ ...attached('s1'), hears: ['visibility', 'leaving'] }).hear(panels);
+  assert(!offered(), 'offered by a hub without the route');
+  p.hear({ ...attached('s1', 'e2'), hears: ['visibility', 'leaving', 'dismiss-finished'] })
+    .hear(panels);
+  assert(offered(), 'not offered by a hub that takes it');
+});
+
 console.log(`\n${ran - failures}/${ran} passed`);
 process.exit(failures ? 1 : 0);

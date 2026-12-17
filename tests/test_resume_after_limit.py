@@ -1352,23 +1352,25 @@ def test_a_due_session_is_reopened_as_it_ran(tmp_path, monkeypatch):
                                 "thinking": "off"})
     opened = _reopen(monkeypatch, limit_resume.load(str(tmp_path), SID))
     assert opened == [{"cwd": str(tmp_path), "resume": SID, "config_dir": None,
-                       "model": None, "effort": None,
                        "cli_path": "C:/claude-new.exe", "bell_on": "none",
-                       "thinking": None,
+                       "unkept_settings": {},
                        "resume_after_limit": True, "session_options": {}}]
     assert limit_resume.load(str(tmp_path), SID)["reopens"] == 1
 
 
 def test_a_record_from_before_the_store_reopens_it_as_it_ran(tmp_path, monkeypatch):
     """A hub before 2026-12-16 kept the model, effort and thinking in the
-    record, and nothing by the session's id: they are passed on."""
+    record, and nothing by the session's id: it runs on them, but not as
+    its own -- they may have been the hub's then (review: given as its own,
+    they stayed the session's for good)."""
     limit_resume._store.save(str(tmp_path), SID, {
         "config_dir": None, "due_at": NOW - 5, "resets_at": int(NOW - 65),
         "reopens": 0, "attempts": 0, "model": "claude-opus-5-5", "effort": "max",
         "thinking": "off", "session_options": {}})
     opened = _reopen(monkeypatch, limit_resume.load(str(tmp_path), SID))
-    assert [(kw["model"], kw["effort"], kw["thinking"]) for kw in opened] == [
-        ("claude-opus-5-5", "max", "off")]
+    assert [kw["unkept_settings"] for kw in opened] == [
+        {"model": "claude-opus-5-5", "effort": "max", "thinking": "off"}]
+    assert "model" not in opened[0]
 
 
 def test_a_due_session_is_reopened_with_its_own_options(tmp_path, monkeypatch):

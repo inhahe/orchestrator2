@@ -139,16 +139,20 @@ def test_of_writes_asked_for_one_record_the_last_is_what_it_keeps():
         written.append((sid, settings))
 
     async def go():
-        with session._RECORD_WRITES:            # neither can run yet
+        held = session._record_locks.setdefault((save, "S1", None), threading.Lock())
+        with held:                              # S1's writes cannot run yet
             session._off_the_loop(save, "S1", {"model": FABLE}, None)
             session._off_the_loop(save, "S1", {"model": FABLE, "effort": "max"}, None)
             session._off_the_loop(save, "S2", {"model": HUB}, None)
-            await asyncio.sleep(0.05)
+            for _ in range(200):
+                if written:
+                    break
+                await asyncio.sleep(0.01)
+            assert written == [("S2", {"model": HUB})], "held up by another record"
 
     asyncio.run(go())
 
-    assert sorted(written) == [("S1", {"model": FABLE, "effort": "max"}),
-                               ("S2", {"model": HUB})]
+    assert written == [("S2", {"model": HUB}), ("S1", {"model": FABLE, "effort": "max"})]
 
 
 def test_nothing_is_written_before_the_merge():
@@ -201,6 +205,126 @@ def test_what_a_launch_gives_beats_what_was_kept_and_is_kept(monkeypatch, tmp_pa
     assert (st.model, st.effort, st.thinking_enabled) == ("claude-sonnet-4-5", "xhigh", False)
     assert load_session_settings(SID) == {"model": "claude-sonnet-4-5", "effort": "xhigh",
                                           "thinking": "off"}
+
+
+def test_what_an_old_limit_record_says_it_ran_on_is_run_on_but_not_kept(monkeypatch, tmp_path):
+    """A record from before the store cannot say whether those were the
+    session's own or the hub's then; given as its own, they would stay the
+    session's for good.  Run on, until what the session kept says else."""
+    old = {"model": FABLE, "effort": "max", "thinking": "off"}
+    cfg, st = _new_runtime(monkeypatch, tmp_path, ["--model", HUB], resume="S1",
+                           unkept_settings=old)
+    assert (st.model, st.effort, st.thinking_enabled) == (FABLE, "max", False)
+
+    _got_id("S1", cfg, st)
+
+    assert own_settings(st) == {}
+    assert not session._session_record_file("settings", "S1", None).exists()
+
+
+def test_but_what_the_session_kept_wins(monkeypatch, tmp_path):
+    save_session_settings("S1", {"model": "claude-sonnet-4-5"})
+    cfg, st = _new_runtime(monkeypatch, tmp_path, ["--model", HUB], resume="S1",
+                           unkept_settings={"model": FABLE, "effort": "max"})
+
+    _got_id("S1", cfg, st)
+
+    assert (st.model, st.effort) == ("claude-sonnet-4-5", "max")
+
+
+def test_and_so_does_what_a_launch_gives(monkeypatch, tmp_path):
+    _cfg, st = _new_runtime(monkeypatch, tmp_path, [], resume="S1", model=HUB,
+                            thinking="on",
+                            unkept_settings={"model": FABLE, "thinking": "off"})
+
+    assert (st.model, st.thinking_enabled) == (HUB, True)
+
+
+def test_a_launch_that_joins_a_hub_hands_over_no_thinking():
+    """Review: dropped like any flag left out of the hand-over."""
+    assert server._hub_launch_kwargs(parse_args(["--no-thinking"]), None)["thinking"] == "off"
+    assert server._hub_launch_kwargs(parse_args([]), None)["thinking"] is None
+
+
+def test_it_goes_on_the_wire(monkeypatch):
+    import json
+    import urllib.request
+    seen = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b'{"ok": true, "rid": "R1"}'
+
+    def fake_urlopen(req, timeout=None):
+        seen.update(json.loads(req.data.decode("utf-8")))
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    server._launch_into_hub(8787, cwd="C:/w", resume=None, no_continue=False,
+                            thinking="off")
+
+    assert seen["thinking"] == "off"
+
+
+def test_the_hub_gives_the_session_it_opens_the_launchs_thinking(monkeypatch):
+    seen = {}
+
+    async def create(**kw):
+        seen.update(kw)
+        raise RuntimeError("stop here")
+
+    monkeypatch.setattr(server, "_create_runtime", create)
+    monkeypatch.setattr(server, "runtimes", {})
+    monkeypatch.setattr(server, "config", parse_args([]))
+    monkeypatch.setattr(server, "_session_to_open", lambda *a, **k: None)
+    asyncio.run(server.api_session_launch({"cwd": "C:/w", "no_continue": True,
+                                           "thinking": "off"}))
+    assert seen["thinking"] == "off"
+    asyncio.run(server.api_session_launch({"cwd": "C:/w", "no_continue": True,
+                                           "thinking": "maybe"}))
+    assert seen["thinking"] is None
+
+
+def test_and_to_one_open_already(monkeypatch):
+    st, br = _open_session(monkeypatch, {"thinking": "off"})
+
+    assert own_settings(st) == {"thinking": "off"} and st.thinking_enabled is False
+    assert load_session_settings("S1") == {"thinking": "off"}
+    assert br.event_queue.get_nowait() == ("connect", "")
+
+
+def test_a_merge_that_failed_is_tried_again(monkeypatch, tmp_path):
+    """Review: until a session's records are merged nothing it sets is kept,
+    and the merge is once per id -- so one that failed kept nothing for the
+    rest of the session."""
+    save_session_settings(SID, {"effort": "xhigh"})
+    cfg, st = _new_runtime(monkeypatch, tmp_path, ["--model", HUB], resume=SID)
+    real = server.load_session_settings
+    fails = [OSError("the disk said no")]
+
+    def flaky(*a, **k):
+        if fails:
+            raise fails.pop()
+        return real(*a, **k)
+
+    monkeypatch.setattr(server, "load_session_settings", flaky)
+
+    async def report_and_wait():
+        _got_id(SID, cfg, st)
+        await asyncio.wait({st._settings_merge})
+
+    asyncio.run(report_and_wait())
+    assert settings_merged_for(st) is None and st.effort is None
+
+    asyncio.run(report_and_wait())                  # the next turn's report
+    assert settings_merged_for(st) == SID and st.effort == "xhigh"
 
 
 def test_a_launchs_thinking_of_any_other_word_is_not_given(monkeypatch, tmp_path):

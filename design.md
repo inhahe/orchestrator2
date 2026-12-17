@@ -231,11 +231,15 @@ The first time a State is given an id, `_sync_session_settings` merges the two
 (the State's winning) onto the State and into the record, off the event loop:
 before the CLI that resumes the id starts (the bridge's `sync_settings` hook,
 awaited in `connect`), or when a new CLI names a new session. The bridge reports
-the id every turn, so it is once per id, not per turn. After
+the id every turn, so it is once per id, not per turn; a merge that fails is
+tried again at the next report, as until it is done nothing is kept. The
+records are only read off the loop; back on it, the State takes what was kept
+wherever it has nothing of its own -- so what was set while they were read
+wins -- and the records are written from the State where they differ. After
 that, a launch onto the session or `/autocompact` rewrites the record from the
-State -- only once the merge is done (`state.settings_merged_for`): a record
-written while the merge reads would be written over by it, so the merge itself
-keeps whatever was set meanwhile, on the State and, after, in the record. So a
+State (`session.keep_own_compaction`, `keep_own_settings`) -- only once the
+merge is done (`state.settings_merged_for`): written from a State that has not
+taken what was kept yet, a record would lose it. So a
 session reopened without its launch -- from the session list,
 revived by a hub restart, after a reboot -- keeps them; a launch that gives
 them overrides what was kept; a trim's or `/clear`'s new id carries them; and
@@ -251,7 +255,9 @@ defaults. Ending a session's earlier compaction therefore takes `--no-compact`
 for itself (`state.OWN_SETTINGS`; `State.given_settings` names which, and
 `state.give_setting` gives one) -- by a launch that opens it or lands on it
 (`_create_runtime`'s and `api_session_launch`'s `model`, `effort`,
-`thinking`), by `/model`, `/effort` and `/thinking` (`SDKBridge._take_setting`),
+`thinking`; a launch that joins a hub hands over its `--no-thinking` too,
+which until 2026-12-16 was dropped), by `/model`, `/effort` and `/thinking`
+(`SDKBridge._take_setting`),
 or by its record -- is kept in `<account>/orchestrator2/settings/<id>.json`
 (`session.save_session_settings`), each only if given, as said: a model or a
 level, `auto` for none, which must be kept as `auto` or the hub's would come
@@ -273,6 +279,8 @@ the hub's (§6). Writes made off the event loop go through
 for it: worker threads can run two out of order, and a `/model` and an
 `/effort` a moment apart left the record without the effort (found by this
 change's tests; `/autocompact` twice in quick succession had the same race).
+Each record is written under a lock of its own, so a write that retries a
+refused rename holds up no other session's.
 Tests: `tests/test_settings_per_session.py`; mutation targets
 `ownsettings-state`, `ownsettings-session`, `ownsettings-server`,
 `ownsettings-bridge`.
@@ -2582,7 +2590,9 @@ with.
 (`.bg-dismiss-all-btn`, made by `panels.js` just before the count, so the
 counts of the panels stay in line; its click is not the title's, which folds
 the panel) while the panel shows a finished row, kept or still in its grace,
-and the hub says it can take it (`dismiss_finished` in the panels). One
+and the hub says it can take it: `dismiss-finished` in `HUB_HEARS`, which
+`attached` carries (`Panels.hubHears`) -- said once, not in every snapshot
+of the panels the ticker sends. One
 request, `POST /api/bg/dismiss-finished`, names the finished rows the tab
 shows, each by task and `seq`; the hub dismisses them as the ✕ does, through
 the same state (`SDKBridge.dismiss_bg_rows`, which the ✕'s route uses too):
@@ -2596,12 +2606,17 @@ started again under its old id since is running, and one that has ended again
 since is another ending, with another `seq` (`register_bg_task` gives each
 start its own), so it is left too -- the ✕ sends its row's `seq` for the
 same reason, and a page older than that sends none, which dismisses
-whichever ending the task has. The rows are decided at once, before anything
-is sent, so the tabs see them go together. The control is not offered to a
-hub without the flag, which has no route for it. Tests:
-`tests/test_bg_dismiss_finished.py`, `tests/bg_panel.test.js`; mutation
-targets `bgdismiss-tools`, `bgdismiss-bridge`, `bgdismiss-server`,
-`bgdismiss-state`, `bgdismiss-panel`.
+whichever ending the task has. What a click names is what is drawn: a row's
+`seq` is in the signature that decides whether the panel is drawn again, so
+a task that started and ended again between two updates is drawn again. The
+rows are decided at once, before anything is sent, so the tabs see them go
+together; each is its own `bg_agent_dismissed`, which a page open from before
+this change understands too, and N is small -- at most 16 kept rows, and
+those still in their 10 s grace. The control is not offered to a hub that
+does not hear it, which has no route for it. Tests:
+`tests/test_bg_dismiss_finished.py`, `tests/bg_panel.test.js`,
+`tests/bg_agent_texts.test.js`; mutation targets `bgdismiss-tools`,
+`bgdismiss-bridge`, `bgdismiss-server`, `bgdismiss-page`, `bgdismiss-panel`.
 
 **Never with the panels.** The status ticker serialises the panels every two
 seconds (`state_to_panels_dict`), an agent's row among them; the texts are
@@ -3595,7 +3610,10 @@ not in it: they are kept by the session's id, which the reopen reads like any
 other (§4), and kept here too, as they stood when the record was written,
 they would undo a `/model` made while the session waits. A record written
 before that store (2026-12-16) has them, and nothing is kept by its id yet,
-so the reopen still passes them
+so the reopen still runs on them -- but not as the session's own
+(`_create_runtime`'s `unkept_settings`): the record cannot say whether they
+were the session's or the hub's then, and given as its own they would stay
+the session's for good; what the session has kept by its id since wins
 (`limit_resume.SETTINGS_BEFORE_THE_STORE`; such a record is gone after
 `MAX_AHEAD_S` + `LATE_S`, by 2026-12-25). The attempts go with it so a session closed
 between retries, once a backoff outlasts the idle timeout, goes on counting

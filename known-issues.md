@@ -8,15 +8,19 @@ waiting on a usage limit no longer holds them (`limit_resume.SETTINGS` is the
 binary and the bell set). Kept there too, as they stood when the record was
 written, they would undo a `/model` made while the session waits. A record
 written by a hub before 2026-12-16 still has them, and nothing is kept by
-that session's id yet, so `server._reopen_for_limit` passes them on
-(`limit_resume.SETTINGS_BEFORE_THE_STORE`). Otherwise such a session would
+that session's id yet, so `server._reopen_for_limit` runs the session on
+them (`limit_resume.SETTINGS_BEFORE_THE_STORE`), though not as its own
+(`_create_runtime`'s `unkept_settings`): such a record cannot tell the
+session's own from the hub's of the day. Otherwise such a session would
 reopen once on the hub's model. A record lasts at most `MAX_AHEAD_S` +
 `LATE_S` (8.5 days), so no such record can be left after 2026-12-25. Then
-delete `SETTINGS_BEFORE_THE_STORE`, its use in `_reopen_for_limit`,
-`test_a_record_from_before_the_store_reopens_it_as_it_ran`, the assertion
-about it in `test_session_settings.py`, and the mutant "a record from before
-the per-session store loses the model it kept". It is open only because that
-date has not come.
+delete `SETTINGS_BEFORE_THE_STORE` and `unkept_settings` with their use in
+`_reopen_for_limit` and `_create_runtime`, the tests of them
+(`test_a_record_from_before_the_store_reopens_it_as_it_ran`, the three
+`unkept` tests in `test_settings_per_session.py`, the assertion in
+`test_session_settings.py`), and their mutants ("a record from before the
+per-session store loses the model it kept", "what an old limit record
+says ..."). It is open only because that date has not come.
 
 ## Two writes of one session record off the event loop could land out of order — FIXED (2026-12-16)
 

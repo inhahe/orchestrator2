@@ -124,10 +124,12 @@ def test_a_row_named_without_its_seq_goes_whichever_ending_it_is():
     assert dismiss_bg_row(st, "a1") == AGENT_TU and _finished(st) == {}
 
 
-def test_the_panels_say_the_hub_can_dismiss_them_all():
-    """A page offers it only to a hub that says so: an older one has no
-    route to take the request."""
-    assert state_to_panels_dict(State())["dismiss_finished"] is True
+def test_the_hub_says_once_that_it_can_dismiss_them_all():
+    """A page offers it only to a hub that says so, when the tab attaches:
+    an older one has no route to take the request.  Said once, not in every
+    snapshot of the panels the ticker sends."""
+    assert "dismiss-finished" in server.HUB_HEARS
+    assert "dismiss_finished" not in state_to_panels_dict(State())
 
 
 # --- The routes ---------------------------------------------------------------

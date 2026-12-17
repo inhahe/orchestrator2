@@ -44,9 +44,11 @@ const App = (() => {
   let _frozen = false;             // the browser froze this page since then
   let _hiddenAt = null;            // when the page was last hidden
   let _discardReported = false;    // told the hub this page was reloaded from a discard
-  // Messages the hub on this socket said it understands (`attached.hears`).
-  // An older hub answers an unknown type in the chat, so nothing optional is
-  // sent until it says so.
+  // Messages and requests the hub on this socket said it understands
+  // (`attached.hears`).  An older hub answers an unknown type in the chat,
+  // or has no route for a request, so nothing optional is sent until it
+  // says so.  Panels is told too: it offers to dismiss every finished row
+  // only to a hub that takes it.
   let _hubHears = [];
   const MAX_RECONNECT_DELAY = 30000;
   const MAX_RECONNECT_ATTEMPTS = 20;
@@ -232,6 +234,7 @@ const App = (() => {
     q.push('bye=1');
     if (q.length) wsUrl += '?' + q.join('&');
     _hubHears = [];                // until this socket's hub says otherwise
+    Panels.hubHears(_hubHears);
 
     // Don't flash the landing lobby while we wait for the open/new to attach.
     if (!rid && (openSid || newFlag)) Lobby.expectSession();
@@ -838,6 +841,7 @@ const App = (() => {
       // What this hub understands; then where this tab stands now -- it may
       // be attaching in the background.
       _hubHears = Array.isArray(msg.hears) ? msg.hears : [];
+      Panels.hubHears(_hubHears);
       _sendVisibility();
       if (s.rid) {
         try {

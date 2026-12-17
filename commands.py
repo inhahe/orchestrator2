@@ -32,13 +32,12 @@ from state import (
     billed_to_api_key,
     session_compaction,
     set_session_option,
-    settings_merged_for,
     state_to_status_dict,
 )
 from session import (
     read_session_title,
     render_session_markdown,
-    save_session_compaction_soon,
+    keep_own_compaction,
     write_session_title,
 )
 import auth
@@ -812,18 +811,6 @@ def _cmd_collapse_threshold(payload: str, state: State, _config: Config) -> Comm
     )
 
 
-def _remember_compaction(state: State, config: Config) -> None:
-    """Keep what this session now has set by its id, so that it has it again
-    when reopened (``session.save_session_compaction``).  Only once its record
-    has been merged into it (``state.settings_merged_for``): until then, that
-    merge keeps what was just set, under the id the session gets."""
-    sid = settings_merged_for(state)
-    if sid:
-        save_session_compaction_soon(sid, getattr(state, "_compact_at", None),
-                                     getattr(state, "_auto_compact", None),
-                                     getattr(config, "config_dir", None))
-
-
 def _compaction_report(state: State, config: Config) -> str:
     """What ``/autocompact`` says of the session's compaction: the session's
     own, and, while its CLI still runs on another (it takes a change only by
@@ -849,14 +836,14 @@ def _cmd_autocompact(payload: str, state: State, config: Config) -> CommandResul
         return CommandResult(messages=[_msg(_compaction_report(state, config))])
     if p in ("on", "true", "enable", "1"):
         state._auto_compact = True  # type: ignore[attr-defined]
-        _remember_compaction(state, config)
+        keep_own_compaction(state, getattr(config, "config_dir", None))
         return CommandResult(
             messages=[_msg(_compaction_report(state, config))],
             state_updates={"auto_compact": True},
         )
     if p in ("off", "false", "disable", "0"):
         state._auto_compact = False  # type: ignore[attr-defined]
-        _remember_compaction(state, config)
+        keep_own_compaction(state, getattr(config, "config_dir", None))
         return CommandResult(
             messages=[_msg(_compaction_report(state, config))],
             state_updates={"auto_compact": False},
@@ -869,7 +856,7 @@ def _cmd_autocompact(payload: str, state: State, config: Config) -> CommandResul
         return CommandResult(messages=[_msg("/autocompact N must be positive", level="error")])
     state._compact_at = n  # type: ignore[attr-defined]
     state._auto_compact = True  # type: ignore[attr-defined]
-    _remember_compaction(state, config)
+    keep_own_compaction(state, getattr(config, "config_dir", None))
     return CommandResult(
         messages=[_msg(_compaction_report(state, config))],
         state_updates={"auto_compact": True, "compact_at": n},

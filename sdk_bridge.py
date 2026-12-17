@@ -142,10 +142,8 @@ from state import (
     forget_cost,
     give_setting,
     in_bg_wait,
-    own_settings,
     restores_saved_cost,
     ring_bell,
-    settings_merged_for,
     shown_account_limit,
     bg_row_kept,
     state_to_panels_dict,
@@ -194,7 +192,7 @@ from session import (
     read_session_title,
     load_session_cost,
     save_session_cost,
-    save_session_settings_soon,
+    keep_own_settings,
     saved_cost,
     trim_session,
     write_session_title,
@@ -4814,14 +4812,9 @@ class SDKBridge:
         return what
 
     def _keep_own_settings(self) -> None:
-        """Keep what the session was given for itself of its model, effort
-        and thinking by its id, for when it is opened again
-        (``session.save_session_settings``) -- once what was kept before has
-        been merged into it; until then the merge keeps it."""
-        sid = settings_merged_for(self.state)
-        if sid:
-            save_session_settings_soon(sid, own_settings(self.state),
-                                       getattr(self.config, "config_dir", None))
+        """What the session was given for itself, kept by its id
+        (``session.keep_own_settings``)."""
+        keep_own_settings(self.state, getattr(self.config, "config_dir", None))
 
     async def _let_go_of_refused_model(self, model: str) -> bool:
         """Stop asking for *model*, which the API refused a turn for
