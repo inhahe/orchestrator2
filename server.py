@@ -8904,7 +8904,13 @@ def _run_launch_picker(mode: str, launch_cwd: str | None = None) -> dict | None:
             pass
 
 
-LAUNCH_ERROR_LOG = Path(__file__).resolve().parent / "launch-error.log"
+#: Where a launch that fails writes why (_report_launch_failure): beside
+#: this file, unless ``ORCH2_LAUNCH_ERROR_LOG`` names another file -- as the
+#: suite does for the launches it fails on purpose, so that it never touches
+#: the record a real failed launch left.
+LAUNCH_ERROR_LOG_ENV = "ORCH2_LAUNCH_ERROR_LOG"
+LAUNCH_ERROR_LOG = Path(os.environ.get(LAUNCH_ERROR_LOG_ENV)
+                        or Path(__file__).resolve().parent / "launch-error.log")
 
 #: What a secret on the command line is written down as.
 _REDACTED = "<redacted>"

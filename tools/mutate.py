@@ -12798,6 +12798,14 @@ LAUNCHSECRET_MUTATIONS = [
      "            pass\n"),
 ]
 
+# The suite's failed launches write where it says, never over the record a
+# real failed launch left.  tests/test_launch_errors.py.
+LAUNCHRECORD_MUTATIONS = [
+    ("the record's place is not taken from the environment",
+     "LAUNCH_ERROR_LOG = Path(os.environ.get(LAUNCH_ERROR_LOG_ENV)\n",
+     "LAUNCH_ERROR_LOG = Path(None\n"),
+]
+
 # A tool's row in the side panel is sent its summary line, never its input
 # (it goes to every tab in every status update), and its detail is read from
 # the chat's block of the call when it is opened.  tests/test_panel_rows.py,
@@ -14300,6 +14308,8 @@ TARGETS = {
                     LAUNCHFLAGS_MUTATIONS, "pytest"),
     "launchsecret": ("server.py", "tests/test_launch_errors.py",
                      LAUNCHSECRET_MUTATIONS, "pytest"),
+    "launchrecord": ("server.py", "tests/test_launch_errors.py",
+                     LAUNCHRECORD_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

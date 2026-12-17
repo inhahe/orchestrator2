@@ -42,14 +42,39 @@ def _run(args, env_extra=None):
                           cwd=str(ROOT), env=env)
 
 
+#: The record a real failed launch leaves, beside server.py.
+REAL_LOG = ROOT / "launch-error.log"
+
+
 @pytest.fixture(autouse=True)
-def _clean_log():
-    log = server.LAUNCH_ERROR_LOG
-    if log.exists():
-        log.unlink()
-    yield
-    if log.exists():
-        log.unlink()
+def _log(monkeypatch, tmp_path):
+    """Each test's failures are written to a file of its own: here, and in
+    the servers it starts (the environment they inherit).  Never to the real
+    record, which is what the suite would otherwise delete."""
+    log = tmp_path / "launch-error.log"
+    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", log)
+    monkeypatch.setenv(server.LAUNCH_ERROR_LOG_ENV, str(log))
+    return log
+
+
+def _stat(path):
+    """What would show *path* changed: its size and time, or that it is not."""
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return (st.st_size, st.st_mtime_ns)
+
+
+def test_a_failed_launch_writes_where_it_is_told_not_beside_the_code(_log):
+    """The guard for the rest: the suite's failed launches leave the real
+    record as it was (were it written, or deleted, its size or time would
+    change)."""
+    before = _stat(REAL_LOG)
+    p = _run(["--noresume"])
+    assert p.returncode == 2
+    assert "--noresume" in _log.read_text(encoding="utf-8")
+    assert _stat(REAL_LOG) == before, f"{REAL_LOG} was touched"
 
 
 def test_a_bad_flag_exits_rather_than_starting():
@@ -135,15 +160,12 @@ def test_the_record_keeps_no_external_password(given):
     """Any process on the machine can read a command line, but a file keeps
     it: the record and the --log-file had every launch failure's password."""
     log = server.LAUNCH_ERROR_LOG.parent / "orchestrator2-test-secret.log"
-    try:
-        p = _run(["--log-file", str(log), "--external-access", "on", *given, "--noresume"])
-        assert p.returncode == 2
-        record = server.LAUNCH_ERROR_LOG.read_text(encoding="utf-8")
-        assert "--noresume" in record and "<redacted>" in record, record
-        assert SECRET not in record, "the password went into launch-error.log"
-        assert SECRET not in log.read_text(encoding="utf-8"), "the password went into the log"
-    finally:
-        log.unlink(missing_ok=True)
+    p = _run(["--log-file", str(log), "--external-access", "on", *given, "--noresume"])
+    assert p.returncode == 2
+    record = server.LAUNCH_ERROR_LOG.read_text(encoding="utf-8")
+    assert "--noresume" in record and "<redacted>" in record, record
+    assert SECRET not in record, "the password went into launch-error.log"
+    assert SECRET not in log.read_text(encoding="utf-8"), "the password went into the log"
 
 
 def test_nor_does_what_argparse_said_of_it():

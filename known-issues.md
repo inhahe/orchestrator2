@@ -166,16 +166,18 @@ they should stay accepted and be ignored, with a line in the log, instead.
 long result read from the hub as it is drawn, against reading them when
 opened.
 
-## The tests delete a real launch-error.log — OPEN (2026-12-17)
+## The tests deleted a real launch-error.log — FIXED (2026-12-17)
 
-`tests/test_launch_errors.py`'s autouse fixture `_clean_log` deletes
+`tests/test_launch_errors.py`'s autouse fixture `_clean_log` deleted
 `server.LAUNCH_ERROR_LOG` -- `launch-error.log` beside `server.py` -- before
-and after every test, and its subprocess tests write there. Run in the live
-tree (`D:\visual studio projects\orchestrator2`), the suite deletes the
-record a real failed launch left, which is what the file is for. The fix:
-let the log's place come from the environment (say
-`ORCH2_LAUNCH_ERROR_LOG`), and have the tests point it, and the servers they
-start, at `tmp_path`.
+and after every test, and its subprocess tests wrote there (and put a
+`--log-file` of their own beside it). Run in the live tree, the suite
+deleted the record a real failed launch left, which is what the file is
+for. Now `ORCH2_LAUNCH_ERROR_LOG` names the file when set, and each test
+points it, and the servers it starts, at a file in its `tmp_path`; a guard
+test checks a failed launch there leaves the real record as it was
+(design.md §10a). The other tests that fail a launch already pointed
+`server.LAUNCH_ERROR_LOG` at `tmp_path` in-process.
 
 ## The side panel sent a running tool's whole input every time it was sent — FIXED (2026-12-17)
 

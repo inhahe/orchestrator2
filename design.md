@@ -7181,7 +7181,11 @@ look — and argparse errors are exactly that: `parse_args()` runs before
 So `main()` parses through **`_parse_args_or_report()`**, which tees argparse's
 stderr into a buffer and, on a non-zero exit, calls `_report_launch_failure()`:
 append the message plus the full command line to `launch-error.log` beside
-`server.py`, and pop a dialog **only** when `_console_is_hidden()`. The
+`server.py` (`LAUNCH_ERROR_LOG`; `ORCH2_LAUNCH_ERROR_LOG` names another
+file, as `tests/test_launch_errors.py` does for each test, and for the
+servers it starts to fail on purpose -- a suite run in the live tree used to
+delete the real record), and pop a dialog **only** when
+`_console_is_hidden()`. The
 dependency pre-flight (§4, Startup) reports through it too. The command line
 and the message are written with the external password's value replaced
 (`_shown_launch`: `--external-password X`, `=X`, a prefix argparse takes
