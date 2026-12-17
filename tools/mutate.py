@@ -12756,6 +12756,22 @@ KEPTINPUTS_BRIDGE_MUTATIONS = [
      "                                State(), name, inp, block.id, seq,\n"),
 ]
 
+# A relaunch keeps the auto-shutdown the launch chose, and says only that.
+# tests/test_launch_flags.py.
+LAUNCHFLAGS_MUTATIONS = [
+    ("a detached child is always told to shut down with its tabs",
+     "                      + ([\"--auto-shutdown\"] if cfg.auto_shutdown else [])\n",
+     "                      + [\"--auto-shutdown\"]\n"),
+
+    ("a detached child is never told to shut down with its tabs",
+     "                      + ([\"--auto-shutdown\"] if cfg.auto_shutdown else [])\n",
+     ""),
+
+    ("a restart passes on both flags of an older child",
+     "        if a == \"--auto-shutdown\" and \"--no-auto-shutdown\" in argv:\n",
+     "        if False:\n"),
+]
+
 # The images in a tool's result are kept on the hub, and fetched as their own
 # bytes when the block is opened.  tests/test_result_images.py.
 IMAGES_MODULE_MUTATIONS = [
@@ -14047,6 +14063,8 @@ TARGETS = {
                       IMAGES_SERVER_MUTATIONS, "pytest"),
     "images-chat": ("static/chat.js", "tests/result_images.test.js",
                     IMAGES_CHAT_MUTATIONS, "node"),
+    "launchflags": ("server.py", "tests/test_launch_flags.py",
+                    LAUNCHFLAGS_MUTATIONS, "pytest"),
 }
 
 

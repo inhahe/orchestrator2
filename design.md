@@ -7075,6 +7075,19 @@ errors, an ASGI app's traceback among them, had never reached the file).
 Without a `--log-file` a detached hub keeps no record, as before, when its
 only record was a randomly named temp file nobody knew to read.
 
+The child's command line (`_detach_child_argv`) is the user's own flags, then
+what the launch resolved: its port, `--skip-auto-login`, its directory, the
+session, the agent name and the account -- and `--auto-shutdown` only when
+the launch resolved it on (`--detach` turns it on unless
+`--no-auto-shutdown`). Until 2026-12-17 it was appended whatever the launch
+said, so a hub started with `--detach --no-auto-shutdown` ran with both on
+its line. It did what the user asked -- `parse_args` lets
+`--no-auto-shutdown` win -- but the line said two things. An in-place
+restart (`api_restart`) passes the flags on, and drops a child's
+`--auto-shutdown` that its `--no-auto-shutdown` overrides, so a hub started
+before this says only the user's choice after its next restart. Tests:
+`tests/test_launch_flags.py`; mutation target `launchflags`.
+
 `_console_is_hidden()` is deliberately narrower than `not _console_is_visible()`
 (which the picker uses for a different question — "can a TUI be seen here?").
 It requires a console to *exist* and be hidden. "No console at all" — a piped

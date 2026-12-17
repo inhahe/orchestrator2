@@ -4249,6 +4249,11 @@ async def api_restart() -> dict[str, Any]:
                  "--skip-auto-login", "--no-continue", "--continue"):
             i += 1
             continue
+        # The user's --no-auto-shutdown wins over the --auto-shutdown a
+        # --detach launch gave its child before 2026-12-17: one of them goes.
+        if a == "--auto-shutdown" and "--no-auto-shutdown" in argv:
+            i += 1
+            continue
         if a == "--port":
             i += 2
             continue
@@ -8376,8 +8381,12 @@ def _detach_child_argv(argv: list[str], cfg: Config, actual_port: int) -> list[s
             continue
         child_argv.append(a)
         i += 1
-    child_argv.extend(["--port", str(actual_port), "--auto-shutdown",
-                       "--skip-auto-login", "--cwd", cfg.cwd])
+    # Auto-shutdown as this launch resolved it: on for --detach, unless the
+    # user's --no-auto-shutdown, which stays on the line above, said
+    # otherwise -- so the child's line does not say both.
+    child_argv.extend(["--port", str(actual_port)]
+                      + (["--auto-shutdown"] if cfg.auto_shutdown else [])
+                      + ["--skip-auto-login", "--cwd", cfg.cwd])
     # Re-add the (possibly picker-resolved) resume target for the child.
     if cfg.resume == _PICKER_SENTINEL:
         # Bare: the child is still to choose.  Its picker is the browser's

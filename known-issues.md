@@ -21,6 +21,20 @@ page's code where the browser's own handling of an image was. Kept as `<img>`
 for now: what is shown costs less, and what stays is a cache Chromium
 bounds and reuses. Which matters more is the user's call.
 
+## A detached hub's command line said both --no-auto-shutdown and --auto-shutdown — FIXED (2026-12-17)
+
+The running hub's command line read `... --no-auto-shutdown ... --port 8420
+--auto-shutdown --skip-auto-login --cwd ... --config-dir ...`: a `--detach`
+launch hands off to a headless child whose line is the user's flags, then
+what the launch resolved, and `_detach_child_argv` appended
+`--auto-shutdown` whatever the launch said. It did not override the user:
+`config.parse_args` makes `--no-auto-shutdown` win over `--auto-shutdown`
+and `--detach`, in any order, so that hub never shut down with its tabs.
+But the line said two things. Now the child is given `--auto-shutdown` only
+when the launch resolved it, and an in-place restart drops one an older
+child's `--no-auto-shutdown` overrides. design.md §10a; tests
+`tests/test_launch_flags.py`.
+
 ## Images in a tool's result were never shown — FIXED (2026-12-17)
 
 `tool_manager.content_text` reads a result's text blocks only, so a
