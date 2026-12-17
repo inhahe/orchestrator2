@@ -4,6 +4,7 @@
 node_modules/
 __pycache__/
 *.pyc
+.pytest_cache/
 .claude/
 .orchestrator_history
 go.bat

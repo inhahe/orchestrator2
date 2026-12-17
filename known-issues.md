@@ -1,5 +1,36 @@
 # Known issues / tech debt — orchestrator2
 
+## .pytest_cache in the live tree belongs to another account — git FIXED; the directory OPEN, needs an administrator (2026-12-17)
+
+`git status` warned "could not open directory '.pytest_cache/': Permission
+denied", and every pytest run in `D:\visual studio projects\orchestrator2`
+warns `PytestCacheWarning: cache could not write path ...\.pytest_cache\v\
+cache\nodeids: [Errno 13] Permission denied` (the run itself passes; `--lf`
+and `--ff` have no cache to read). The directory was made on 2026-07-17 and
+has an ACL of its own, not inherited, that admits neither this account
+(LOGOPLEX4\Computer) nor Users: its ACL cannot even be read, and `dir /q`
+shows its owner as `...`, a SID that resolves to no account here. Every
+other directory in the project inherits the project's ACL (Authenticated
+Users: Modify). Since Python 3.13, pytest makes its cache with
+`tempfile.mkdtemp`, which on Windows gives the directory an ACL for its
+creator alone; so this one was made by another account's SID, most likely
+the one of this drive's earlier Windows install.
+
+* Fixed: `.gitignore` lists `.pytest_cache/`, so git does not look inside it,
+  and `git status` is quiet.
+* Open: removing it needs the DELETE right on the directory itself, which its
+  ACL withholds (the project's Modify grant gives no right to delete a
+  child), so it waits for an elevated prompt:
+
+  ```
+  takeown /f "D:\visual studio projects\orchestrator2\.pytest_cache" /r /d y
+  icacls "D:\visual studio projects\orchestrator2\.pytest_cache" /reset /t /q
+  rd /s /q "D:\visual studio projects\orchestrator2\.pytest_cache"
+  ```
+
+  The next pytest run makes a new one, this account's. Other directories on
+  D: made by that install the same way would be alike.
+
 ## An image let go of stayed in Chromium's image cache — FIXED: drawn into a canvas, the user's choice (2026-12-17)
 
 Images in a tool's result were shown as `<img>`s when the block opened, and
