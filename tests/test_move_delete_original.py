@@ -834,7 +834,7 @@ def test_the_hub_finishes_them_when_it_starts(monkeypatch):
         monkeypatch.setattr(server, name, inert)
     monkeypatch.setattr(server, "_recent_disk_sessions", lambda: [])
     monkeypatch.setattr(server, "_attach_queue_persistence", lambda *a, **k: None)
-    monkeypatch.setattr(server, "_launch_compaction_to_state", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_launch_settings_to_state", lambda *a, **k: None)
     monkeypatch.setattr(server, "_seed_primary_session", lambda c: (c, None, None))
     monkeypatch.setattr(proc_guard, "install_process_reaper", lambda: None)
     for name in ("config", "state", "theme", "bridge", "_default_runtime", "_ticker_task",

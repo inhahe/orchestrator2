@@ -140,9 +140,12 @@ from state import (
     fmt_duration,
     fmt_tok,
     forget_cost,
+    give_setting,
     in_bg_wait,
+    own_settings,
     restores_saved_cost,
     ring_bell,
+    settings_merged_for,
     shown_account_limit,
     bg_row_kept,
     state_to_panels_dict,
@@ -191,6 +194,7 @@ from session import (
     read_session_title,
     load_session_cost,
     save_session_cost,
+    save_session_settings_soon,
     saved_cost,
     trim_session,
     write_session_title,
@@ -1162,8 +1166,9 @@ class SDKBridge:
         self.on_session_id: Callable[[str, Config], None] | None = None
         # Asked, with the Config, about the session a connect is about to
         # resume, before its CLI starts: returns once the State holds that
-        # session's kept compaction, which the CLI takes from its environment.
-        self.sync_compaction: Callable[[str, Config], Awaitable[None]] | None = None
+        # session's kept settings -- its compaction, which the CLI takes from
+        # its environment, and its model, effort and thinking, from its options.
+        self.sync_settings: Callable[[str, Config], Awaitable[None]] | None = None
         # Told an effort level the CLI refused (_effort_refused), so the hub
         # can drop it from the Config the session is rebuilt from.
         self.on_effort_refused: Callable[[str], None] | None = None
@@ -1483,7 +1488,10 @@ class SDKBridge:
         """
         message = f"CLI: {line}"
         if self.state.effort == level:
-            self.state.effort = None
+            # Its own from now on, kept by its id, so that reopened it does
+            # not pass the level again.
+            give_setting(self.state, "effort", "auto")
+            self._keep_own_settings()
             message += " This session's effort is now auto."
         if self.on_effort_refused is not None:
             self.on_effort_refused(level)
@@ -1909,14 +1917,14 @@ class SDKBridge:
                 log.info("session %s keeps its name %r", target[:8], remembered)
             if remembered_labels and not self.state.agent_labels:
                 self.state.agent_labels = dict(remembered_labels)
-        # And its compaction, which the CLI takes from its environment, so it
-        # must be on the State before the CLI starts, not when the CLI names
-        # the session.
-        if target and self.sync_compaction is not None:
+        # And its own settings -- compaction, model, effort, thinking -- which
+        # the CLI takes when it starts, so they must be on the State before
+        # it does, not when the CLI names the session.
+        if target and self.sync_settings is not None:
             try:
-                await self.sync_compaction(target, self.config)
+                await self.sync_settings(target, self.config)
             except Exception:
-                log.warning("could not look up the session's compaction",
+                log.warning("could not look up the session's kept settings",
                             exc_info=True)
         options = self._make_options(resume_id, recovering=recovering)
         resume_sid = getattr(options, "resume", None)
@@ -4789,6 +4797,32 @@ class SDKBridge:
         log.warning("the API refused a turn for the model %s", model)
         self.event_queue.put_nowait(("model-refused", model))
 
+    async def _take_setting(self, kind: str, payload: str) -> str:
+        """Give the session what ``/model``, ``/effort`` or ``/thinking``
+        (*kind*) set, *payload* -- a model or level, ``"auto"`` for none;
+        ``"on"``, ``"off"``, or anything else to toggle thinking -- as its
+        own, keep it by its id, and say so.  Returns what changed, the
+        reason for the reconnect that takes it to the CLI, which the caller
+        makes."""
+        if kind == "thinking" and payload not in ("on", "off"):
+            payload = "off" if self.state.thinking_enabled else "on"
+        give_setting(self.state, kind, payload)
+        self._keep_own_settings()
+        what = f"{kind} → {payload}"
+        await self.broadcast({"type": "system_msg", "subtype": "info",
+                              "data": {"message": what}})
+        return what
+
+    def _keep_own_settings(self) -> None:
+        """Keep what the session was given for itself of its model, effort
+        and thinking by its id, for when it is opened again
+        (``session.save_session_settings``) -- once what was kept before has
+        been merged into it; until then the merge keeps it."""
+        sid = settings_merged_for(self.state)
+        if sid:
+            save_session_settings_soon(sid, own_settings(self.state),
+                                       getattr(self.config, "config_dir", None))
+
     async def _let_go_of_refused_model(self, model: str) -> bool:
         """Stop asking for *model*, which the API refused a turn for
         (_note_model), and say so: the session goes on on its account's
@@ -4798,12 +4832,15 @@ class SDKBridge:
         without the session's model, or a mistyped ``/model``, does not
         leave every turn refused.  False, doing nothing, when the session
         asks for another model by now (a ``/model`` since).  The caller
-        reconnects on True."""
+        reconnects on True.  The account's default is the session's own
+        from now on, kept by its id: reopened, it is not refused again --
+        not even when the refused model is the hub's ``--model``."""
         self._refused_model = None
         st = self.state
         if st.model != model:
             return False
-        st.model = None
+        give_setting(st, "model", "auto")
+        self._keep_own_settings()
         # The model that answers next says which one that is.
         st.active_model = None
         self._rerun_refused_turn = True
@@ -8004,40 +8041,13 @@ class SDKBridge:
                     state.queued_prompts.append(payload)
             elif kind == "compact":
                 has_compact = True
-            elif kind == "effort":
-                state.effort = None if payload == "auto" else payload
+            elif kind in ("model", "effort", "thinking"):
+                reconnect_reason = await self._take_setting(kind, payload)
                 reconnect_needed = True
-                reconnect_reason = f"effort → {payload}"
-                await self.broadcast({
-                    "type": "system_msg", "subtype": "info",
-                    "data": {"message": f"effort → {payload}"},
-                })
-            elif kind == "model":
-                state.model = None if payload == "auto" else payload
-                reconnect_needed = True
-                reconnect_reason = f"model → {payload}"
-                await self.broadcast({
-                    "type": "system_msg", "subtype": "info",
-                    "data": {"message": f"model → {payload}"},
-                })
             elif kind == "model-refused":
                 if await self._let_go_of_refused_model(payload):
                     reconnect_needed = True
                     reconnect_reason = "model → auto"
-            elif kind == "thinking":
-                if payload == "on":
-                    state.thinking_enabled = True
-                elif payload == "off":
-                    state.thinking_enabled = False
-                else:
-                    state.thinking_enabled = not state.thinking_enabled
-                reconnect_needed = True
-                reconnect_reason = (
-                    f"thinking → {'on' if state.thinking_enabled else 'off'}")
-                await self.broadcast({
-                    "type": "system_msg", "subtype": "info",
-                    "data": {"message": f"thinking → {'on' if state.thinking_enabled else 'off'}"},
-                })
             elif kind == "clear-context":
                 await self._clear_context()
                 return await self._await_next_prompt()
@@ -8232,35 +8242,12 @@ class SDKBridge:
         queue strands the prompt.  There is exactly one such caller
         (``_await_next_prompt``), and it drains.
         """
-        state = self.state
-        if kind == "model":
-            state.model = None if payload == "auto" else payload
-            await self.broadcast({"type": "system_msg", "subtype": "info",
-                                  "data": {"message": f"model → {payload}"}})
-            await self._reconnect_or_defer(f"model → {payload}")
+        if kind in ("model", "effort", "thinking"):
+            await self._reconnect_or_defer(await self._take_setting(kind, payload))
             return True
         if kind == "model-refused":
             if await self._let_go_of_refused_model(payload):
                 await self._reconnect_or_defer("model → auto")
-            return True
-        if kind == "effort":
-            state.effort = None if payload == "auto" else payload
-            await self.broadcast({"type": "system_msg", "subtype": "info",
-                                  "data": {"message": f"effort → {payload}"}})
-            await self._reconnect_or_defer(f"effort → {payload}")
-            return True
-        if kind == "thinking":
-            if payload == "on":
-                state.thinking_enabled = True
-            elif payload == "off":
-                state.thinking_enabled = False
-            else:
-                state.thinking_enabled = not state.thinking_enabled
-            await self.broadcast({"type": "system_msg", "subtype": "info",
-                                  "data": {"message":
-                                           f"thinking → {'on' if state.thinking_enabled else 'off'}"}})
-            await self._reconnect_or_defer(
-                f"thinking → {'on' if state.thinking_enabled else 'off'}")
             return True
         if kind == "connect":
             if payload == _CONNECT_TRANSPORT_DEAD:

@@ -107,11 +107,14 @@ from state import (
     apply_api_key_source,
     billed_to_api_key,
     detect_account_info,
+    give_setting,
     init_state_from_config,
     is_rate_limited,
+    own_settings,
     reset_rate_limit,
     session_settings,
     set_session_option,
+    settings_merged_for,
     stops_model,
     state_to_panels_dict,
     state_to_status_dict,
@@ -126,6 +129,7 @@ from session import (
     load_moved_record,
     load_persisted_queue,
     load_session_compaction,
+    load_session_settings,
     moved_ids,
     normalize_path_for_compare,
     note_copy,
@@ -139,8 +143,9 @@ from session import (
     save_moved_record,
     save_persisted_bg_tasks,
     save_persisted_queue,
-    save_session_compaction,
+    save_session_compaction_soon,
     save_session_cost,
+    save_session_settings_soon,
     sessions_anywhere,
     sessions_titled,
     trash_session,
@@ -312,12 +317,14 @@ def _note_session_key(sid: str, cfg: Config) -> None:
         _session_api_keys[sid] = key
 
 
-# A session's own compaction -- what a launch or /autocompact set on it --
-# lives on its State (``_compact_at``, ``_auto_compact``), over the Config's
-# defaults, and reaches its CLI as environment variables when the CLI starts
-# (``config.compaction_env``).  The record on disk
-# (``session.save_session_compaction``) follows the State: merged with it once
-# per session id, and rewritten when a launch or /autocompact changes it.
+# A session's own settings -- what its launch or its slash commands set on
+# it, over the hub's -- live on its State: its compaction (``_compact_at``,
+# ``_auto_compact``, over the Config's defaults), which reaches its CLI as
+# environment variables (``config.compaction_env``), and its model, effort and
+# thinking (``state.own_settings``), which reach it as options.  Both are kept
+# by session id (``session.save_session_compaction``, ``save_session_settings``)
+# and follow the State: merged with it once per session id, before the CLI
+# that resumes the id starts, and rewritten when one is set again.
 
 
 def own_compaction(st: Any) -> tuple[int | None, bool | None]:
@@ -325,65 +332,74 @@ def own_compaction(st: Any) -> tuple[int | None, bool | None]:
     return getattr(st, "_compact_at", None), getattr(st, "_auto_compact", None)
 
 
-def _sync_session_compaction(sid: str, cfg: Config, st: Any) -> None:
+def _sync_session_settings(sid: str, cfg: Config, st: Any) -> None:
     """Session *sid* has become, or is about to become, *st*'s: merge what *st*
-    has set with what the hub kept for *sid*, the State's winning, onto the
-    State and into the record.  Once per id: the bridge reports an id on every
-    turn, and asks before each CLI it starts (``_await_session_compaction``).
+    has set for itself with what the hub kept for *sid*, the State's winning,
+    onto the State and into the records.  Once per id: the bridge reports an
+    id on every turn, and asks before each CLI it starts
+    (``_await_session_settings``).
 
     A session reopened without its launch gets back what it had; one given
     settings before it had an id (a new session, a trim's or /clear's new
-    transcript, a /move's copy) has them kept under the id it gets.  The disk
-    is read and written off the event loop; the State takes the kept values
-    when the read returns, except where something set them meanwhile.  On
-    the loop, the task doing it is kept on *st* (``_compaction_merge``) for
-    whoever must wait for it; with no loop, it is done on return."""
-    if getattr(st, "_compaction_sid", None) == sid:
+    transcript, a /move's copy) has them kept under the id it gets.  The
+    records are read off the event loop; then, on it, the State takes what
+    was kept wherever it has nothing of its own -- what was set meanwhile
+    included -- and the records are written from the State where it differs
+    from them.  Until then nothing else writes them
+    (``state.settings_merged_for``): the State, once merged, holds the whole
+    of what they are to say.  On the loop, the task doing it is kept on *st*
+    (``_settings_merge``) for whoever must wait for it; with no loop, it is
+    done on return."""
+    if getattr(st, "_settings_sid", None) == sid:
         return
-    st._compaction_sid = sid
-    own = own_compaction(st)
+    st._settings_sid = sid
     config_dir = getattr(cfg, "config_dir", None)
 
-    def merge() -> tuple[int | None, bool | None]:
-        kept = load_session_compaction(sid, config_dir)
-        merged = (own[0] if own[0] is not None else kept[0],
-                  own[1] if own[1] is not None else kept[1])
-        if merged != kept:
-            save_session_compaction(sid, *merged, config_dir)
-        return merged
+    def read() -> tuple[tuple[int | None, bool | None], dict[str, str]]:
+        return (load_session_compaction(sid, config_dir),
+                load_session_settings(sid, config_dir))
 
-    def apply(merged: tuple[int | None, bool | None]) -> None:
+    def merge(kept: tuple[tuple[int | None, bool | None], dict[str, str]]) -> None:
         # Not the State's session_id: before a CLI starts, that is still the
         # session it is leaving, or none.
-        if getattr(st, "_compaction_sid", None) != sid or own_compaction(st) != own:
-            return  # left for another session, or set again since
-        if merged[0] is not None:
-            st._compact_at = merged[0]
-        if merged[1] is not None:
-            st._auto_compact = merged[1]
+        if getattr(st, "_settings_sid", None) != sid:
+            return  # left for another session
+        kept_c, kept_s = kept
+        if kept_c[0] is not None and getattr(st, "_compact_at", None) is None:
+            st._compact_at = kept_c[0]
+        if kept_c[1] is not None and getattr(st, "_auto_compact", None) is None:
+            st._auto_compact = kept_c[1]
+        for name, value in kept_s.items():
+            if name not in st.given_settings:
+                give_setting(st, name, value)
+        st._settings_merged = sid
+        if own_compaction(st) != kept_c:
+            save_session_compaction_soon(sid, *own_compaction(st), config_dir)
+        if own_settings(st) != kept_s:
+            save_session_settings_soon(sid, own_settings(st), config_dir)
 
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        apply(merge())
+        merge(read())
         return
 
     async def merge_off_the_loop() -> None:
         try:
-            apply(await asyncio.to_thread(merge))
+            merge(await asyncio.to_thread(read))
         except Exception:
-            log.warning("session %s: its kept compaction could not be merged",
+            log.warning("session %s: its kept settings could not be merged",
                         sid[:8], exc_info=True)
 
-    st._compaction_merge = loop.create_task(merge_off_the_loop())
+    st._settings_merge = loop.create_task(merge_off_the_loop())
 
 
-async def _await_session_compaction(sid: str, cfg: Config, st: Any) -> None:
-    """Every bridge's ``sync_compaction``: return once *st* holds what the hub
+async def _await_session_settings(sid: str, cfg: Config, st: Any) -> None:
+    """Every bridge's ``sync_settings``: return once *st* holds what the hub
     kept for session *sid*, which its next CLI is about to resume.  The CLI
-    takes its compaction from its environment, when it starts.  A merge
-    already under way for it (the CLI named the session just before) is
-    waited for too.
+    takes its compaction from its environment, and its model, effort and
+    thinking from its options, when it starts.  A merge already under way
+    for it (the CLI named the session just before) is waited for too.
 
     Waits without cancelling the merge if the connect is cancelled: the
     merge's result is still the session's.  A *sid* that is no session id --
@@ -391,35 +407,47 @@ async def _await_session_compaction(sid: str, cfg: Config, st: Any) -> None:
     """
     if not _UUID_RE.fullmatch(sid or ""):
         return
-    _sync_session_compaction(sid, cfg, st)
-    task = getattr(st, "_compaction_merge", None)
+    _sync_session_settings(sid, cfg, st)
+    task = getattr(st, "_settings_merge", None)
     if task is not None and not task.done():
         await asyncio.wait({task})
 
 
-def _launch_compaction_to_state(cfg: Config, st: Any) -> None:
+def _launch_settings_to_state(cfg: Config, st: Any) -> None:
     """Make what the hub's own launch gave (*cfg*, parsed from its command
-    line) the own compaction of the session that launch opens (*st*)."""
+    line) the own settings of the session that launch opens (*st*): its
+    compaction, and its ``--model``, ``--effort`` and ``--no-thinking`` --
+    which are the hub's defaults besides, for every session it opens after.
+    Those three not for a ⟳ Restart's replacement (``--wait-port``), which is
+    not that launch again: the session it resumes has its own kept by its
+    id, what the launch gave it among them, and a /model since over it.  (A
+    restart drops the compaction flags instead, which are no default.)"""
     if getattr(cfg, "compact_at_given", False):
         st._compact_at = cfg.compact_at
     if getattr(cfg, "auto_compact_given", False):
         st._auto_compact = cfg.auto_compact
+    if getattr(cfg, "wait_port", False):
+        return
+    for name, value in (("model", cfg.model), ("effort", cfg.effort),
+                        ("thinking", "off" if cfg.no_thinking else None)):
+        if value:
+            give_setting(st, name, value)
 
 
 def _on_session_id(sid: str, cfg: Config, st: Any = None) -> None:
     """Every bridge's ``on_session_id``: what the hub remembers of a session
     by its id, the moment the CLI gives it one -- its key, and with its State
-    *st*, its compaction."""
+    *st*, its own settings."""
     _note_session_key(sid, cfg)
     if st is not None:
-        _sync_session_compaction(sid, cfg, st)
+        _sync_session_settings(sid, cfg, st)
 
 
 def _new_bridge(cfg: Config, st: State, broadcaster: Any) -> "SDKBridge":
     """An SDKBridge for one of the hub's runtimes, which remembers its
-    sessions' keys and compaction (``_on_session_id``), and starts each CLI
-    with the compaction kept for the session it resumes
-    (``_await_session_compaction``).
+    sessions' keys and own settings (``_on_session_id``), and starts each CLI
+    with the settings kept for the session it resumes
+    (``_await_session_settings``).
 
     Imports sdk_bridge, which pulls in claude_agent_sdk and mcp: the first
     call, from ``_deferred_bridge_startup``, is kept off the hot path.
@@ -427,7 +455,7 @@ def _new_bridge(cfg: Config, st: State, broadcaster: Any) -> "SDKBridge":
     from sdk_bridge import SDKBridge
     br = SDKBridge(config=cfg, state=st, broadcaster=broadcaster)
     br.on_session_id = lambda sid, id_cfg: _on_session_id(sid, id_cfg, st)
-    br.sync_compaction = lambda sid, id_cfg: _await_session_compaction(sid, id_cfg, st)
+    br.sync_settings = lambda sid, id_cfg: _await_session_settings(sid, id_cfg, st)
     br.on_effort_refused = lambda level: _drop_refused_effort(br, level)
     return br
 
@@ -2057,7 +2085,7 @@ async def lifespan(app: FastAPI):
     global _pending_resume_id
     config, _pending_resume_id, seeded_title = _seed_primary_session(config)
     state = init_state_from_config(config)
-    _launch_compaction_to_state(config, state)
+    _launch_settings_to_state(config, state)
     state.session_id = _pending_resume_id
     state.session_title = seeded_title
     theme = load_theme()
@@ -2242,12 +2270,16 @@ async def _create_runtime(
 
     * ``resume`` — resume a specific on-disk session id (implies no auto-continue).
     * ``no_continue`` — start empty (a brand-new session).
-    * ``model`` / ``effort`` — per-session overrides from the launcher.
+    * ``model`` / ``effort`` — the model and effort the launch gives this
+      session, ``"auto"`` for none: its own (``state.give_setting``), over
+      what it kept from before (``_sync_session_settings``).  None: what it
+      kept, else the hub's.
     * ``bell_on`` — ``--bell`` spec from the launcher; without it the session
       silently inherits the *hub process's* bell set, which is wrong whenever
       the hub was started before (or with different flags than) this launch.
     * ``thinking`` — ``"on"`` or ``"off"``: extended thinking, as a session
-      it is opened from had it (``/thinking``).  None keeps the hub's.
+      it is opened from had it (``/thinking``), its own likewise.  Anything
+      else: what it kept, else the hub's.
     * ``config_dir`` — ``CLAUDE_CONFIG_DIR`` override for cross-account sessions.
     * ``agent_name`` / ``agent_labels`` — this session's explicit name and
       labels (``--agent-name`` / ``--agent-label`` from the launch that asked
@@ -2275,7 +2307,7 @@ async def _create_runtime(
     * ``compact_at`` / ``auto_compact`` — the auto-compact threshold and
       switch the launch gave this session (``--compact-at``,
       ``--auto-compact``/``--no-compact``), set on its State.  None: not
-      given, so what the session kept from before (``_sync_session_compaction``),
+      given, so what the session kept from before (``_sync_session_settings``),
       else auto-compact off at the default for its model, which leaves the
       CLI to compact at its own default.
     * ``seed_id`` — the on-disk session to open, when the caller has already
@@ -2370,7 +2402,7 @@ async def _create_runtime(
     # which leaves the CLI to compact at its own default, near the context
     # limit.  What this launch gives goes on the State below, as the
     # session's own, and what the session kept from before joins it before
-    # its CLI starts (``_sync_session_compaction``).
+    # its CLI starts (``_sync_session_settings``).
     overrides["compact_at"] = default_compact_at(model or config.model)
     overrides["auto_compact"] = False
     overrides["compact_at_given"] = overrides["auto_compact_given"] = False
@@ -2383,6 +2415,11 @@ async def _create_runtime(
         st._compact_at = compact_at  # type: ignore[attr-defined]
     if auto_compact is not None:
         st._auto_compact = auto_compact  # type: ignore[attr-defined]
+    # The model, effort and thinking this launch gives the session are its
+    # own likewise, over what it kept, which joins them the same way.
+    for name, value in (("model", model), ("effort", effort), ("thinking", thinking)):
+        if value and (name != "thinking" or value in ("on", "off")):
+            give_setting(st, name, value)
     rt = SessionRuntime(config=cfg, state=st)
     runtimes[rt.rid] = rt
 
@@ -2737,7 +2774,8 @@ async def _reopen_for_limit(rec: dict, delay: float) -> None:
             rt = await _create_runtime(
                 cwd=now_rec["cwd"], resume=sid,
                 config_dir=now_rec.get("config_dir") or None,
-                **{name: now_rec.get(name) for name in limit_resume.SETTINGS},
+                **{name: now_rec.get(name) for name in
+                   limit_resume.SETTINGS + limit_resume.SETTINGS_BEFORE_THE_STORE},
                 resume_after_limit=True,
                 session_options=_session_options(now_rec.get("session_options")))
             _limit_reopened.add(rt.rid)
@@ -3966,9 +4004,10 @@ async def _reconfigure(
     else:
         launch_key = None
     overrides["api_key"] = _session_key(target, launch_key)
-    # And its compaction: the launch's is for the session it opens -- in
+    # And its own settings: the launch's are for the session it opens -- in
     # picker mode, the one being picked -- and any other session runs on its
-    # own, kept by its id, else at the defaults.
+    # own, kept by its id, else on the hub's (the launch's --model, --effort
+    # and --no-thinking are those too) and at the default compaction.
     if not _picker_mode:
         overrides.update(compact_at=default_compact_at(config.model), auto_compact=False,
                          compact_at_given=False, auto_compact_given=False)
@@ -3976,7 +4015,8 @@ async def _reconfigure(
 
     # --- Reinitialise state + bridge ---
     state = init_state_from_config(config)
-    _launch_compaction_to_state(config, state)
+    if _picker_mode:
+        _launch_settings_to_state(config, state)
     _bcast = _default_runtime.broadcast if _default_runtime is not None else broadcast
     bridge = _new_bridge(config, state, _bcast)
     _bridge_ready.set()
@@ -4139,8 +4179,11 @@ async def api_restart() -> dict[str, Any]:
             i += 1
             continue
         # The launch's compaction is the resumed session's own by now, kept
-        # by its id (_sync_session_compaction) with any /autocompact since;
-        # passed again, the launch's would undo that.
+        # by its id (_sync_session_settings) with any /autocompact since;
+        # passed again, the launch's would undo that.  Its --model, --effort
+        # and --no-thinking stay, as they are the hub's defaults too: the
+        # replacement (--wait-port) does not take them for the resumed
+        # session's own (_launch_settings_to_state).
         if sid and a in ("--auto-compact", "--no-compact"):
             i += 1
             continue
@@ -4548,38 +4591,39 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
     if existing is not None:
         # Apply model/effort overrides from this launch to the existing
         # runtime so the launcher's --model / --effort take effect even
-        # when the session is already live.  Reconnect the bridge so the
-        # new options are picked up by the SDK immediately.
+        # when the session is already live: as the session's own, on its
+        # State alone, where /model and /effort put them -- not its Config,
+        # which for the hub's own session is the hub's.  Reconnect the
+        # bridge so the new options are picked up by the SDK immediately.
         need_reconnect = False
-        new_model = None if model == "auto" else model
-        if model and existing.state is not None and existing.state.model != new_model:
-            existing.state.model = new_model
-            need_reconnect = True
-        if effort and existing.state is not None:
-            new_effort = None if effort == "auto" else effort
-            if existing.state.effort != new_effort:
-                existing.state.effort = new_effort
-                need_reconnect = True
-        # Compaction likewise, on the session alone -- where /autocompact
-        # puts it -- not its Config, which for the hub's own session is the
-        # hub's and would reach every session opened after.  Its CLI takes
-        # it with the reconnect below, if there is one, else before the
-        # session's next turn (SDKBridge._apply_compaction_before_turn).
-        if existing.state is not None:
+        ex_st = existing.state
+        ex_dir = getattr(existing.config, "config_dir", None)
+        if (model or effort) and ex_st is not None:
+            before = (ex_st.model, ex_st.effort)
+            if model:
+                give_setting(ex_st, "model", model)
+            if effort:
+                give_setting(ex_st, "effort", effort)
+            need_reconnect = (ex_st.model, ex_st.effort) != before
+            # Kept now if the session's records have been merged in;
+            # otherwise the merge, when its id comes, keeps them.
+            sid = settings_merged_for(ex_st)
+            if sid:
+                save_session_settings_soon(sid, own_settings(ex_st), ex_dir)
+        # Compaction likewise, on the session alone.  Its CLI takes it with
+        # the reconnect below, if there is one, else before the session's
+        # next turn (SDKBridge._apply_compaction_before_turn).
+        if ex_st is not None:
             if compact_at:
-                existing.state._compact_at = compact_at  # type: ignore[attr-defined]
+                ex_st._compact_at = compact_at  # type: ignore[attr-defined]
             if auto_compact is not None:
-                existing.state._auto_compact = auto_compact  # type: ignore[attr-defined]
+                ex_st._auto_compact = auto_compact  # type: ignore[attr-defined]
             if compact_at or auto_compact is not None:
                 log.info("hub launch: auto-compact for rid=%s -> %s at %s",
                          existing.rid, auto_compact, compact_at)
-                # Kept now if the session's record has been merged in;
-                # otherwise the merge, when its id comes, keeps it.
-                sid = getattr(existing.state, "session_id", None)
-                if sid and getattr(existing.state, "_compaction_sid", None) == sid:
-                    await asyncio.to_thread(
-                        save_session_compaction, sid, *own_compaction(existing.state),
-                        getattr(existing.config, "config_dir", None))
+                sid = settings_merged_for(ex_st)
+                if sid:
+                    save_session_compaction_soon(sid, *own_compaction(ex_st), ex_dir)
         # Same reasoning as model/effort: the launcher asked for a bell
         # set, so honour it on the session it actually lands on.  No
         # reconnect needed — bell_events is read at ring time.

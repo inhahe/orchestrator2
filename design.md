@@ -227,13 +227,16 @@ leaves the CLI to compact at its own default.
 `/autocompact`'s -- live on its State (`_compact_at`, `_auto_compact`), over
 its Config's defaults, and are kept by session id in
 `<account>/orchestrator2/compaction/<id>.json` (`session.save_session_compaction`).
-The first time a State is given an id, `_sync_session_compaction` merges the two
+The first time a State is given an id, `_sync_session_settings` merges the two
 (the State's winning) onto the State and into the record, off the event loop:
-before the CLI that resumes the id starts (the bridge's `sync_compaction` hook,
+before the CLI that resumes the id starts (the bridge's `sync_settings` hook,
 awaited in `connect`), or when a new CLI names a new session. The bridge reports
 the id every turn, so it is once per id, not per turn. After
 that, a launch onto the session or `/autocompact` rewrites the record from the
-State. So a session reopened without its launch -- from the session list,
+State -- only once the merge is done (`state.settings_merged_for`): a record
+written while the merge reads would be written over by it, so the merge itself
+keeps whatever was set meanwhile, on the State and, after, in the record. So a
+session reopened without its launch -- from the session list,
 revived by a hub restart, after a reboot -- keeps them; a launch that gives
 them overrides what was kept; a trim's or `/clear`'s new id carries them; and
 ⟳ Restart drops the launch's compaction flags when it resumes a session, whose
@@ -241,6 +244,38 @@ record speaks for it. The hub's own launch is its own session's: `/resume` and
 `/cwd` in its tab put the next session on that session's record, else the
 defaults. Ending a session's earlier compaction therefore takes `--no-compact`
 (or `/autocompact off`), not just dropping the flags.
+
+**A session's model, effort and thinking are kept the same way.** Until
+2026-12-16 they went back to the hub's `--model`, `--effort` and
+`--no-thinking` whenever a session was reopened. Now what a session is given
+for itself (`state.OWN_SETTINGS`; `State.given_settings` names which, and
+`state.give_setting` gives one) -- by a launch that opens it or lands on it
+(`_create_runtime`'s and `api_session_launch`'s `model`, `effort`,
+`thinking`), by `/model`, `/effort` and `/thinking` (`SDKBridge._take_setting`),
+or by its record -- is kept in `<account>/orchestrator2/settings/<id>.json`
+(`session.save_session_settings`), each only if given, as said: a model or a
+level, `auto` for none, which must be kept as `auto` or the hub's would come
+back; `on` or `off` for thinking. The same merge reads and writes both
+records, so the order of what wins is compaction's: what a launch gives the
+session, then what it kept, then the hub's. What a session takes from the
+hub is not kept as its own: kept, the hub's model of the day would stay the
+session's after the hub's changed. The hub's own launch gives its session
+its `--model`, `--effort` and `--no-thinking` too
+(`_launch_settings_to_state`), which are also the hub's defaults for every
+session it opens later -- so a ⟳ Restart, which runs the launch's command
+line again, cannot drop them as it drops the compaction flags; its
+replacement (`--wait-port`) instead does not take them as the resumed
+session's own, whose record speaks for it. A model the API refuses, or an
+effort level the CLI does not know, is let go of for `auto`, given as the
+session's own, so a reopen does not ask for it again -- not even when it was
+the hub's (§6). Writes made off the event loop go through
+`session._off_the_loop`, which leaves each record with the last write asked
+for it: worker threads can run two out of order, and a `/model` and an
+`/effort` a moment apart left the record without the effort (found by this
+change's tests; `/autocompact` twice in quick succession had the same race).
+Tests: `tests/test_settings_per_session.py`; mutation targets
+`ownsettings-state`, `ownsettings-session`, `ownsettings-server`,
+`ownsettings-bridge`.
 
 **The CLI does the compacting; orchestrator2 only tells it where.** A session
 with auto-compact on starts its CLI with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` set
@@ -1083,8 +1118,10 @@ the model — `xhigh` came with Opus 5.5 — and a list kept here only falls beh
 the CLI does not know it ignores, warning on stderr ("Unknown --effort value
 'x' … Valid values: …"); `_on_sdk_stderr` spots that line
 (`_EFFORT_UNKNOWN_RE`), shows it in the tab, and sets the session back to
-`auto` — what the CLI is running at — unless the user has since picked another
-level, which a warning from the CLI started before it does not undo. Through
+`auto` — what the CLI is running at, given as the session's own and kept by
+its id (§4, "A session's model, effort and thinking are kept the same way"),
+so a reopen does not pass the level again — unless the user has since picked
+another level, which a warning from the CLI started before it does not undo. Through
 `on_effort_refused` the hub drops the level from the session's Config too
 (`server._drop_refused_effort`), so a bad `--effort` does not come back with
 `/cwd`, `/resume` or ⟳ Restart, which build from it. Tests:
@@ -1094,9 +1131,10 @@ level, which a warning from the CLI started before it does not undo. Through
 **`auto` is no model, as it is no effort.** `--model auto`, `/model auto` and
 a launch's `--model auto` at an open session leave the session on the model
 Claude Code picks for its account (`State.model` None); sent to the CLI as a
-model id, `auto` would only be refused. It is also how a session with no model
-of its own says so to a runtime opened from it (`state.session_settings`,
-below): unsaid, that runtime would take the hub's `--model`.
+model id, `auto` would only be refused. It is also how a session put on no
+model says so to a runtime opened from it (`state.session_settings`, below),
+and to its record (§4): unsaid, that runtime, or the session reopened, would
+take the hub's `--model`.
 `State.active_model`, what the status bar and `/model` show for a session with
 no model of its own, is the model of the session's latest reply -- not the
 CLI's own messages (`<synthetic>`), not an agent's (`SDKBridge._note_model`).
@@ -1114,8 +1152,10 @@ refusal is in its tool result) asks the worker once, `("model-refused",
 <model>)` -- the model the running CLI was started with (`_cli_model`, set
 in `_make_options`), not `State.model`, which a `/model` typed since already
 holds -- and `_let_go_of_refused_model` -- unless a `/model` has changed it
-since -- unpins the model, warns the tab which model was refused, and
-reconnects as `/model` does (waiting for background tasks to drain, which
+since -- unpins the model, giving the session `auto` as its own and keeping
+that by its id (§4), so a reopen does not ask for the refused model again,
+not even when it is the hub's `--model` -- warns the tab which model was
+refused, and reconnects as `/model` does (waiting for background tasks to drain, which
 the warning says: until then turns are still refused). `/clear` forgets a
 refused turn waiting to run again; it was the wiped conversation's. The
 reconnect is a recovery (`_rerun_refused_turn`, §6e): the CLI skips its own
@@ -3547,11 +3587,17 @@ about 30 ms each.
 **Closed while waiting.** The schedule is mirrored to
 `<hub account>/orchestrator2/limit-resumes/<cwd>__<sid>.json` (`cwd`,
 `session_id`, `config_dir`, `due_at`, `resets_at`, `reopens`, `attempts`, and
-the model, effort, Claude Code binary, bell set and thinking it runs with
-(`state.session_settings`, as `/move` carries them: `auto` for no model or
-effort of its own; the bell set `/bell` made, not the launch's) -- and its own
-options, `session_options`
-(`config.SESSION_OPTIONS`, as it has them). The attempts go with it so a session closed
+the Claude Code binary and bell set it runs with (`limit_resume.SETTINGS`,
+of `state.session_settings`; the bell set `/bell` made, not the launch's) --
+and its own options, `session_options`
+(`config.SESSION_OPTIONS`, as it has them). Its model, effort and thinking are
+not in it: they are kept by the session's id, which the reopen reads like any
+other (§4), and kept here too, as they stood when the record was written,
+they would undo a `/model` made while the session waits. A record written
+before that store (2026-12-16) has them, and nothing is kept by its id yet,
+so the reopen still passes them
+(`limit_resume.SETTINGS_BEFORE_THE_STORE`; such a record is gone after
+`MAX_AHEAD_S` + `LATE_S`, by 2026-12-25). The attempts go with it so a session closed
 between retries, once a backoff outlasts the idle timeout, goes on counting
 when it is reopened instead of retrying for ever. It shares its store
 with the wakeup loop's (`record_store.RecordStore`: atomic writes, a record
@@ -4985,8 +5031,11 @@ about how it does so matter:
   - *What it runs on*: its model, effort, Claude Code binary, bell set and
     extended thinking, as `/model`, `/effort`, `/bell`, `/thinking` and its
     launch left them, not the hub's
-    (`state.session_settings`, which the limit record keeps too; `auto` for
-    no model or effort of its own, or the copy would take the hub's). Logged
+    (`state.session_settings`; `auto` for no model or effort, which said
+    keeps the copy off the hub's). Of the model, effort and thinking only
+    what the session was given for itself, which the copy is given likewise
+    and keeps under its own id when it gets one (§4): what the original took
+    from the hub, the copy takes from the hub. Logged
     2026-12-16: a session switched with `/model` went on in its copy on the
     hub's `--model`. The binary goes with the model, a session's own binary
     being for a model the bundled one refuses. A model the copy's account

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import itertools
 import json
 import logging
 import math
@@ -1428,15 +1429,83 @@ def save_session_compaction(session_id: str, compact_at: int | None,
 def save_session_compaction_soon(session_id: str, compact_at: int | None,
                                  auto_compact: bool | None,
                                  config_dir: str | None = None) -> None:
-    """``save_session_compaction``, off the event loop when one is running:
-    a refused rename sleeps between tries, and the loop serves every tab."""
+    """``save_session_compaction``, off the event loop when one is running."""
+    _off_the_loop(save_session_compaction, session_id, compact_at, auto_compact,
+                  config_dir)
+
+
+# What a session was given for itself of its model, effort and thinking
+# (``state.OWN_SETTINGS``) is kept by session id, as its compaction is, so that
+# it runs on them again when reopened without what gave them: from the session
+# list, by a hub restart, with /resume.  The record holds each only if the
+# session was given it, as said: a model or effort level, "auto" for none;
+# "on" or "off" for thinking.
+
+
+def load_session_settings(session_id: str,
+                          config_dir: str | None = None) -> dict[str, str]:
+    """What ``save_session_settings`` kept of *session_id*'s own model,
+    effort and thinking, by name; what it never had, or a value none of them
+    can have, is left out."""
+    rec = _load_session_record("settings", session_id, config_dir) or {}
+    out = {name: rec[name].strip() for name in ("model", "effort")
+           if isinstance(rec.get(name), str) and rec[name].strip()}
+    if rec.get("thinking") in ("on", "off"):
+        out["thinking"] = rec["thinking"]
+    return out
+
+
+def save_session_settings(session_id: str, settings: dict[str, str],
+                          config_dir: str | None = None) -> None:
+    """Keep *settings* -- the whole of what *session_id* was given for itself
+    of its model, effort and thinking, by name, as said -- as its record.
+    The caller holds the whole of it (the session's state, merged with the
+    record when the session got its id), so nothing is read back here."""
+    _save_session_record("settings", session_id, dict(settings), config_dir)
+
+
+def save_session_settings_soon(session_id: str, settings: dict[str, str],
+                               config_dir: str | None = None) -> None:
+    """``save_session_settings``, off the event loop when one is running."""
+    _off_the_loop(save_session_settings, session_id, dict(settings), config_dir)
+
+
+#: One record written at a time by ``_off_the_loop``, and which request was
+#: the last for each record (one entry per record the hub writes for, held
+#: under its own lock, briefly, as the loop takes it): worker threads can run
+#: two writes out of the order they were asked in, and a ``/model`` then an
+#: ``/effort`` a moment later must not leave the record without the effort.
+_RECORD_WRITES = threading.Lock()
+_RECORD_REQUESTS = threading.Lock()
+_record_requests = itertools.count()
+_last_record_request: dict[tuple, int] = {}
+
+
+def _off_the_loop(save: Callable[..., None], session_id: str, *args: Any) -> None:
+    """Call ``save(session_id, *args)`` -- *args* ending with the session's
+    config dir -- in a worker thread when an event loop is running here, and
+    not waited for: a refused rename sleeps between tries, and the loop
+    serves every tab.  At once, where no loop runs.  Of the writes asked for
+    one record, the last asked for is the one it is left with: an earlier
+    one that has not run by then is skipped."""
+    key = (save, session_id, args[-1])
+    with _RECORD_REQUESTS:
+        asked = next(_record_requests)
+        _last_record_request[key] = asked
+
+    def write() -> None:
+        with _RECORD_WRITES:
+            with _RECORD_REQUESTS:
+                if _last_record_request[key] != asked:
+                    return          # a later one writes it
+            save(session_id, *args)
+
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
-        save_session_compaction(session_id, compact_at, auto_compact, config_dir)
+        write()
         return
-    loop.run_in_executor(None, save_session_compaction, session_id, compact_at,
-                         auto_compact, config_dir)
+    loop.run_in_executor(None, write)
 
 
 def _save_session_record(kind: str, session_id: str, record: dict[str, Any],

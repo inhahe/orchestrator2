@@ -32,6 +32,7 @@ from state import (
     billed_to_api_key,
     session_compaction,
     set_session_option,
+    settings_merged_for,
     state_to_status_dict,
 )
 from session import (
@@ -814,10 +815,10 @@ def _cmd_collapse_threshold(payload: str, state: State, _config: Config) -> Comm
 def _remember_compaction(state: State, config: Config) -> None:
     """Keep what this session now has set by its id, so that it has it again
     when reopened (``session.save_session_compaction``).  Only once its record
-    has been merged into it (the hub's ``_sync_session_compaction``): until
-    then, that merge keeps what was just set, under the id the session gets."""
-    sid = getattr(state, "session_id", None)
-    if sid and getattr(state, "_compaction_sid", None) == sid:
+    has been merged into it (``state.settings_merged_for``): until then, that
+    merge keeps what was just set, under the id the session gets."""
+    sid = settings_merged_for(state)
+    if sid:
         save_session_compaction_soon(sid, getattr(state, "_compact_at", None),
                                      getattr(state, "_auto_compact", None),
                                      getattr(config, "config_dir", None))

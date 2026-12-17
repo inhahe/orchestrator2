@@ -180,7 +180,7 @@ def test_a_session_gets_what_its_launch_gave_as_its_own(monkeypatch, tmp_path):
 
 def _land_on_open_session(monkeypatch, tmp_path, body, synced=False):
     """A launch onto the hub's own session S1; *synced*: its record has been
-    merged into it already (``_sync_session_compaction``)."""
+    merged into it already (``_sync_session_settings``)."""
     hub = parse_args(["--model", MODEL])
     hub_values = (hub.compact_at, hub.auto_compact)
 
@@ -192,7 +192,7 @@ def _land_on_open_session(monkeypatch, tmp_path, body, synced=False):
         queued_prompts = []
 
     if synced:
-        _State._compaction_sid = "S1"
+        _State._settings_merged = "S1"
 
     class _RT:
         rid = "R4"
@@ -313,7 +313,7 @@ def test_a_session_about_to_be_resumed_has_it_before_its_cli_starts(monkeypatch,
     cfg, st = _new_runtime(monkeypatch, tmp_path, ["--model", MODEL], resume=SID)
     st.session_id = None
 
-    asyncio.run(server._await_session_compaction(SID, cfg, st))
+    asyncio.run(server._await_session_settings(SID, cfg, st))
 
     assert server.own_compaction(st) == (300000, True)
 
@@ -326,7 +326,7 @@ def test_a_merge_already_under_way_is_waited_for(monkeypatch, tmp_path):
 
     async def scenario():
         _got_id(SID, cfg, st)
-        await server._await_session_compaction(SID, cfg, st)
+        await server._await_session_settings(SID, cfg, st)
         return server.own_compaction(st)
 
     assert asyncio.run(scenario()) == (300000, True)
@@ -338,10 +338,10 @@ def test_a_title_nothing_resolved_gets_no_record(monkeypatch, tmp_path):
     cfg, st = _new_runtime(monkeypatch, tmp_path, ["--model", MODEL],
                            compact_at=300000, auto_compact=True)
 
-    asyncio.run(server._await_session_compaction("OS A", cfg, st))
+    asyncio.run(server._await_session_settings("OS A", cfg, st))
 
     assert not session_record_exists("OS A")
-    assert getattr(st, "_compaction_sid", None) is None
+    assert getattr(st, "_settings_sid", None) is None
 
 
 def test_what_a_launch_gives_beats_what_was_kept_and_is_kept(monkeypatch, tmp_path):
@@ -428,7 +428,7 @@ def test_a_launch_onto_an_open_session_is_kept(monkeypatch, tmp_path):
 def test_autocompact_is_kept_and_reports_the_sessions_threshold():
     import commands
     hub = parse_args(["--model", MODEL])
-    st = types.SimpleNamespace(session_id="S5", _compaction_sid="S5")
+    st = types.SimpleNamespace(session_id="S5", _settings_merged="S5")
 
     commands._cmd_autocompact("300000", st, hub)
     assert load_session_compaction("S5") == (300000, True)
@@ -447,7 +447,7 @@ def test_the_hubs_launch_is_its_own_sessions(monkeypatch, tmp_path):
     cfg = parse_args(["--model", MODEL, "--auto-compact", "--compact-at", "300000"])
     st = State()
 
-    server._launch_compaction_to_state(cfg, st)
+    server._launch_settings_to_state(cfg, st)
 
     assert server.own_compaction(st) == (300000, True)
 

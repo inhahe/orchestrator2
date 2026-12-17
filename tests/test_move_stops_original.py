@@ -335,10 +335,12 @@ def _switched(move):
     """The original as /model, /effort and /bell left it, on a Claude Code
     binary its launch gave it: none of them the hub's."""
     import dataclasses
+    from state import give_setting
     st = move["state"]
-    st.model, st.effort = "claude-fable-5", "xhigh"
+    give_setting(st, "model", "claude-fable-5")          # /model
+    give_setting(st, "effort", "xhigh")                  # /effort
     st.bell_events = {"turn-done"}
-    st.thinking_enabled = False                           # /thinking off
+    give_setting(st, "thinking", "off")                  # /thinking off
     move["orig"].config = dataclasses.replace(move["orig"].config,
                                               cli_path="C:/cc/claude.exe")
 
@@ -367,16 +369,30 @@ def test_the_model_and_effort_come_along(move):
 
 
 def test_none_comes_along_as_none(move):
-    """A session on the CLI's own default model and effort: the copy does
-    not take the hub's instead."""
+    """A session put on the CLI's own default model and effort: the copy
+    does not take the hub's instead."""
+    from state import give_setting
     st = move["state"]
-    st.model = st.effort = None
+    give_setting(st, "model", "auto")
+    give_setting(st, "effort", "auto")
     st.bell_events = set()
 
     move["run"]()
 
     kw = next(kw for kw in move["created"] if kw["resume"] != SID)
     assert (kw["model"], kw["effort"], kw["bell_on"]) == ("auto", "auto", "none")
+
+
+def test_what_it_took_from_the_hub_the_copy_takes_from_the_hub(move):
+    """Not as its own: kept under the copy's id, the hub's model of the day
+    would stay the copy's after the hub's changed.  The copy's record is the
+    original's: what it was given for itself (test_settings_per_session.py)."""
+    move["state"].model = "claude-opus-5-5"               # the hub's --model
+
+    move["run"]()
+
+    kw = next(kw for kw in move["created"] if kw["resume"] != SID)
+    assert (kw["model"], kw["effort"], kw["thinking"]) == (None, None, None)
 
 
 def test_an_original_put_back_after_a_failed_move_keeps_them(move):

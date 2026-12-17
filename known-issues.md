@@ -1,5 +1,36 @@
 # Known issues / tech debt — orchestrator2
 
+## Limit records from before the per-session store are still read for model, effort and thinking — OPEN, until 2026-12-25
+
+A session's own model, effort and thinking are kept by its id now
+(`session.save_session_settings`, design.md §4), so the record of a session
+waiting on a usage limit no longer holds them (`limit_resume.SETTINGS` is the
+binary and the bell set). Kept there too, as they stood when the record was
+written, they would undo a `/model` made while the session waits. A record
+written by a hub before 2026-12-16 still has them, and nothing is kept by
+that session's id yet, so `server._reopen_for_limit` passes them on
+(`limit_resume.SETTINGS_BEFORE_THE_STORE`). Otherwise such a session would
+reopen once on the hub's model. A record lasts at most `MAX_AHEAD_S` +
+`LATE_S` (8.5 days), so no such record can be left after 2026-12-25. Then
+delete `SETTINGS_BEFORE_THE_STORE`, its use in `_reopen_for_limit`,
+`test_a_record_from_before_the_store_reopens_it_as_it_ran`, the assertion
+about it in `test_session_settings.py`, and the mutant "a record from before
+the per-session store loses the model it kept". It is open only because that
+date has not come.
+
+## Two writes of one session record off the event loop could land out of order — FIXED (2026-12-16)
+
+`/autocompact` (and now `/model`, `/effort`, `/thinking`, a launch onto an
+open session, and the merge of a session's kept settings) wrote the session's
+record in a worker thread, not waited for (`save_session_compaction_soon`). Two
+such writes a moment apart went to two threads, which can run them in either
+order, so the record could be left with the earlier one. Found when a test of
+`/model` then `/effort` then `/thinking` left the record with the model alone.
+Now every such write goes through `session._off_the_loop`: one record write
+at a time, and a write that a later request for the same record has overtaken
+is skipped. Each record is left with the last write asked for it. Test:
+`test_settings_per_session.py::test_of_writes_asked_for_one_record_the_last_is_what_it_keeps`.
+
 ## More code that nothing calls — FIXED (2026-12-16)
 
 Found by a scan for top-level functions no other file names, while deleting

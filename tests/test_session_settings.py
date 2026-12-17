@@ -1,19 +1,25 @@
 """What a session runs with, carried to a runtime opened from it.
 
-``/model``, ``/effort`` and ``/bell`` change a session's model, effort and
-bell set after it opens, and a launch can give it a Claude Code binary of its
-own.  A runtime opened *from* that session -- the copy ``/move`` makes, the
-original a failed move reopens, the session the hub reopens when its usage
-limit resets -- must run on those, not on the hub's ``--model``, ``--effort``,
-``--cli-path`` and ``--bell``.  Logged 2026-12-16 (known-issues.md): a session
-switched with ``/model`` or ``/effort`` went on in its ``/move`` copy on the
-hub's defaults.  ``state.session_settings`` says what they are, for the move
-and the limit record alike; the move's own tests are in
-test_move_stops_original.py.
+``/model``, ``/effort``, ``/thinking`` and ``/bell`` change a session's model,
+effort, thinking and bell set after it opens, and a launch can give it a
+Claude Code binary of its own.  A runtime opened *from* that session -- the
+copy ``/move`` makes, the original a failed move reopens, the session the hub
+reopens when its usage limit resets -- must run on those, not on the hub's
+``--model``, ``--effort``, ``--no-thinking``, ``--cli-path`` and ``--bell``.
+Logged 2026-12-16 (known-issues.md): a session switched with ``/model`` or
+``/effort`` went on in its ``/move`` copy on the hub's defaults.
+``state.session_settings`` says what they are, for the move and the limit
+record alike; the move's own tests are in test_move_stops_original.py.
 
-"None" has to be said: a session on the CLI's own default model or effort hands
-on ``"auto"``, which opens the runtime with none, where saying nothing would
-have it take the hub's.
+Of the model, effort and thinking, only what the session was given for
+itself (``state.own_settings``): what it takes from the hub, the runtime
+opened from it takes from the hub too, rather than keep the hub's of the
+day as its own.  Those three are also kept by the session's id
+(test_settings_per_session.py), so the limit record no longer holds them.
+
+"None" has to be said: a session put on the CLI's own default model or effort
+hands on ``"auto"``, which opens the runtime with none, where saying nothing
+would have it take the hub's.
 """
 
 from __future__ import annotations
@@ -29,7 +35,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import limit_resume                                   # noqa: E402
 import server                                         # noqa: E402
 from config import parse_args                         # noqa: E402
-from state import init_state_from_config, session_settings  # noqa: E402
+from state import (                                   # noqa: E402
+    OWN_SETTINGS, give_setting, init_state_from_config, session_settings,
+)
 
 
 def _state(*argv: str):
@@ -40,9 +48,10 @@ def _state(*argv: str):
 def test_what_the_sessions_own_commands_made_them():
     st, cfg = _state("--model", "claude-opus-5-5", "--effort", "high",
                      "--cli-path", "C:/cc/claude.exe")
-    st.model, st.effort = "claude-fable-5", "xhigh"       # /model, /effort
+    give_setting(st, "model", "claude-fable-5")           # /model
+    give_setting(st, "effort", "xhigh")                   # /effort
     st.bell_events = {"turn-done", "interrupt"}           # /bell
-    st.thinking_enabled = False                           # /thinking off
+    give_setting(st, "thinking", "off")                   # /thinking off
 
     got = session_settings(st, cfg)
     assert got["model"] == "claude-fable-5" and got["effort"] == "xhigh"
@@ -54,7 +63,9 @@ def test_what_the_sessions_own_commands_made_them():
 def test_none_is_said():
     """Unsaid, the runtime opened from it would take the hub's."""
     st, cfg = _state("--model", "claude-opus-5-5", "--effort", "high")
-    st.model = st.effort = None
+    give_setting(st, "model", "auto")
+    give_setting(st, "effort", "auto")
+    give_setting(st, "thinking", "on")
     st.bell_events = set()
 
     got = session_settings(st, cfg)
@@ -62,6 +73,13 @@ def test_none_is_said():
     assert got["cli_path"] is None
     assert got["thinking"] == "on"
 
+
+def test_what_it_takes_from_the_hub_is_left_to_the_hub():
+    st, cfg = _state("--model", "claude-opus-5-5", "--effort", "high",
+                     "--no-thinking")
+
+    got = session_settings(st, cfg)
+    assert (got["model"], got["effort"], got["thinking"]) == (None, None, None)
 
 
 def test_a_state_without_them_hands_on_the_hubs():
@@ -72,10 +90,14 @@ def test_a_state_without_them_hands_on_the_hubs():
     assert got == {"model": None, "effort": None, "cli_path": None,
                    "bell_on": None, "thinking": None}
 
-def test_the_limit_record_keeps_the_same():
-    """One list of what a session runs with, for the move and the reopen."""
+
+def test_the_limit_record_keeps_what_the_sessions_id_does_not():
+    """One list of what a session runs with, for the move and the reopen;
+    the model, effort and thinking are kept by the session's id, and kept
+    in the record too they would undo a /model made while it waits."""
     st, cfg = _state()
-    assert tuple(session_settings(st, cfg)) == limit_resume.SETTINGS
+    assert set(limit_resume.SETTINGS) == set(session_settings(st, cfg)) - set(OWN_SETTINGS)
+    assert limit_resume.SETTINGS_BEFORE_THE_STORE == OWN_SETTINGS
 
 
 @pytest.mark.parametrize("given", [None, "auto"])

@@ -3614,8 +3614,13 @@ LIMITRESUME_SERVER_MUTATIONS = [
      "            if False:"),
 
     ("a reopened session runs on the hub's model, effort, CLI, bell and thinking",
-     "                **{name: now_rec.get(name) for name in limit_resume.SETTINGS},\n",
+     "                **{name: now_rec.get(name) for name in\n"
+     "                   limit_resume.SETTINGS + limit_resume.SETTINGS_BEFORE_THE_STORE},\n",
      ""),
+
+    ("a record from before the per-session store loses the model it kept",
+     "                   limit_resume.SETTINGS + limit_resume.SETTINGS_BEFORE_THE_STORE},\n",
+     "                   limit_resume.SETTINGS},\n"),
 
     ("a session that never connects is never closed",
      "        connecting = rt.idle_connecting_defers <= IDLE_CONNECTING_DEFERS",
@@ -7881,15 +7886,15 @@ APIKEY_SERVER_MUTATIONS = [
 # launch's --compact-at".
 COMPACTION_SERVER_MUTATIONS = [
     ("a session's compaction is not merged with what was kept for its id",
-     "    if st is not None:\n        _sync_session_compaction(sid, cfg, st)\n",
+     "    if st is not None:\n        _sync_session_settings(sid, cfg, st)\n",
      ""),
 
     ("the record a session kept is not applied to it",
-     "        apply(merge())\n        return\n",
-     "        merge()\n        return\n"),
+     "        merge(read())\n        return\n",
+     "        read()\n        return\n"),
 
     ("a merged record is not written back",
-     "        if merged != kept:\n            save_session_compaction(sid, *merged, config_dir)\n",
+     "        if own_compaction(st) != kept_c:\n            save_session_compaction_soon(sid, *own_compaction(st), config_dir)\n",
      ""),
 
     ("a restart passes the launch's compaction again",
@@ -7909,11 +7914,11 @@ COMPACTION_SERVER_MUTATIONS = [
      ""),
 
     ("a session's kept compaction applies only once the CLI has named it",
-     "        if getattr(st, \"_compaction_sid\", None) != sid or own_compaction(st) != own:\n",
-     "        if getattr(st, \"session_id\", None) != sid or own_compaction(st) != own:\n"),
+     "        if getattr(st, \"_settings_sid\", None) != sid:\n            return  # left for another session\n",
+     "        if getattr(st, \"session_id\", None) != sid:\n            return  # left for another session\n"),
 
     ("the merge is not waited for before the CLI starts",
-     "    task = getattr(st, \"_compaction_merge\", None)\n",
+     "    task = getattr(st, \"_settings_merge\", None)\n",
      "    task = None\n"),
 ]
 
@@ -7958,7 +7963,7 @@ COMPACTION_BRIDGE_MUTATIONS = [
      "            pass\n"),
 
     ("the CLI starts before the session's kept threshold is known",
-     "        if target and self.sync_compaction is not None:\n",
+     "        if target and self.sync_settings is not None:\n",
      "        if False:\n"),
 
     ("what the CLI started with is recorded as the hub's default",
@@ -8024,7 +8029,7 @@ COMPACTION_BRIDGE_MUTATIONS = [
 
 COMPACTION_HUB_MUTATIONS = [
     ("the bridge cannot ask for a session's kept threshold",
-     "    br.sync_compaction = lambda sid, id_cfg: _await_session_compaction(sid, id_cfg, st)\n",
+     "    br.sync_settings = lambda sid, id_cfg: _await_session_settings(sid, id_cfg, st)\n",
      ""),
 ]
 
@@ -9213,9 +9218,8 @@ EFFORT_BRIDGE_MUTATIONS = [
      "            if unknown is not None:\n",
      "            if False:\n"),
     ("a refused level stays the session's",
-     "            self.state.effort = None\n"
-     "            message += \" This session's effort is now auto.\"\n",
-     "            message += \" This session's effort is now auto.\"\n"),
+     "            give_setting(self.state, \"effort\", \"auto\")\n",
+     ""),
     ("a refusal of an older level drops the new one",
      "        if self.state.effort == level:\n",
      "        if True:\n"),
@@ -11335,33 +11339,41 @@ BGTEXTS_STATUSJS_MUTATIONS = [
 # What a session runs with, carried to a runtime opened from it: the copy
 # /move makes, the original a failed move reopens, the limit reopen's record.
 SETTINGS_STATE_MUTATIONS = [
-    ("a session with no model of its own hands on none, and the runtime opened from it takes the hub's",
-     "    return {\"model\": None if model is missing else model or \"auto\",\n",
-     "    return {\"model\": None if model is missing else model,\n"),
+    ("a session put on no model hands on none, and the runtime opened from it takes the hub's",
+     "        out[\"model\"] = getattr(state, \"model\", None) or \"auto\"\n",
+     "        out[\"model\"] = getattr(state, \"model\", None)\n"),
 
-    ("a session with no effort of its own hands on none",
-     "            \"effort\": None if effort is missing else effort or \"auto\",\n",
-     "            \"effort\": None if effort is missing else effort,\n"),
+    ("a session put on no effort hands on none",
+     "        out[\"effort\"] = getattr(state, \"effort\", None) or \"auto\"\n",
+     "        out[\"effort\"] = getattr(state, \"effort\", None)\n"),
 
     ("the session's own Claude Code binary stays behind",
      "            \"cli_path\": getattr(config, \"cli_path\", None),\n",
      "            \"cli_path\": None,\n"),
 
     ("a reopened session rings the launch's bell, not the one /bell set",
-     "            \"bell_on\": None if bells is missing else \" \".join(sorted(bells)) or \"none\",\n",
+     "            \"bell_on\": None if bells is None else \" \".join(sorted(bells)) or \"none\",\n",
      "            \"bell_on\": getattr(config, \"bell_on\", None),\n"),
 
     ("a session with no bell hands on nothing, and rings the hub's",
-     "            \"bell_on\": None if bells is missing else \" \".join(sorted(bells)) or \"none\",\n",
-     "            \"bell_on\": None if bells is missing else \" \".join(sorted(bells)),\n"),
+     "            \"bell_on\": None if bells is None else \" \".join(sorted(bells)) or \"none\",\n",
+     "            \"bell_on\": None if bells is None else \" \".join(sorted(bells)),\n"),
 
     ("/thinking off is left behind",
-     "            \"thinking\": None if thinking is missing else \"on\" if thinking else \"off\"}\n",
+     "            \"thinking\": own.get(\"thinking\")}\n",
      "            \"thinking\": None}\n"),
 
     ("a state without one of them fails the move",
-     "    model = getattr(state, \"model\", missing)\n",
-     "    model = state.model\n"),
+     "    bells = getattr(state, \"bell_events\", None)\n",
+     "    bells = state.bell_events\n"),
+
+    ("a state without its own settings fails the move",
+     "    given = getattr(state, \"given_settings\", None) or ()\n",
+     "    given = state.given_settings\n"),
+
+    ("what a session takes from the hub is handed on as its own",
+     "    return {\"model\": own.get(\"model\"),\n",
+     "    return {\"model\": own.get(\"model\") or getattr(state, \"model\", None) or \"auto\",\n"),
 
     ("--model auto is sent to the CLI as a model id",
      "        model=None if config.model in (None, \"auto\") else config.model,\n",
@@ -11384,8 +11396,8 @@ SETTINGS_SERVER_MUTATIONS = [
      "                session_options=carry[\"session_options\"])\n"),
 
     ("a launch of --model auto at an open session pins \"auto\"",
-     "        new_model = None if model == \"auto\" else model\n",
-     "        new_model = model\n"),
+     "            if model:\n                give_setting(ex_st, \"model\", model)\n",
+     "            if model:\n                ex_st.model = model\n"),
 
     ("a runtime opened from a session thinks as the hub does",
      "    if thinking in (\"on\", \"off\"):\n"
@@ -11422,11 +11434,11 @@ MODELREFUSED_MUTATIONS = [
      "                or False):\n"),
 
     ("the refused model is let go of though another was chosen since",
-     "        if st.model != model:\n            return False\n        st.model = None\n",
-     "        st.model = None\n"),
+     "        if st.model != model:\n            return False\n        give_setting(st, \"model\", \"auto\")\n",
+     "        give_setting(st, \"model\", \"auto\")\n"),
 
     ("the session goes on asking for the refused model",
-     "        st.model = None\n"
+     "        give_setting(st, \"model\", \"auto\")\n        self._keep_own_settings()\n"
      "        # The model that answers next says which one that is.\n",
      "        # The model that answers next says which one that is.\n"),
 
@@ -11483,16 +11495,12 @@ MODELREFUSED_MUTATIONS = [
      "                self.state.active_model = msg.model\n"),
 
     ("/model auto is sent to the CLI as a model id",
-     "            state.model = None if payload == \"auto\" else payload\n"
-     "            await self.broadcast(",
-     "            state.model = payload\n"
-     "            await self.broadcast("),
+     "        give_setting(self.state, kind, payload)\n        self._keep_own_settings()\n",
+     "        setattr(self.state, kind, payload)\n        self._keep_own_settings()\n"),
 
-    ("/model auto typed during a turn is sent to the CLI as a model id",
-     "                state.model = None if payload == \"auto\" else payload\n"
-     "                reconnect_needed = True\n",
-     "                state.model = payload\n"
-     "                reconnect_needed = True\n"),
+    ("/model typed during a turn is not taken",
+     "                reconnect_reason = await self._take_setting(kind, payload)\n",
+     "                reconnect_reason = f\"{kind} → {payload}\"\n"),
 
 
     ("the refusal is put on the model chosen since, not the CLI's",
@@ -11858,6 +11866,160 @@ BGDISMISS_PANEL_MUTATIONS = [
     ("the ✕ sends no seq",
      "          body: JSON.stringify({task_id: bid, seq: _seqOf(bid), rid: _rid()}),\n",
      "          body: JSON.stringify({task_id: bid, rid: _rid()}),\n"),
+]
+
+# A session's own model, effort and thinking: given by its launch or its
+# commands, kept by its id, merged back before its CLI starts.
+OWNSETTINGS_STATE_MUTATIONS = [
+    ("model auto is kept as a model id",
+     "        state.model = None if value == \"auto\" else value\n",
+     "        state.model = value\n"),
+
+    ("effort auto is kept as a level",
+     "        state.effort = None if value == \"auto\" else value\n",
+     "        state.effort = value\n"),
+
+    ("thinking is given whatever it is said to be",
+     "    elif name == \"thinking\" and value in (\"on\", \"off\"):\n",
+     "    elif name == \"thinking\":\n"),
+
+    ("anything at all is given",
+     "        raise ValueError(f\"{name}={value!r} is no setting of a session's own\")\n",
+     "        return\n"),
+
+    ("a setting given is not the session's own",
+     "    state.given_settings.add(name)\n",
+     ""),
+
+    ("what the hub gives is the session's own",
+     "    if \"model\" in given:\n",
+     "    if True:\n"),
+
+    ("thinking off is said to be on",
+     "        out[\"thinking\"] = \"on\" if getattr(state, \"thinking_enabled\", True) else \"off\"\n",
+     "        out[\"thinking\"] = \"on\"\n"),
+
+    ("a command writes the record before the merge",
+     "    return sid if sid and getattr(state, \"_settings_merged\", None) == sid else None\n",
+     "    return sid\n"),
+]
+
+OWNSETTINGS_SESSION_MUTATIONS = [
+    ("a blank model is read",
+     "           if isinstance(rec.get(name), str) and rec[name].strip()}\n",
+     "           if isinstance(rec.get(name), str)}\n"),
+
+    ("thinking is read whatever it says",
+     "    if rec.get(\"thinking\") in (\"on\", \"off\"):\n",
+     "    if \"thinking\" in rec:\n"),
+
+    ("nothing is kept",
+     "    _save_session_record(\"settings\", session_id, dict(settings), config_dir)\n",
+     "    pass\n"),
+
+    ("a write a later one overtook is made all the same",
+     "                if _last_record_request[key] != asked:\n",
+     "                if False:\n"),
+
+    ("a write for one record overtakes one for another",
+     "    key = (save, session_id, args[-1])\n",
+     "    key = save\n"),
+]
+
+OWNSETTINGS_SERVER_MUTATIONS = [
+    ("what was kept is not read",
+     "                load_session_settings(sid, config_dir))\n",
+     "                {})\n"),
+
+    ("the merge does not keep them, nor what was given while it read",
+     "        if own_settings(st) != kept_s:\n            save_session_settings_soon(sid, own_settings(st), config_dir)\n",
+     ""),
+
+    ("what was kept is not applied",
+     "                give_setting(st, name, value)\n        st._settings_merged = sid\n",
+     "                pass\n        st._settings_merged = sid\n"),
+
+    ("what was kept overrides what was given while it was read",
+     "            if name not in st.given_settings:\n",
+     "            if True:\n"),
+
+    ("the merge never says it is done",
+     "        st._settings_merged = sid\n",
+     ""),
+
+    ("a kept compaction overrides an /autocompact made while it was read",
+     "        if kept_c[1] is not None and getattr(st, \"_auto_compact\", None) is None:\n",
+     "        if kept_c[1] is not None:\n"),
+
+    ("an /autocompact made while the record was read is not kept",
+     "        if own_compaction(st) != kept_c:\n            save_session_compaction_soon(sid, *own_compaction(st), config_dir)\n",
+     ""),
+
+    ("the record is merged again on every turn",
+     "    if getattr(st, \"_settings_sid\", None) == sid:\n        return\n",
+     ""),
+
+    ("what a launch gives a new runtime is not its own",
+     "            give_setting(st, name, value)\n    rt = SessionRuntime(config=cfg, state=st)\n",
+     "            pass\n    rt = SessionRuntime(config=cfg, state=st)\n"),
+
+    ("a launch's thinking of any word is given",
+     "        if value and (name != \"thinking\" or value in (\"on\", \"off\")):\n",
+     "        if value:\n"),
+
+    ("the hub's launch gives its session nothing of its own",
+     "    if getattr(cfg, \"wait_port\", False):\n        return\n",
+     "    if True:\n        return\n"),
+
+    ("a restart's replacement takes the launch's as the resumed session's own",
+     "    if getattr(cfg, \"wait_port\", False):\n        return\n",
+     "    if False:\n        return\n"),
+
+    ("another session in the hub's tab takes the launch's as its own",
+     "    if _picker_mode:\n        _launch_settings_to_state(config, state)\n",
+     "    _launch_settings_to_state(config, state)\n"),
+
+    ("a launch onto an open session is not kept",
+     "            if sid:\n                save_session_settings_soon(sid, own_settings(ex_st), ex_dir)\n",
+     ""),
+
+    ("a launch onto an open session reconnects it though nothing changed",
+     "            need_reconnect = (ex_st.model, ex_st.effort) != before\n",
+     "            need_reconnect = True\n"),
+
+    ("a launch onto an open session writes the record before the merge",
+     "            sid = settings_merged_for(ex_st)\n            if sid:\n                save_session_settings_soon",
+     "            sid = ex_st.session_id\n            if sid:\n                save_session_settings_soon"),
+]
+
+OWNSETTINGS_BRIDGE_MUTATIONS = [
+    ("a setting is not kept",
+     "        give_setting(self.state, kind, payload)\n        self._keep_own_settings()\n",
+     "        give_setting(self.state, kind, payload)\n"),
+
+    ("a setting is kept before the merge",
+     "        sid = settings_merged_for(self.state)\n        if sid:\n            save_session_settings_soon",
+     "        sid = self.state.session_id\n        if sid:\n            save_session_settings_soon"),
+
+    ("/thinking toggle is taken as a word",
+     "        if kind == \"thinking\" and payload not in (\"on\", \"off\"):\n",
+     "        if False:\n"),
+
+    ("/thinking toggle turns it on",
+     "            payload = \"off\" if self.state.thinking_enabled else \"on\"\n",
+     "            payload = \"on\"\n"),
+
+    ("a refused model is let go of but not in the record",
+     "        give_setting(st, \"model\", \"auto\")\n        self._keep_own_settings()\n",
+     "        give_setting(st, \"model\", \"auto\")\n"),
+
+    ("a refused effort is let go of but not in the record",
+     "            give_setting(self.state, \"effort\", \"auto\")\n            self._keep_own_settings()\n",
+     "            give_setting(self.state, \"effort\", \"auto\")\n"),
+
+    ("the CLI starts before the session's kept settings are known",
+     "        if target and self.sync_settings is not None:\n",
+     "        if False:\n"),
 ]
 
 # How long a finished tool stays on its panel: PANEL_GRACE_S from its start.
@@ -12439,6 +12601,15 @@ TARGETS = {
                         BGDISMISS_STATE_MUTATIONS, "pytest"),
     "bgdismiss-panel": ("static/panels.js", "tests/bg_panel.test.js",
                         BGDISMISS_PANEL_MUTATIONS, "node"),
+    "ownsettings-state": ("state.py",
+                          "tests/test_settings_per_session.py tests/test_session_settings.py",
+                          OWNSETTINGS_STATE_MUTATIONS, "pytest"),
+    "ownsettings-session": ("session.py", "tests/test_settings_per_session.py",
+                            OWNSETTINGS_SESSION_MUTATIONS, "pytest"),
+    "ownsettings-server": ("server.py", "tests/test_settings_per_session.py",
+                           OWNSETTINGS_SERVER_MUTATIONS, "pytest"),
+    "ownsettings-bridge": ("sdk_bridge.py", "tests/test_settings_per_session.py",
+                           OWNSETTINGS_BRIDGE_MUTATIONS, "pytest"),
 }
 
 

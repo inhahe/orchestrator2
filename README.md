@@ -451,7 +451,7 @@ You can see which a session uses. The status bar's plan field reads **`API $1.23
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--model NAME` | auto | Model to use (see `--list-models` for available models) |
+| `--model NAME` | auto | Model to use (see `--list-models` for available models). The default for every session the hub opens that has none of its own; the session the launch opens takes it as its own, over what it had (see *Each session keeps its own model, effort and thinking*). Likewise `--effort` and `--no-thinking` |
 | `--list-models` | -- | List available models and exit |
 | `--effort LEVEL` | auto | Thinking effort: `auto`, `low`, `medium`, `high`, `xhigh`, `max`, or any other level the CLI knows (see `/effort`) |
 | `--no-thinking` | off | Disable extended thinking entirely |
@@ -631,6 +631,17 @@ task registry is in-memory and `--resume` does not restore it). So while
 background tasks are running, these three are **applied when the tasks finish**
 rather than immediately — you're told so, and `/connect` reconnects right away
 if you'd rather not wait. Any reconnect that does orphan tasks now says which.
+
+**Each session keeps its own model, effort and thinking.** What `/model`,
+`/effort` and `/thinking` set -- `auto` included -- is remembered by the
+session's id, like its `/autocompact`: opened again from the session list,
+after a hub restart or with `/resume`, it runs on them again, not on the hub's
+`--model`, `--effort` and `--no-thinking`. So does what a launch's own
+`--model` and `--effort` gave it, which win over what it had. A trim, `/clear`
+and `/move` carry them. A session that never set one follows the hub's. A
+model the session's account cannot use, or an effort level the CLI does not
+know, is remembered as `auto`, so the session is not refused again each time
+it is reopened.
 
 | `/show-thinking [on\|off]` | Show or set whether thinking blocks start expanded (display only, no reconnect) |
 | `/verbatim-agent-reports [on\|off]` | Show or set whether each report a background agent makes is shown in the chat word for word, live and in the history when it is drawn again |
