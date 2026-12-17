@@ -447,8 +447,8 @@ def _billing_summary(state: State) -> str:
 
 
 #: The hub's policy for clients outside the LAN, as its middleware enforces
-#: it (``server.ExternalAuthPolicy``): set once, by ``server.build_app``; None
-#: in a process that serves no hub.  Handed here rather than asked of
+#: it (``server.ExternalAuthPolicy``, its password left out): set once, by
+#: ``server.build_app``; None in a process that serves no hub.  Handed here rather than asked of
 #: ``server``: a running hub's module is ``__main__``, so ``import server``
 #: would load a second copy, with none of the hub's state, and resolving the
 #: policy again would read a password file that may have changed since.
@@ -464,8 +464,11 @@ def _external_access_summary() -> str:
         return ("on (password required for non-LAN clients; the connection "
                 "is unencrypted HTTP)")
     if policy.warn:
-        # Its first line says why there is no password.
-        return "ON BUT REFUSED — " + policy.warn.split("\n", 1)[0]
+        # Its first line says why there is no password; the rest, how to
+        # give one, at length.
+        return ("ON BUT REFUSED — " + policy.warn.split("\n", 1)[0]
+                + " Give one with --external-password-file \"<file>\" "
+                "or ORCH2_EXTERNAL_PASSWORD_FILE.")
     return ("off (LAN/loopback only). Enable with --external-access on "
             "--external-password-file \"<file>\"")
 

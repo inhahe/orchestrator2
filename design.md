@@ -6669,38 +6669,63 @@ the machine (`Win32_Process`, `ps`). Now four sources, the first given winning
 4. `ORCH2_EXTERNAL_PASSWORD_FILE`
 
 A blank flag is given, and means no password; a blank variable is not given,
-as an empty one is unset in a shell. The `Config` carries the winner and only
+as an empty one is unset in a shell. Both variables at once, with no flag, is
+an error as both flags are (review: one is surely left over, and the file
+would have been silently ignored). The `Config` carries the winner and only
 it: `external_password` (the value, kept out of `repr`) or
-`external_password_file`, made absolute at parse time against the directory
-the launch runs in, since the hub changes directory later (`/cwd`) and hands
-the path on (below).
+`external_password_file`, `~` expanded and made absolute at parse time
+against the directory the launch runs in, since the hub changes directory
+later (`/cwd`) and hands the path on (below).
 
 `_resolve_external_auth` reads the file, and only when the switch is on
 (`_configured_password`, `_read_password_file`). The file holds the password
 and nothing else: UTF-8, a BOM allowed, or UTF-16 with a BOM, which Windows
 PowerShell 5's `>` writes. Whitespace around it, the newline an editor ends it
 with included, is not part of it, as for the flag. A file that cannot be read,
-is not text, is empty or holds more than one line is **no password**: the
-policy is refused, never a guess at one, and the warning's first line says
-why, naming the file but never quoting it ("external access is ON but its
-password file X is empty — refusing all non-LAN connections"). On POSIX a
-file its group or others can read gets a `caution` in the policy, logged at
-startup as a `SECURITY:` warning with the `chmod 600` that fixes it
-(`_password_file_caution`); on Windows the mode bits say nothing of who may
-read a file, and its ACL is not checked.
+is not a regular file, is longer than `_PASSWORD_FILE_MAX` (4 KiB), is not
+text, is empty, holds more than one line, or holds a control character, which
+no browser sends (a NUL after each letter is UTF-16 saved without its BOM),
+is **no password**: the policy is
+refused, never a guess at one, and the warning's first line says why, naming
+the file but never quoting it ("external access is ON but its password file X
+is empty — refusing all non-LAN connections"). Not a regular file, and no
+more than 4 KiB of it read (review): a pipe or a device (`/dev/zero`,
+`/dev/stdin`, a shell's `<(...)`) would hang the start or fill memory. On
+POSIX a file its group or others can read or write gets a `caution` in the
+policy, logged at startup as a `SECURITY:` warning with the `chmod 600` that
+fixes it (`_password_file_caution`); on Windows the mode bits say nothing of
+who may read a file, and its ACL is not checked. A `--detach` launch, whose
+child's console nobody sees (its output goes to the null device once the
+splash answers), prints the refusal's reason, or that outside clients connect
+unencrypted, and the caution, in its own terminal (`_external_auth_notes`).
+Quotes around `ORCH2_EXTERNAL_PASSWORD_FILE`'s path are dropped: cmd's
+`set VAR="..."` keeps them.
 
 The file is read **once**, at startup (`build_app`). `/status` reports that
-reading, which `build_app` hands to `commands.hub_external_auth`. It used to
+reading, which `build_app` hands to `commands.hub_external_auth`, less the
+password, which `/status` has no use for. It used to
 resolve the policy again, through `import server` -- which in a running hub,
 whose module is `__main__`, loaded a second copy of `server.py` -- and would
 now have re-read a file that may have changed since: a password rotated in
 the file takes effect at the next start or ⟳ Restart, and `/status` says what
-is enforced until then.
+is enforced until then. Its "ON BUT REFUSED" line gives the reason and the
+flag that fixes it.
+
+A ⟳ Restart reads the file again before it starts anything (`api_restart`):
+when the hub serves outside clients and the file gives no password now --
+deleted, emptied, two lines -- the replacement would refuse every outside
+connection, perhaps the phone's that asked for the restart. So the restart
+is refused, saying why, and the hub stays (review, 2026-12-17).
 
 **Nothing the hub starts inherits it.** `_launch_external_password` *pops*
 both variables, whichever wins, as `ORCH2_AGENT_NAME` and
 `ANTHROPIC_API_KEY` are popped, and `parse_args` calls it first thing, before
-`main()` starts any process. Every process the hub starts gets its
+`main()` starts any process. The two switches' variables,
+`ORCH2_EXTERNAL_ACCESS` and `ORCH2_TRUST_TAILSCALE`, are consumed beside it
+(`_launch_switch`; review, 2026-12-17): inherited, they brought up a hub an
+agent started with this one's settings, the tailnet trusted, or external
+access on with no password. The `Config` carries both as resolved booleans,
+so `_resolve_external_auth` reads no environment at all. Every process the hub starts gets its
 environment as it is then, or a copy (`account.child_env`): the SDK merges
 `os.environ` under `options.env` when it starts each session's CLI (and the
 `/btw` fork's), and the CLI passes it on to its hooks, MCP servers and every
@@ -6718,13 +6743,15 @@ A `--detach` launch hands off to a headless child, and ⟳ Restart to a
 replacement, both started with the launch's own flags (§10a). Those flags
 used to carry `--external-password` and its value. Now both command lines
 are built from `_without_password_flags(argv)`, which drops the two flags and
-their values, and `_hand_password_over` puts the password in that one
+their values, and `_hand_access_over` puts the password in that one
 child's environment: `ORCH2_EXTERNAL_PASSWORD_FILE` with the file's absolute
 path when it came from a file, so the new hub reads it afresh and a password
 changed in the file takes effect at the restart; else
 `ORCH2_EXTERNAL_PASSWORD` with the value. It also removes the variable that
 did not win, so the new hub, reading them in its order, takes the one this
-hub took. Every other flag goes as it did. A hub given it so hands it on the
+hub took, and sets `ORCH2_EXTERNAL_ACCESS` and `ORCH2_TRUST_TAILSCALE` to
+what this hub resolved, as their variables are no longer there to inherit
+(`_hand_access_over`). Every other flag goes as it did. A hub given it so hands it on the
 same way at its own restart.
 
 Which arguments are the flags is `_is_password_flag`'s question, answered as
@@ -6747,7 +6774,7 @@ Over Tailscale the hub works with no help: a phone connects to the PC's
 that address for an outside one, and asks for the password inside the
 tunnel. Asked 2026-12-17, as the user moved from a forwarded port to
 Tailscale: `--trust-tailscale` / `--no-trust-tailscale`, else
-`ORCH2_TRUST_TAILSCALE` (on/1/true/yes), else **off** (`_trusts_tailscale`),
+`ORCH2_TRUST_TAILSCALE` (on/1/true/yes), else **off** (`config._launch_switch`),
 lets such a connection pass as the LAN's do, whatever the external-access
 switch says. Off by default because a tailnet can hold devices shared with
 its owner, or other people's.
@@ -6756,18 +6783,34 @@ A connection counts only when **both** its ends are Tailscale addresses
 (`_is_tailnet_connection`): the client in `100.64.0.0/10` or
 `fd7a:115c:a1e0::/48` (`_TAILSCALE_NETS`), and the local address it arrived
 on, `scope["server"]` (uvicorn fills it from the accepted socket's
-`getsockname`), too. `100.64.0.0/10` is also carrier-grade NAT's range (RFC
-6598), so a client there alone could be an internet customer reaching the
-forwarded port, arriving on the LAN or public address. One arriving on the
-machine's Tailscale address came through the tunnel: that address is reached,
-and a reply to a client in the range routed, only through Tailscale's
-interface. A scope with no `server` is not trusted.
+`getsockname`, which on a `0.0.0.0` bind is the address that connection
+reached), too. `100.64.0.0/10` is also carrier-grade NAT's range (RFC 6598),
+so a client there alone could be an internet customer reaching the forwarded
+port, arriving on the LAN or public address. And the local address must be
+one of the machine's own Tailscale interface's (`_own_tailscale_address`),
+not merely in the range: a carrier or a hotel network may give the machine
+itself a 100.x address, as NetBird and Cloudflare WARP do, and a guest of it
+would otherwise be trusted (review, 2026-12-17).
+`_tailscale_interface_addresses` takes an interface for Tailscale's by its
+name ("Tailscale" on Windows, "tailscale0" on Linux) or by an address in
+Tailscale's IPv6 prefix, which no other network uses (a macOS `utun`). It
+asks psutil, a few milliseconds, and only for a connection whose two ends are
+in the ranges, at most every `_TAILSCALE_RESCAN` (30 s): Tailscale may come
+up after the hub. The startup line names the addresses, or warns that there
+is no Tailscale interface yet. A scope with no `server` is not trusted.
+
+The hub listens on IPv4 only (`_bind_port("0.0.0.0", ...)`), so the IPv6
+half of the ranges takes effect only if that changes; a phone given the PC's
+Tailscale name falls back from its IPv6 address to the 100.x one. A device
+relayed by a source-NATing subnet router carries the router's LAN address,
+and passes as the LAN does, trusted or not (known-issues.md, "A proxy that
+does not say who its visitor is").
 
 The decision is part of `ExternalAuthPolicy` (`trust_tailscale`), handed to
 the middleware by `build_app`, said once at startup, and shown by `/status`
 (a `tailscale` line, only when on). The flag stays on a restart's command
-line and the variable is inherited, like `--external-access`: neither is a
-secret. Tests: `tests/test_trust_tailscale.py`; mutation targets
+line; the variable, consumed at parse time like `ORCH2_EXTERNAL_ACCESS`, is
+handed to the next hub with the password (`_hand_access_over`). Tests: `tests/test_trust_tailscale.py`; mutation targets
 `tailscale-server`, `tailscale-config`, `tailscale-commands`.
 
 ### Remote connections are unencrypted, and the hub says so
@@ -6783,12 +6826,15 @@ port. Once per start, in that line, rather than a line of its own or a
 repeat per connection. `/status` says it too. The README says it at length,
 recommending a VPN (Tailscale, WireGuard) or an HTTPS proxy or tunnel.
 
-A proxy or tunnel has a trap, which the README spells out: the middleware
-classifies a connection by its TCP peer, and a proxy's connections come from
-`127.0.0.1` or a LAN address, which pass with no password. Everyone who
-reaches the proxy is let in, unless the proxy signs them in itself.
-known-issues.md, "A reverse proxy or tunnel in front of the hub skips the
-password".
+A proxy or tunnel can be a trap, which the README spells out. The middleware
+classifies a connection by `scope["client"]`, which uvicorn's
+`ProxyHeadersMiddleware` (on by default; `FORWARDED_ALLOW_IPS` defaults to
+loopback) has already replaced with `X-Forwarded-For`'s address when the peer
+is loopback. A proxy on the machine that sends the header is therefore fine.
+One that sends none, one on another LAN machine, and a source-NATing subnet
+router make every visitor look local, and local visitors pass with no
+password. known-issues.md, "A proxy that does not say who its visitor is lets
+everyone in as local".
 
 ### Only a wrong password is a failed attempt
 

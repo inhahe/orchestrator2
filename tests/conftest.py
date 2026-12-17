@@ -66,6 +66,17 @@ def _private_agent_registry(monkeypatch, tmp_path_factory):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_external_access_settings(monkeypatch):
+    """Who may reach the hub from outside, as the developer's own hub is set
+    up, is no test's: parse_args takes the password's variables out of the
+    environment, so the first test to parse would read the real password
+    file, and the rest would find nothing."""
+    for var in ("ORCH2_EXTERNAL_ACCESS", "ORCH2_EXTERNAL_PASSWORD",
+                "ORCH2_EXTERNAL_PASSWORD_FILE", "ORCH2_TRUST_TAILSCALE"):
+        monkeypatch.delenv(var, raising=False)
+
+
 _SUITE_ACCOUNT = os.environ.get("CLAUDE_CONFIG_DIR")
 
 

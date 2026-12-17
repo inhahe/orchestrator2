@@ -1,28 +1,39 @@
 # Known issues / tech debt — orchestrator2
 
-## A reverse proxy or tunnel in front of the hub skips the password — OPEN, the user's decision (2026-12-17)
+## A proxy that does not say who its visitor is lets everyone in as local — OPEN, the user's decision (2026-12-17)
 
-`_ExternalAuthMiddleware` judges a connection by its TCP peer
-(`scope["client"]`). A reverse proxy or tunnel that adds HTTPS (Caddy,
-nginx, Cloudflare Tunnel, ngrok, `tailscale serve` and `tailscale funnel`)
-connects from `127.0.0.1` or a LAN address,
-so every visitor it passes on is "local" and is let in with no password,
-external access on or off. The README now recommends a VPN first and says
-a proxy needs sign-in of its own; until 2026-12-17 the trap was noted only
-in an old entry below ("Watch out only if a reverse proxy is ever put in
-front"). Options:
+`_ExternalAuthMiddleware` judges a connection by `scope["client"]`. Before
+it runs, uvicorn's `ProxyHeadersMiddleware`, on by default in the hub's
+`uvicorn.Config` (`proxy_headers=True`; `FORWARDED_ALLOW_IPS`, read from the
+environment, defaults to `127.0.0.1,::1`), replaces that with the address in
+`X-Forwarded-For` when the peer is loopback. So a proxy or tunnel on the same
+machine that sends the header (Caddy, cloudflared, ngrok) leaves the
+visitor's own address to judge, and the password is asked. What is left:
 
-* A request carrying a forwarding header (`Forwarded`, `X-Forwarded-For`,
-  `X-Real-IP`, `CF-Connecting-IP`) is never local: it is asked for the
-  password like any outside one. No setting, and a header can only take
-  trust away, so a forged one costs its sender alone. But nginx sends none
-  unless told to (`proxy_set_header X-Forwarded-For ...`), and a proxy now
-  serving LAN devices would start asking them for the password, or refuse
-  them while external access is off.
-* `--trusted-proxy ADDR`: from that address, judge the client named in
-  `X-Forwarded-For` instead. Exact, but one more thing to configure.
+* a proxy on the same machine that sends no `X-Forwarded-For` (nginx, unless
+  told to): every visitor is `127.0.0.1`, and gets in with no password;
+* a proxy on another machine of the LAN: its address is private, and uvicorn
+  believes its header only if `FORWARDED_ALLOW_IPS` names it;
+* a subnet router (Tailscale's, on a NAS or router) that source-NATs: the
+  devices it relays carry its LAN address, `--trust-tailscale` or not;
+* `FORWARDED_ALLOW_IPS=*` in the hub's environment lets any client claim any
+  address in `X-Forwarded-For`, `127.0.0.1` among them.
 
-Recommended: the first, with the README telling nginx users the line to add.
+The README says all of it (a VPN first; how to make a proxy say who its
+visitor is). An earlier version of this entry, and of the README, took every
+proxy on the machine for a bypass; the Opus review of 2026-12-17 pointed at
+uvicorn's middleware. Options:
+
+* A request from a private address other than loopback that carries a
+  forwarding header (`Forwarded`, `X-Forwarded-For`, `X-Real-IP`,
+  `CF-Connecting-IP`) is an outside one: it is asked for the password. A
+  header can only take trust away, so a forged one costs its sender alone.
+  A LAN proxy that now serves LAN devices would start asking them for it.
+  Nothing at the hub can tell a proxy that sends no header from a browser.
+* Warn at startup when `FORWARDED_ALLOW_IPS` is `*`, or pin it to loopback in
+  the hub's `uvicorn.Config`, which takes the LAN-proxy route away.
+
+Recommended: the first, and the warning.
 
 ## The sign-in cookie is a plain hash of the password — OPEN, the user's decision (2026-12-17)
 
@@ -149,7 +160,13 @@ command line.
   file's path, else the value, in its environment.
 * Fixed: inheritance. `parse_args` takes `ORCH2_EXTERNAL_PASSWORD` and
   `ORCH2_EXTERNAL_PASSWORD_FILE` out of the environment first thing,
-  whichever wins, so no CLI, hook, MCP server or agent's command gets them.
+  whichever wins, so no CLI, hook, MCP server or agent's command gets them;
+  and, since the reviews, `ORCH2_EXTERNAL_ACCESS` and `ORCH2_TRUST_TAILSCALE`
+  too, which a hub an agent started would otherwise come up with.
+* Since the reviews: a ⟳ Restart whose password file gives no password now
+  is refused; a `--detach` launch says in its own window why outside clients
+  will be refused; a pipe, a device, a file over 4 KiB or one with control
+  characters is no password.
 
 Still to do, by the user: a hub started before this fix has the password on
 its command line for as long as it runs, and a ⟳ Restart of it, run by its

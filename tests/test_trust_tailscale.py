@@ -1,23 +1,27 @@
 """``--trust-tailscale``: a phone on the owner's tailnet needs no password.
 
-Asked 2026-12-17: the user reaches the hub over Tailscale instead of a
-forwarded port.  That works without this: the phone connects to the PC's
-100.x address through an encrypted WireGuard tunnel, the hub takes the
-address for an outside one, and asks for the password inside the tunnel.
-With ``--trust-tailscale`` (or ``ORCH2_TRUST_TAILSCALE``), off by default --
-a tailnet can hold devices shared with its owner, or other people's -- a
-connection counts as the LAN's when **both** ends are Tailscale addresses:
-the client in 100.64.0.0/10 or fd7a:115c:a1e0::/48, and the local address it
-arrived on (``scope["server"]``) too.  100.64.0.0/10 is also carrier-grade
-NAT's range, so a client address there proves nothing by itself.
+Without it a phone on the tailnet is an outside client: it reaches the PC's
+100.x address through Tailscale's encrypted tunnel, and is asked for the
+password there.  With ``--trust-tailscale`` (or ``ORCH2_TRUST_TAILSCALE``),
+off by default -- a tailnet can hold devices shared with its owner, or other
+people's -- a connection counts as the LAN's when **both** ends are Tailscale
+addresses: the client in 100.64.0.0/10 or fd7a:115c:a1e0::/48, and the local
+address it arrived on (``scope["server"]``) too.  100.64.0.0/10 is also
+carrier-grade NAT's range, so a client address there proves nothing by
+itself.  And the local address must be one of Tailscale's own interface's,
+not merely in its range: a carrier or a hotel network may give the machine
+itself a 100.x address, as NetBird and Cloudflare WARP do.
 """
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import logging
+import math
 import os
 import sys
+import types
 
 import pytest
 
@@ -42,6 +46,19 @@ def _no_ambient_env(monkeypatch):
     for name in ("ORCH2_TRUST_TAILSCALE", "ORCH2_EXTERNAL_ACCESS",
                  "ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"):
         monkeypatch.delenv(name, raising=False)
+
+
+#: This machine's Tailscale interfaces' addresses, as the tests have it.
+OWN = frozenset({ipaddress.ip_address(PC), ipaddress.ip_address(PC6)})
+
+
+@pytest.fixture(autouse=True)
+def _tailscale_interface(monkeypatch):
+    """PC and PC6 are this machine's Tailscale interface's; looked up afresh."""
+    found = {"now": OWN}
+    monkeypatch.setattr(server, "_tailscale_interface_addresses", lambda: found["now"])
+    monkeypatch.setattr(server, "_tailscale_seen", (-math.inf, frozenset()))
+    return found
 
 
 def _let_in(mw, client, server_addr, kind="http"):
@@ -177,3 +194,65 @@ def test_the_hub_trusts_what_it_was_told_to(monkeypatch, caplog):
 def _state():
     from state import State
     return State()
+
+
+
+# ---------------------------------------------------------------------------
+# The local address must be Tailscale's own interface's
+# ---------------------------------------------------------------------------
+
+HOTEL_GUEST, HOTEL_PC = "100.70.1.5", "100.70.1.9"
+#: The lookup itself, which the fixture above stands in for.
+_REAL_LOOKUP = server._tailscale_interface_addresses
+
+
+def test_a_guest_of_a_network_numbered_like_tailscale_is_an_outside_one():
+    """A hotel's, a carrier's, NetBird's or WARP's network gives this machine
+    a 100.x address of its own, which is no Tailscale interface's."""
+    assert not _let_in(_mw(True), HOTEL_GUEST, HOTEL_PC)
+    assert not _let_in(_mw(True, "made-up-pw"), HOTEL_GUEST, HOTEL_PC)
+
+
+def _nic(*addresses):
+    import socket
+    return [types.SimpleNamespace(
+        family=socket.AF_INET6 if ":" in a else socket.AF_INET, address=a)
+        for a in addresses]
+
+
+def test_tailscales_interfaces_are_known_by_name_or_by_its_ipv6_prefix(monkeypatch):
+    import psutil
+    monkeypatch.setattr(psutil, "net_if_addrs", lambda: {
+        "Tailscale": _nic("100.64.12.34", "fe80::1%7"),            # Windows
+        "tailscale0": _nic("100.99.0.1"),                          # Linux
+        "utun4": _nic("100.80.0.1", "fd7a:115c:a1e0::5"),          # macOS
+        "NetBird": _nic("100.90.0.2"),
+        "Wi-Fi": _nic(HOTEL_PC, "192.168.1.184"),                  # a carrier's
+        "utun2": _nic("fe80::2%9"),                                # someone else's
+    })
+    found = {str(a) for a in _REAL_LOOKUP()}      # over made-up interfaces
+    assert {"100.64.12.34", "100.99.0.1", "100.80.0.1", "fd7a:115c:a1e0::5"} <= found
+    assert not {"100.90.0.2", HOTEL_PC, "192.168.1.184", "fe80::2"} & found
+
+
+def test_an_interface_that_comes_up_later_is_found(_tailscale_interface):
+    """Tailscale started after the hub: its address is looked up again once
+    the last lookup is old, and not for every connection before that."""
+    _tailscale_interface["now"] = frozenset()
+    assert not _let_in(_mw(True), PHONE, PC)
+    _tailscale_interface["now"] = OWN
+    assert not _let_in(_mw(True), PHONE, PC), "looked up again at once"
+    seen_at, addresses = server._tailscale_seen
+    server._tailscale_seen = (seen_at - server._TAILSCALE_RESCAN, addresses)
+    assert _let_in(_mw(True), PHONE, PC)
+
+
+def test_the_startup_says_which_addresses_it_trusts(monkeypatch, caplog, _tailscale_interface):
+    for own, says in ((OWN, PC), (frozenset(), "no Tailscale interface yet")):
+        caplog.clear()
+        _tailscale_interface["now"] = own
+        monkeypatch.setattr(commands, "hub_external_auth", None)
+        monkeypatch.setattr(server, "config", parse_args(["--trust-tailscale"]))
+        with caplog.at_level(logging.INFO, logger="orchestrator2"):
+            server.build_app()
+        assert any(says in r.getMessage() for r in caplog.records), caplog.text

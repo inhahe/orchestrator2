@@ -1,16 +1,21 @@
 """Where the hub's external password comes from, and where it must not go.
 
-Found 2026-12-17: the password came only from ``--external-password`` or
-``ORCH2_EXTERNAL_PASSWORD``.  On the command line any process on the machine
-can read it (``Win32_Process``, ``ps``), and a ``--detach`` launch and every
-in-place restart passed it on to the next hub's command line.
+A command line can be read by any process on the machine (``Win32_Process``,
+``ps``), and an environment variable is inherited by everything the hub
+starts.  So:
 
 **A file.**  ``--external-password-file`` / ``ORCH2_EXTERNAL_PASSWORD_FILE``
-name a file holding it, read once at startup.  Precedence: the flag, then the
-file flag (both at once is an error), then the variable, then the file
-variable.  A file that cannot be read, is empty or is not one line of text is
-no password: external access is refused, and the warning says why.  It never
-fails open.
+name a file holding it, read at startup and by a restart.  A flag wins over
+the variables; both flags, or both variables, is an error.  A file that
+cannot be read, is not a regular file, is empty or is not one line of
+printable text is no password: external access is refused, and the warning
+says why.  It never fails open.
+
+**Nothing the hub starts inherits it**: the variables are taken out of the
+environment at parse time, the switches' with them.
+
+**The next hub** (``--detach``'s child, a restart's replacement) **is given
+it in its environment, never on its command line.**
 
 Every password here is made up.
 """
@@ -81,10 +86,37 @@ def test_the_file_flag_wins_over_both_variables(monkeypatch, tmp_path):
         "ORCH2_EXTERNAL_PASSWORD_FILE": str(tmp_path / "other.txt")}) == (None, f)
 
 
-def test_the_variable_wins_over_the_file_variable(monkeypatch, tmp_path):
-    assert _source(monkeypatch, tmp_path, [], {
-        "ORCH2_EXTERNAL_PASSWORD": PW,
-        "ORCH2_EXTERNAL_PASSWORD_FILE": str(tmp_path / "pw.txt")}) == (PW, None)
+def test_both_variables_at_once_are_refused(monkeypatch, tmp_path, capsys):
+    """One is left over from before, and nothing says which: refused, as
+    both flags are, rather than one silently outranking the other."""
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", PW)
+    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(tmp_path / "pw.txt"))
+    with pytest.raises(SystemExit) as exc:
+        parse_args([])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "ORCH2_EXTERNAL_PASSWORD and ORCH2_EXTERNAL_PASSWORD_FILE" in err
+    assert PW not in err
+    # Taken out of the environment all the same.
+    assert not {"ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"} & set(os.environ)
+
+
+def test_a_flag_settles_it_whatever_the_variables_say(monkeypatch, tmp_path):
+    f = str(_pw_file(tmp_path, PW))
+    assert _source(monkeypatch, tmp_path, ["--external-password-file", f], {
+        "ORCH2_EXTERNAL_PASSWORD": OTHER,
+        "ORCH2_EXTERNAL_PASSWORD_FILE": str(tmp_path / "other.txt")}) == (None, f)
+
+
+def test_a_file_under_home_is_found(monkeypatch, tmp_path):
+    """``~`` as --config-dir takes it, wherever no shell expanded it: a
+    quoted flag, a variable set in a .bat file."""
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(tmp_path))
+    for argv, env in ((["--external-password-file", "~/pw.txt"], {}),
+                      ([], {"ORCH2_EXTERNAL_PASSWORD_FILE": "~/pw.txt"})):
+        assert _source(monkeypatch, tmp_path, argv, env) == (
+            None, str(tmp_path / "pw.txt"))
 
 
 def test_the_file_variable_is_the_last_resort(monkeypatch, tmp_path):
@@ -157,12 +189,15 @@ def test_a_non_ascii_password_is_read_as_utf8(tmp_path):
 
 @pytest.mark.parametrize("make,why", [
     (lambda d: d / "missing.txt", "could not be read"),
-    (lambda d: d, "could not be read"),                       # a directory
+    (lambda d: d, "is not a regular file"),                   # a directory
+    (lambda d: _pw_file(d, "x" * 4097), "longer than any password"),
+    (lambda d: _pw_file(d, codecs.BOM_UTF16_LE + b"a"), "is not UTF-16 text"),
     (lambda d: _pw_file(d, b""), "is empty"),
     (lambda d: _pw_file(d, " \r\n\t\n"), "is empty"),
     (lambda d: _pw_file(d, PW + "\n" + OTHER + "\n"), "more than one line"),
     (lambda d: _pw_file(d, b"\xff\x00\xfe made-up"), "is not UTF-8 text"),
-], ids=["missing", "directory", "empty", "blank", "two-lines", "not-text"])
+], ids=["missing", "directory", "too-long", "odd-utf16", "empty", "blank",
+        "two-lines", "not-text"])
 def test_a_file_that_gives_no_password_is_refused_and_says_why(tmp_path, make, why):
     """Never fail open, and never leave the operator guessing."""
     path = str(make(tmp_path))
@@ -244,7 +279,8 @@ def test_status_reports_the_policy_the_hub_started_with(monkeypatch, tmp_path):
     f = _pw_file(tmp_path, PW)
     policy = _built(monkeypatch, ["--external-access", "on",
                                   "--external-password-file", str(f)])
-    assert policy.password == PW
+    assert server.app.password == PW
+    assert policy.enabled and policy.password is None, "/status was given the password"
     assert commands._external_access_summary().startswith("on ")
     # Read once: a file changed since is the next start's.
     f.unlink()
@@ -268,13 +304,11 @@ def test_status_without_a_hub_does_not_guess(monkeypatch):
 # Nothing the hub starts inherits it
 # ---------------------------------------------------------------------------
 
-def test_the_launch_takes_both_variables_out_of_its_environment(monkeypatch, tmp_path):
+def test_the_launch_takes_the_variable_out_of_its_environment(monkeypatch):
     """And keeps the password: the hub still enforces it."""
     monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", PW)
-    monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(tmp_path / "pw.txt"))
     cfg = parse_args(["--external-access", "on"])
     assert "ORCH2_EXTERNAL_PASSWORD" not in os.environ
-    assert "ORCH2_EXTERNAL_PASSWORD_FILE" not in os.environ
     assert server._resolve_external_auth(cfg).password == PW
 
 
@@ -307,7 +341,7 @@ def test_a_process_the_hub_starts_does_not_inherit_it(monkeypatch, tmp_path):
     import account
     monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD", PW)
     monkeypatch.setenv("ORCH2_EXTERNAL_PASSWORD_FILE", str(tmp_path / "pw.txt"))
-    parse_args(["--external-access", "on"])
+    parse_args(["--external-access", "on", "--external-password", OTHER])
     show_env = [sys.executable, "-c", "import json, os; print(json.dumps(dict(os.environ)))"]
     for env in (None, account.child_env(), account.child_env(str(tmp_path))):
         out = subprocess.run(show_env, capture_output=True, text=True, timeout=60,
@@ -416,8 +450,7 @@ def test_status_says_it_too(monkeypatch, tmp_path):
 # ---------------------------------------------------------------------------
 #
 # A --detach launch hands off to a headless child, and a ⟳ Restart to a
-# replacement; both used to be given the launch's flags as they were, the
-# password among them.
+# replacement, both started with the launch's own flags but the password's.
 
 #: The ways a launch can be given it.  "<file>" stands for a file holding PW.
 GIVEN = {
@@ -482,7 +515,8 @@ def _restarted(monkeypatch, argv, env):
 def _as_the_new_hub(monkeypatch, argv, env):
     """The policy a hub started as *argv* (interpreter first) in *env*
     serves with."""
-    for name in ("ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE"):
+    for name in ("ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE",
+                 "ORCH2_EXTERNAL_ACCESS", "ORCH2_TRUST_TAILSCALE"):
         if name in env:
             monkeypatch.setenv(name, env[name])
         else:
@@ -581,17 +615,161 @@ def test_only_the_password_flags_are_left_off():
 
 
 def test_the_next_hub_is_given_one_of_them_and_only_that():
-    """Whatever the environment it is handed already holds."""
+    """Whatever the environment it is handed already holds; and the two
+    switches as this hub resolved them, their variables consumed here."""
     import dataclasses
     stale = {"ORCH2_EXTERNAL_PASSWORD": OTHER, "ORCH2_EXTERNAL_PASSWORD_FILE": "/old",
+             "ORCH2_EXTERNAL_ACCESS": "on", "ORCH2_TRUST_TAILSCALE": "on",
              "KEEP": "1"}
     base = parse_args([])
+    off = {"ORCH2_EXTERNAL_ACCESS": "off", "ORCH2_TRUST_TAILSCALE": "off"}
     for cfg, want in (
             (dataclasses.replace(base, external_password_file="/f"),
-             {"ORCH2_EXTERNAL_PASSWORD_FILE": "/f"}),
+             {**off, "ORCH2_EXTERNAL_PASSWORD_FILE": "/f"}),
             (dataclasses.replace(base, external_password=PW),
-             {"ORCH2_EXTERNAL_PASSWORD": PW}),
-            (base, {})):
+             {**off, "ORCH2_EXTERNAL_PASSWORD": PW}),
+            (dataclasses.replace(base, external_access=True, trust_tailscale=True),
+             {"ORCH2_EXTERNAL_ACCESS": "on", "ORCH2_TRUST_TAILSCALE": "on"}),
+            (base, off)):
         env = dict(stale)
-        server._hand_password_over(env, cfg)
+        server._hand_access_over(env, cfg)
         assert env == {"KEEP": "1", **want}
+
+
+@pytest.mark.parametrize("name,flag,field", [
+    ("ORCH2_EXTERNAL_ACCESS", ["--external-access", "off"], "external_access"),
+    ("ORCH2_TRUST_TAILSCALE", ["--no-trust-tailscale"], "trust_tailscale"),
+])
+def test_the_switches_variables_are_taken_out_too(monkeypatch, name, flag, field):
+    """Inherited, they would bring up a hub an agent starts with this one's
+    settings: the tailnet trusted, or external access on with no password."""
+    monkeypatch.setenv(name, "on")
+    assert getattr(parse_args([]), field) is True
+    assert name not in os.environ
+    monkeypatch.setenv(name, "on")
+    assert getattr(parse_args(flag), field) is False, "the flag did not win"
+    assert name not in os.environ
+
+
+@pytest.mark.parametrize("handoff", [_detached, _restarted], ids=["detach", "restart"])
+def test_switches_given_in_the_environment_reach_the_next_hub(monkeypatch, tmp_path, handoff):
+    f = str(_pw_file(tmp_path, PW))
+    child_argv, child_env = handoff(monkeypatch, ["server.py"], {
+        "ORCH2_EXTERNAL_ACCESS": "on", "ORCH2_TRUST_TAILSCALE": "1",
+        "ORCH2_EXTERNAL_PASSWORD_FILE": f})
+    policy = _as_the_new_hub(monkeypatch, child_argv, child_env)
+    assert (policy.enabled, policy.password, policy.trust_tailscale) == (True, PW, True)
+
+
+# ---------------------------------------------------------------------------
+# What is not a password file, and who learns of it
+# ---------------------------------------------------------------------------
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_pipe_is_not_read(tmp_path):
+    """Opened, a pipe with no writer would hang the start for good."""
+    fifo = tmp_path / "pw.fifo"
+    os.mkfifo(fifo)
+    p = _policy(["--external-password-file", str(fifo)])
+    assert p.enabled is False and "is not a regular file" in p.warn
+
+
+@pytest.mark.parametrize("mode", [0o100620, 0o100602, 0o100666])
+def test_a_file_others_can_change_is_cautioned_about(mode):
+    """Whoever can write it can give the next restart a password they know."""
+    assert "read or changed by other users" in server._password_file_caution("/p", mode)
+
+
+def test_status_says_how_to_give_a_password(monkeypatch, tmp_path):
+    _built(monkeypatch, ["--external-access", "on"])
+    line = commands._external_access_summary()
+    assert "no password is set" in line and "--external-password-file" in line
+
+
+def test_a_detached_launch_says_in_its_terminal_why_outside_clients_will_be_refused(tmp_path):
+    missing = str(tmp_path / "missing.txt")
+    notes = server._external_auth_notes(parse_args(
+        ["--external-access", "on", "--external-password-file", missing]))
+    assert len(notes) == 1 and notes[0].startswith("SECURITY: ")
+    assert missing in notes[0] and "could not be read" in notes[0]
+    assert server._external_auth_notes(parse_args([])) == []
+    good = _pw_file(tmp_path, PW)
+    if os.name == "posix":
+        good.chmod(0o600)
+    notes = server._external_auth_notes(parse_args(
+        ["--external-access", "on", "--external-password-file", str(good)]))
+    assert len(notes) == 1 and "unencrypted" in notes[0], notes
+    assert not any(PW in n for n in notes)
+
+
+def _restart_with(monkeypatch, tmp_path, file_now, access="on"):
+    """api_restart's answer, and whether it started a replacement, for a hub
+    with external access *access* and the password in a file that by now
+    holds *file_now* (None: deleted)."""
+    import subprocess
+
+    from state import State
+    f = _pw_file(tmp_path, PW)
+    argv = ["server.py", "--external-access", access, "--external-password-file", str(f)]
+    cfg = parse_args(argv[1:])
+    monkeypatch.setattr(commands, "hub_external_auth", server._resolve_external_auth(cfg))
+    if file_now is None:
+        f.unlink()
+    else:
+        f.write_text(file_now, encoding="utf-8")
+    started = []
+
+    def fake_popen(args, **kw):
+        started.append(args)
+        raise OSError("not started: a test")
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setattr(server, "config", cfg)
+    st = State()
+    st.session_id = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "_picker_mode", False)
+    import asyncio
+    return asyncio.run(server.api_restart()), bool(started)
+
+
+@pytest.mark.parametrize("file_now", [None, "", PW + "\n" + OTHER],
+                         ids=["deleted", "emptied", "two-lines"])
+def test_a_restart_that_would_lock_outside_clients_out_is_refused(monkeypatch, tmp_path, file_now):
+    """The replacement reads the file afresh; one that gives no password now
+    would refuse every outside connection, the phone that asked included."""
+    answer, started = _restart_with(monkeypatch, tmp_path, file_now)
+    assert not started
+    assert answer["ok"] is False and answer["error"].startswith("not restarted")
+    assert PW not in answer["error"] and OTHER not in answer["error"]
+
+
+def test_a_restart_with_the_file_still_good_goes_ahead(monkeypatch, tmp_path):
+    _, started = _restart_with(monkeypatch, tmp_path, OTHER)
+    assert started
+
+
+def test_a_hub_letting_no_one_in_from_outside_restarts_whatever_its_file_says(
+        monkeypatch, tmp_path):
+    """It has no outside clients to lose."""
+    _, started = _restart_with(monkeypatch, tmp_path, None, access="off")
+    assert started
+
+
+def test_quotes_around_the_variables_path_are_dropped(monkeypatch, tmp_path):
+    """cmd's ``set VAR="C:/..."`` keeps them."""
+    f = str(_pw_file(tmp_path, PW))
+    for quoted in (f'"{f}"', f"'{f}'"):
+        assert _source(monkeypatch, tmp_path, [], {
+            "ORCH2_EXTERNAL_PASSWORD_FILE": quoted}) == (None, f)
+
+
+@pytest.mark.parametrize("content", [
+    "p\x00w\x00d\x00",                    # UTF-16 without its BOM
+    "made\x1bup",
+    "made\tup",
+], ids=["nuls", "escape", "tab"])
+def test_a_password_no_browser_can_send_is_refused(tmp_path, content):
+    p = _policy(["--external-password-file", str(_pw_file(tmp_path, content))])
+    assert p.enabled is False and "control characters" in p.warn

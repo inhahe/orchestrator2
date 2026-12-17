@@ -206,6 +206,10 @@ EXTERNAL_ACCESS_CHOICES = ("on", "off")
 DEFAULT_EXTERNAL_ACCESS = "off"
 EXTERNAL_PASSWORD_ENV = "ORCH2_EXTERNAL_PASSWORD"
 EXTERNAL_PASSWORD_FILE_ENV = "ORCH2_EXTERNAL_PASSWORD_FILE"
+EXTERNAL_ACCESS_ENV = "ORCH2_EXTERNAL_ACCESS"
+TRUST_TAILSCALE_ENV = "ORCH2_TRUST_TAILSCALE"
+#: What an on/off environment variable says when it says on.
+ON_WORDS = ("on", "1", "true", "yes")
 
 # ---------------------------------------------------------------------------
 # Model / context-window helpers
@@ -672,11 +676,11 @@ class Config:
     # of repr() so no log line can carry it.
     external_password: str | None = field(default=None, repr=False)
     external_password_file: str | None = None
-    external_access: str | None = None    # "on"/"off"; None = unspecified (→ env var, else off)
+    # Outside clients may come in, with the password (_launch_switch).
+    external_access: bool = False
     # A connection from a Tailscale address to this machine's own counts as
-    # the LAN (server._is_tailnet_connection).  None = unspecified (→ env
-    # var, else off).
-    trust_tailscale: bool | None = None
+    # the LAN (server._is_tailnet_connection; _launch_switch).
+    trust_tailscale: bool = False
     # Opening a session whose last turn was cut off finishes that turn by
     # itself.  Off: the tab says it was cut off and waits (see
     # SDKBridge._make_options).  A CLI that dies under a running turn always
@@ -738,12 +742,16 @@ def _launch_external_password(flag: str | None,
     ``(None, file)`` or ``(None, None)`` -- from the first given of
     ``--external-password``, ``--external-password-file``,
     ``ORCH2_EXTERNAL_PASSWORD`` and ``ORCH2_EXTERNAL_PASSWORD_FILE``.  The file
-    is made absolute here, against the directory the launch runs in: the hub
-    changes directory later, and hands the path to the hubs it starts.
+    is made absolute here, ``~`` expanded, against the directory the launch
+    runs in: the hub changes directory later, and hands the path to the hubs
+    it starts.  Quotes around the variable's path are dropped: cmd's ``set
+    VAR="C:\\..."`` keeps them.
 
     *flag* and *file_flag* are the two flags as argparse gave them (None: not
     given).  A blank flag is given, and means no password; a blank variable is
-    not, as an empty one is unset in a shell.
+    not, as an empty one is unset in a shell.  Raises ValueError, saying why,
+    when no flag is given and both variables are: one is left over from
+    before, and nothing says which, as argparse refuses both flags.
 
     Both variables are **consumed**, whichever wins, as ``ORCH2_AGENT_NAME``
     is, and before main() starts anything.  Left in the environment, the
@@ -751,18 +759,35 @@ def _launch_external_password(flag: str | None,
     CLI, its hooks and MCP servers, every command an agent runs -- and one
     ``env`` or ``set`` would print it into a transcript.  The file's path
     would point the way to it.  A hub this one starts is handed the one that
-    won in its own environment instead (server._hand_password_over).
+    won in its own environment instead (server._hand_access_over).
     """
     env_value = os.environ.pop(EXTERNAL_PASSWORD_ENV, None)
     env_file = os.environ.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
     if flag is not None:
         return flag, None
     if file_flag is None and (env_value or "").strip():
+        if (env_file or "").strip():
+            raise ValueError(
+                f"{EXTERNAL_PASSWORD_ENV} and {EXTERNAL_PASSWORD_FILE_ENV} are "
+                "both set: unset the one you no longer use")
         return env_value, None
-    path = file_flag if file_flag is not None else (env_file or "").strip()
+    path = file_flag if file_flag is not None else (env_file or "").strip().strip("\"'")
     if not path.strip():
         return None, None
-    return None, os.path.abspath(path)
+    return None, os.path.abspath(os.path.expanduser(path))
+
+
+def _launch_switch(flag: bool | None, env_name: str) -> bool:
+    """One of the launch's on/off settings for outside clients: the flag
+    (None: not given), else the variable *env_name* (on/1/true/yes), else
+    off.  The variable is consumed, as the password's are: inherited, it
+    would bring up a hub an agent starts with this one's settings -- the
+    tailnet trusted, or external access on with no password to go with it.
+    The next hub is handed it (server._hand_access_over)."""
+    env = os.environ.pop(env_name, None)
+    if flag is not None:
+        return flag
+    return (env or "").strip().lower() in ON_WORDS
 
 
 def _parse_labels(pairs: list[str] | None) -> dict[str, str]:
@@ -1404,7 +1429,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
             "A file holding the password for non-LAN access, required by "
             "--external-access on: the password and nothing else, as UTF-8 "
             "text (whitespace around it, the newline after it included, does "
-            "not count).  Read at startup.  Better "
+            "not count).  Read at startup, and again by a restart.  Better "
             "than --external-password, which puts the password on the command "
             "line, where every process on the machine can read it.  Keep the "
             "file where only you can read it.  Falls back to the "
@@ -1421,9 +1446,9 @@ def parse_args(argv: list[str] | None = None) -> Config:
             "IPs need HTTP Basic Auth with this password (leave the username "
             "blank).  On the command line any process on the machine can read "
             "it: --external-password-file is better.  Falls back to the "
-            "ORCH2_EXTERNAL_PASSWORD env var, which wins over "
-            "ORCH2_EXTERNAL_PASSWORD_FILE.  There is no built-in default: a "
-            "shipped password is not a secret."
+            "ORCH2_EXTERNAL_PASSWORD env var (setting it and "
+            "ORCH2_EXTERNAL_PASSWORD_FILE both is an error).  There is no "
+            "built-in default: a shipped password is not a secret."
         ),
     )
     ap.add_argument(
@@ -1432,10 +1457,10 @@ def parse_args(argv: list[str] | None = None) -> Config:
         default=None,
         help=(
             "Let a connection in with no password, as one from the LAN is, "
-            "when it comes from a Tailscale address (100.64.0.0/10, "
-            "fd7a:115c:a1e0::/48) to this machine's own Tailscale address: "
-            "your phone on your tailnet, say.  Both ends are checked, as "
-            "100.64.0.0/10 is also carrier-grade NAT's range.  Off by default: "
+            "when it comes from a Tailscale address (100.64.0.0/10) to the "
+            "address of this machine's own Tailscale interface: your phone "
+            "on your tailnet, say.  Both ends are checked, as 100.64.0.0/10 "
+            "is also carrier-grade NAT's range.  Off by default: "
             "a tailnet can hold devices shared with you, or other people's.  "
             "Works whether --external-access is on or off.  Falls back to the "
             "ORCH2_TRUST_TAILSCALE env var (on/1/true/yes)."
@@ -1471,9 +1496,17 @@ def parse_args(argv: list[str] | None = None) -> Config:
     )
 
     args = ap.parse_args(argv)
-    # First: it takes the password's variables out of the environment.
-    external_password, external_password_file = _launch_external_password(
-        args.external_password, args.external_password_file)
+    # First: it takes the variables for outside clients out of the
+    # environment.
+    try:
+        external_password, external_password_file = _launch_external_password(
+            args.external_password, args.external_password_file)
+    except ValueError as exc:
+        ap.error(str(exc))
+    external_access = _launch_switch(
+        None if args.external_access is None else args.external_access == "on",
+        EXTERNAL_ACCESS_ENV)
+    trust_tailscale = _launch_switch(args.trust_tailscale, TRUST_TAILSCALE_ENV)
 
     # --list-models: print available models and exit.  Prefer the live list
     # from the API; fall back to the hardcoded set if it can't be fetched.
@@ -1556,8 +1589,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
         standalone=args.standalone,
         external_password=external_password,
         external_password_file=external_password_file,
-        external_access=args.external_access,
-        trust_tailscale=args.trust_tailscale,
+        external_access=external_access,
+        trust_tailscale=trust_tailscale,
         resume_interrupted_turn=args.resume_interrupted_turn,
         resume_after_limit=bool(args.resume_after_limit),
         resume_after_limit_given=args.resume_after_limit is not None,

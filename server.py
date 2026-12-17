@@ -91,8 +91,10 @@ from account import (
     set_hub_account,
 )
 from config import (
+    EXTERNAL_ACCESS_ENV,
     EXTERNAL_PASSWORD_ENV,
     EXTERNAL_PASSWORD_FILE_ENV,
+    TRUST_TAILSCALE_ENV,
     WAKEUP_DEFAULT_DELAY,
     WAKEUP_MAX_DELAY,
     WAKEUP_MIN_DELAY,
@@ -289,16 +291,18 @@ def _detach_child_env(cfg: Config) -> dict[str, str]:
     env = child_env(cfg.config_dir)
     if cfg.api_key:
         env["ANTHROPIC_API_KEY"] = cfg.api_key
-    _hand_password_over(env, cfg)
+    _hand_access_over(env, cfg)
     return env
 
 
-def _hand_password_over(env: dict[str, str], cfg: Config | None) -> None:
+def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
     """Give a hub this one starts -- a ``--detach`` launch's headless child,
-    a ⟳ Restart's replacement -- the external password *cfg* was given, in
-    *env*, its environment, and nothing else of it there.  The environment is
-    the only place it goes: on the new hub's command line any process on the
-    machine could read it, so the flags are left off that
+    a ⟳ Restart's replacement -- in *env*, its environment, what *cfg* says
+    of outside clients: external access and Tailscale's trust, on or off, as
+    this hub resolved them (config._launch_switch consumed their variables),
+    and the external password, and nothing else of it.  The environment is
+    the only place the password goes: on the new hub's command line any
+    process on the machine could read it, so its flags are left off that
     (_without_password_flags).
 
     The file's path when the password came from a file, so that the new hub
@@ -308,6 +312,9 @@ def _hand_password_over(env: dict[str, str], cfg: Config | None) -> None:
     in its order (config._launch_external_password), takes the one this hub
     did.
     """
+    for name, on in ((EXTERNAL_ACCESS_ENV, getattr(cfg, "external_access", False)),
+                     (TRUST_TAILSCALE_ENV, getattr(cfg, "trust_tailscale", False))):
+        env[name] = "on" if on else "off"
     env.pop(EXTERNAL_PASSWORD_ENV, None)
     env.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
     path = getattr(cfg, "external_password_file", None)
@@ -3311,13 +3318,23 @@ _PRIVATE_NETS = [
 ]
 
 
+#: Tailscale's IPv6 prefix, which no other network uses: an interface with
+#: an address in it is Tailscale's, whatever the system calls it.
+_TAILSCALE_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
 #: The addresses Tailscale gives a tailnet's devices.  100.64.0.0/10 is also
-#: carrier-grade NAT's range (RFC 6598), so a client there proves nothing by
-#: itself (_is_tailnet_connection).
+#: carrier-grade NAT's range (RFC 6598), and NetBird's and Cloudflare WARP's,
+#: so an address there proves nothing by itself (_is_tailnet_connection).
 _TAILSCALE_NETS = [
     ipaddress.ip_network("100.64.0.0/10"),
-    ipaddress.ip_network("fd7a:115c:a1e0::/48"),
+    _TAILSCALE_V6,
 ]
+
+#: Seconds the addresses of this machine's Tailscale interfaces are taken as
+#: known before they are looked up again (_own_tailscale_address).
+_TAILSCALE_RESCAN = 30.0
+#: (time.monotonic() of the last lookup, the addresses it found).
+_tailscale_seen: tuple[float, frozenset] = (-math.inf, frozenset())
 
 
 def _ip_in(ip_str: str, nets: list) -> bool:
@@ -3341,15 +3358,54 @@ def _is_tailnet_connection(scope: dict) -> bool:
     (``scope["server"]``, the local address it arrived on).
 
     Both ends, because a client address in 100.64.0.0/10 alone could be a
-    carrier's NAT reaching the port forwarded from the internet.  One that
-    arrived on this machine's Tailscale address came through its tunnel:
-    that address is reached, and a reply to a client in the tailnet's range
-    routed, only through Tailscale's interface.
+    carrier's NAT reaching the port forwarded from the internet.  And the
+    local address must be one of Tailscale's own interface's, not merely in
+    its range: a carrier or a hotel network may give the machine itself an
+    address there, as NetBird and Cloudflare WARP do, and a guest of that
+    network would otherwise be trusted.  A connection that arrived on the
+    Tailscale interface's address came through its tunnel.
     """
     client, server = scope.get("client"), scope.get("server")
     return bool(client and server
                 and _ip_in(client[0], _TAILSCALE_NETS)
-                and _ip_in(server[0], _TAILSCALE_NETS))
+                and _ip_in(server[0], _TAILSCALE_NETS)
+                and _own_tailscale_address(server[0]))
+
+
+def _tailscale_interface_addresses() -> frozenset:
+    """The addresses of this machine's Tailscale interfaces: those named for
+    it ("Tailscale" on Windows, "tailscale0" on Linux), or carrying an
+    address in its IPv6 prefix (a macOS ``utun``).  Not those of another
+    interface numbered from 100.64.0.0/10."""
+    import psutil
+    found: set = set()
+    for name, addrs in psutil.net_if_addrs().items():
+        ips = set()
+        for a in addrs:
+            if a.family in (_socket.AF_INET, _socket.AF_INET6):
+                with contextlib.suppress(ValueError):
+                    ips.add(ipaddress.ip_address(a.address.split("%")[0]))
+        if "tailscale" in name.lower() or any(ip in _TAILSCALE_V6 for ip in ips):
+            found |= ips
+    return frozenset(found)
+
+
+def _own_tailscale_address(ip_str: str) -> bool:
+    """Whether *ip_str*, the local address a connection arrived on, is one of
+    this machine's Tailscale interfaces' addresses, as looked up at most
+    _TAILSCALE_RESCAN seconds ago: Tailscale may come up, or go, while the
+    hub runs.  A lookup takes milliseconds, and is made only for a
+    connection both of whose ends are in Tailscale's ranges."""
+    global _tailscale_seen
+    now = time.monotonic()
+    seen_at, addresses = _tailscale_seen
+    if now - seen_at >= _TAILSCALE_RESCAN:
+        addresses = _tailscale_interface_addresses()
+        _tailscale_seen = (now, addresses)
+    try:
+        return ipaddress.ip_address(ip_str.split("%")[0]) in addresses
+    except ValueError:
+        return False
 
 
 _AUTH_COOKIE = "orch2_auth"
@@ -3802,9 +3858,10 @@ def build_app() -> Any:
 
     # Wrap the app with authentication for external connections.
     _ext = _resolve_external_auth(config)
-    # What /status reports, from this one reading: commands.py cannot ask this
-    # module, which in a running hub is __main__ (see hub_external_auth).
-    commands.hub_external_auth = _ext
+    # What /status reports, from this one reading, less the password, which
+    # it has no use for: commands.py cannot ask this module, which in a
+    # running hub is __main__ (see hub_external_auth).
+    commands.hub_external_auth = _ext._replace(password=None)
     # Always say which of the three states we're in.  Silence here is how an
     # operator ends up believing remote access works when it doesn't — or, far
     # worse, not noticing that it does.
@@ -3821,9 +3878,15 @@ def build_app() -> Any:
     if _ext.caution:
         log.warning("SECURITY: %s", _ext.caution)
     if _ext.trust_tailscale:
-        log.info("Tailscale trusted (--trust-tailscale): a connection from a "
-                 "Tailscale address to this machine's own passes with no "
-                 "password, as the LAN's do")
+        _own = sorted(str(a) for a in _tailscale_interface_addresses())
+        if _own:
+            log.info("Tailscale trusted (--trust-tailscale): a connection from a "
+                     "Tailscale address to this machine's own (%s) passes with no "
+                     "password, as the LAN's do", ", ".join(_own))
+        else:
+            log.warning("Tailscale trusted (--trust-tailscale), but this machine "
+                        "has no Tailscale interface yet: until one comes up, a "
+                        "tailnet connection is an outside one")
     app = _ExternalAuthMiddleware(
         app, password=_ext.password, trust_tailscale=_ext.trust_tailscale,
         disabled_message=(
@@ -3886,7 +3949,7 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
     and refused* rather than unreachable:
 
     * the switch — ``--external-access on|off``, else ``ORCH2_EXTERNAL_ACCESS``,
-      else **off**;
+      else **off**, as the Config carries it (config._launch_switch);
     * the password — the value or the file *config* carries
       (config._launch_external_password), else none.  The file is read here,
       and only when the switch is on.  **There is no built-in default.**
@@ -3904,17 +3967,14 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
       shut.
 
     Whether a connection between two Tailscale addresses counts as the LAN's
-    is decided beside it (_trusts_tailscale), whatever the switch says, as
-    the LAN's pass whatever it says.
+    (``--trust-tailscale``) rides along, whatever the switch says, as the
+    LAN's pass whatever it says.
 
     Called once, at startup (build_app): what ``/status`` reports is that
     result, not a second reading of a file that may have changed since.
     """
-    cfg_access = getattr(config, "external_access", None) if config is not None else None
-    if cfg_access is None:
-        cfg_access = (os.environ.get("ORCH2_EXTERNAL_ACCESS") or "").strip().lower()
-    enabled = cfg_access in ("on", "1", "true", "yes")
-    trust = _trusts_tailscale(config)
+    enabled = bool(getattr(config, "external_access", False))
+    trust = bool(getattr(config, "trust_tailscale", False))
 
     if not enabled:
         return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)
@@ -3931,19 +3991,6 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
     return ExternalAuthPolicy(True, password, None, caution, trust)
 
 
-def _trusts_tailscale(config: Config | None) -> bool:
-    """``--trust-tailscale`` / ``--no-trust-tailscale``, else
-    ``ORCH2_TRUST_TAILSCALE``, else off: whether a connection from a
-    Tailscale address to this machine's own (_is_tailnet_connection) passes
-    with no password, as the LAN's do.  Off by default, as a tailnet can
-    hold devices shared with its owner, or other people's."""
-    given = getattr(config, "trust_tailscale", None) if config is not None else None
-    if given is not None:
-        return given
-    return (os.environ.get("ORCH2_TRUST_TAILSCALE") or "").strip().lower() in (
-        "on", "1", "true", "yes")
-
-
 def _configured_password(config: Config | None) -> tuple[str | None, str]:
     """The password *config* gives -- the one in its file, read now, else its
     value -- and, when it gives none, why: ``(password, "")`` or ``(None,
@@ -3952,12 +3999,16 @@ def _configured_password(config: Config | None) -> tuple[str | None, str]:
     A whitespace-only value counts as no password: it is a typo or an empty
     environment variable, never a deliberate secret.
     """
-    path = getattr(config, "external_password_file", None) if config is not None else None
+    path = getattr(config, "external_password_file", None)
     if path:
         return _read_password_file(path)
-    value = getattr(config, "external_password", None) if config is not None else None
+    value = getattr(config, "external_password", None)
     password = (value or "").strip() or None
     return password, "" if password else "no password is set"
+
+
+#: The longest password file read: a file longer than this is not one.
+_PASSWORD_FILE_MAX = 4096
 
 
 def _read_password_file(path: str) -> tuple[str | None, str]:
@@ -3967,36 +4018,64 @@ def _read_password_file(path: str) -> tuple[str | None, str]:
     The file holds the password and nothing else: UTF-8 (a BOM allowed), or
     UTF-16 with a BOM, which Windows PowerShell 5's ``>`` writes.  Whitespace
     around it -- the newline an editor or ``echo`` ends it with -- is not part
-    of it, as for the flag.  A file that cannot be read, is not text, is empty
-    or holds more than one line gives no password rather than a guess at one,
-    and the reason names the file but never quotes it.
+    of it, as for the flag.  A file that cannot be read, is not a regular
+    file, is longer than _PASSWORD_FILE_MAX, is not text, is empty, holds
+    more than one line or holds control characters, which no browser sends
+    (a NUL after each letter: UTF-16 without its BOM), gives no password
+    rather than a guess at one, and the reason names the file but never
+    quotes it.  Not a regular file: a pipe or
+    a device (``/dev/zero``, ``/dev/stdin``) would hang the start or fill
+    memory, and a ``--detach`` child or a restart could not read a pipe its
+    launch was given.
     """
     try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None, f"its password file {path} is not a regular file"
         with open(path, "rb") as f:
-            data = f.read()
+            data = f.read(_PASSWORD_FILE_MAX + 1)
     except OSError as exc:
         return None, (f"its password file {path} could not be read "
                       f"({exc.strerror or type(exc).__name__})")
+    if len(data) > _PASSWORD_FILE_MAX:
+        return None, (f"its password file {path} is longer than any password "
+                      f"({_PASSWORD_FILE_MAX} bytes at most)")
     utf16 = data[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
     try:
         password = data.decode("utf-16" if utf16 else "utf-8-sig").strip()
     except UnicodeDecodeError:
-        return None, f"its password file {path} is not UTF-8 text"
+        return None, (f"its password file {path} is not "
+                      f"{'UTF-16' if utf16 else 'UTF-8'} text")
     if not password:
         return None, f"its password file {path} is empty"
     if len(password.splitlines()) > 1:
         return None, f"its password file {path} holds more than one line"
+    if any(ord(c) < 32 or 0x7F <= ord(c) < 0xA0 for c in password):
+        return None, (f"its password file {path} holds control characters "
+                      "(UTF-16 saved without a BOM?)")
     return password, ""
+
+
+def _external_auth_notes(cfg: Config) -> list[str]:
+    """What a ``--detach`` launch says in its terminal of the external
+    access its headless child will serve with -- why it will refuse outside
+    clients, or that they connect unencrypted -- and what is unsafe about its
+    password file, if anything.  The child logs the same, after its console
+    has gone to the null device.  Read as the child will read it, from the
+    same file."""
+    policy = _resolve_external_auth(cfg)
+    on = f"external access: ON. {EXTERNAL_PLAIN_HTTP}" if policy.enabled else None
+    return [f"SECURITY: {said}" for said in (policy.warn, on, policy.caution) if said]
 
 
 def _password_file_caution(path: str, mode: int) -> str | None:
     """What to say of the password file *path*, whose permission bits are
-    *mode*, when users other than its owner may read it; else None.  POSIX
-    only: on Windows the bits say nothing of who may read a file, and its ACL
-    is not checked."""
-    if mode & (stat.S_IRGRP | stat.S_IROTH):
-        return (f"the external password file {path} can be read by other users "
-                f"({stat.filemode(mode)}); make it yours alone: chmod 600 {path}")
+    *mode*, when users other than its owner may read it, or change it to a
+    password they know; else None.  POSIX only: on Windows the bits say
+    nothing of who may read a file, and its ACL is not checked."""
+    if mode & (stat.S_IRGRP | stat.S_IROTH | stat.S_IWGRP | stat.S_IWOTH):
+        return (f"the external password file {path} can be read or changed by "
+                f"other users ({stat.filemode(mode)}); make it yours alone: "
+                f"chmod 600 {path}")
     return None
 
 
@@ -4367,6 +4446,19 @@ async def api_restart() -> dict[str, Any]:
 
     port = config.port if config is not None else 8420
 
+    # The replacement reads the password file afresh (_hand_access_over).
+    # One that gives none now would have it refuse every outside connection,
+    # the tab that asked for the restart perhaps among them: say so, and stay.
+    _enforced = commands.hub_external_auth
+    if (_enforced is not None and _enforced.enabled
+            and getattr(config, "external_password_file", None)):
+        _password, _why = _configured_password(config)
+        if _password is None:
+            return {"ok": False,
+                    "error": f"not restarted: external access is on, but {_why}, "
+                             "so the new server would refuse every connection "
+                             "from outside the LAN. Fix the file, then restart."}
+
     # Rebuild argv from our own launch command, normalising the bits that
     # must change for an in-place restart.  The external password goes in
     # its environment instead (below).
@@ -4500,7 +4592,7 @@ async def api_restart() -> dict[str, Any]:
     keys = _session_keys_to_hand_over()
     if keys:
         env[HANDOVER_KEYS_ENV] = json.dumps(keys)
-    _hand_password_over(env, config)
+    _hand_access_over(env, config)
 
     # Give the replacement its OWN visible console rather than running it
     # headless.  Two reasons, both learned the hard way:
@@ -9182,7 +9274,7 @@ def _is_password_flag(arg: str) -> bool:
 def _without_password_flags(argv: list[str]) -> list[str]:
     """*argv*, a launch's command line, without the external password's
     flags and their values: the command line of a hub this one starts, who
-    is given the password in its environment instead (_hand_password_over).
+    is given the password in its environment instead (_hand_access_over).
     Every other argument stays as it was."""
     kept: list[str] = []
     its_value = False
@@ -9561,6 +9653,9 @@ def main() -> None:
         # in this visible terminal so the child starts authenticated and
         # doesn't pop its own login window.
         _ensure_logged_in(block=True, api_key=config.api_key)
+        # The child logs these too, but nobody sees its console.
+        for note in _external_auth_notes(config):
+            print(note, file=sys.stderr)
         sock, actual_port = _bind_port("0.0.0.0", config.port)
         if actual_port != config.port:
             print(f"Port {config.port} in use — using {actual_port} instead.")

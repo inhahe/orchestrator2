@@ -276,24 +276,29 @@ shell, which keeps the command in its history. On Windows, put it in your
 user folder (`C:\Users\<you>`), which other users of the machine can't read; a
 folder on a shared drive or inside the project may be readable by everyone.
 On Linux or macOS, `chmod 600` it: the hub warns at startup if others can read
-it. The file is read when the hub starts, so after changing the password in
-it, restart the hub (⟳ Restart will do).
+or change it. The file is read when the hub starts, and again by ⟳ Restart,
+so after changing the password in it, restart the hub. Keep the file there: a
+⟳ Restart that would find no password in it is refused, rather than leave a
+hub that turns everyone outside away, you included.
 
 You can also give the password itself, `--external-password "<password>"` or
 `ORCH2_EXTERNAL_PASSWORD=<password>`, but a command line can be read by every
-program running on the machine. Of the four, the first given wins, in this
-order: `--external-password`, `--external-password-file` (giving both is an
-error), `ORCH2_EXTERNAL_PASSWORD`, `ORCH2_EXTERNAL_PASSWORD_FILE`. The hub
-takes both variables out of its environment as it starts, so nothing it runs
-inherits them: not Claude, not the commands Claude runs, not an MCP server.
-However it was given, `--detach` and ⟳ Restart pass it to the hub they start
-without putting it on that hub's command line.
+program running on the machine. A flag wins over the variables; giving both
+flags, or both variables, is an error, as one of them is surely left over. The hub
+takes both variables out of its environment as it starts, `ORCH2_EXTERNAL_ACCESS`
+and `ORCH2_TRUST_TAILSCALE` with them, so nothing it runs inherits them: not
+Claude, not the commands Claude runs, not an MCP server, not another hub one of
+them starts. However it was given, `--detach` and ⟳ Restart pass the
+password to the hub they start without putting it on that hub's command line.
+A `--detach` launch says in its own window why outside clients will be
+refused, if they will be, or that they connect unencrypted.
 
 Setting only one keeps external access **disabled**: turning it on without a
 password is refused with a warning (in the startup log, in `/status`, and in
 the page served to the refused client) rather than left open. So is a password
-file that is missing, can't be read, is empty or holds more than one line, and
-the warning says which. A blank or whitespace-only password does not count as
+file that is missing, can't be read, is empty, holds more than one line, or
+holds characters no browser can send (a file saved as UTF-16 without its
+byte-order mark reads that way), and the warning says which. A blank or whitespace-only password does not count as
 one. `/status` always reports the current state and how to change it.
 
 **The connection is not encrypted.** The hub serves plain HTTP, not HTTPS.
@@ -312,11 +317,17 @@ router and connecting to it directly:
   altogether. See [Reaching the hub from your phone with
   Tailscale](#reaching-the-hub-from-your-phone-with-tailscale).
 - **A reverse proxy or tunnel that adds HTTPS** (Caddy, nginx, Cloudflare
-  Tunnel, ngrok) encrypts the connection, but needs care: the hub sees each
-  connection coming from the proxy, at `127.0.0.1` or a LAN address, and
-  lets those in **without asking for the password**. Everyone who reaches
-  the proxy would then be let straight in. Use one only with sign-in of its
-  own in front (Cloudflare Access, nginx `auth_basic`, Caddy `basic_auth`).
+  Tunnel, ngrok) encrypts the connection, but check how it reaches the hub.
+  Run on the same machine and sending `X-Forwarded-For`, as most do, it is
+  fine: the hub takes the visitor's address from that header and asks for the
+  password as usual. One that sends no such header (nginx, unless you add
+  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`), or one
+  running on another machine of your LAN, makes every visitor look like the
+  proxy itself, at `127.0.0.1` or a LAN address, and those are let in
+  **without the password**. For a proxy on another machine, name its address
+  in the `FORWARDED_ALLOW_IPS` environment variable when starting the hub, so
+  that its header is believed too (never `*`, which would let anyone claim
+  to be on your LAN).
 
 > Earlier versions shipped a default password of `uncommon11`, used whenever
 > the flag and env var were unset. That made every install reachable from the
@@ -412,14 +423,22 @@ tailnet. With it on, any of them that can reach the PC gets in without a
 password (Tailscale's access controls can limit who reaches port 8420). The
 hub checks both ends of a connection, not just the phone's address: the
 range Tailscale numbers devices from, `100.64.0.0/10`, is also used by
-internet providers' carrier-grade NAT, so a client address there alone
-proves nothing.
+internet providers' carrier-grade NAT, by some hotel and mobile networks, and
+by other VPNs (NetBird, Cloudflare WARP). So the connection must also arrive
+on the address of the PC's own Tailscale interface.
 
-Connect to the hub's port directly, as above. Don't put it behind
-`tailscale serve`, and never behind `tailscale funnel`: both pass connections
-on from `127.0.0.1`, which the hub lets in without a password, and Funnel
-does so for anyone on the internet (see *The connection is not encrypted*,
-above).
+Either way, a device that reaches your LAN through a Tailscale *subnet
+router* (on a NAS or a router of your home network) arrives with that
+router's LAN address, and is let in as the LAN is. If you share a subnet
+route, limit who may use it in Tailscale's access controls.
+
+Connect to the hub's port directly, as above, at the 100.x address or the
+PC's Tailscale name (the hub listens on IPv4, so a phone that tries the
+name's IPv6 address first falls back to it). Don't put the hub behind
+`tailscale serve`, and never behind `tailscale funnel`, which publishes it on
+the internet: the hub then sees connections come from `127.0.0.1`, and
+`--trust-tailscale` no longer applies to them (see *The connection is not
+encrypted*, above, on proxies).
 
 ### Choosing a Claude account
 
@@ -661,7 +680,7 @@ The status bar grows a `cli` field once memory approaches the threshold.
 | `--no-auto-shutdown` | off | Never auto-shut-down when tabs close, even under `--open`/`--detach`; the server runs until stopped explicitly |
 | `--standalone` | off | Start a separate server instead of joining a running hub on the same port/account |
 | `--external-access on\|off` | off | Allow connections from outside the LAN, with a password (see [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan)). Env: `ORCH2_EXTERNAL_ACCESS` |
-| `--external-password-file PATH` | -- | A file holding the password outside connections must give, read at startup. Env: `ORCH2_EXTERNAL_PASSWORD_FILE` |
+| `--external-password-file PATH` | -- | A file holding the password outside connections must give, read at startup and by ⟳ Restart. Env: `ORCH2_EXTERNAL_PASSWORD_FILE` |
 | `--external-password PW` | -- | The password itself. A command line can be read by every program on the machine: prefer the file. Env: `ORCH2_EXTERNAL_PASSWORD` |
 | `--trust-tailscale` / `--no-trust-tailscale` | off | Let a connection from a Tailscale address to this machine's own Tailscale address in without a password, as from the LAN (see [Reaching the hub from your phone with Tailscale](#reaching-the-hub-from-your-phone-with-tailscale)). Env: `ORCH2_TRUST_TAILSCALE` |
 | `--session-idle-timeout SECS` | 300 | Seconds a session with zero viewers lingers before teardown (`0` disables) |
