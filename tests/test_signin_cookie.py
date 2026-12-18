@@ -243,6 +243,33 @@ def test_a_key_file_that_holds_no_key_is_replaced(acct, caplog, held):
     assert any("sign-in key" in r.getMessage() for r in caplog.records)
 
 
+def test_a_key_file_held_open_for_a_moment_is_replaced_all_the_same(acct, caplog,
+                                                                    monkeypatch):
+    """Windows refuses to rename onto a file another process holds open -- a
+    virus scanner reading the file just written, here a moment after the
+    hub found it held no key: the hub tries again, and keeps its key there
+    rather than use one of this run's own, which a restart would replace."""
+    path = session.signin_key_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("not a key\n", encoding="utf-8")
+    real_replace, refused = os.replace, []
+
+    def held_open(src, dst):
+        if len(refused) < 3:
+            refused.append(dst)
+            raise PermissionError(13, "Access is denied")
+        real_replace(src, dst)
+
+    monkeypatch.setattr(server.os, "replace", held_open)
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    with caplog.at_level(logging.WARNING, logger="orchestrator2"):
+        key = server._signin_key()
+    assert len(refused) == 3
+    assert server._read_secret(path) == key and server._signin_key() == key
+    assert not any("could not keep it" in r.getMessage() for r in caplog.records)
+    assert [p.name for p in path.parent.iterdir()] == ["sign-in-key"]
+
+
 def test_a_key_made_meanwhile_is_not_overwritten(acct):
     """Two hubs of one account starting at once: the second takes the
     first's key rather than replace it, signing out whoever signed in."""

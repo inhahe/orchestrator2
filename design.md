@@ -7178,7 +7178,11 @@ logged. `_write_secret` writes a temporary file with `O_EXCL` and mode 0600,
 then `os.link`s it into place, which fails rather than replaces if another
 hub of the account made one meanwhile (the loser takes the winner's key), or
 `os.replace`s it for a replacement: a reader finds a whole file or none.
-Where hard links are not to be had (FAT, exFAT, some network shares) it is
+Windows refuses that rename while another process holds the file open -- a
+virus scanner reading a file just written -- so a refused one
+(`PermissionError`) is tried again for about a second (`_REPLACE_TRIES`;
+until 2026-12-18 the first refusal gave the run a key of its own, found by
+a suite run). Where hard links are not to be had (FAT, exFAT, some network shares) it is
 made in place with `O_EXCL` instead (`_write_new`; review), where a hub
 reading between the making and the writing finds it empty and replaces it,
 signing out the other's browsers at its next start. On

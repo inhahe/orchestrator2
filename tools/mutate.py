@@ -13245,6 +13245,13 @@ SIGNIN_SERVER_MUTATIONS = [
     ("a key made meanwhile is overwritten",
      "            os.link(tmp, path)      # fails, rather than replaces, if it is there\n",
      "            os.replace(tmp, path)\n"),
+    ("a rename Windows refuses while another process holds the file is not tried again",
+     "                except PermissionError:\n"
+     "                    if attempt == _REPLACE_TRIES - 1:\n"
+     "                        raise\n"
+     "                    time.sleep(_REPLACE_WAIT_S)\n",
+     "                except PermissionError:\n"
+     "                    raise\n"),
     ("a key that cannot be kept stops the hub",
      '    except OSError as exc:\n'
      '        log.warning("%s: could not keep it in %s (%s); this run uses one of its "\n',

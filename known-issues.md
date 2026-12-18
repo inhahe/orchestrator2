@@ -118,6 +118,24 @@ lets the port go"; `tests/test_restart_handover.py` (two real processes
 restarting, a probe binding the port throughout; and the same probe seeing
 the gap without the hand-over); mutation target `restart-handover`.
 
+## A secret's file held open for a moment left the hub with a key of its own — FIXED (2026-12-18)
+
+Found by a full suite run: `test_a_key_file_that_holds_no_key_is_replaced`
+failed once (and passed alone five times out of five). `_write_secret`
+replaces a file that holds no key with `os.replace`, which Windows refuses
+(`WinError 5`, a `PermissionError`) while another process holds the file
+open -- a virus scanner reading the file just written, as here. `_secret_in`
+then gave the run a key of its own: for the sign-in key every browser signed
+in signed in again after the next restart; for the local token, the user's
+launches could not join that hub. Only a replacement could hit it (a file
+there that holds no key, or `/sign-out-all`); a key made where there was
+none is linked into place, whose failure falls back to making it in place.
+
+Now a refused rename is tried again for about a second (`_REPLACE_TRIES`), as
+`session._save_session_record` already did for its records. design.md §9,
+the sign-in key's file; `tests/test_signin_cookie.py`; mutation target
+`signin-server`.
+
 ## A --detach launch could not follow its child to a port of its own — FIXED (2026-12-18)
 
 Left over from the entry below, which made a `--detach` launch open only a
