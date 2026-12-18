@@ -38,7 +38,9 @@ which probes before it binds. **Fix:** try a bind of the port first, as
 `_bind_port` does (`SO_EXCLUSIVEADDRUSE`): one that succeeds means nothing
 listens there, and the probe answers None at once (the bind let go); one
 that fails -- a listener, or connections of a hub just gone still in
-TIME_WAIT -- goes on to the connect as now.
+TIME_WAIT -- goes on to the connect as now. Mind the suite: tests probe
+port 8420, the developer's own hub's, which no test may bind even to
+look, so they must be given another port or the bind stood in first.
 
 ## The restart's hand-over, reviewed a third time: eight holes, a join taken for a refusal, and the lobby's loose ends — FIXED (2026-12-18)
 
