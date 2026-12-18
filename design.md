@@ -8270,7 +8270,16 @@ replacement or a child holding a launch key does, never a launch a stray
 variable names sockets for), asks no hub on the port -- what answers there
 is itself -- binds nothing, and serves them. Connections that arrive before
 it serves wait in the backlog. So no other program can take the port in
-between, and the child never ends up on another port. Where the sockets
+between, and the child never ends up on another port. A probe meanwhile --
+another launch's `_probe_hub`, this one's `_detached_child_serving` --
+connects into that backlog and waits out its timeout rather than being
+refused, and each connection it gives up on the splash answers, quickly,
+once it serves; a launch started then waits a few seconds longer, and joins
+the hub once it is up rather than start a second one. A child stuck before
+its splash holds the port as a hung hub would, which its launch reports
+with the child's pid. Both accepted (Opus and Fable reviews): a port bound
+and not listening, which probes would find refused, is one Linux lets
+another program bind beside (§9, "The port is the hub's alone"). Where the sockets
 cannot be handed over (not made inheritable, or a spawn that refuses the
 handle list), the parent starts the child without them, as a restart does
 (`_start_handing_over`), with the warning that the port is unguarded until
