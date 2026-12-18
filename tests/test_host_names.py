@@ -23,6 +23,7 @@ import logging
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -366,6 +367,60 @@ def test_while_tailscale_cannot_be_asked_a_name_is_tried_again(monkeypatch):
     assert _request(mw, b"evil.example")[0] == 403
 
 
+def test_once_tailscale_answers_a_name_it_does_not_give_is_refused(monkeypatch):
+    """Its names known, nothing is left to wait for."""
+    answers = [(FOUND[0], None)]
+    monkeypatch.setattr(server, "_machine_host_names", lambda **_kw: answers[0])
+    mw = _mw()
+    assert _request(mw, b"evil.example")[0] == 503
+    mw.host_names._looked_at -= server._HOST_LOOKUP_RETRY
+    answers[0] = FOUND
+    assert _request(mw, b"evil.example")[0] == 403
+
+
+def test_a_lookup_given_up_for_hung_that_ends_late_changes_nothing(monkeypatch):
+    """Only the latest lookup's names count: the one given up found what was
+    so before the one that replaced it."""
+    import threading
+    release = threading.Event()
+    calls = []
+
+    def lookup(**_kw):
+        calls.append(1)
+        if len(calls) == 1:
+            release.wait(5)
+            return frozenset({"old.lan"}), frozenset()
+        return FOUND
+
+    monkeypatch.setattr(server, "_machine_host_names", lookup)
+    monkeypatch.setattr(server, "_HOST_LOOKUP_WAIT", 0.05)
+    names = _HostNames()
+
+    async def go():
+        await names.misaddressed({b"host": b"mypc.lan"})
+        hung = names._lookup
+        names._looked_at -= server._HOST_NAMES_RESCAN       # it hangs that long
+        await names.misaddressed({b"host": b"mypc.lan"})
+        for _ in range(100):                                 # the new one ends
+            if names._lookup is None:
+                break
+            await asyncio.sleep(0.01)
+        release.set()
+        for _ in range(100):                                 # then the hung one
+            if hung.done():
+                break
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.05)                            # and its callback
+        return hung.done()
+
+    try:
+        assert asyncio.run(go()), "the hung lookup never ended"
+    finally:
+        release.set()
+    assert len(calls) == 2
+    assert names.known("mypc.lan") and not names.known("old.lan")
+
+
 def test_a_request_while_the_names_are_looked_up_is_told_to_try_again(monkeypatch):
     """A 503 page that reloads itself, or a socket closed with 1013, which
     app.js takes for a dropped connection and retries -- not 4421, which it
@@ -508,13 +563,16 @@ def test_the_tailscale_cli_is_never_the_working_directorys(monkeypatch, tmp_path
     monkeypatch.chdir(planted)
     monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
     monkeypatch.setenv("PATH", os.pathsep.join([".", "", "relative/dir", str(real)]))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "no-installer"))
     assert auth.program_on_path("tailscale") is None
+    if not Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale").is_file():
+        assert server._tailscale_cli() is None
     exe = real / ("tailscale.exe" if sys.platform == "win32" else "tailscale")
     exe.write_text("", encoding="utf-8")
     if sys.platform != "win32":
         exe.chmod(0o755)
-    found = auth.program_on_path("tailscale")
-    assert found and os.path.normcase(found) == os.path.normcase(str(exe))
+    for found in (auth.program_on_path("tailscale"), server._tailscale_cli()):
+        assert found and os.path.normcase(found) == os.path.normcase(str(exe))
 
 
 # ---------------------------------------------------------------------------

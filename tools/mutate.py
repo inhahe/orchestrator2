@@ -13445,12 +13445,11 @@ PROXY_SERVER_MUTATIONS = [
      "  # type: ignore[attr-defined]\n",
      '        if sys.platform == "win32":\n'
      "            pass\n"),
-    ("a program may bind [::1] beside the hub's (Windows)",
-     '            if sys.platform == "win32":\n'
-     "                sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)"
-     "  # type: ignore[attr-defined]\n",
-     '            if sys.platform == "win32":\n'
-     "                pass\n"),
+    # No mutant takes SO_EXCLUSIVEADDRUSE off the hub's [::1] socket: on
+    # Windows 11 (checked 2026-12-18) a bind of the same [::1]:<port> is
+    # refused without it too (WSAEACCES, SO_REUSEADDR or not), and a bind of
+    # [::]:<port> is allowed with it, so no test here can tell the two apart.
+    # It stays, as _bind_port's does, for the Windows builds that do allow it.
     ("the hub does not hold [::1]",
      '            sock.bind(("::1", port))\n            return sock, False\n',
      '            sock.close()\n            return None, False\n'),

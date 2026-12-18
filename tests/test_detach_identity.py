@@ -103,6 +103,20 @@ def test_the_splash_is_what_it_was_otherwise(splash):
     assert status == 200 and b"<" in body
 
 
+def test_the_splash_proves_nothing_to_another_machine(child):
+    """Its launch is on this machine; to any other the proof would only say
+    the key is held."""
+    class Conn:
+        def getsockname(self):
+            return ("192.168.1.10", 8420)
+
+    lines = [b"Host: x", b"X-Orch2-Local-Challenge: " + NONCE.encode()]
+    assert server._splash_proof(lines, Conn(), ("203.0.113.9", 5)) == b""
+    assert server._splash_proof(lines, Conn(), ("127.0.0.1", 5)) == (
+        b"x-orch2-launch-proof: "
+        + server._launch_proof(KEY, NONCE, "192.168.1.10", 8420).encode() + b"\r\n")
+
+
 def test_a_splash_of_no_launchs_proves_nothing(monkeypatch):
     """A hub started by hand, or a restart's."""
     monkeypatch.setattr(server, "_launch_key", None)

@@ -2569,6 +2569,19 @@ test('closing the question is a no', (h) => {
   assert(!linkQuestion(h).open, 'the question stayed up');
 }, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
 
+test('and so is Escape', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  const before = h.live.sent.length;
+  askAboutNew(h);
+  h.win.document.dispatchEvent(new h.win.KeyboardEvent('keydown', { key: 'Escape' }));
+  const after = h.live.sent.slice(before).map((d) => JSON.parse(d));
+  assert(!after.some((m) => m.type === 'new'), 'sent: ' + JSON.stringify(after));
+  assert(!linkQuestion(h).open, 'the question stayed up');
+  const notice = h.win.document.getElementById('lobby-notice-text').textContent;
+  assert(/Nothing was opened/.test(notice), notice);
+}, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
+
 test('another dialog neither replaces the question nor answers it', (h) => {
   // A tool's permission request, say, which the detail modal shows.
   h.live.accept();

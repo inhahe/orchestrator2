@@ -766,12 +766,14 @@ def test_the_hub_proves_it_holds_the_token_for_its_port():
     assert b"x-orch2-local-proof" not in dict(sent[0]["headers"])
 
 
+@pytest.mark.parametrize("client", [LOOPBACK, PUBLIC])
 @pytest.mark.parametrize("nonce", [b"\xe9\xff", b"abc", b"z" * 32, b"a" * 65])
-def test_a_challenge_not_of_the_hubs_form_gets_no_proof_and_no_error(nonce):
+def test_a_challenge_not_of_the_hubs_form_gets_no_proof_and_no_error(nonce, client):
     """Anyone can send the header: one that is not hex of the length a
-    launch sends is ignored, never an error before the password is asked."""
+    launch sends is ignored, never an error before the password is asked --
+    from this machine, which a proof answers, or from elsewhere."""
     mw = _mw(PW, lan_trust="off", local_token=TOKEN)
-    scope = {"type": "http", "path": "/", "client": (PUBLIC, 5),
+    scope = {"type": "http", "path": "/", "client": (client, 5),
              "server": ("127.0.0.1", 8420), "query_string": b"", "scheme": "http",
              "headers": [(b"x-orch2-local-challenge", nonce)]}
     sent = []

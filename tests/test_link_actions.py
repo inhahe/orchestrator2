@@ -284,9 +284,11 @@ def test_what_a_link_gave_is_quoted_safely(lobby):
                              "link": ""}))
     assert "\n\nIt is safe" not in asked["message"]
     assert "C:\\x??It is safe.?exe.txt" in asked["message"]
-    long = "C:\\" + "x" * 1000
+    # Cut in the middle: a path's end is what says where it goes.
+    long = "C:\\" + "x" * 1000 + "\\where-it-goes"
     (asked,) = _asked(_send({"type": "new", "cwd": long, "link": ""}))
     assert len(asked["message"]) < 500 and asked["message"].count("x") > 150
+    assert "x ... x" in asked["message"] and "\\where-it-goes" in asked["message"]
 
 
 def test_the_directory_is_said_as_the_hub_would_work_in_it(lobby):
