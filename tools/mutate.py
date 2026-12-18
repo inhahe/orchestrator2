@@ -13455,9 +13455,12 @@ PROXY_SERVER_MUTATIONS = [
     ("a hub of another namespace is taken for one to join",
      "    def __bool__(self) -> bool:\n        return False\n",
      "    def __bool__(self) -> bool:\n        return True\n"),
-    ("the launch waits on a hub of another namespace, saying it at every look",
-     "        while hub is not OTHER_NAMESPACE and time.monotonic() < deadline:\n",
-     "        while time.monotonic() < deadline:\n"),
+    ("the launch waits on a hub of another namespace found at the first look, saying it again",
+     "    if looked and hub is None:\n",
+     "    if looked and not hub:\n"),
+    ("the launch waits on a hub of another namespace found while it waits",
+     "            if hub is OTHER_NAMESPACE:\n                break\n",
+     ""),
     ("the session's request to a listener that proves nothing falls back to a hub beside it",
      "        if exc.claims_hub:\n"
      "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
@@ -14454,10 +14457,10 @@ BUSY_PORT_MUTATIONS = [
      "            with contextlib.suppress(PortUnavailable):\n"
      "                sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
      "                return sock, cfg\n"
-     "            if hub is not OTHER_NAMESPACE:\n",
-     "            if hub is not OTHER_NAMESPACE:\n"),
+     "            time.sleep(0.5)\n",
+     "            time.sleep(0.5)\n"),
     ("a hub that could not open the session is asked again as the launch waits",
-     "    if looked and not hub:\n",
+     "    if looked and hub is None:\n",
      "    if looked:\n"),
     ("a hub found as the launch waits is asked again once it could not open the session",
      "                    sys.exit(0)\n                break\n",

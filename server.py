@@ -10846,11 +10846,13 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
     except PortUnavailable:
         pass
     looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL
-    if looked and not hub:
+    # Waited out only while nothing has answered: neither a hub of the
+    # user's that could not open the session, nor one of another path
+    # namespace, which comes to no hub to join however long it is waited
+    # on, and has been said.
+    if looked and hub is None:
         deadline = time.monotonic() + _JOIN_WAIT
-        # Not for a hub of another path namespace, which comes to no hub to
-        # join however long it is waited on, and has been said.
-        while hub is not OTHER_NAMESPACE and time.monotonic() < deadline:
+        while time.monotonic() < deadline:
             hub = _hub_on(cfg.port, cfg.open_browser)
             if hub:
                 try:
@@ -10861,11 +10863,12 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
                     _announce_joined(cfg.port, rid, cfg.open_browser, hub)
                     sys.exit(0)
                 break
+            if hub is OTHER_NAMESPACE:
+                break
             with contextlib.suppress(PortUnavailable):
                 sock, _bound = _bind_port("0.0.0.0", cfg.port)
                 return sock, cfg
-            if hub is not OTHER_NAMESPACE:
-                time.sleep(0.5)
+            time.sleep(0.5)
     holder = _port_holder(cfg.port)
     unjoined = ", and no hub of yours there could be joined" if looked else ""
     why = _launch_keeps_its_port(cfg)
