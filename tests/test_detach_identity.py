@@ -652,10 +652,10 @@ def test_a_detach_launch_whose_port_stays_held_hands_its_child_another(
     out = capsys.readouterr().out
     argv = started[0]["argv"]
     assert code == 0 and argv[argv.index("--port") + 1] == "8555"
-    assert ("Port 8420 is busy (held by made-up.exe (pid 99)), and no hub of yours "
+    assert ("Port 8420 is busy, held by made-up.exe (pid 99), and no hub of yours "
             "there could be joined, so orchestrator2 starts on port 8555 instead.\n") in out
-    assert ("launch: port 8420 is busy (held by made-up.exe (pid 99)), so the hub "
-            "serves on port 8555 instead") in logged
+    assert ("launch: port 8420 is busy, held by made-up.exe (pid 99), and no hub of "
+            "yours there could be joined, so the hub serves on port 8555 instead") in logged
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8555/?rid=default&t=")
 
 
@@ -669,8 +669,8 @@ def test_a_detach_launch_given_a_busy_port_refuses_naming_what_holds_it(
                            started=started)
     err = capsys.readouterr().err
     assert code == 1 and started == [] and opened == []
-    assert ("Port 8421 is busy -- held by made-up.exe (pid 99), and no hub of yours "
-            "there could be joined -- so orchestrator2 does not start: port 8421 was "
+    assert ("Port 8421 is busy, held by made-up.exe (pid 99), and no hub of yours "
+            "there could be joined, so orchestrator2 does not start: port 8421 was "
             "given with --port") in err
 
 
@@ -761,8 +761,8 @@ def test_a_detach_child_whose_port_is_held_stops(monkeypatch, tmp_path, capsys, 
         monkeypatch, tmp_path, handed=handed,
         bound=server.PortUnavailable(8299, OSError(10048, "made up: held")))
     assert ended is not None and ended.code == 1 and served == []
-    assert ("Port 8299, which this server's --detach launch bound for it, is held by "
-            "made-up.exe (pid 99) now, so it does not start") in capsys.readouterr().err
+    assert ("Port 8299, which this server's --detach launch bound for it, is busy, held "
+            "by made-up.exe (pid 99), so it does not start") in capsys.readouterr().err
 
 
 #: A --detach launch's child, as far as serving goes: takes what its launch

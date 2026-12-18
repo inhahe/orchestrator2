@@ -204,8 +204,8 @@ say, and taking it) either moves to a free port or refuses to start:
   with an error naming what holds the port:
 
   ```
-  Port 8420 is busy -- held by node.exe (pid 1234), and no hub of yours there
-  could be joined -- so orchestrator2 does not start: external access is on,
+  Port 8420 is busy, held by node.exe (pid 1234), and no hub of yours there
+  could be joined, so orchestrator2 does not start: external access is on,
   and whoever reaches this hub from outside -- through a router's port forward
   and the firewall's exception -- comes to port 8420, and could neither see
   nor reach a hub on another. Free the port and launch again, or give another
@@ -213,7 +213,11 @@ say, and taking it) either moves to a free port or refuses to start:
   ```
 
   Where the system won't say which process it is (another user's, on Linux),
-  it says "another user's program". Where it is a hub of yours that could
+  it says "another user's program". Where no program listens on the port at
+  all -- the system keeps it for itself (a port below 1024 on Linux, or one in
+  a range Windows reserved: `netsh interface ipv4 show excludedportrange
+  protocol=tcp` lists them) -- it says that no program could be found
+  listening on it, and to give another port. Where it is a hub of yours that could
   not open the session (it says why first), it says so, and to launch again
   once it can. A `--detach` launch refuses the same way,
   in its own terminal, before starting anything.

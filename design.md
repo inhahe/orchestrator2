@@ -219,8 +219,12 @@ or `--port` given (`Config.port_given`: argparse's default is None, so
 (`_port_holder`: every process listening there, by name and pid from
 `psutil.net_connections`, by pid alone when its name is not the user's to
 read, "another user's program" where the system names none -- Linux to a
-user not root -- or "a program this launch cannot see" where psutil may not
-look, macOS). Held by a hub of the user's that could not open the
+user not root -- or "a program the system would not name" where psutil may
+not look, macOS; and where no program listens there at all -- the system
+keeps the port for itself, a privileged one or one Windows reserved -- the
+port is "busy, but no program could be found listening on it" (`_how_busy`),
+and the refusal says to give another port rather than free it; it said "held
+by nothing this launch can see listening there"). Held by a hub of the user's that could not open the
 session, the refusal names it as "your hub there, which could not open
 the session" and says to launch again once it can -- not, as it did, that
 no hub of the user's could be joined and to free the port, which would be

@@ -14315,8 +14315,8 @@ DETACH_IDENTITY_MUTATIONS = [
      "    elif config.wait_port or detach_child:\n",
      "    elif config.wait_port:\n"),
     ("a hub's --log-file does not say where it went from a busy port",
-     "    _file_log(logging.WARNING, \"launch: port %d is busy (held by %s), so the hub \"\n"
-     "              \"serves on port %d instead\", cfg.port, holder, actual)\n",
+     "    _file_log(logging.WARNING, \"launch: port %d is %s, so the hub serves on port %d \"\n"
+     "              \"instead\", cfg.port, busy, actual)\n",
      ""),
     ("a launch dies printing a character its code page lacks",
      '        sys.stdout.reconfigure(errors="backslashreplace")\n',
@@ -14461,8 +14461,14 @@ FILE_REPLACE_PICKER_MUTATIONS = [
 # tests/test_busy_port.py.
 BUSY_PORT_MUTATIONS = [
     ("a hub of the user's that could not open the session is said as no hub, its port to be freed",
-     "    if hub:\n        # A hub of the user's that could not open the session, and said why:\n",
-     "    if False:\n        # A hub of the user's that could not open the session, and said why:\n"),
+     "    elif hub:\n        # A hub of the user's that could not open the session, and said why:\n",
+     "    elif False:\n        # A hub of the user's that could not open the session, and said why:\n"),
+    ("a port no program listens on is said held by something",
+     "    return \", \".join(names) or None\n",
+     "    return \", \".join(names) or \"nothing\"\n"),
+    ("a port no program holds is to be freed",
+     "    if holder is None:\n        then = \"Give another port with --port\"\n",
+     "    if False:\n        then = \"Give another port with --port\"\n"),
     ("a refused listen escapes every caller as a plain OSError",
      "            sock.listen(128)\n        except OSError as exc:\n            sock.close()\n"
      "            if _t.monotonic() < deadline:\n                _t.sleep(0.2)\n"
@@ -14511,8 +14517,8 @@ BUSY_PORT_MUTATIONS = [
      "        _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
      "                  \"the session\", config.port)\n"),
     ("the refusal does not say what holds the port",
-     "        _stop_launch(f\"Port {cfg.port} is busy -- held by {holder}{unjoined} -- so \"\n",
-     "        _stop_launch(f\"Port {cfg.port} is busy{unjoined} -- so \"\n"),
+     "        _stop_launch(f\"Port {cfg.port} is {busy}, so orchestrator2 does not start: \"\n",
+     "        _stop_launch(f\"Port {cfg.port} is busy, so orchestrator2 does not start: \"\n"),
     ("the refusal ends the launch well",
      "                     dialog=cfg.open_browser, code=1)\n    sock, actual = ",
      "                     dialog=cfg.open_browser, code=0)\n    sock, actual = "),
@@ -14520,8 +14526,8 @@ BUSY_PORT_MUTATIONS = [
      "                        \"it)\" if cfg.external_access else \"\") + \".\",\n",
      "                        \"it)\" if False else \"\") + \".\",\n"),
     ("a move does not say what held the port",
-     "    print(f\"Port {cfg.port} is busy (held by {holder}){unjoined}, so orchestrator2 \"\n",
-     "    print(f\"Port {cfg.port} is busy{unjoined}, so orchestrator2 \"\n"),
+     "    print(f\"Port {cfg.port} is {busy}, so orchestrator2 starts on port {actual} instead.\")\n",
+     "    print(f\"Port {cfg.port} is busy, so orchestrator2 starts on port {actual} instead.\")\n"),
     ("--port 0 is taken for a port to keep, and served as port 0",
      "    if cfg.port == 0:\n        sock, actual = _bind_port(\"0.0.0.0\", 0)\n"
      "        return sock, dataclasses.replace(cfg, port=actual)\n",

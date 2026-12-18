@@ -10789,19 +10789,20 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
         return sock, actual
 
 
-def _port_holder(port: int) -> str:
+def _port_holder(port: int) -> str | None:
     """What holds this machine's TCP *port*, as the user can act on it:
     each process listening there by name and pid ("node.exe (pid 1234)"),
     or by pid alone when its name is not this user's to read; "another
     user's program" where the system names no process (Linux names only
-    this user's, and macOS none without root); else that nothing this
-    launch can see listens there -- the system refused the port for a
-    reason of its own (a privileged port, one Windows reserved)."""
+    this user's, and macOS none without root); "a program the system
+    would not name" where it may not be asked (macOS).  None where no
+    program could be found listening there: the system refused the port
+    for a reason of its own (a privileged port, one Windows reserved)."""
     try:
         import psutil
         conns = psutil.net_connections(kind="tcp")
     except Exception:               # psutil not let look (macOS), or missing
-        return "a program this launch cannot see"
+        return "a program the system would not name"
     pids: list[int] = []
     unnamed = False
     for conn in conns:
@@ -10819,7 +10820,15 @@ def _port_holder(port: int) -> str:
             names.append(f"process {pid}")
     if unnamed:
         names.append("another user's program")
-    return ", ".join(names) or "nothing this launch can see listening there"
+    return ", ".join(names) or None
+
+
+def _how_busy(holder: str | None) -> str:
+    """What follows "Port N is" of a port found busy: held by *holder*
+    (_port_holder's), or, for None, that no program could be found
+    listening on it."""
+    return (f"busy, held by {holder}" if holder is not None
+            else "busy, but no program could be found listening on it")
 
 
 def _launch_keeps_its_port(cfg: Config) -> str | None:
@@ -10908,27 +10917,28 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
                 return sock, cfg
             time.sleep(0.5)
     holder = _port_holder(cfg.port)
-    if hub:
+    busy = _how_busy(holder)
+    if holder is None:
+        then = "Give another port with --port"
+    elif hub:
         # A hub of the user's that could not open the session, and said why:
         # freeing its port would be stopping it, every session in it.
-        unjoined, then = (", your hub there, which could not open the session",
-                          "Launch again once it can")
+        busy += ", your hub there, which could not open the session"
+        then = "Launch again once it can, or give another port with --port"
     else:
-        unjoined, then = (", and no hub of yours there could be joined" if looked else "",
-                          "Free the port and launch again")
+        busy += ", and no hub of yours there could be joined" if looked else ""
+        then = "Free the port and launch again, or give another with --port"
     why = _launch_keeps_its_port(cfg)
     if why:
-        _stop_launch(f"Port {cfg.port} is busy -- held by {holder}{unjoined} -- so "
-                     f"orchestrator2 does not start: {why}. {then}, or give another "
-                     "with --port"
+        _stop_launch(f"Port {cfg.port} is {busy}, so orchestrator2 does not start: "
+                     f"{why}. {then}"
                      + (" (and move the port forward and the firewall's exception to "
                         "it)" if cfg.external_access else "") + ".",
                      dialog=cfg.open_browser, code=1)
     sock, actual = _bind_port("0.0.0.0", 0)
-    print(f"Port {cfg.port} is busy (held by {holder}){unjoined}, so orchestrator2 "
-          f"starts on port {actual} instead.")
-    _file_log(logging.WARNING, "launch: port %d is busy (held by %s), so the hub "
-              "serves on port %d instead", cfg.port, holder, actual)
+    print(f"Port {cfg.port} is {busy}, so orchestrator2 starts on port {actual} instead.")
+    _file_log(logging.WARNING, "launch: port %d is %s, so the hub serves on port %d "
+              "instead", cfg.port, busy, actual)
     return sock, dataclasses.replace(cfg, port=actual)
 
 
@@ -12718,15 +12728,15 @@ def main() -> None:
             sock, _bound = _bind_port("0.0.0.0", config.port,
                                       wait_secs=20.0 if config.wait_port else 0.0)
         except PortUnavailable:
-            held = _port_holder(config.port)
+            busy = _how_busy(_port_holder(config.port))
             _stop_launch(
                 f"Port {config.port}, which this server's --detach launch bound for "
-                f"it, is held by {held} now, so it does not start: the launch opens "
-                "that port and no other. Run the launch again." if detach_child else
+                f"it, is {busy}, so it does not start: the launch opens that port "
+                "and no other. Run the launch again." if detach_child else
                 f"Port {config.port}, which this server was started to take over in "
-                f"a restart, is held by {held}, so it does not start: a restart "
-                "never moves the hub to another port, where nobody who reaches it "
-                "by this one would find it.", dialog=False, code=1)
+                f"a restart, is {busy}, so it does not start: a restart never moves "
+                "the hub to another port, where nobody who reaches it by this one "
+                "would find it.", dialog=False, code=1)
     else:
         # Busy: joined, refused or moved (_port_for_launch).
         sock, config = _port_for_launch(config, hub, join_account)

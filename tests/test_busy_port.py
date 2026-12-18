@@ -117,8 +117,8 @@ def test_a_busy_port_refuses_a_launch_reached_from_elsewhere(monkeypatch, tmp_pa
     err = capsys.readouterr().err
     assert isinstance(ended, SystemExit) and ended.code == 1
     assert set(asked) == {DEFAULT_PORT}, "it moved"
-    said = (f"Port 8420 is busy -- held by {HOLDER}, and no hub of yours there could be "
-            f"joined -- so orchestrator2 does not start: {why}")
+    said = (f"Port 8420 is busy, held by {HOLDER}, and no hub of yours there could be "
+            f"joined, so orchestrator2 does not start: {why}")
     assert said in err
     assert said in (tmp_path / "launch-error.log").read_text(encoding="utf-8")
     assert err.rstrip().endswith(
@@ -143,10 +143,31 @@ def test_a_busy_port_given_with_port_refuses_naming_what_holds_it(monkeypatch, t
     err = capsys.readouterr().err
     assert isinstance(ended, SystemExit) and ended.code == 1
     me = f"{psutil.Process().name()} (pid {os.getpid()})"
-    assert (f"Port {port} is busy -- held by {me}"
+    assert (f"Port {port} is busy, held by {me}"
             + ("" if standalone else ", and no hub of yours there could be joined")
-            + f" -- so orchestrator2 does not start: port {port} was given with --port, "
+            + f", so orchestrator2 does not start: port {port} was given with --port, "
             "and a hub on another is not where it was asked to be.") in err
+
+
+@pytest.mark.parametrize("flags", [["--port", "8431"], []], ids=["--port", "plain"])
+def test_a_busy_port_no_program_listens_on_is_said_so(monkeypatch, tmp_path, capsys,
+                                                      flags):
+    """The system refused the port for a reason of its own -- a privileged
+    port, one Windows reserved -- and nothing listens there: said plainly,
+    and not to free a port no program holds."""
+    port = 8431 if flags else DEFAULT_PORT
+    bind, _asked = _held(port)
+    monkeypatch.setattr(server, "_port_holder", lambda port: None)
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind, holder=None)
+    out, err = capsys.readouterr()
+    busy = f"Port {port} is busy, but no program could be found listening on it, "
+    if flags:
+        assert isinstance(ended, SystemExit) and ended.code == 1
+        assert busy + "so orchestrator2 does not start" in err
+        assert err.rstrip().endswith("Give another port with --port.")
+    else:
+        assert isinstance(ended, _Served)
+        assert busy + "so orchestrator2 starts on port 8555 instead." in out
 
 
 @pytest.mark.parametrize("standalone", [False, True], ids=["joining", "--standalone"])
@@ -160,7 +181,7 @@ def test_a_plain_launch_moves_and_says_what_held_its_port(monkeypatch, tmp_path,
     assert isinstance(ended, _Served)
     assert set(asked[:-1]) == {DEFAULT_PORT} and asked[-1] == 0
     assert server.config.port == 8555
-    assert (f"Port 8420 is busy (held by {HOLDER})"
+    assert (f"Port 8420 is busy, held by {HOLDER}"
             + ("" if standalone else ", and no hub of yours there could be joined")
             + ", so orchestrator2 starts on port 8555 instead.\n") in capsys.readouterr().out
 
@@ -223,13 +244,13 @@ def test_a_hub_that_cannot_open_the_session_is_asked_once(monkeypatch, tmp_path,
     assert "separate server" not in out + err
     if flags:
         assert isinstance(ended, SystemExit) and ended.code == 1
-        assert (f"Port 8431 is busy -- held by {HOLDER}, your hub there, which could not "
-                "open the session -- so orchestrator2 does not start") in err
-        assert "Launch again once it can, or give another with --port." in err
+        assert (f"Port 8431 is busy, held by {HOLDER}, your hub there, which could not "
+                "open the session, so orchestrator2 does not start") in err
+        assert "Launch again once it can, or give another port with --port." in err
         assert "Free the port" not in err
     else:
         assert isinstance(ended, _Served) and server.config.port == 8555
-        assert (f"Port 8420 is busy (held by {HOLDER}), your hub there, which could not "
+        assert (f"Port 8420 is busy, held by {HOLDER}, your hub there, which could not "
                 "open the session, so orchestrator2 starts on port 8555 instead.") in out
 
 
@@ -272,8 +293,8 @@ def test_a_restart_replacement_whose_port_is_held_stops_and_never_moves(monkeypa
     ended = _launch(monkeypatch, tmp_path, ["--wait-port", "--port", "8431"], bind=bind)
     assert isinstance(ended, SystemExit) and ended.code == 1 and asked == [8431]
     assert (f"Port 8431, which this server was started to take over in a restart, is "
-            f"held by {HOLDER}, so it does not start: a restart never moves the hub to "
-            "another port") in capsys.readouterr().err
+            f"busy, held by {HOLDER}, so it does not start: a restart never moves the "
+            "hub to another port") in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
@@ -318,7 +339,8 @@ def test_a_port_nothing_listens_on_is_said_so():
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    assert server._port_holder(port) == "nothing this launch can see listening there"
+    assert server._port_holder(port) is None
+    assert server._how_busy(None) == "busy, but no program could be found listening on it"
 
 
 def test_a_listener_the_system_names_no_process_for_is_another_users(monkeypatch):
@@ -337,7 +359,7 @@ def test_a_connection_on_the_port_is_not_what_holds_it(monkeypatch):
     conn = types.SimpleNamespace(status=psutil.CONN_ESTABLISHED,
                                  laddr=types.SimpleNamespace(port=8431), pid=4242)
     monkeypatch.setattr(psutil, "net_connections", lambda kind: [conn])
-    assert server._port_holder(8431) == "nothing this launch can see listening there"
+    assert server._port_holder(8431) is None
 
 
 def test_a_process_whose_name_is_not_to_be_read_is_named_by_pid(monkeypatch):
@@ -361,7 +383,7 @@ def test_a_system_that_will_not_say_is_said_so(monkeypatch):
         raise psutil.AccessDenied()
 
     monkeypatch.setattr(psutil, "net_connections", denied)
-    assert server._port_holder(8431) == "a program this launch cannot see"
+    assert server._port_holder(8431) == "a program the system would not name"
 
 
 # ---------------------------------------------------------------------------
