@@ -2372,10 +2372,27 @@ async def _why_not_resumable(sid: str) -> str | None:
     if sid in _trashing_sids:
         return ("that session is being sent to the Recycle Bin, having been "
                 "moved -- open its copy instead")
-    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)
-    if holder is not None and not (config and getattr(config, "allow_duplicate_session", False)):
+    holder = await _held_by_another(sid)
+    if holder is not None:
         return f"another process (pid {holder.holder_pid}) has that session open"
     return None
+
+
+async def _held_by_another(sid: str) -> Any:
+    """Who else holds session *sid* (proc_guard.find_foreign_session_holder),
+    or None -- for anyone, with ``--allow-duplicate-session``.  Not the hub
+    a ⟳ Restart is replacing: it stops its sessions' CLIs as it leaves, for
+    up to _RESTART_EXIT_DEADLINE after this hub serves, and this hub starts
+    the session's own only once it has gone (SDKBridge.before_connect), so
+    the session is not elsewhere but on its way here."""
+    if config and getattr(config, "allow_duplicate_session", False):
+        return None
+    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)
+    gone = _previous_hub_gone
+    if (holder is not None and _takeover is not None and gone is not None
+            and not gone.is_set() and holder.server_pid == _takeover.old[0]):
+        return None
+    return holder
 
 
 def _refuse_if_trashing(sid: str | None) -> None:
@@ -9111,8 +9128,8 @@ async def _held_elsewhere(ws: WebSocket, sid: str, *, account: str | None,
     holds session *sid*; if so *ws* is sent ``session_elsewhere``, which
     offers to go there.  Resuming it here would only hit DuplicateSessionError
     on connect and park unable to run."""
-    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)
-    if holder is None or (config and getattr(config, "allow_duplicate_session", False)):
+    holder = await _held_by_another(sid)
+    if holder is None:
         return False
     await send_to(ws, {
         "type": "session_elsewhere",

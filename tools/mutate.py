@@ -14885,6 +14885,25 @@ RESTART_HANDOVER_MUTATIONS = [
     ("nothing waits for the old hub",
      "    await _the_old_hub_gone()\n    return await start()\n",
      "    return await start()\n"),
+    ("a session the old hub is still stopping is held elsewhere",
+     "    if (holder is not None and _takeover is not None and gone is not None\n"
+     "            and not gone.is_set() and holder.server_pid == _takeover.old[0]):\n"
+     "        return None\n",
+     ""),
+    ("another hub's CLI is taken for the old hub's",
+     "            and not gone.is_set() and holder.server_pid == _takeover.old[0]):\n",
+     "            and not gone.is_set()):\n"),
+    ("a CLI the old hub left is not elsewhere once it has gone",
+     "            and not gone.is_set() and holder.server_pid == _takeover.old[0]):\n",
+     "            and holder.server_pid == _takeover.old[0]):\n"),
+    ("a session's open asks no notice of the old hub's going",
+     "    holder = await _held_by_another(sid)\n    if holder is None:\n",
+     "    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)\n"
+     "    if holder is None:\n"),
+    ("/resume takes no notice of the old hub's going",
+     "    holder = await _held_by_another(sid)\n    if holder is not None:\n",
+     "    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)\n"
+     "    if holder is not None:\n"),
     ("a bridge starts its CLI with the old hub still there",
      "    br.before_connect = _the_old_hub_gone\n",
      ""),

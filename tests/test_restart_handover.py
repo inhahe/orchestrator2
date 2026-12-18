@@ -780,6 +780,49 @@ def test_a_replacement_starts_its_sessions_once_the_old_hub_has_gone(monkeypatch
     assert "starts its sessions all the same" in caplog.text
 
 
+def test_a_session_the_old_hub_is_still_stopping_is_not_held_elsewhere(monkeypatch):
+    """A tab reloaded onto the replacement opens a session whose CLI the old
+    hub is still stopping -- for up to half a minute after the replacement
+    serves.  Not "open elsewhere", offering a hub on this very port, nor
+    refused to /resume: opened, its CLI starting once the old hub has gone
+    (before_connect).  Another hub's CLI is elsewhere all the same, and so
+    is one left by the old hub once it has gone."""
+    import proc_guard
+    sid, old_pid = "11111111-2222-3333-4444-555555555555", 4242
+    parent = [old_pid]
+    monkeypatch.setattr(proc_guard, "find_foreign_session_holder",
+                        lambda s: proc_guard.ForeignHolder(77, "made up", parent[0], 8431))
+    monkeypatch.setattr(server, "_takeover", types.SimpleNamespace(old=(old_pid, 1.0)))
+    monkeypatch.setattr(server, "config", parse_args([]))
+    monkeypatch.setattr(server, "runtimes", {})
+    monkeypatch.setattr(server, "_trashing_sids", set())
+    sent = []
+
+    async def send_to(ws, msg):
+        sent.append(msg["type"])
+
+    monkeypatch.setattr(server, "send_to", send_to)
+
+    async def held():
+        return (await server._held_elsewhere(None, sid, account=None, cwd=None),
+                await server._why_not_resumable(sid))
+
+    async def go():
+        monkeypatch.setattr(server, "_previous_hub_gone", asyncio.Event())
+        stopping = await held()
+        parent[0] = 99                          # another hub's
+        another = await held()
+        parent[0] = old_pid
+        server._previous_hub_gone.set()
+        return stopping, another, await held()
+
+    stopping, another, gone = asyncio.run(go())
+    assert stopping == (False, None)
+    holds = "another process (pid 77) has that session open"
+    assert another == (True, holds) and gone == (True, holds)
+    assert sent == ["session_elsewhere"] * 2
+
+
 def test_no_hub_but_a_replacement_waits_for_one_before_it(monkeypatch):
     monkeypatch.setattr(server, "_previous_hub_gone", None)
     assert asyncio.run(asyncio.wait_for(server._after_the_old_hub(

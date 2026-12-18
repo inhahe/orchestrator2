@@ -7239,7 +7239,13 @@ draws it):
    waits in `connect` (`SDKBridge.before_connect`, `_the_old_hub_gone`),
    the restores in `_after_the_old_hub`: the old hub's CLIs may be on the
    same sessions until it has stopped them, and a tab that reaches the
-   replacement meanwhile sees "connecting". **A session's queue**
+   replacement meanwhile sees "connecting". A session whose CLI the old
+   hub is still stopping is not held elsewhere (`_held_by_another`, which
+   `_held_elsewhere` and `_why_not_resumable` ask: a holder whose hub is
+   the old one, while it has not gone): opened from the lobby, `/resume`
+   or the picker, it waits with the rest, where it was refused as open in
+   another process -- "go there", to a hub on this very port (Opus
+   review). **A session's queue**
    (`_attach_queue_persistence`, the primary's in the lifespan and any a
    tab opens meanwhile) is neither read nor wired before then: the old hub
    serves the session until it goes -- its turn may end and send the next
