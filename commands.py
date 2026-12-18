@@ -411,6 +411,7 @@ def _cmd_help(_payload: str, _state: State, _config: Config) -> CommandResult:
 
 def _cmd_status(_payload: str, state: State, config: Config) -> CommandResult:
     status = state_to_status_dict(state, config)
+    lan = getattr(hub_external_access, "lan_trust", "on")
     info = {
         "session_id": state.session_id,
         "session_title": state.session_title or "(unnamed)",
@@ -433,6 +434,8 @@ def _cmd_status(_payload: str, state: State, config: Config) -> CommandResult:
         **({"tailscale": "trusted: a Tailscale address reaching this "
                          "machine's own needs no password"}
            if getattr(hub_external_access, "trust_tailscale", False) else {}),
+        # Said only when not the default, like Tailscale's.
+        **({"lan_trust": _LAN_TRUST_SAID[lan]} if lan != "on" else {}),
         "status": status,
     }
     return CommandResult(messages=[_data_msg(info, label="status")])
@@ -457,6 +460,15 @@ class HubExternalAccess(NamedTuple):
     enabled: bool
     warn: str | None
     trust_tailscale: bool
+    lan_trust: str = "on"
+
+
+#: What /status says of each --lan-trust level but the default.
+_LAN_TRUST_SAID = {
+    "loopback": "loopback: only this machine connects with no password; the "
+                "LAN's devices sign in as outside ones do",
+    "off": "off: every browser signs in with the password, this machine's too",
+}
 
 
 #: The hub's, as its middleware enforces it: set once, by

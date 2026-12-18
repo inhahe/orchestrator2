@@ -6621,7 +6621,8 @@ The server binds `0.0.0.0`, so any device on the LAN can reach it.
 `_ExternalAuthMiddleware` in `server.py` classifies each connection as LAN or
 external; external clients require a password (HTTP Basic, which sets a
 sign-in cookie the WebSocket then presents, below; a `?password=` query param
-also works). LAN clients pass without credentials.
+also works). LAN clients pass without credentials, as far as `--lan-trust`
+allows, unless a proxy passed the request on (below).
 
 ### External access is off until you turn it on, with a password
 
@@ -6741,8 +6742,9 @@ both variables, whichever wins, as `ORCH2_AGENT_NAME` and
 `ORCH2_EXTERNAL_ACCESS` and `ORCH2_TRUST_TAILSCALE`, are consumed beside it
 (`_launch_switch`; review, 2026-12-17): inherited, they brought up a hub an
 agent started with this one's settings, the tailnet trusted, or external
-access on with no password. The `Config` carries both as resolved booleans,
-so `_resolve_external_auth` reads no environment at all. Every process the hub starts gets its
+access on with no password. So is `ORCH2_LAN_TRUST` (`_launch_lan_trust`).
+The `Config` carries them resolved, so `_resolve_external_auth` reads no
+environment at all. Every process the hub starts gets its
 environment as it is then, or a copy (`account.child_env`): the SDK merges
 `os.environ` under `options.env` when it starts each session's CLI (and the
 `/btw` fork's), and the CLI passes it on to its hooks, MCP servers and every
@@ -6766,9 +6768,9 @@ path when it came from a file, so the new hub reads it afresh and a password
 changed in the file takes effect at the restart; else
 `ORCH2_EXTERNAL_PASSWORD` with the value. It also removes the variable that
 did not win, so the new hub, reading them in its order, takes the one this
-hub took, and sets `ORCH2_EXTERNAL_ACCESS` and `ORCH2_TRUST_TAILSCALE` to
-what this hub resolved, as their variables are no longer there to inherit
-(`_hand_access_over`). Every other flag goes as it did. A hub given it so hands it on the
+hub took, and sets `ORCH2_EXTERNAL_ACCESS`, `ORCH2_TRUST_TAILSCALE` and
+`ORCH2_LAN_TRUST` to what this hub resolved, as their variables are no
+longer there to inherit (`_hand_access_over`). Every other flag goes as it did. A hub given it so hands it on the
 same way at its own restart.
 
 Which arguments are the flags is `_is_password_flag`'s question, answered as
@@ -6839,8 +6841,10 @@ The hub listens on IPv4 only (`_bind_port("0.0.0.0", ...)`), so the IPv6
 half of the ranges takes effect only if that changes; a phone given the PC's
 Tailscale name falls back from its IPv6 address to the 100.x one. A device
 relayed by a source-NATing subnet router carries the router's LAN address,
-and passes as the LAN does, trusted or not (known-issues.md, "A proxy that
-does not say who its visitor is").
+and passes as the LAN does, trusted or not, unless `--lan-trust loopback`
+(next sections). A connection a proxy passed on is an outside one before the
+tailnet is asked about, so `tailscale serve`'s HTTPS mode needs the
+password.
 
 The decision is part of `ExternalAuthPolicy` (`trust_tailscale`), handed to
 the middleware by `build_app`, said once at startup, and shown by `/status`
@@ -6863,15 +6867,102 @@ port. Once per start, in that line, rather than a line of its own or a
 repeat per connection. `/status` says it too. The README says it at length,
 recommending a VPN (Tailscale, WireGuard) or an HTTPS proxy or tunnel.
 
-A proxy or tunnel can be a trap, which the README spells out. The middleware
-classifies a connection by `scope["client"]`, which uvicorn's
+A proxy or tunnel can be a trap, which the next section closes as far as the
+request allows, and the README spells out.
+
+### A request a proxy passed on is an outside one; `--lan-trust`
+
+A proxy passes its visitors on from its own address: loopback when it runs
+on the hub's machine, a LAN address on another. Until 2026-12-17 the
+middleware judged a connection by `scope["client"]` alone, which uvicorn's
 `ProxyHeadersMiddleware` (on by default; `FORWARDED_ALLOW_IPS` defaults to
-loopback) has already replaced with `X-Forwarded-For`'s address when the peer
-is loopback. A proxy on the machine that sends the header is therefore fine.
-One that sends none, one on another LAN machine, and a source-NATing subnet
-router make every visitor look local, and local visitors pass with no
-password. known-issues.md, "A proxy that does not say who its visitor is lets
-everyone in as local".
+loopback) replaces with `X-Forwarded-For`'s address when the peer is
+loopback. So a proxy on the machine that sent that header left the visitor's
+address to judge; one that sent none (nginx's default), one on another LAN
+machine, and a source-NATing subnet router made every visitor look local,
+and local visitors passed with no password. The user chose, that day, the
+fix below.
+
+**A forwarding header makes a request an outside one**, whatever its
+address (`_forwarding_header`): RFC 7239's `Forwarded`, the `X-Forwarded-*`
+family (by prefix: `-For`, `-Host`, `-Proto`, `-Port`, `-Server` and the
+rest), nginx's `X-Real-IP`, `Via`, `CDN-Loop`, the client-address headers
+of Cloudflare (`CF-*`), Akamai (`True-Client-IP`), Fastly, Azure and others,
+IIS ARR's (`X-ARR-*`), and the identity headers `tailscale serve` adds
+(`Tailscale-*`). It is checked before the address, the tailnet and the local
+token, for sockets as for requests. No browser sends one to a hub it reaches
+itself, and a header can only take trust away, so a forged one costs its
+sender alone. uvicorn's rewrite stays: the visitor's address is what the
+refusal log names, and the header is left in place, so a visitor it names on
+the LAN, or a forged `127.0.0.1`, still came through a proxy. A proxy that
+serves the LAN's devices makes them sign in, once each (the cookie keeps
+them). An extension that adds `X-Forwarded-For` to every request would make
+its browser sign in too.
+
+**`FORWARDED_ALLOW_IPS=*`** (or a `/0` network) lets any client name any
+address in `X-Forwarded-For`. With the rule above that gains it nothing, as
+the header itself makes it an outside one, but the log then names whatever
+it claimed; `_forwarders_trusted_blindly` makes the startup say so, as a
+warning.
+
+**What no request shows** -- a proxy that adds no header -- the user says,
+with `--lan-trust on|loopback|off` / `ORCH2_LAN_TRUST`, else `on`
+(`config._launch_lan_trust`; `_TRUSTED_NETS`):
+
+- `on`: the LAN's private and link-local addresses, and loopback.
+- `loopback`: this machine's alone. For a proxy on another machine that
+  says nothing, a subnet router, or a LAN not trusted.
+- `off`: none. For a proxy or tunnel on this machine that says nothing.
+
+Three levels rather than a list of networks: the cases are these three, a
+list (with exceptions for a router's address) would be one more thing to get
+wrong, and with the sign-in cookie lasting, a LAN device left out signs in
+once. A variable that names none of them is read as `off`, the safest, and
+the startup says so (`lan_trust_problem`): someone setting it meant to trust
+less. The variable is consumed and handed to the next hub, as the switches'
+are. `--trust-tailscale` applies whatever the level: a tailnet connection is
+no proxied one.
+
+**Under `off` the hub itself still needs a way in.** The local browser signs
+in with the password like any other (once), so `off` needs external access on
+with a password; without one every browser is refused, and the startup says
+so as a `SECURITY:` warning. A hub's own launches -- a launch joining it
+(`_probe_hub`'s `/api/whoami`, `_launch_into_hub`'s `/api/session/launch`)
+and a peer hub asking which sessions it runs (`_probe_hub_running`) -- show
+the **local token**: 32 random bytes, kept like the sign-in key
+(`_secret_in`, 0600) in `local-token` in the *default* account's
+`orchestrator2` folder (`session.local_token_path`), not the hub's: a
+launch joining a hub knows its port, not its account, and several accounts'
+hubs serve one user. A hub started with `off` makes it at `build_app`
+(`_local_token`); every launch reads it afresh and sends it, if there is one,
+in `X-Orch2-Local-Token` (`_local_headers`), to any hub: only one started
+with `off` asks for it. It is taken only from loopback and with no
+forwarding header: it never leaves the machine, so one that came from
+elsewhere is no credential (`_local_token_ok`). A wrong one is not a failed
+password: it cannot be guessed, and is no guess at the password. What it
+proves is that the caller can read a file of this user's -- what a proxy's
+visitor cannot. (Another user of the machine who holds the port before the
+hub does could take it from a launch; such a user could use the hub under
+`on` or `loopback` anyway.)
+
+A launch that a hub under `off` refuses (no token, or one made after the hub
+started) is stopped, saying why (`_probe_hub` raises `LaunchRefused` on a 401
+whose challenge is the hub's; `_hub_on`), rather than left to retry for half
+a minute and then serve the session from a hub of its own on another port.
+A script calling the HTTP API gives the password, or the token's header.
+
+**Said where it is refused.** When a connection is an outside one though its
+address is not (`_outside_because`), the page refused for want of a password
+is told why first ("This connection counts as an outside one: it came
+through a proxy (it carries X-Forwarded-For)", or that `--lan-trust`
+leaves its address out), which is also a refused socket's close reason, short
+enough for a close frame; the 401 body says it after "Authentication
+required."; and the refusal log adds it to the reason. The startup says what
+`loopback` and `off` mean, and `/status` gives a `lan_trust` line when it is
+not `on`.
+
+Tests: `tests/test_proxy_trust.py`; mutation targets `proxy-server`,
+`proxy-config`, `proxy-commands`, `proxy-session`.
 
 ### The sign-in cookie: an HMAC under a key the account keeps
 
@@ -7431,7 +7522,9 @@ queued prompts a starting session may adopt (`test_queue_persistence.py`,
 section 6), which sessions the lobby calls running
 (`test_foreign_running_sessions.py`, section 8), external-access policy and the
 auth throttle (`test_external_access_policy.py`, section 9), what the sign-in
-cookie is and where its key is kept (`test_signin_cookie.py`, section 9), that the
+cookie is and where its key is kept (`test_signin_cookie.py`, section 9), that
+a request a proxy passed on is an outside one and what `--lan-trust` lets in
+(`test_proxy_trust.py`, section 9), that the
 self-paced wakeup loop can be stopped from either side
 (`test_loop_control.py`, section 6), that it survives the hub restarting but
 not the session being closed (`test_loops_survive_restart.py`, section 4), what

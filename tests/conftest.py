@@ -74,7 +74,7 @@ def _no_external_access_settings(monkeypatch):
     file, and the rest would find nothing."""
     for var in ("ORCH2_EXTERNAL_ACCESS", "ORCH2_EXTERNAL_PASSWORD",
                 "ORCH2_EXTERNAL_PASSWORD_FILE", "ORCH2_EXTERNAL_PASSWORD_PROBLEM",
-                "ORCH2_TRUST_TAILSCALE"):
+                "ORCH2_TRUST_TAILSCALE", "ORCH2_LAN_TRUST", "FORWARDED_ALLOW_IPS"):
         monkeypatch.delenv(var, raising=False)
 
 

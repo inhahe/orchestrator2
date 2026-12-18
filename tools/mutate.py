@@ -36,6 +36,11 @@ Targets:
   signin-    server.py, commands.py x test_signin_cookie.py
    server/   the sign-in cookie: an HMAC under the account's key, kept in a
    commands  file, of the password's hash; /sign-out-all replaces the key
+  proxy-     server.py, config.py, commands.py, session.py x test_proxy_trust.py
+   server/   a request a proxy passed on is an outside one; --lan-trust
+   config/   says which addresses pass at all, and under off the hub's
+   commands/ own launches show the local token
+   session
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -626,16 +631,16 @@ EXTAUTH_MUTATIONS = [
     ("the misconfiguration is refused but never announced",
      '        return ExternalAuthPolicy(False, None, (\n'
      '            f"external access is ON but {why} — refusing all "\n'
-     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO), trust_tailscale=trust)',
-     '        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)'),
+     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO), **who)',
+     '        return ExternalAuthPolicy(False, None, None, **who)'),
 
     ("a password alone switches external access on",
      "    if not enabled:\n"
-     "        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)\n"
+     "        return ExternalAuthPolicy(False, None, None, **who)\n"
      "    password, why = _configured_password(config)\n",
      "    password, why = _configured_password(config)\n"
      "    if not enabled and password is None:\n"
-     "        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)\n"),
+     "        return ExternalAuthPolicy(False, None, None, **who)\n"),
 
     ("a refused client is not told how to enable it",
      '        self.disabled_message = disabled_message or (\n'
@@ -734,7 +739,7 @@ EXTAUTH_MUTATIONS = [
 
     ("a socket refused for want of a cookie is not logged",
      '                        self._refusals.note(scope, client_ip, "no password "\n'
-     '                                            "and no valid sign-in cookie")',
+     '                                            "and no valid sign-in cookie" + why_too)',
      "                        pass"),
 
     ("the password challenge itself is logged",
@@ -2039,8 +2044,8 @@ FOREIGN_MUTATIONS = [
      "                timeout=None) as resp:"),
 
     ("the probe leaves the machine",
-     '                f"http://127.0.0.1:{port}/api/running",',
-     '                f"http://0.0.0.0:{port}/api/running",'),
+     '                urllib.request.Request(f"http://127.0.0.1:{port}/api/running",',
+     '                urllib.request.Request(f"http://0.0.0.0:{port}/api/running",'),
 
     ("a promoted session is not flagged, so it looks locally attachable",
      '        "foreign": True,',
@@ -12988,7 +12993,7 @@ EXTPASS_SERVER_MUTATIONS = [
 
     ("/status is not told what the hub enforces",
      "    commands.hub_external_access = commands.HubExternalAccess(\n"
-     "        _ext.enabled, _ext.warn, _ext.trust_tailscale)\n",
+     "        _ext.enabled, _ext.warn, _ext.trust_tailscale, _ext.lan_trust)\n",
      ""),
     ("a restart does not know what the hub enforces",
      "    _ext = _external_auth = _resolve_external_auth(config)\n",
@@ -13118,24 +13123,24 @@ TAILSCALE_SERVER_MUTATIONS = [
      '    ipaddress.ip_network("100.0.0.0/8"),\n'),
 
     ("a tailnet connection passes whatever the hub was told",
-     "            or (self.trust_tailscale and _is_tailnet_connection(scope))):\n",
-     "            or _is_tailnet_connection(scope)):\n"),
+     "                    or (self.trust_tailscale and _is_tailnet_connection(scope))\n",
+     "                    or _is_tailnet_connection(scope)\n"),
     ("a trusted tailnet connection is still an outside one",
-     "            or (self.trust_tailscale and _is_tailnet_connection(scope))):\n",
-     "            or False):\n"),
+     "                    or (self.trust_tailscale and _is_tailnet_connection(scope))\n",
+     "                    or False\n"),
 
     ("it is trusted only while external access is on",
      '    trust = getattr(config, "trust_tailscale", False) is True\n',
      '    trust = getattr(config, "trust_tailscale", False) is True and enabled\n'),
     ("a hub with external access off forgets it",
-     "        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)\n",
-     "        return ExternalAuthPolicy(False, None, None)\n"),
+     "        return ExternalAuthPolicy(False, None, None, **who)\n",
+     "        return ExternalAuthPolicy(False, None, None, **{**who, \"trust_tailscale\": False})\n"),
     ("a hub refusing outside clients forgets it",
-     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO), trust_tailscale=trust)\n',
-     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO))\n'),
+     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO), **who)\n',
+     '            "non-LAN connections.\\n" + EXTERNAL_HOWTO), **{**who, "trust_tailscale": False})\n'),
     ("a hub letting outside clients in forgets it",
-     "    return ExternalAuthPolicy(True, password, None, caution, trust)\n",
-     "    return ExternalAuthPolicy(True, password, None, caution)\n"),
+     "    return ExternalAuthPolicy(True, password, None, caution, **who)\n",
+     "    return ExternalAuthPolicy(True, password, None, caution, **{**who, \"trust_tailscale\": False})\n"),
 
     ("the middleware is not told",
      "        app, password=_ext.password, trust_tailscale=_ext.trust_tailscale,\n",
@@ -13261,6 +13266,140 @@ SIGNIN_COMMANDS_MUTATIONS = [
     ("/sign-out-all says it did, and does nothing",
      "    return CommandResult(messages=[_msg(sign_everyone_out())])\n",
      '    return CommandResult(messages=[_msg("Signed every browser out of this hub.")])\n'),
+]
+
+# A request a proxy passed on is an outside one, whatever its address;
+# --lan-trust says which addresses pass at all; under "off" the hub's own
+# launches show the local token; FORWARDED_ALLOW_IPS=* is warned of.
+# tests/test_proxy_trust.py.
+PROXY_SERVER_MUTATIONS = [
+    ("a proxied request from a local address passes (the original bug)",
+     "            if proxy or not (\n",
+     "            if not (\n"),
+    ("no header is taken for a proxy's",
+     "        if name in _FORWARDING_HEADERS or name.startswith(_FORWARDING_PREFIXES):\n",
+     "        if False:\n"),
+    ("only X-Forwarded-For is taken for a proxy's",
+     "        if name in _FORWARDING_HEADERS or name.startswith(_FORWARDING_PREFIXES):\n",
+     '        if name == b"x-forwarded-for":\n'),
+    ("the families are not matched by their beginnings",
+     '_FORWARDING_PREFIXES = (b"x-forwarded", b"cf-", b"x-arr-", b"tailscale-")\n',
+     '_FORWARDING_PREFIXES = (b"x-forwarded-for",)\n'),
+    ("--lan-trust is not enforced",
+     "        self._trusted_nets = _TRUSTED_NETS[lan_trust]\n",
+     "        self._trusted_nets = _PRIVATE_NETS\n"),
+    ("--lan-trust loopback trusts the LAN",
+     '_TRUSTED_NETS = {"on": _PRIVATE_NETS, "loopback": _LOOPBACK_NETS, "off": []}\n',
+     '_TRUSTED_NETS = {"on": _PRIVATE_NETS, "loopback": _PRIVATE_NETS, "off": []}\n'),
+    ("--lan-trust off trusts this machine",
+     '_TRUSTED_NETS = {"on": _PRIVATE_NETS, "loopback": _LOOPBACK_NETS, "off": []}\n',
+     '_TRUSTED_NETS = {"on": _PRIVATE_NETS, "loopback": _LOOPBACK_NETS, "off": _LOOPBACK_NETS}\n'),
+    ("the policy forgets --lan-trust",
+     '           "lan_trust": getattr(config, "lan_trust", "on"),\n',
+     '           "lan_trust": "on",\n'),
+    ("the local token is taken from any address",
+     "                and _ip_in(client_ip, _LOOPBACK_NETS)\n",
+     ""),
+    ("any local token is taken",
+     '                and hmac.compare_digest(headers.get(_LOCAL_TOKEN_KEY, b""),\n'
+     "                                        self._local_token_hex))\n",
+     "                and True)\n"),
+    ("a hub that trusts no address asks no token of its launches",
+     '        local_token=_local_token() if _ext.lan_trust == "off" else None,\n',
+     "        local_token=None,\n"),
+    ("every hub makes a token",
+     '        local_token=_local_token() if _ext.lan_trust == "off" else None,\n',
+     "        local_token=_local_token(),\n"),
+    ("the hub's own requests carry no token",
+     "    return {LOCAL_TOKEN_HEADER: token.hex()} if token else {}\n",
+     "    return {}\n"),
+    ("a launch's probe carries no token",
+     '                urllib.request.Request(f"http://127.0.0.1:{port}/api/whoami",\n'
+     "                                       headers=_local_headers()), timeout=2.0\n",
+     '                urllib.request.Request(f"http://127.0.0.1:{port}/api/whoami",\n'
+     "                                       headers={}), timeout=2.0\n"),
+    ("a peer's question carries no token",
+     "                                       headers=_local_headers()),\n"
+     "                timeout=_HUB_PROBE_TIMEOUT) as resp:\n",
+     "                                       headers={}),\n"
+     "                timeout=_HUB_PROBE_TIMEOUT) as resp:\n"),
+    ("a launch's session carries no token",
+     '            headers={"Content-Type": "application/json", **_local_headers()},\n',
+     '            headers={"Content-Type": "application/json"},\n'),
+    ("a hub that refuses the launch leaves it to start one of its own",
+     "            if exc.code == 401 and 'realm=\"orchestrator2\"' in challenge:\n",
+     "            if False:\n"),
+    ("a launch a hub refused falls over with a traceback",
+     "    except LaunchRefused as exc:\n        _stop_launch(str(exc), dialog=dialog)\n",
+     "    except ImportError as exc:\n        _stop_launch(str(exc), dialog=dialog)\n"),
+    ("a refused visitor is not told it came through a proxy",
+     '                        (f"This connection counts as an outside one: {because}.\\n\\n"\n'
+     '                         if because else "") + self.disabled_message,\n',
+     "                        self.disabled_message,\n"),
+    ("the log does not say why a local address was refused",
+     '                why_too = f"; {because}" if because else ""\n',
+     '                why_too = ""\n'),
+    ("a LAN visitor --lan-trust leaves out is not told why",
+     "        if _is_private_ip(client_ip):\n"
+     '            return (f"--lan-trust {self.lan_trust} lets "\n',
+     "        if False:\n"
+     '            return (f"--lan-trust {self.lan_trust} lets "\n'),
+    ("the next hub trusts what its variable says, not what this one did",
+     '    env[LAN_TRUST_ENV] = getattr(cfg, "lan_trust", "on")\n',
+     ""),
+    ("FORWARDED_ALLOW_IPS=* is not warned of",
+     '        if item == "*":\n            return value\n',
+     ""),
+    ("a network of no prefix is not warned of",
+     "            if item and ipaddress.ip_network(item, strict=False).prefixlen == 0:\n",
+     "            if False:\n"),
+    ("the startup does not say the LAN signs in",
+     '    if policy.lan_trust == "loopback":\n',
+     "    if False:\n"),
+    ("--lan-trust off with no password is not a warning",
+     "        lines.append((logging.WARNING,\n"
+     '                      "SECURITY: --lan-trust off, and external access is "\n',
+     "        lines.append((logging.INFO,\n"
+     '                      "SECURITY: --lan-trust off, and external access is "\n'),
+    ("a variable's typo is not said at startup",
+     "    if policy.lan_trust_problem:\n",
+     "    if False:\n"),
+    ("/status is not told the LAN trust",
+     "        _ext.enabled, _ext.warn, _ext.trust_tailscale, _ext.lan_trust)\n",
+     "        _ext.enabled, _ext.warn, _ext.trust_tailscale)\n"),
+]
+
+PROXY_CONFIG_MUTATIONS = [
+    ("the variable is not read",
+     '    value = (env or "").strip().strip("\\"\'").strip().lower()\n',
+     '    value = ""\n'),
+    ("quotes around the variable count",
+     '    value = (env or "").strip().strip("\\"\'").strip().lower()\n',
+     '    value = (env or "").strip().lower()\n'),
+    ("the flag does not outrank the variable",
+     "    if flag is not None:\n        return flag, None\n",
+     ""),
+    ("a variable that names no level trusts the LAN",
+     '    return "off", (f"{LAN_TRUST_ENV} is {env.strip()!r}, which is none of "\n',
+     '    return "on", (f"{LAN_TRUST_ENV} is {env.strip()!r}, which is none of "\n'),
+    ("the variable is left for everything the hub starts",
+     "    env = os.environ.pop(LAN_TRUST_ENV, None)\n",
+     "    env = os.environ.get(LAN_TRUST_ENV)\n"),
+    ("the flag never reaches the Config",
+     "        lan_trust=lan_trust,\n",
+     ""),
+]
+
+PROXY_COMMANDS_MUTATIONS = [
+    ("/status does not say the LAN trust",
+     '        **({"lan_trust": _LAN_TRUST_SAID[lan]} if lan != "on" else {}),\n',
+     '        **({"lan_trust": _LAN_TRUST_SAID[lan]} if False else {}),\n'),
+]
+
+PROXY_SESSION_MUTATIONS = [
+    ("the local token is one per account, which a joining launch cannot find",
+     '    return _orch2_state_dir(str(default_dir())) / "local-token"\n',
+     '    return _orch2_state_dir() / "local-token"\n'),
 ]
 
 # The suite's failed launches write where it says, never over the record a
@@ -14997,6 +15136,14 @@ TARGETS = {
                       SIGNIN_SERVER_MUTATIONS, "pytest"),
     "signin-commands": ("commands.py", "tests/test_signin_cookie.py",
                         SIGNIN_COMMANDS_MUTATIONS, "pytest"),
+    "proxy-server": ("server.py", "tests/test_proxy_trust.py",
+                     PROXY_SERVER_MUTATIONS, "pytest"),
+    "proxy-config": ("config.py", "tests/test_proxy_trust.py",
+                     PROXY_CONFIG_MUTATIONS, "pytest"),
+    "proxy-commands": ("commands.py", "tests/test_proxy_trust.py",
+                       PROXY_COMMANDS_MUTATIONS, "pytest"),
+    "proxy-session": ("session.py", "tests/test_proxy_trust.py",
+                      PROXY_SESSION_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

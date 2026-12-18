@@ -26,9 +26,9 @@ navigation; from a browser that does not say, one whose `Origin` is not the
 host it asked for. DNS rebinding needs the `Host` checked against the names
 the hub may be reached by, which takes a decision on which names.
 
-## A proxy that does not say who its visitor is lets everyone in as local — OPEN, the user's decision (2026-12-17)
+## A proxy that does not say who its visitor is lets everyone in as local — FIXED: a forwarding header makes a request an outside one, and --lan-trust, the user's choice (2026-12-17)
 
-`_ExternalAuthMiddleware` judges a connection by `scope["client"]`. Before
+`_ExternalAuthMiddleware` judged a connection by `scope["client"]`. Before
 it runs, uvicorn's `ProxyHeadersMiddleware`, on by default in the hub's
 `uvicorn.Config` (`proxy_headers=True`; `FORWARDED_ALLOW_IPS`, read from the
 environment, defaults to `127.0.0.1,::1`), replaces that with the address in
@@ -59,7 +59,18 @@ uvicorn's middleware. Options:
 * Warn at startup when `FORWARDED_ALLOW_IPS` is `*`, or pin it to loopback in
   the hub's `uvicorn.Config`, which takes the LAN-proxy route away.
 
-Recommended: the first, and the warning.
+The user chose the first and the warning, and an explicit opt-out of LAN
+trust for what no request shows. Now a request carrying any header a proxy
+adds (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`, `Via`, `CF-*`,
+`True-Client-IP` and others) is an outside one from any address, loopback
+included, sockets too; `FORWARDED_ALLOW_IPS=*` is warned of at startup; and
+`--lan-trust on|loopback|off` (`ORCH2_LAN_TRUST`) says which addresses pass
+at all: `loopback` for a header-less proxy on another machine or a subnet
+router, `off` for one on this machine. Under `off` every browser signs in,
+this machine's too, and the hub's own launches show a local token kept in
+`~/.claude/orchestrator2/local-token`. design.md §9, "A request a proxy passed
+on is an outside one"; `tests/test_proxy_trust.py`; mutation targets
+`proxy-server`, `proxy-config`, `proxy-commands`, `proxy-session`.
 
 ## The sign-in cookie is a plain hash of the password — FIXED: an HMAC under a key kept in a file, the user's choice (2026-12-17)
 

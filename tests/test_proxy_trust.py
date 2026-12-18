@@ -1,0 +1,447 @@
+"""A proxy must not make an outside visitor look local.
+
+LAN and loopback addresses pass without a password.  A reverse proxy or
+tunnel passes its visitors on from its own address, which is loopback when
+it runs on the hub's machine and a LAN address when it runs on another, so
+until 2026-12-17 everyone it served got in without a password unless it
+named them in ``X-Forwarded-For`` (which uvicorn takes the client's address
+from).  Now:
+
+* A request that carries any header a proxy adds -- ``Forwarded``,
+  ``X-Forwarded-*``, ``X-Real-IP``, ``Via``, ``CF-Connecting-IP``,
+  ``True-Client-IP`` and the like -- is an outside one, whatever address it
+  comes from, socket upgrades too.  A header only ever takes trust away, so a
+  forged one costs its sender alone.
+* ``--lan-trust`` (``ORCH2_LAN_TRUST``) says which addresses pass at all:
+  ``on`` (the default) the LAN and this machine, ``loopback`` this machine
+  alone -- for a proxy on another machine that says nothing of its visitors,
+  or a subnet router that hides them behind its own address -- and ``off``
+  none, for a proxy on this machine that says nothing.  Under ``off`` every
+  browser signs in, this machine's too, and the hub's own launches show it
+  the local token, a file only this machine's user can read.
+* ``FORWARDED_ALLOW_IPS=*`` is warned of at startup.
+
+All passwords here are made up.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import io
+import json
+import logging
+import math
+import os
+import stat
+import sys
+import urllib.error
+import urllib.request
+
+import pytest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import account                                       # noqa: E402
+import commands                                      # noqa: E402
+import server                                        # noqa: E402
+import session                                       # noqa: E402
+from config import parse_args                        # noqa: E402
+from server import _ExternalAuthMiddleware           # noqa: E402
+from tests.test_external_auth import _inner_app      # noqa: E402
+
+PW = "made-up-pw-3"
+LAN, LOOPBACK, PUBLIC = "192.168.1.5", "127.0.0.1", "203.0.113.9"
+PHONE, PC = "100.101.102.103", "100.64.12.34"      # a tailnet peer, this PC
+
+#: Each header a proxy adds, with a value it might give.
+PROXY_HEADERS = [
+    (b"forwarded", b"for=203.0.113.9;proto=https"),
+    (b"x-forwarded-for", b"203.0.113.9"),
+    (b"x-forwarded-host", b"hub.example.org"),
+    (b"x-forwarded-proto", b"https"),
+    (b"x-forwarded-port", b"443"),
+    (b"x-forwarded-server", b"proxy"),
+    (b"x-real-ip", b"203.0.113.9"),
+    (b"via", b"1.1 proxy"),
+    (b"cf-connecting-ip", b"203.0.113.9"),
+    (b"true-client-ip", b"203.0.113.9"),
+    (b"x-client-ip", b"203.0.113.9"),
+    (b"fastly-client-ip", b"203.0.113.9"),
+    (b"cdn-loop", b"cloudflare"),
+    (b"tailscale-user-login", b"someone@example.org"),
+]
+
+
+@pytest.fixture(autouse=True)
+def _tailscale_interface(monkeypatch):
+    """PC is this machine's Tailscale interface's address."""
+    import ipaddress
+    view = server._TailnetView(frozenset({ipaddress.ip_address(PC)}), ())
+    monkeypatch.setattr(server, "_tailnet_view", lambda: view)
+    monkeypatch.setattr(server, "_tailscale_seen",
+                        (-math.inf, server._TailnetView(frozenset(), ())))
+
+
+@pytest.fixture
+def acct(tmp_path):
+    path = tmp_path / "acct"
+    path.mkdir()
+    account.set_hub_account(str(path))
+    return path
+
+
+def _request(mw, ip, headers=(), *, kind="http", local=LAN):
+    """(status or close code, ran, body or close reason) of a request or
+    socket from *ip* reaching this machine at *local*."""
+    scope = {"type": kind, "path": "/", "client": (ip, 50000),
+             "server": (local, 8420), "headers": list(headers),
+             "query_string": b"", "scheme": "ws" if kind == "websocket" else "http"}
+    sent, ran = [], []
+
+    async def app(s, receive, send):
+        ran.append(True)
+        if kind == "http":
+            await _inner_app(s, receive, send)
+
+    async def receive():
+        return ({"type": "websocket.connect"} if kind == "websocket"
+                else {"type": "http.request", "body": b"", "more_body": False})
+
+    async def send(message):
+        sent.append(message)
+
+    mw.app = app
+    asyncio.run(mw(scope, receive, send))
+    for m in sent:
+        if m["type"] == "http.response.start":
+            body = b"".join(x.get("body", b"") for x in sent
+                            if x["type"] == "http.response.body")
+            return m["status"], bool(ran), body.decode("utf-8")
+        if m["type"] == "websocket.close":
+            return m["code"], bool(ran), m["reason"]
+    return None, bool(ran), ""
+
+
+def _basic(password=PW):
+    return [(b"authorization", b"Basic " + base64.b64encode((":" + password).encode()))]
+
+
+def _mw(password=None, **kw):
+    return _ExternalAuthMiddleware(_inner_app, password=password,
+                                   signin_key=b"\5" * 32, **kw)
+
+
+# ---------------------------------------------------------------------------
+# A request a proxy passed on is an outside one
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("kind", ["http", "websocket"])
+@pytest.mark.parametrize("ip", [LAN, LOOPBACK])
+@pytest.mark.parametrize("header", PROXY_HEADERS, ids=lambda h: h[0].decode())
+def test_a_proxied_request_from_a_local_address_is_an_outside_one(header, ip, kind):
+    # External access off: refused, with no password to give.
+    status, ran, _ = _request(_mw(), ip, [header], kind=kind)
+    assert not ran
+    assert status == (401 if kind == "http" else server.WS_CLOSE_DISABLED)
+    # On: asked for the password, and let in with it.
+    status, ran, _ = _request(_mw(PW), ip, [header], kind=kind)
+    assert not ran and status == (401 if kind == "http" else server.WS_CLOSE_SIGN_IN)
+    status, ran, _ = _request(_mw(PW), ip, [header] + _basic(), kind=kind)
+    assert ran
+
+
+@pytest.mark.parametrize("header", PROXY_HEADERS[:3], ids=lambda h: h[0].decode())
+def test_a_proxied_request_from_outside_is_still_an_outside_one(header):
+    assert not _request(_mw(PW), PUBLIC, [header])[1]
+
+
+def test_the_families_of_proxy_headers_are_known():
+    for name in (b"x-forwarded-for", b"x-forwarded-uri", b"x-forwarded",
+                 b"cf-ray", b"x-arr-ssl", b"x-original-forwarded-for"):
+        assert server._forwarding_header({"headers": [(name, b"x")]}), name
+    for name in (b"user-agent", b"cookie", b"x-requested-with", b"origin", b"host",
+                 b"sec-fetch-site", b"x-orch2-local-token"):
+        assert server._forwarding_header({"headers": [(name, b"x")]}) is None, name
+    assert server._forwarding_header(
+        {"headers": [(b"x-forwarded-for", b"x")]}) == "X-Forwarded-For"
+
+
+def test_a_local_request_with_none_still_passes():
+    for ip in (LAN, LOOPBACK):
+        assert _request(_mw(), ip, [(b"user-agent", b"Firefox")])[1]
+
+
+def test_what_uvicorn_already_rewrote_is_still_an_outside_one():
+    """uvicorn takes a loopback proxy's X-Forwarded-For as the client: a
+    visitor it names on the LAN, or a forged 127.0.0.1, still came through
+    the proxy, and the header is still there."""
+    for named in (LAN, LOOPBACK):
+        assert not _request(_mw(PW), named, [(b"x-forwarded-for", named.encode())])[1]
+
+
+def test_a_proxied_tailnet_connection_is_an_outside_one():
+    """tailscale serve passes a tailnet peer on, saying who it is: the
+    tailnet's trust is for a peer reaching the hub itself."""
+    mw = _mw(trust_tailscale=True)
+    assert _request(mw, PHONE, local=PC)[1]
+    assert not _request(mw, PHONE, [(b"x-forwarded-for", PHONE.encode())], local=PC)[1]
+
+
+def test_a_refused_proxied_visitor_is_told_why(caplog):
+    caplog.set_level(logging.INFO, logger="orchestrator2")
+    status, _, body = _request(_mw(), LAN, [(b"x-forwarded-for", b"203.0.113.9")])
+    assert "came through a proxy" in body and "X-Forwarded-For" in body
+    code, _, reason = _request(_mw(), LAN, [(b"via", b"1.1 p")], kind="websocket")
+    assert code == server.WS_CLOSE_DISABLED and "proxy" in reason
+    assert len(reason.encode("utf-8")) <= 123
+    assert any("through a proxy" in r.getMessage() and "Via" in r.getMessage()
+               for r in caplog.records), caplog.text
+
+
+# ---------------------------------------------------------------------------
+# --lan-trust
+# ---------------------------------------------------------------------------
+
+LOCAL_ADDRESSES = {LAN: "lan", "10.1.2.3": "lan", "172.16.0.9": "lan",
+                   "fe80::1": "lan", LOOPBACK: "loopback", "127.0.0.2": "loopback",
+                   "::1": "loopback", PUBLIC: "public"}
+
+
+@pytest.mark.parametrize("trust,lets_in", [
+    ("on", {"lan", "loopback"}),
+    ("loopback", {"loopback"}),
+    ("off", set()),
+])
+@pytest.mark.parametrize("kind", ["http", "websocket"])
+def test_lan_trust_says_who_needs_no_password(trust, lets_in, kind):
+    for ip, where in LOCAL_ADDRESSES.items():
+        assert _request(_mw(lan_trust=trust), ip, kind=kind)[1] is (where in lets_in), (
+            trust, ip)
+        # And whoever it leaves out signs in as anyone outside does.
+        assert _request(_mw(PW, lan_trust=trust), ip, _basic(), kind=kind)[1], (trust, ip)
+
+
+def test_lan_trust_leaves_tailscale_to_its_own_switch():
+    assert _request(_mw(lan_trust="off", trust_tailscale=True), PHONE, local=PC)[1]
+    assert not _request(_mw(lan_trust="off"), PHONE, local=PC)[1]
+
+
+def test_a_left_out_lan_visitor_is_told_why():
+    _, _, body = _request(_mw(lan_trust="loopback"), LAN)
+    assert "--lan-trust loopback" in body
+
+
+@pytest.mark.parametrize("argv,env,trust", [
+    ([], None, "on"),
+    (["--lan-trust", "loopback"], None, "loopback"),
+    (["--lan-trust", "off"], None, "off"),
+    ([], "loopback", "loopback"), ([], "OFF", "off"), ([], " on ", "on"),
+    ([], '"off"', "off"), ([], "", "on"),
+    (["--lan-trust", "on"], "off", "on"),
+])
+def test_the_flag_then_the_variable(monkeypatch, argv, env, trust):
+    if env is not None:
+        monkeypatch.setenv("ORCH2_LAN_TRUST", env)
+    cfg = parse_args(argv)
+    assert (cfg.lan_trust, cfg.lan_trust_problem) == (trust, None)
+    assert "ORCH2_LAN_TRUST" not in os.environ, "inherited by everything it starts"
+    assert server._resolve_external_auth(cfg).lan_trust == trust
+
+
+def test_a_variable_that_says_nothing_known_trusts_nothing(monkeypatch, caplog):
+    """A typo must not leave the LAN trusted by someone who meant to stop
+    that: the safest reading, said at startup."""
+    monkeypatch.setenv("ORCH2_LAN_TRUST", "lopback")
+    cfg = parse_args([])
+    assert cfg.lan_trust == "off" and "lopback" in cfg.lan_trust_problem
+    lines = server._external_auth_report(server._resolve_external_auth(cfg), cfg)
+    assert any(level >= logging.WARNING and "lopback" in line for level, line in lines)
+
+
+def test_a_bad_flag_is_an_error():
+    with pytest.raises(SystemExit):
+        parse_args(["--lan-trust", "lan"])
+
+
+@pytest.mark.parametrize("trust", ["on", "loopback", "off"])
+def test_the_next_hub_trusts_what_this_one_did(monkeypatch, trust):
+    cfg = parse_args(["--lan-trust", trust])
+    env = {"ORCH2_LAN_TRUST": "on"}
+    server._hand_access_over(env, cfg)
+    assert env["ORCH2_LAN_TRUST"] == trust
+    monkeypatch.setenv("ORCH2_LAN_TRUST", env["ORCH2_LAN_TRUST"])
+    assert parse_args([]).lan_trust == trust
+
+
+def _built(monkeypatch, argv, caplog=None):
+    monkeypatch.setattr(commands, "hub_external_access", None)
+    monkeypatch.setattr(server, "_external_auth", None)
+    cfg = parse_args(list(argv))
+    monkeypatch.setattr(server, "config", cfg)
+    return server.build_app(), cfg
+
+
+def test_the_hub_says_what_it_trusts(monkeypatch, caplog, acct):
+    from state import State
+    for argv, says, level in (
+            (["--lan-trust", "loopback"], "only this machine", logging.INFO),
+            (["--lan-trust", "off", "--external-access", "on",
+              "--external-password", PW], "every browser", logging.INFO),
+            (["--lan-trust", "off"], "every browser is refused", logging.WARNING)):
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="orchestrator2"):
+            app, cfg = _built(monkeypatch, argv)
+        said = [r for r in caplog.records if says in r.getMessage()]
+        assert said and said[0].levelno == level, (argv, caplog.text)
+        info = commands._cmd_status("", State(), cfg).messages[0]["data"]
+        assert argv[1] in info["lan_trust"], info
+    caplog.clear()
+    with caplog.at_level(logging.INFO, logger="orchestrator2"):
+        _, cfg = _built(monkeypatch, [])
+    assert "lan_trust" not in commands._cmd_status("", State(), cfg).messages[0]["data"]
+    assert not any("lan-trust" in r.getMessage() for r in caplog.records)
+
+
+# ---------------------------------------------------------------------------
+# --lan-trust off: the hub's own launches show the local token
+# ---------------------------------------------------------------------------
+
+TOKEN = b"\7" * 32
+
+
+def _local(token):
+    return [(b"x-orch2-local-token", token.hex().encode())]
+
+
+@pytest.mark.parametrize("kind", ["http", "websocket"])
+def test_the_local_token_lets_this_machine_in(kind):
+    mw = _mw(lan_trust="off", local_token=TOKEN)
+    assert _request(mw, LOOPBACK, _local(TOKEN), kind=kind)[1]
+    assert not _request(mw, LOOPBACK, kind=kind)[1]
+
+
+def test_the_local_token_is_for_this_machine_alone():
+    mw = _mw(PW, lan_trust="off", local_token=TOKEN)
+    # From another address, or passed on by a proxy, it is no credential.
+    assert not _request(mw, LAN, _local(TOKEN))[1]
+    assert not _request(mw, PUBLIC, _local(TOKEN))[1]
+    assert not _request(mw, LOOPBACK, _local(TOKEN) + [(b"via", b"1.1 p")])[1]
+    # A wrong one is not either -- and is not a guess at the password.
+    assert not _request(mw, LOOPBACK, _local(b"\0" * 32))[1]
+    assert mw._fails == 0
+
+
+def test_without_a_token_nothing_is_a_token():
+    """A hub that keeps none (--lan-trust on or loopback) takes no header for one."""
+    mw = _mw(lan_trust="off")
+    assert not _request(mw, LOOPBACK, [(b"x-orch2-local-token", b"")])[1]
+
+
+def test_a_hub_that_trusts_no_address_makes_the_token(monkeypatch, acct):
+    path = session.local_token_path()
+    assert not path.exists()
+    app, _ = _built(monkeypatch, ["--lan-trust", "off", "--external-access", "on",
+                                  "--external-password", PW])
+    token = server._read_secret(path)
+    assert token and len(token) == 32
+    if os.name == "posix":
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert _request(app, LOOPBACK, _local(token))[1]
+
+
+def test_the_token_is_one_per_user_whatever_the_account(tmp_path):
+    """A launch that joins a hub knows its port, not its account."""
+    paths = set()
+    for name in ("a", "b"):
+        (tmp_path / name).mkdir()
+        account.set_hub_account(str(tmp_path / name))
+        paths.add(session.local_token_path())
+    assert len(paths) == 1
+
+
+def test_a_hub_that_trusts_addresses_makes_none(monkeypatch, acct):
+    for trust in ("on", "loopback"):
+        _built(monkeypatch, ["--lan-trust", trust])
+    assert not session.local_token_path().exists()
+
+
+class _Resp(io.BytesIO):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def _record_requests(monkeypatch, answer):
+    seen = []
+
+    def fake(req, timeout=None):
+        seen.append(req)
+        return _Resp(json.dumps(answer).encode())
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    return seen
+
+
+def test_the_hubs_own_requests_carry_the_token(monkeypatch, acct):
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    monkeypatch.setattr(server, "_hub_probe_cache", {})
+    seen = _record_requests(monkeypatch, {"app": "orchestrator2", "running": [],
+                                          "ok": True, "rid": "s1"})
+    monkeypatch.setattr(server._socket.socket, "connect", lambda self, addr: None)
+    server._probe_hub(8420)
+    server._probe_hub_running(8420)
+    server._launch_into_hub(8420, cwd=str(acct), resume=None, no_continue=False)
+    assert len(seen) == 3
+    for req in seen:
+        assert req.get_header("X-orch2-local-token") == TOKEN.hex(), req.full_url
+
+
+def test_without_a_token_file_they_carry_nothing(monkeypatch, acct):
+    assert server._local_headers() == {}
+
+
+def test_a_hub_that_refuses_the_launch_stops_it(monkeypatch, acct):
+    """Rather than leave it to start a second hub on another port after half
+    a minute of asking."""
+    def refuse(req, timeout=None):
+        raise urllib.error.HTTPError(
+            req.full_url, 401, "Unauthorized",
+            {"WWW-Authenticate": 'Basic realm="orchestrator2", charset="UTF-8"'}, None)
+
+    monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(server._socket.socket, "connect", lambda self, addr: None)
+    with pytest.raises(server.LaunchRefused, match="--lan-trust off"):
+        server._probe_hub(8420)
+    stopped = []
+
+    def stop(message, *, dialog, code=2):
+        stopped.append(message)
+        raise SystemExit(code)
+
+    monkeypatch.setattr(server, "_stop_launch", stop)
+    with pytest.raises(SystemExit):
+        server._hub_on(8420, False)
+    assert stopped and "--standalone" in stopped[0]
+
+
+# ---------------------------------------------------------------------------
+# FORWARDED_ALLOW_IPS=*
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("value,warns", [
+    ("*", True), ("127.0.0.1, *", True), ("0.0.0.0/0", True), ("::/0", True),
+    ("127.0.0.1", False), ("192.168.1.2,127.0.0.1", False), (None, False),
+])
+def test_forwarded_allow_ips_star_is_warned_of(monkeypatch, value, warns):
+    if value is None:
+        monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    else:
+        monkeypatch.setenv("FORWARDED_ALLOW_IPS", value)
+    cfg = parse_args([])
+    lines = server._external_auth_report(server._resolve_external_auth(cfg), cfg)
+    said = [line for level, line in lines
+            if level >= logging.WARNING and "FORWARDED_ALLOW_IPS" in line]
+    assert bool(said) is warns, lines

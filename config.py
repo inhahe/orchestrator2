@@ -201,8 +201,13 @@ DEFAULT_PORT = 8420
 #     (see _launch_external_password for which wins).
 # On + a password  -> allowed.  On + no password -> warned, and kept disabled.
 # Off (the default) -> blocked, quietly; that is the intended state.
-# LAN/loopback clients never need either.
+# LAN/loopback clients need neither, unless --lan-trust says otherwise, or a
+# proxy passed the request on (server._forwarding_header).
 EXTERNAL_ACCESS_CHOICES = ("on", "off")
+#: --lan-trust: which addresses need no password -- the LAN's and this
+#: machine's, this machine's alone, or none.
+LAN_TRUST_CHOICES = ("on", "loopback", "off")
+LAN_TRUST_ENV = "ORCH2_LAN_TRUST"
 EXTERNAL_PASSWORD_ENV = "ORCH2_EXTERNAL_PASSWORD"
 EXTERNAL_PASSWORD_FILE_ENV = "ORCH2_EXTERNAL_PASSWORD_FILE"
 #: Set by a hub for the hub it starts alone: its two variables disagreed
@@ -688,6 +693,11 @@ class Config:
     # A connection from a Tailscale address to this machine's own counts as
     # the LAN (server._is_tailnet_connection; _launch_switch).
     trust_tailscale: bool = False
+    # Which addresses connect without the password, one of LAN_TRUST_CHOICES
+    # (_launch_lan_trust), and why it is "off" when ORCH2_LAN_TRUST named
+    # none of them.
+    lan_trust: str = "on"
+    lan_trust_problem: str | None = None
     # Opening a session whose last turn was cut off finishes that turn by
     # itself.  Off: the tab says it was cut off and waits (see
     # SDKBridge._make_options).  A CLI that dies under a running turn always
@@ -808,6 +818,28 @@ def _launch_switch(flag: bool | None, env_name: str) -> bool:
     if flag is not None:
         return flag
     return (env or "").strip().lower() in ON_WORDS
+
+
+def _launch_lan_trust(flag: str | None) -> tuple[str, str | None]:
+    """``--lan-trust`` as this launch was given it, and why, if it is "off"
+    for a variable that named none of LAN_TRUST_CHOICES: the flag (None: not
+    given), else ``ORCH2_LAN_TRUST``, else "on".  A variable that names
+    none is read as "off", the safest reading: a launch meant to stop
+    trusting the LAN must not trust it for a typo.  Quotes around it are
+    dropped, as cmd's ``set VAR="..."`` keeps them.  The variable is
+    consumed, as the switches' are, and the next hub handed it
+    (server._hand_access_over)."""
+    env = os.environ.pop(LAN_TRUST_ENV, None)
+    if flag is not None:
+        return flag, None
+    value = (env or "").strip().strip("\"'").strip().lower()
+    if not value:
+        return "on", None
+    if value in LAN_TRUST_CHOICES:
+        return value, None
+    return "off", (f"{LAN_TRUST_ENV} is {env.strip()!r}, which is none of "
+                   f"{', '.join(LAN_TRUST_CHOICES)}: no address is trusted, "
+                   "the safest reading")
 
 
 def _parse_labels(pairs: list[str] | None) -> dict[str, str]:
@@ -1495,6 +1527,23 @@ def parse_args(argv: list[str] | None = None) -> Config:
              "other not on the LAN.  Overrides ORCH2_TRUST_TAILSCALE.",
     )
     ap.add_argument(
+        "--lan-trust",
+        choices=LAN_TRUST_CHOICES,
+        default=None,
+        help=(
+            "Which addresses connect with no password: 'on' (the default) the "
+            "LAN's and this machine's; 'loopback' this machine's alone; 'off' "
+            "none -- every browser signs in with the external password, this "
+            "machine's too, and the hub's own launches show it a token only "
+            "your user can read.  A request a proxy passed on (one carrying "
+            "X-Forwarded-For, Forwarded, Via and the like) needs the password "
+            "whatever this says.  For a proxy or tunnel that says nothing of "
+            "its visitors: 'loopback' when it runs on another machine, or for "
+            "a subnet router; 'off' when it runs on this one.  Falls back to "
+            "the ORCH2_LAN_TRUST env var."
+        ),
+    )
+    ap.add_argument(
         "--skip-auto-login",
         action="store_true",
         help=argparse.SUPPRESS,  # internal: --detach child, parent already checked
@@ -1524,6 +1573,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         None if args.external_access is None else args.external_access == "on",
         EXTERNAL_ACCESS_ENV)
     trust_tailscale = _launch_switch(args.trust_tailscale, TRUST_TAILSCALE_ENV)
+    lan_trust, lan_trust_problem = _launch_lan_trust(args.lan_trust)
 
     # --list-models: print available models and exit.  Prefer the live list
     # from the API; fall back to the hardcoded set if it can't be fetched.
@@ -1609,6 +1659,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
         external_password_problem=external_password_problem,
         external_access=external_access,
         trust_tailscale=trust_tailscale,
+        lan_trust=lan_trust,
+        lan_trust_problem=lan_trust_problem,
         resume_interrupted_turn=args.resume_interrupted_turn,
         resume_after_limit=bool(args.resume_after_limit),
         resume_after_limit_given=args.resume_after_limit is not None,

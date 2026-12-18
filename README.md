@@ -253,7 +253,10 @@ Use `localport=<port>` to match a non-default `--port`.
 LAN workflow stays frictionless — and so, with `--trust-tailscale`, do
 connections over your tailnet (below). Connections from any other address
 require a password, entered in the browser's sign-in prompt (leave the username
-blank; only the password is checked).
+blank; only the password is checked). So does a request that came through a
+reverse proxy or tunnel, whatever address it comes from, and `--lan-trust` can
+narrow which addresses pass at all (see *Proxies, tunnels and `--lan-trust`*,
+below).
 
 **External access is off by default, and there is no built-in password.** To
 reach the hub from outside the LAN you must set *both* the switch and a
@@ -287,8 +290,8 @@ program running on the machine. A flag wins over the variables. Giving both
 flags is an error; setting both variables, with no flag to settle it, takes
 neither and refuses outside clients, saying so, as one of them is surely left
 over. The hub
-takes both variables out of its environment as it starts, `ORCH2_EXTERNAL_ACCESS`
-and `ORCH2_TRUST_TAILSCALE` with them, so nothing it runs inherits them: not
+takes both variables out of its environment as it starts, `ORCH2_EXTERNAL_ACCESS`,
+`ORCH2_TRUST_TAILSCALE` and `ORCH2_LAN_TRUST` with them, so nothing it runs inherits them: not
 Claude, not the commands Claude runs, not an MCP server, not another hub one of
 them starts. However it was given, `--detach` and ⟳ Restart pass the
 password to the hub they start without putting it on that hub's command line.
@@ -319,17 +322,51 @@ router and connecting to it directly:
   altogether. See [Reaching the hub from your phone with
   Tailscale](#reaching-the-hub-from-your-phone-with-tailscale).
 - **A reverse proxy or tunnel that adds HTTPS** (Caddy, nginx, Cloudflare
-  Tunnel, ngrok) encrypts the connection, but check how it reaches the hub.
-  Run on the same machine and sending `X-Forwarded-For`, as most do, it is
-  fine: the hub takes the visitor's address from that header and asks for the
-  password as usual. One that sends no such header (nginx, unless you add
-  `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`), or one
-  running on another machine of your LAN, makes every visitor look like the
-  proxy itself, at `127.0.0.1` or a LAN address, and those are let in
-  **without the password**. For a proxy on another machine, name its address
-  in the `FORWARDED_ALLOW_IPS` environment variable when starting the hub, so
-  that its header is believed too (never `*`, which would let anyone claim
-  to be on your LAN).
+  Tunnel, ngrok) encrypts the connection, but check how it reaches the hub:
+  see the next paragraph.
+
+**Proxies, tunnels and `--lan-trust`.** A proxy passes its visitors on from
+its own address: `127.0.0.1` when it runs on the hub's machine, a LAN
+address when it runs on another. Most proxies add a header saying whom they
+passed on (`X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `Via`,
+`CF-Connecting-IP`, `True-Client-IP` and the like), and the hub takes any
+request carrying one for an outside one: it asks for the password, whatever
+address the request comes from. A proxy that serves your LAN devices
+therefore makes them sign in too, once each, as they stay signed in.
+
+A proxy that adds **none** of those headers can't be told from a browser:
+every visitor it passes on looks like the proxy itself, at `127.0.0.1` or a
+LAN address, and is let in **without the password**. The best fix is to make
+it say whom it passes on; for nginx, add
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Where you
+can't, tell the hub which addresses to trust with `--lan-trust` (or
+`ORCH2_LAN_TRUST`):
+
+| Your setup | Use |
+|---|---|
+| Nothing between your devices and the hub, or proxies that send `X-Forwarded-For` | `--lan-trust on`, the default: the LAN and this machine need no password |
+| A proxy on **another** machine of your LAN that sends no such header; a Tailscale *subnet router* (on a NAS or router) that relays devices with its own LAN address; a LAN you don't trust (a shared flat, a dorm, a café) | `--lan-trust loopback`: only this machine needs no password; your LAN devices sign in once each |
+| A proxy or tunnel on **this** machine that sends no such header: nginx's default, `tailscale serve` or `funnel` in TCP mode, an SSH tunnel that publishes the port elsewhere (`ssh -R`) | `--lan-trust off`: no address passes without the password, this machine included |
+
+Under `--lan-trust off`, every browser signs in with the password, this
+machine's too (once, as it stays signed in), so external access must be on
+with a password; the hub warns at startup if it isn't, as it would then let
+no browser in. The hub's own launches on this machine (a `python server.py`
+that joins the running hub, another hub asking which sessions it runs) prove
+they are yours with a token the hub keeps in
+`~/.claude/orchestrator2/local-token`, readable by your user alone, which
+they send in an `X-Orch2-Local-Token` header. A script of your own that calls
+the hub's HTTP API gives the password (`curl -u :<password> ...`) or that
+header. Delete the file and restart the hub to make a new one. `--detach` and
+⟳ Restart keep the setting.
+
+`--trust-tailscale` applies whatever `--lan-trust` says: a connection over
+your tailnet is no proxied one. uvicorn, which serves the hub, takes the
+visitor's address from `X-Forwarded-For` only when the proxy runs on this
+machine (`127.0.0.1`), or on an address you name in the `FORWARDED_ALLOW_IPS`
+environment variable; that address then shows in the hub's log. Never set it
+to `*`: anyone could then name any address, and the hub warns at startup if
+it is.
 
 > Earlier versions shipped a default password of `uncommon11`, used whenever
 > the flag and env var were unset. That made every install reachable from the
@@ -380,8 +417,10 @@ back within 70. A typo sooner than that can still cost a lockout of up to 5
 minutes. Guesses that average slower than one every 5 minutes can't build the
 count up over time. No way of guessing gets more than one try per 5 minutes on
 average, which the lockout's cap allows anyway, so waiting gains a guesser
-nothing. (LAN/loopback always bypasses the throttle, so a
-lockout only affects remote access, and the 5-min cap bounds it.)
+nothing. (An address that needs no password bypasses the throttle, so a
+lockout only affects remote access, and the 5-min cap bounds it. Under
+`--lan-trust off` it affects this machine's browser too, unless it is
+already signed in.)
 
 Only a password that is **presented and wrong** counts as an attempt. A request
 carrying no credentials at all — the first hit on a page, its static assets, a
@@ -461,8 +500,10 @@ address over the Wi-Fi.
 
 Either way, a device that reaches your LAN through a Tailscale *subnet
 router* (on a NAS or a router of your home network) arrives with that
-router's LAN address, and is let in as the LAN is. If you share a subnet
-route, limit who may use it in Tailscale's access controls.
+router's LAN address, and is let in as the LAN is, unless you start the hub
+with `--lan-trust loopback` (see *Proxies, tunnels and `--lan-trust`*, above).
+If you share a subnet route, use that, or limit who may use the route in
+Tailscale's access controls.
 
 Connect to the hub's port directly, as above, at the 100.x address or the
 PC's Tailscale name (the hub listens on IPv4, so a phone that tries the
@@ -472,8 +513,9 @@ the internet. They pass connections on from `127.0.0.1`. In their HTTPS mode
 they say who the visitor is, so the hub asks the password of a tailnet
 device too (`--trust-tailscale` no longer applies) and refuses everyone while
 external access is off. In their TCP mode they say nothing, and every
-visitor is let in without a password, with Funnel anyone on the internet
-(see *The connection is not encrypted*, above, on proxies).
+visitor is let in without a password, with Funnel anyone on the internet,
+unless the hub runs with `--lan-trust off` (see *Proxies, tunnels and
+`--lan-trust`*, above).
 
 ### Choosing a Claude account
 
@@ -718,6 +760,7 @@ The status bar grows a `cli` field once memory approaches the threshold.
 | `--external-password-file PATH` | -- | A file holding the password outside connections must give, read at startup and by ⟳ Restart. Env: `ORCH2_EXTERNAL_PASSWORD_FILE` |
 | `--external-password PW` | -- | The password itself. A command line can be read by every program on the machine: prefer the file. Env: `ORCH2_EXTERNAL_PASSWORD` |
 | `--trust-tailscale` / `--no-trust-tailscale` | off | Let a connection from a Tailscale address to this machine's own Tailscale address in without a password, as from the LAN (see [Reaching the hub from your phone with Tailscale](#reaching-the-hub-from-your-phone-with-tailscale)). Env: `ORCH2_TRUST_TAILSCALE` |
+| `--lan-trust on\|loopback\|off` | on | Which addresses connect without the password: the LAN's and this machine's, this machine's alone, or none. For a proxy, tunnel or subnet router that doesn't say whom it passes on (see *Proxies, tunnels and `--lan-trust`* under [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan)). A request a proxy passed on, saying so, needs the password whatever this says. Env: `ORCH2_LAN_TRUST`; a value it doesn't know is taken as `off`, with a warning |
 | `--session-idle-timeout SECS` | 300 | Seconds a session with zero viewers lingers before teardown (`0` disables) |
 | `--mobile-idle-timeout SECONDS` | `0` | Idle teardown when the last viewer was put to sleep by its browser: a phone or tablet, or a tab whose connection ended without it saying it was leaving (Chrome freezing or discarding it, the computer sleeping, the network dropping). `0` = never — a sleeping viewer is not one who left |
 | `--config-dir PATH` | -- | Override `CLAUDE_CONFIG_DIR` (session/credential storage). Use to run under a different Claude account. Give the full path, or one starting with `~`. A relative path, here or in `CLAUDE_CONFIG_DIR` when this is not given, stops the launch: inside a project, `.claude` is the project's settings folder, which would quietly become a new, empty account |

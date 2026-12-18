@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from account import account_dir, same_account
+from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
     awaits_reply, content_text, format_tool_header, kept_input, sent_input, sent_result,
@@ -101,6 +101,15 @@ def signin_key_path(config_dir: str | None = None) -> Path:
     sign browsers in under (server._signin_key): one per account, so that a
     restart signs nobody out, and a hub of another account has its own."""
     return _orch2_state_dir(config_dir) / "sign-in-key"
+
+
+def local_token_path() -> Path:
+    """Where this machine's user keeps the token a hub's own launches show a
+    hub started with ``--lan-trust off`` (server._local_headers).  One per
+    user, whatever account a hub is on: a launch that joins a hub knows its
+    port, not its account.  It lives in the default account's folder, which
+    every user of Claude Code has."""
+    return _orch2_state_dir(str(default_dir())) / "local-token"
 
 
 def queue_file_for_cwd(cwd: str, session_id: str | None = None,

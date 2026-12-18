@@ -309,8 +309,8 @@ def _fake_urlopen(monkeypatch, answer, *, fail=False):
     import urllib.request
     calls: list[tuple] = []
 
-    def fake(url, timeout=None):
-        calls.append((url, timeout))
+    def fake(req, timeout=None):
+        calls.append((getattr(req, "full_url", req), timeout))
         if fail:
             raise OSError("connection refused")
         return _FakeResp(answer)

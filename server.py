@@ -96,6 +96,7 @@ from config import (
     EXTERNAL_PASSWORD_ENV,
     EXTERNAL_PASSWORD_FILE_ENV,
     EXTERNAL_PASSWORD_PROBLEM_ENV,
+    LAN_TRUST_ENV,
     TRUST_TAILSCALE_ENV,
     WAKEUP_DEFAULT_DELAY,
     WAKEUP_MAX_DELAY,
@@ -143,6 +144,7 @@ from session import (
     load_persisted_queue,
     load_session_compaction,
     load_session_settings,
+    local_token_path,
     moved_ids,
     normalize_path_for_compare,
     note_copy,
@@ -301,8 +303,9 @@ def _detach_child_env(cfg: Config) -> dict[str, str]:
 def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
     """Give a hub this one starts -- a ``--detach`` launch's headless child,
     a ⟳ Restart's replacement -- in *env*, its environment, what *cfg* says
-    of outside clients: external access and Tailscale's trust, on or off, as
-    this hub resolved them (config._launch_switch consumed their variables),
+    of outside clients: external access and Tailscale's trust, on or off, and
+    which addresses it trusts (``--lan-trust``), as this hub resolved them
+    (config._launch_switch and _launch_lan_trust consumed their variables),
     and the external password, and nothing else of it.  The environment is
     the only place the password goes: on the new hub's command line any
     process on the machine could read it, so its flags are left off that
@@ -319,6 +322,7 @@ def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
     for name, on in ((EXTERNAL_ACCESS_ENV, getattr(cfg, "external_access", False)),
                      (TRUST_TAILSCALE_ENV, getattr(cfg, "trust_tailscale", False))):
         env[name] = "on" if on is True else "off"
+    env[LAN_TRUST_ENV] = getattr(cfg, "lan_trust", "on")
     env.pop(EXTERNAL_PASSWORD_ENV, None)
     env.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
     env.pop(EXTERNAL_PASSWORD_PROBLEM_ENV, None)
@@ -1067,9 +1071,10 @@ def _probe_hub_running(port: int) -> dict[str, Any] | None:
     ask", which is different from "asked and it has no sessions" and must stay
     distinguishable: the first is ignorance, the second is knowledge.
 
-    Loopback only, and loopback bypasses the external-auth middleware, so no
-    credentials are involved.  ``urllib`` rather than a new dependency: one
-    tiny GET against 127.0.0.1 does not justify pulling in an HTTP client.
+    Loopback only, which a hub lets in with no password unless it was
+    started with ``--lan-trust off``; for such a hub the request shows the
+    local token (_local_headers).  ``urllib`` rather than a new dependency:
+    one tiny GET against 127.0.0.1 does not justify pulling in an HTTP client.
     """
     now = time.monotonic()
     hit = _hub_probe_cache.get(port)
@@ -1082,7 +1087,8 @@ def _probe_hub_running(port: int) -> dict[str, Any] | None:
     try:
         import urllib.request
         with urllib.request.urlopen(
-                f"http://127.0.0.1:{port}/api/running",
+                urllib.request.Request(f"http://127.0.0.1:{port}/api/running",
+                                       headers=_local_headers()),
                 timeout=_HUB_PROBE_TIMEOUT) as resp:
             body = json.loads(resp.read().decode("utf-8", "replace"))
         result = {m["session_id"]: m for m in body.get("running", [])
@@ -3310,20 +3316,69 @@ def _check_handler(fn: Any, route: str) -> None:
 # LAN-only authentication middleware
 # ---------------------------------------------------------------------------
 #
-# Connections from private/loopback IPs pass through freely.  Connections from
-# public IPs require HTTP Basic Auth, once external access is switched on, with
-# the password _resolve_external_auth settles on (none blocks ALL external
-# access).  This protects the hub from the internet while keeping the LAN
-# workflow frictionless.
+# Connections from private/loopback IPs pass through freely, as --lan-trust
+# allows, unless a proxy passed them on.  Connections from public IPs require
+# HTTP Basic Auth, once external access is switched on, with the password
+# _resolve_external_auth settles on (none blocks ALL external access).  This
+# protects the hub from the internet while keeping the LAN workflow
+# frictionless.
+
+_LOOPBACK_NETS = [
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+]
 
 _PRIVATE_NETS = [
-    ipaddress.ip_network("127.0.0.0/8"),
+    *_LOOPBACK_NETS,
     ipaddress.ip_network("10.0.0.0/8"),
     ipaddress.ip_network("172.16.0.0/12"),
     ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("::1/128"),
     ipaddress.ip_network("fe80::/10"),
 ]
+
+#: The addresses each ``--lan-trust`` level lets in with no password.
+_TRUSTED_NETS = {"on": _PRIVATE_NETS, "loopback": _LOOPBACK_NETS, "off": []}
+
+#: Headers a proxy or tunnel adds to a request it passes on, saying whose it
+#: is or that it passed it on: RFC 7239's Forwarded, nginx's X-Real-IP, RFC
+#: 9110's Via, RFC 8586's CDN-Loop, and the client-address headers of
+#: Akamai, Fastly, Azure and others.  A browser that reaches the hub itself
+#: sends none of them (_forwarding_header).
+_FORWARDING_HEADERS = frozenset({
+    b"forwarded", b"via", b"cdn-loop", b"x-real-ip", b"x-client-ip",
+    b"x-cluster-client-ip", b"client-ip", b"true-client-ip",
+    b"fastly-client-ip", b"x-azure-clientip", b"x-azure-socketip",
+    b"forwarded-for", b"x-original-forwarded-for", b"x-proxyuser-ip",
+})
+#: ...and every header that begins so: X-Forwarded-For, -Host, -Proto and
+#: the rest; Cloudflare's CF-Connecting-IP, CF-Ray and the like; IIS ARR's;
+#: the identity headers ``tailscale serve`` adds.
+_FORWARDING_PREFIXES = (b"x-forwarded", b"cf-", b"x-arr-", b"tailscale-")
+
+#: The header a hub's own launches show it the local token in
+#: (_local_headers), which a hub started with ``--lan-trust off`` asks for.
+LOCAL_TOKEN_HEADER = "X-Orch2-Local-Token"
+_LOCAL_TOKEN_KEY = LOCAL_TOKEN_HEADER.lower().encode("ascii")
+
+
+def _forwarding_header(scope: dict) -> str | None:
+    """The first header of *scope*'s request that a proxy adds
+    (_FORWARDING_HEADERS), named as it is usually written; None if it
+    carries none.
+
+    Such a request is an outside one, whatever address it comes from: a
+    proxy passes on its visitors from its own address, a LAN or loopback
+    one.  uvicorn has already taken the client's address from
+    ``X-Forwarded-For`` when the proxy is one it trusts
+    (``FORWARDED_ALLOW_IPS``, loopback by default), but a visitor that
+    header names on the LAN is still one the proxy passed on, and leaves the
+    header in place.  A header can only take trust away, so a forged one
+    costs its sender alone.  ASGI gives header names in lower case."""
+    for name, _value in scope.get("headers") or ():
+        name = bytes(name)
+        if name in _FORWARDING_HEADERS or name.startswith(_FORWARDING_PREFIXES):
+            return "-".join(p.capitalize() for p in name.decode("latin-1").split("-"))
+    return None
 
 
 #: Tailscale's IPv6 prefix, which no other network uses (_tailnet_view).
@@ -3733,8 +3788,13 @@ class _RefusalLog:
 class _ExternalAuthMiddleware:
     """ASGI middleware: require Basic Auth for non-LAN clients.
 
-    * LAN / loopback → pass through (no credentials needed).  So does a
-      connection between two Tailscale addresses, with *trust_tailscale*.
+    * LAN / loopback → pass through (no credentials needed), as far as
+      *lan_trust* allows: "on" both, "loopback" this machine alone, "off"
+      neither.  So does a connection between two Tailscale addresses, with
+      *trust_tailscale*, and, from this machine, one showing *local_token*:
+      one of the hub's own launches.
+    * A request a proxy passed on (_forwarding_header) is an external one,
+      whatever its address.
     * External + correct password → pass through.
     * External + wrong / missing credentials → 401.
     * ``password is None`` → block ALL external access (no password set).
@@ -3771,8 +3831,9 @@ class _ExternalAuthMiddleware:
     ``_MAX_LOCKOUT`` (``_record_failure``); a sign-in cookie does not clear
     it, being no new success.
     (Trade-off: an attacker can keep the
-    lockout armed and lock out the owner's *remote* access — but LAN/loopback
-    always bypasses the throttle, and the cap keeps any single lockout ≤5 min.)
+    lockout armed and lock out the owner's *remote* access — but an address
+    *lan_trust* lets in always bypasses the throttle, and the cap keeps any
+    single lockout ≤5 min.)
     Password / token comparisons use ``hmac.compare_digest`` so a network
     attacker can't recover the secret via response-timing analysis.
 
@@ -3795,13 +3856,21 @@ class _ExternalAuthMiddleware:
     def __init__(self, app: Any, *, password: str | None,
                  disabled_message: str | None = None,
                  trust_tailscale: bool = False,
-                 signin_key: bytes | None = None) -> None:
+                 signin_key: bytes | None = None,
+                 lan_trust: str = "on",
+                 local_token: bytes | None = None) -> None:
         """*signin_key*: the key the sign-in cookie is made under; None, a
-        key of this middleware's own (a test's), which no other has."""
+        key of this middleware's own (a test's), which no other has.
+        *lan_trust*: one of ``config.LAN_TRUST_CHOICES``.  *local_token*:
+        what a request from this machine may show instead of a password
+        (_local_token); None, nothing."""
         self.app = app
         self.password = password
         # A connection between two Tailscale addresses counts as the LAN's.
         self.trust_tailscale = trust_tailscale
+        self.lan_trust = lan_trust
+        self._trusted_nets = _TRUSTED_NETS[lan_trust]
+        self._local_token_hex = local_token.hex().encode("ascii") if local_token else None
         # Shown to a refused external client when no password is in force.
         # Carries EXTERNAL_HOWTO so someone who reaches the server from outside
         # and gets a wall of "no" is told, on the spot, how to say yes.
@@ -3836,18 +3905,27 @@ class _ExternalAuthMiddleware:
                     "SameSite=Lax").encode())
             client = scope.get("client")
             client_ip = client[0] if client else "127.0.0.1"
-            if not (_is_private_ip(client_ip)
-                    or (self.trust_tailscale and _is_tailnet_connection(scope))):
-                # External connection — check credentials.
+            proxy = _forwarding_header(scope)
+            if proxy or not (
+                    _ip_in(client_ip, self._trusted_nets)
+                    or (self.trust_tailscale and _is_tailnet_connection(scope))
+                    or self._local_token_ok(client_ip, headers)):
+                # External connection — check credentials.  Said why, when
+                # its address alone would not have made it one.
+                because = self._outside_because(client_ip, proxy)
+                why_too = f"; {because}" if because else ""
                 if self.password is None:
                     # No password in force → external access is off (either the
                     # default, or "on" with no password, which is refused).
                     # Don't send a Basic-Auth challenge: it would prompt for a
                     # password that can never work.
-                    self._refusals.note(scope, client_ip, self._disabled_reason)
-                    await self._reject(scope, receive, send,
-                                       self.disabled_message, challenge=False,
-                                       ws_code=WS_CLOSE_DISABLED)
+                    self._refusals.note(scope, client_ip,
+                                        self._disabled_reason + why_too)
+                    await self._reject(
+                        scope, receive, send,
+                        (f"This connection counts as an outside one: {because}.\n\n"
+                         if because else "") + self.disabled_message,
+                        challenge=False, ws_code=WS_CLOSE_DISABLED)
                     return
                 auth = headers.get(b"authorization", b"").decode("utf-8", "replace")
                 qs = (scope.get("query_string") or b"").decode("utf-8", "replace")
@@ -3879,7 +3957,7 @@ class _ExternalAuthMiddleware:
                 retry_after = self._lockout_remaining()
                 if retry_after > 0:
                     self._refusals.note(scope, client_ip, "locked out after "
-                                        "too many wrong passwords")
+                                        "too many wrong passwords" + why_too)
                     await self._reject(
                         scope, receive, send,
                         f"Too many failed password attempts. Try again in "
@@ -3904,15 +3982,18 @@ class _ExternalAuthMiddleware:
                     # it only because by then the cookie existed.
                     if auth or pw_param is not None:
                         self._record_failure()
-                        self._refusals.note(scope, client_ip, "wrong password")
+                        self._refusals.note(scope, client_ip,
+                                            "wrong password" + why_too)
                     elif scope["type"] == "websocket":
                         # A page asking for the password is the challenge
                         # working; a socket with none is a page that signed in
                         # but whose socket cannot.
                         self._refusals.note(scope, client_ip, "no password "
-                                            "and no valid sign-in cookie")
-                    await self._reject(scope, receive, send,
-                                       "Authentication required.")
+                                            "and no valid sign-in cookie" + why_too)
+                    await self._reject(
+                        scope, receive, send, "Authentication required."
+                        + (f"\n\nThis connection counts as an outside one: {because}."
+                           if because else ""))
                     return
                 # Authenticated — forgive all prior failures.
                 self._record_success()
@@ -4012,6 +4093,33 @@ class _ExternalAuthMiddleware:
         if self._signin_value is None:
             return None
         return f"{self.cookie_name(scope or {})}={self._signin_value}"
+
+    def _outside_because(self, client_ip: str, proxy: str | None) -> str | None:
+        """Why a connection from *client_ip* is an outside one when its
+        address is no outside one: a proxy passed it on (*proxy*, the header
+        that says so), or *lan_trust* leaves its LAN or loopback address
+        out.  None for an outside address.  Short: a refused socket's reason
+        holds 123 bytes."""
+        if proxy:
+            return f"it came through a proxy (it carries {proxy})"
+        if _is_private_ip(client_ip):
+            return (f"--lan-trust {self.lan_trust} lets "
+                    + ("only this machine" if self.lan_trust == "loopback"
+                       else "no address")
+                    + " in without the password")
+        return None
+
+    def _local_token_ok(self, client_ip: str, headers: dict) -> bool:
+        """Whether the request, from *client_ip*, which carried *headers*,
+        shows the local token: one of the hub's own launches on this
+        machine (_local_headers).  Only from loopback: the token never
+        leaves the machine, and one that came from elsewhere is no
+        credential.  A wrong one is not counted as a failed password: it
+        cannot be guessed, and is no guess at the password."""
+        return (self._local_token_hex is not None
+                and _ip_in(client_ip, _LOOPBACK_NETS)
+                and hmac.compare_digest(headers.get(_LOCAL_TOKEN_KEY, b""),
+                                        self._local_token_hex))
 
     def _cookie_ok(self, cookie_header: bytes, name: str) -> bool:
         """True when the request carries a valid sign-in cookie, *name*."""
@@ -4119,7 +4227,7 @@ def build_app() -> Any:
     # this module, which in a running hub is __main__ (see
     # hub_external_access).
     commands.hub_external_access = commands.HubExternalAccess(
-        _ext.enabled, _ext.warn, _ext.trust_tailscale)
+        _ext.enabled, _ext.warn, _ext.trust_tailscale, _ext.lan_trust)
     for level, line in _external_auth_report(_ext, config):
         log.log(level, "%s", line)
     global _auth_middleware
@@ -4128,6 +4236,9 @@ def build_app() -> Any:
         # Only a hub that takes a password signs browsers in, and makes the
         # account's key if it has none yet.
         signin_key=_signin_key() if _ext.password is not None else None,
+        lan_trust=_ext.lan_trust,
+        # Only a hub that trusts no address asks its own launches for one.
+        local_token=_local_token() if _ext.lan_trust == "off" else None,
         disabled_message=(
             ("External access is enabled but NO PASSWORD is set, so every "
              "non-LAN connection is refused.\n\n" + EXTERNAL_HOWTO)
@@ -4141,6 +4252,26 @@ def build_app() -> Any:
 
 #: The middleware this hub serves through (build_app); None until it serves.
 _auth_middleware: _ExternalAuthMiddleware | None = None
+
+
+def _local_token() -> bytes:
+    """The token a hub started with ``--lan-trust off`` lets this machine's
+    own launches in by (session.local_token_path), made on first need.  It
+    is what they have that a visitor a proxy on this machine passes on has
+    not: a file only this user can read."""
+    return _secret_in(local_token_path(), "the local token")
+
+
+def _local_headers() -> dict[str, str]:
+    """The header a request to a hub on this machine carries to show it
+    comes from this machine's user: the local token (_local_token), if one
+    has been made; else none.  Read afresh each time: a hub started with
+    ``--lan-trust off`` may have made it since."""
+    try:
+        token = _read_secret(local_token_path())
+    except OSError:
+        token = None
+    return {LOCAL_TOKEN_HEADER: token.hex()} if token else {}
 
 
 def _sign_everyone_out() -> str:
@@ -4203,6 +4334,8 @@ class ExternalAuthPolicy(NamedTuple):
     the intended default and must not nag.  *caution* is said of a password in
     force that is kept unsafely (_password_file_caution).  *trust_tailscale*:
     a connection between two Tailscale addresses passes as the LAN's do.
+    *lan_trust*: which addresses pass with no password (``--lan-trust``),
+    and *lan_trust_problem* why it is "off" for a variable that named none.
     """
 
     enabled: bool
@@ -4210,6 +4343,8 @@ class ExternalAuthPolicy(NamedTuple):
     warn: str | None
     caution: str | None = None
     trust_tailscale: bool = False
+    lan_trust: str = "on"
+    lan_trust_problem: str | None = None
 
 
 #: The policy this hub serves with (build_app); None until it serves.
@@ -4241,8 +4376,8 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
       shut.
 
     Whether a connection between two Tailscale addresses counts as the LAN's
-    (``--trust-tailscale``) rides along, whatever the switch says, as the
-    LAN's pass whatever it says.
+    (``--trust-tailscale``) and which addresses count as the LAN
+    (``--lan-trust``) ride along, whatever the switch says.
 
     Called at startup, once a process: by build_app, whose result is what
     ``/status`` reports rather than a second reading of a file that may have
@@ -4250,20 +4385,23 @@ def _resolve_external_auth(config: Config | None) -> ExternalAuthPolicy:
     """
     enabled = getattr(config, "external_access", False) is True
     trust = getattr(config, "trust_tailscale", False) is True
+    who = {"trust_tailscale": trust,
+           "lan_trust": getattr(config, "lan_trust", "on"),
+           "lan_trust_problem": getattr(config, "lan_trust_problem", None)}
 
     if not enabled:
-        return ExternalAuthPolicy(False, None, None, trust_tailscale=trust)
+        return ExternalAuthPolicy(False, None, None, **who)
     password, why = _configured_password(config)
     if password is None:
         return ExternalAuthPolicy(False, None, (
             f"external access is ON but {why} — refusing all "
-            "non-LAN connections.\n" + EXTERNAL_HOWTO), trust_tailscale=trust)
+            "non-LAN connections.\n" + EXTERNAL_HOWTO), **who)
     path = getattr(config, "external_password_file", None)
     caution = None
     if path and os.name == "posix":
         with contextlib.suppress(OSError):      # gone since: nothing to say
             caution = _password_file_caution(path, os.stat(path).st_mode)
-    return ExternalAuthPolicy(True, password, None, caution, trust)
+    return ExternalAuthPolicy(True, password, None, caution, **who)
 
 
 def _configured_password(config: Config | None) -> tuple[str | None, str]:
@@ -4351,7 +4489,8 @@ def _external_auth_report(policy: ExternalAuthPolicy,
     (logging level, line): which of the three states it is in -- silence is
     how an operator ends up believing remote access works when it doesn't,
     or, far worse, not noticing that it does -- what is unsafe about its
-    password file, and what it trusts of Tailscale.  *policy* is what
+    password file, which addresses it trusts (``--lan-trust``, Tailscale), and
+    a uvicorn that believes anyone's ``X-Forwarded-For``.  *policy* is what
     _resolve_external_auth made of *cfg*.  build_app logs the lines; a
     ``--detach`` launch prints the warnings in its own terminal
     (_external_auth_notes)."""
@@ -4368,6 +4507,34 @@ def _external_auth_report(policy: ExternalAuthPolicy,
                       + EXTERNAL_HOWTO.replace("\n", " ")))
     if policy.caution:
         lines.append((logging.WARNING, f"SECURITY: {policy.caution}"))
+    if policy.lan_trust_problem:
+        lines.append((logging.WARNING, f"SECURITY: {policy.lan_trust_problem}"))
+    if policy.lan_trust == "loopback":
+        lines.append((logging.INFO,
+                      "LAN trust: loopback (--lan-trust loopback): only this "
+                      "machine connects with no password; the LAN's devices "
+                      "sign in as outside ones do"))
+    elif policy.lan_trust == "off" and policy.enabled:
+        lines.append((logging.INFO,
+                      "LAN trust: off (--lan-trust off): every browser signs in "
+                      "with the password, this machine's too; this machine's "
+                      f"own launches show the local token in {local_token_path()}"))
+    elif policy.lan_trust == "off":
+        lines.append((logging.WARNING,
+                      "SECURITY: --lan-trust off, and external access is "
+                      + ("refused" if policy.warn else "off")
+                      + ": every browser is refused, this machine's too, as none "
+                      "can give a password. Give one: --external-access on "
+                      "--external-password-file \"<file>\""))
+    allow = _forwarders_trusted_blindly()
+    if allow:
+        lines.append((logging.WARNING,
+                      f"FORWARDED_ALLOW_IPS is {allow!r}, which trusts every "
+                      "address: uvicorn takes any client's word for its own "
+                      "address (X-Forwarded-For). The hub asks such a request "
+                      "for the password all the same, as one a proxy passed on, "
+                      "but its log names whatever address the client claimed. "
+                      "Name your proxy's address instead"))
     if policy.trust_tailscale:
         own = sorted(str(a) for a in _tailnet_view().own)
         if own:
@@ -4382,6 +4549,22 @@ def _external_auth_report(policy: ExternalAuthPolicy,
                           "has no Tailscale address yet: until Tailscale is up, a "
                           "tailnet connection is an outside one"))
     return lines
+
+
+def _forwarders_trusted_blindly() -> str | None:
+    """``FORWARDED_ALLOW_IPS``, which uvicorn reads from the hub's
+    environment (its ``proxy_headers`` are on), when it trusts every
+    address's ``X-Forwarded-For`` -- ``*``, or a network of no prefix;
+    else None."""
+    value = os.environ.get("FORWARDED_ALLOW_IPS")
+    for item in (value or "").split(","):
+        item = item.strip()
+        if item == "*":
+            return value
+        with contextlib.suppress(ValueError):
+            if item and ipaddress.ip_network(item, strict=False).prefixlen == 0:
+                return value
+    return None
 
 
 def _external_auth_notes(cfg: Config) -> list[str]:
@@ -8683,7 +8866,14 @@ def _probe_hub(port: int) -> dict | None:
     is blocked, so if nothing is listening we bail immediately instead of
     burning three HTTP timeouts (a closed port can *time out* rather than refuse
     on some Windows firewall configurations).
+
+    The request shows the local token (_local_headers), which a hub started
+    with ``--lan-trust off`` asks of a launch.  Such a hub that refuses this
+    launch raises LaunchRefused: left to start a hub of its own, the launch
+    would ask for half a minute (main) and then serve the user's next
+    session on another port.
     """
+    import urllib.error
     import urllib.request
 
     # Is anything listening at all?  (Loopback connect is instant for a live
@@ -8701,7 +8891,8 @@ def _probe_hub(port: int) -> dict | None:
     for _attempt in range(3):
         try:
             with urllib.request.urlopen(
-                f"http://127.0.0.1:{port}/api/whoami", timeout=2.0
+                urllib.request.Request(f"http://127.0.0.1:{port}/api/whoami",
+                                       headers=_local_headers()), timeout=2.0
             ) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
             if not isinstance(data, dict) or data.get("app") != "orchestrator2":
@@ -8723,11 +8914,32 @@ def _probe_hub(port: int) -> dict | None:
                          port, theirs, ours)
                 return None
             return data
+        except urllib.error.HTTPError as exc:
+            challenge = (exc.headers or {}).get("WWW-Authenticate") or ""
+            if exc.code == 401 and 'realm="orchestrator2"' in challenge:
+                raise LaunchRefused(
+                    f"The orchestrator2 hub on port {port} asks this launch for "
+                    "a password: it was started with --lan-trust off, and this "
+                    f"launch has no local token it takes ({local_token_path()} "
+                    "is missing, unreadable, or newer than that hub). Restart "
+                    "that hub, which takes the token as it is now, or start this "
+                    "launch with --standalone to run a hub of its own.") from exc
+            last_exc = exc
         except Exception as exc:
             last_exc = exc
     if last_exc is not None:
         log.info("hub probe on port %d gave up after retries: %s", port, last_exc)
     return None
+
+
+def _hub_on(port: int, dialog: bool) -> bool:
+    """Whether a hub this launch may join serves *port* (_probe_hub).  One
+    that refuses the launch stops it, saying why (in a dialog too, with
+    *dialog*), rather than leave it to start a hub of its own beside."""
+    try:
+        return _probe_hub(port) is not None
+    except LaunchRefused as exc:
+        _stop_launch(str(exc), dialog=dialog)
 
 
 _UUID_RE = re.compile(
@@ -9135,7 +9347,7 @@ def _launch_into_hub(
         req = urllib.request.Request(
             f"http://127.0.0.1:{port}/api/session/launch",
             data=payload, method="POST",
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **_local_headers()},
         )
         with urllib.request.urlopen(req, timeout=60) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
@@ -9939,7 +10151,7 @@ def main() -> None:
     if (not config.standalone
             and not config.wait_port
             and config.resume != _PICKER_SENTINEL
-            and _probe_hub(config.port) is not None):
+            and _hub_on(config.port, config.open_browser)):
         try:
             rid = _launch_into_hub(
                 config.port,
@@ -10129,7 +10341,7 @@ def main() -> None:
             deadline = _time.monotonic() + 30.0
             rid = None
             while _time.monotonic() < deadline:
-                if _probe_hub(config.port) is not None:
+                if _hub_on(config.port, config.open_browser):
                     try:
                         rid = _launch_into_hub(
                             config.port, **_hub_launch_kwargs(config, join_account))

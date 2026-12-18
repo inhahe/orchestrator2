@@ -97,7 +97,8 @@ def test_both_variables_at_once_refuse_outside_clients(monkeypatch, tmp_path):
 def test_but_not_a_launch_for_the_lan(monkeypatch, tmp_path):
     """Left in a user's environment, the conflict would otherwise stop every
     launch: the LAN's, a joining one, one an agent makes."""
-    assert _both_variables(monkeypatch, tmp_path, []) == (False, None, None, None, False)
+    assert _both_variables(monkeypatch, tmp_path, []) == server.ExternalAuthPolicy(
+        False, None, None)
 
 
 def test_a_flag_settles_the_conflict(monkeypatch, tmp_path):
@@ -224,7 +225,7 @@ def test_a_file_is_not_read_while_access_is_off(tmp_path):
     """Off is the intended state and must not nag, whatever file is named."""
     p = server._resolve_external_auth(parse_args(
         ["--external-password-file", str(tmp_path / "missing.txt")]))
-    assert p == (False, None, None, None, False)
+    assert p == server.ExternalAuthPolicy(False, None, None)
 
 
 def test_the_files_password_lets_its_owner_in(tmp_path):
@@ -526,7 +527,7 @@ def _as_the_new_hub(monkeypatch, argv, env):
     serves with."""
     for name in ("ORCH2_EXTERNAL_PASSWORD", "ORCH2_EXTERNAL_PASSWORD_FILE",
                  "ORCH2_EXTERNAL_PASSWORD_PROBLEM",
-                 "ORCH2_EXTERNAL_ACCESS", "ORCH2_TRUST_TAILSCALE"):
+                 "ORCH2_EXTERNAL_ACCESS", "ORCH2_TRUST_TAILSCALE", "ORCH2_LAN_TRUST"):
         if name in env:
             monkeypatch.setenv(name, env[name])
         else:
@@ -630,16 +631,19 @@ def test_the_next_hub_is_given_one_of_them_and_only_that():
     import dataclasses
     stale = {"ORCH2_EXTERNAL_PASSWORD": OTHER, "ORCH2_EXTERNAL_PASSWORD_FILE": "/old",
              "ORCH2_EXTERNAL_ACCESS": "on", "ORCH2_TRUST_TAILSCALE": "on",
-             "KEEP": "1"}
+             "ORCH2_LAN_TRUST": "loopback", "KEEP": "1"}
     base = parse_args([])
-    off = {"ORCH2_EXTERNAL_ACCESS": "off", "ORCH2_TRUST_TAILSCALE": "off"}
+    off = {"ORCH2_EXTERNAL_ACCESS": "off", "ORCH2_TRUST_TAILSCALE": "off",
+           "ORCH2_LAN_TRUST": "on"}
     for cfg, want in (
             (dataclasses.replace(base, external_password_file="/f"),
              {**off, "ORCH2_EXTERNAL_PASSWORD_FILE": "/f"}),
             (dataclasses.replace(base, external_password=PW),
              {**off, "ORCH2_EXTERNAL_PASSWORD": PW}),
-            (dataclasses.replace(base, external_access=True, trust_tailscale=True),
-             {"ORCH2_EXTERNAL_ACCESS": "on", "ORCH2_TRUST_TAILSCALE": "on"}),
+            (dataclasses.replace(base, external_access=True, trust_tailscale=True,
+                                 lan_trust="off"),
+             {"ORCH2_EXTERNAL_ACCESS": "on", "ORCH2_TRUST_TAILSCALE": "on",
+              "ORCH2_LAN_TRUST": "off"}),
             (base, off)):
         env = dict(stale)
         server._hand_access_over(env, cfg)
