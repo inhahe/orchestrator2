@@ -10715,8 +10715,7 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
     then: a launch joins the hub there, refuses to start, or moves to a port
     the system picks (_port_for_launch); a restart's replacement or a
     ``--detach`` launch's child stops (main), as the port is the one it was
-    started for.  Until 2026-12-18 this picked a free port itself, and so a
-    restart's replacement, finding the port held, served one nobody knew.
+    started for.
 
     On Windows, ``SO_REUSEADDR`` silently allows multiple processes to
     bind the same port — the OS then routes connections unpredictably.

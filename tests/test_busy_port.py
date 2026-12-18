@@ -262,8 +262,7 @@ def test_a_detach_launch_given_port_0_hands_its_child_the_port_picked(monkeypatc
 def test_a_restart_replacement_whose_port_is_held_stops_and_never_moves(monkeypatch,
                                                                         tmp_path, capsys):
     """Held after the old hub's exit, as long as it waits: it stops, saying
-    so, rather than serve a port nobody knows (until 2026-12-18 it took one
-    the system picked)."""
+    so, rather than serve a port the system picks, which nobody knows."""
     bind, asked = _held(8431)
     monkeypatch.delenv(server.HANDED_SOCKETS_ENV, raising=False)
     ended = _launch(monkeypatch, tmp_path, ["--wait-port", "--port", "8431"], bind=bind)
