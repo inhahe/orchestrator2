@@ -1,8 +1,7 @@
 /* The page an address's ?resume=<id> or ?cwd=<dir> opens: it says what the
  * address asks -- that the hub switch its own session -- and does it only
- * when the user says so, by a POST of /api/switch.  A GET of that address
- * once did it at once, and any web page can send a browser to an address
- * (server.index).
+ * when the user says so, by a POST of /api/switch.  Any web page can send a
+ * browser to an address, so opening one sets nothing going (server.index).
  *
  * What the address holds is shown as text, never as markup: it is whatever
  * the link's author wrote. */

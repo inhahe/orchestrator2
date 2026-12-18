@@ -239,7 +239,8 @@ def test_requests_that_come_together_share_one_lookup(monkeypatch):
     assert len(calls) == 1
 
 
-def test_a_lookup_too_slow_refuses_the_request_and_counts_when_done(monkeypatch):
+def test_a_lookup_too_slow_asks_to_try_again_and_counts_when_done(monkeypatch):
+    """The name may be one it will find: told to try again, not refused."""
     import threading
     release = threading.Event()
 
@@ -259,7 +260,67 @@ def test_a_lookup_too_slow_refuses_the_request_and_counts_when_done(monkeypatch)
         return first, await names.misaddressed({b"host": b"mypc"})
 
     first, then = asyncio.run(go())
-    assert first == "Host: mypc" and then is None
+    assert first == ("Host: mypc", True) and then is None
+
+
+def test_a_request_while_the_names_are_looked_up_is_told_to_try_again(monkeypatch):
+    """A 503 a page retries, or a socket closed with 1013, which app.js
+    takes for a dropped connection and retries -- not 4421, which it never
+    retries."""
+    import threading
+    release = threading.Event()
+    monkeypatch.setattr(server, "_machine_host_names", lambda: release.wait(5) and MINE)
+    monkeypatch.setattr(server, "_HOST_LOOKUP_WAIT", 0.05)
+    try:
+        status, ran, body = _request(_mw(), b"mypc:8420")
+        assert (status, ran) == (503, False) and "Try again" in body
+        code, ran, _ = _request(_mw(), b"mypc:8420", kind="websocket")
+        assert (code, ran) == (1013, False)
+    finally:
+        release.set()
+    app_js = (server.STATIC_DIR / "app.js").read_text(encoding="utf-8")
+    assert "1013:" not in app_js.split("const HUB_REFUSALS = {")[1].split("};")[0]
+
+
+def test_the_hub_looks_its_names_up_as_it_starts(monkeypatch):
+    """So that tabs reconnecting after a restart, by the machine's name, do
+    not each wait on a lookup."""
+    from config import parse_args
+    import proc_guard
+    started = []
+
+    class Names(_HostNames):
+        def start_lookup(self):
+            started.append(True)
+
+    mw = _ExternalAuthMiddleware(_inner_app, password=None, host_names=Names())
+    monkeypatch.setattr(server, "_auth_middleware", mw)
+
+    async def inert(*_a, **_k):
+        pass
+
+    for name in ("_status_ticker", "_resurrect_scheduled_wakeups", "_restore_limit_resumes",
+                 "_model_cache_loop", "_deferred_bridge_startup", "_broadcast_shutdown",
+                 "_finish_interrupted_deletions"):
+        monkeypatch.setattr(server, name, inert)
+    monkeypatch.setattr(server, "_recent_disk_sessions", lambda: [])
+    monkeypatch.setattr(server, "_attach_queue_persistence", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_launch_settings_to_state", lambda *a, **k: None)
+    monkeypatch.setattr(server, "_seed_primary_session", lambda c: (c, None, None))
+    monkeypatch.setattr(proc_guard, "install_process_reaper", lambda: None)
+    for name in ("config", "state", "theme", "bridge", "_default_runtime", "_ticker_task",
+                 "_model_task", "_picker_mode", "_pending_resume_id", "_loop_watchdog"):
+        monkeypatch.setattr(server, name, getattr(server, name, None))
+    monkeypatch.setattr(server, "config", parse_args([]))
+    monkeypatch.setattr(server, "runtimes", {})
+
+    async def go():
+        async with server.lifespan(None):
+            for _ in range(5):
+                await asyncio.sleep(0)
+
+    asyncio.run(go())
+    assert started == [True]
 
 
 def test_a_lookup_that_fails_lets_in_nothing_new(monkeypatch, caplog):
@@ -334,8 +395,13 @@ def test_no_tailscale_names_without_tailscale(monkeypatch, outcome):
     ("hub.example.org:8443", "hub.example.org"),
     ("https://hub.example.org:8443/", "hub.example.org"),
     ("[::1]", "::1"),
+    ("::1", "::1"),                             # as the next hub is handed it
+    ("[fe80::1]:8420", "fe80::1"),
     ("10.0.0.2", "10.0.0.2"),
-    ("bücher.example", "xn--bcher-kva.example"),
+    ("xn--fa-hia.example", "xn--fa-hia.example"),
+    # IDNA 2008, which browsers use, makes faß xn--fa-hia; Python's codec
+    # would make it fass.  The ASCII form is asked for instead.
+    ("faß.example", None),
     ("*", None), ("*.example.org", None), ("", None), ("a b", None),
     ("user@hub.example.org", None), ("hub.example.org/path", None),
 ])
@@ -373,9 +439,25 @@ def test_the_next_hub_is_handed_the_names(monkeypatch):
         monkeypatch.setenv(name, value)
     assert parse_args([]).allowed_hosts == ("hub.example.org",)
     # A hub with none hands on none, whatever its environment held.
-    env = {"ORCH2_ALLOWED_HOSTS": "stale.example"}
+    env = {"ORCH2_ALLOWED_HOSTS": "stale.example", "ORCH2_ALLOWED_HOSTS_PROBLEM": "stale"}
     server._hand_access_over(env, parse_args([]))
-    assert "ORCH2_ALLOWED_HOSTS" not in env
+    assert "ORCH2_ALLOWED_HOSTS" not in env and "ORCH2_ALLOWED_HOSTS_PROBLEM" not in env
+
+
+def test_the_next_hub_says_what_the_variable_left_out_too(monkeypatch):
+    """A --detach child's or a restart's startup, whose log may be the only
+    one read, says it as the first hub's did."""
+    monkeypatch.setenv("ORCH2_ALLOWED_HOSTS", "hub.example.org, *.bad")
+    cfg = parse_args([])
+    env = {}
+    server._hand_access_over(env, cfg)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    child = parse_args([])
+    assert child.allowed_hosts == ("hub.example.org",)
+    assert child.allowed_hosts_problem == cfg.allowed_hosts_problem
+    assert "*.bad" in child.allowed_hosts_problem
+    assert "ORCH2_ALLOWED_HOSTS_PROBLEM" not in os.environ, "inherited by everything"
 
 
 @pytest.fixture

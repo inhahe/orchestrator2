@@ -42,6 +42,28 @@ it. design.md §9, "Every hub holds the local token" and "A launch sends
 nothing to a hub that has not proved it holds the token";
 `tests/test_proxy_trust.py`; mutation target `proxy-server`.
 
+## The local token is a bearer secret, sent on a connection the proof does not cover — OPEN, needs the user's decision (2026-12-17)
+
+Found by the Opus review of the batch that made every hub prove itself.
+`_hub_urlopen` checks the hub's proof on the challenge's connection, then
+sends the request on a new one, which nothing checks. Under `--lan-trust
+off` that request carries the token itself (`X-Orch2-Local-Token`), the
+credential the hub lets this machine's launches in by. Should the hub exit
+between the two connections and another user's program take the port in
+that moment, it gets the launch's body and the token, and with the token
+it can prove itself to every later launch of the user's until the file is
+replaced. (Under `on` and `loopback` the token is no longer sent at all,
+since that review; the body would be.) Nothing a third party can do starts
+that window: a hub exits by itself (⟳ Restart, auto-shutdown).
+
+Options: send both requests on one kept-alive connection (`http.client`,
+which `_local_urlopen`'s seam and the suite's stand-ins would follow), so
+that what proved itself is what gets the body; or make the token
+proof-of-possession -- the hub's refusal carries a nonce of its own, and the
+launch answers with an HMAC of it rather than the token -- which changes
+what an older launch can show a newer hub under `off`. Either is a change to
+the hub-to-launch protocol the user would choose.
+
 ## A program that takes the hub's port while no hub holds it is talked to by the browser — OPEN, needs the user's decision (2026-12-17)
 
 Left over from the entry above. A launch now sends nothing to a listener on

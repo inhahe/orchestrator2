@@ -12,6 +12,7 @@ Everything here is made up.
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import sys
@@ -73,7 +74,7 @@ def test_the_splash_proves_it_holds_the_token(splash):
 def test_the_splash_is_what_it_was_otherwise(splash):
     for headers in ({}, {server.LOCAL_CHALLENGE_HEADER: "not of a launch's form"}):
         status, got, body = _get(splash, "/api/whoami", headers)
-        assert (status, body) == (503, b'{"ready": false}')
+        assert status == 503 and json.loads(body) == {"ready": False, "pid": os.getpid()}
         assert got.get(server.LOCAL_PROOF_HEADER) is None, headers
     status, _, body = _get(splash, "/?rid=default")
     assert status == 200 and b"<" in body
@@ -81,7 +82,15 @@ def test_the_splash_is_what_it_was_otherwise(splash):
 
 def test_the_launch_takes_its_child_for_serving(splash, monkeypatch):
     monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
-    assert server._detached_child_serving(splash)
+    assert server._detached_child_serving(splash, os.getpid())
+
+
+def test_nor_another_launchs_child(splash, monkeypatch):
+    """Two launches let the same free port go at once: one child takes it,
+    the other a random one.  The first child's proof is good -- it is the
+    user's -- but it is not the second launch's."""
+    monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
+    assert not server._detached_child_serving(splash, os.getpid() + 1)
 
 
 def test_nor_a_program_that_took_the_port(monkeypatch):
@@ -104,29 +113,31 @@ def test_nor_a_program_that_took_the_port(monkeypatch):
     threading.Thread(target=squatter.serve_forever, daemon=True).start()
     monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
     try:
-        assert not server._detached_child_serving(squatter.server_address[1])
+        assert not server._detached_child_serving(squatter.server_address[1], 1)
     finally:
         squatter.shutdown()
         squatter.server_close()
 
 
-def test_nor_a_port_nothing_listens_on():
+def test_nor_a_port_nothing_listens_on(monkeypatch):
+    monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
     sock.close()
-    assert not server._detached_child_serving(port)
+    assert not server._detached_child_serving(port, os.getpid())
 
 
-def test_a_hub_of_the_users_is_serving(monkeypatch):
+def test_the_hub_the_splash_hands_over_to_is_serving(monkeypatch):
     """The child once its splash has handed over: the hub proves it as the
-    splash did."""
+    splash did, and its /api/whoami names its pid."""
     class _Resp:
         def read(self, *_):
-            return b"{}"
+            return b'{"app": "orchestrator2", "pid": 4242}'
 
         def close(self):
             pass
 
     hubkit.stand_in_hub(monkeypatch, lambda req, timeout=None: _Resp())
-    assert server._detached_child_serving(8420)
+    assert server._detached_child_serving(8420, 4242)
+    assert not server._detached_child_serving(8420, 4243)

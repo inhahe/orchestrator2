@@ -104,11 +104,13 @@ def signin_key_path(config_dir: str | None = None) -> Path:
 
 
 def local_token_path() -> Path:
-    """Where this machine's user keeps the token a hub's own launches show a
-    hub started with ``--lan-trust off`` (server._hub_urlopen).  One per
-    user, whatever account a hub is on: a launch that joins a hub knows its
-    port, not its account.  It lives in the default account's folder, which
-    every user of Claude Code has."""
+    """Where this machine's user keeps the local token, which every hub of
+    the user's holds: a hub proves it holds it before the user's launches
+    and peer hubs send it anything, and one started with ``--lan-trust off``
+    lets them in by it (server._local_token, _hub_urlopen).  One per user,
+    whatever account a hub is on: a launch that joins a hub knows its port,
+    not its account.  It lives in the default account's folder, which every
+    user of Claude Code has."""
     return _orch2_state_dir(str(default_dir())) / "local-token"
 
 

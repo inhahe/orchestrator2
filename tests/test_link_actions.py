@@ -217,15 +217,39 @@ def test_what_the_user_said_yes_to_is_done(lobby):
     assert len(lobby.made) == 1
 
 
+SID = "0123abcd-0000-4000-8000-0123456789ab"
+
+
 def test_a_link_not_the_hubs_opens_nothing_and_is_asked_about(lobby):
-    sent = _send({"type": "open", "session_id": "abc", "cwd": "C:\\x",
-                  "account": "C:\\acct", "link": ""})
+    sent = _send({"type": "open", "session_id": SID, "cwd": "C:\\x", "link": ""})
     assert lobby.made == [] and lobby.shown == []
     (asked,) = _asked(sent)
-    assert asked["request"] == {"type": "open", "session_id": "abc", "cwd": "C:\\x",
-                                "account": "C:\\acct"}
-    assert ('open the session "Made-up title" (abc) in C:\\x, of the account C:\\acct'
-            in asked["message"]), asked["message"]
+    assert asked["request"] == {"type": "open", "session_id": SID, "cwd": "C:\\x"}
+    assert f'open the session "Made-up title" ({SID}) in C:\\x' in asked["message"], \
+        asked["message"]
+
+
+@pytest.mark.parametrize("sid,account", [
+    ("//attacker.example/share/x", None),       # a UNC path, made of the id
+    (SID, "\\\\attacker.example\\share"),        # ... of the account
+    ("abc", None),
+])
+def test_what_a_link_gave_reaches_no_file_before_the_user_answers(
+        lobby, monkeypatch, sid, account):
+    """A path made of them -- a UNC one, on Windows -- would have the hub
+    reach a machine of the link's choosing, with the user's credentials,
+    while the question is still unanswered."""
+    read = []
+    monkeypatch.setattr(server, "read_session_title", lambda *a: read.append(a) or "T")
+    monkeypatch.setattr(server, "find_session_dir", lambda *a: read.append(a))
+    msg = {"type": "open", "session_id": sid, "link": ""}
+    if account:
+        msg["account"] = account
+    (asked,) = _asked(_send(msg))
+    assert read == [] and lobby.made == []
+    assert f"open the session {sid}" in asked["message"]
+    if account:
+        assert f"of the account {account}" in asked["message"]
 
 
 def test_a_session_running_already_is_shown_without_asking(lobby):

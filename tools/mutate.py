@@ -2070,8 +2070,8 @@ FOREIGN_MUTATIONS = [
      '        with _hub_urlopen(port, "/api/running", timeout=None) as resp:'),
 
     ("the probe leaves the machine",
-     '            f"http://127.0.0.1:{port}{target}", data=body,',
-     '            f"http://0.0.0.0:{port}{target}", data=body,'),
+     '    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",',
+     '    req = urllib.request.Request(f"http://0.0.0.0:{port}{path}",'),
     ("a promoted session is not flagged, so it looks locally attachable",
      '        "foreign": True,',
      '        "foreign": False,'),
@@ -13384,12 +13384,12 @@ PROXY_SERVER_MUTATIONS = [
      "    if token:\n"),
     ("a listener that proves nothing is taken at its word, as under on before",
      "    if token is None:\n"
-     "        claims = _claims_a_hub(answer, refused)\n"
+     "        whoami = _what_answered(answer, failed)\n"
      "        with contextlib.suppress(Exception):\n"
      "            answer.close()\n"
-     "        raise HubNotProved(port, claims)\n",
+     "        raise HubNotProved(port, whoami)\n",
      "    if token is None:\n"
-     "        if refused:\n"
+     "        if failed:\n"
      "            raise answer\n"
      '        token = b""\n'),
     ("a hub proves itself only on its refusals, as before",
@@ -13397,24 +13397,38 @@ PROXY_SERVER_MUTATIONS = [
      "                send = _with_header(send, *proof)\n",
      ""),
     ("a listener that answers as a hub and proves nothing is no hub, and the launch starts one beside it",
-     "            if exc.claims_hub:\n"
-     "                raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
-     "            last_exc = exc              # a hub's splash, or no hub at all\n",
-     "            last_exc = exc\n"),
+     "            if exc.claims_hub and not _of_another_namespace(port, exc.whoami):\n"
+     "                raise LaunchRefused(_unproved_hub_message(port)) from exc\n",
+     "            if False:\n"
+     "                raise LaunchRefused(_unproved_hub_message(port)) from exc\n"),
+    ("an unproved hub of another path namespace stops the launch (WSL)",
+     "            if exc.claims_hub and not _of_another_namespace(port, exc.whoami):\n",
+     "            if exc.claims_hub:\n"),
+    ("a namespace never differs",
+     "    if theirs is None or theirs == ours:\n        return False\n",
+     "    return False\n"),
     ("the session's request to a listener that proves nothing falls back to a hub beside it",
      "        if exc.claims_hub:\n"
      "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
      '        log.warning("hub session launch failed: %s", exc)\n',
      '        log.warning("hub session launch failed: %s", exc)\n'),
     ("nothing is taken for a hub's answer",
-     "    if refused:\n        return _a_hub_refused(answer)\n",
-     "    return False\n"),
+     "    if failed:\n        return {} if _a_hub_refused(answer) else None\n",
+     "    return None\n"),
     ("anything on the port is taken for a hub's answer",
-     "    if refused:\n        return _a_hub_refused(answer)\n",
-     "    return True\n"),
+     "    if failed:\n        return {} if _a_hub_refused(answer) else None\n",
+     "    return {}\n"),
     ("whoami naming another app is taken for a hub's answer",
-     '    return isinstance(data, dict) and data.get("app") == "orchestrator2"\n',
-     "    return isinstance(data, dict)\n"),
+     '    return data if isinstance(data, dict) and data.get("app") == "orchestrator2" else None\n',
+     "    return data if isinstance(data, dict) else None\n"),
+    ("the token goes to a hub that lets this machine in, with every POST",
+     "                 **({LOCAL_TOKEN_HEADER: token.hex()} if refused else {})}),\n",
+     "                 **{LOCAL_TOKEN_HEADER: token.hex()}}),\n"),
+    ("a proved hub that fails otherwise is asked again, with the token",
+     "    refused = failed and _a_hub_refused(answer)\n"
+     "    if failed and not refused:\n"
+     "        raise answer\n",
+     "    refused = failed\n"),
     ("a program may bind the hub's port beside it (Windows)",
      "            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)"
      "  # type: ignore[attr-defined]\n",
@@ -13426,13 +13440,12 @@ PROXY_SERVER_MUTATIONS = [
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{port}".encode("ascii"),\n'),
     ("the hub proves nothing",
-     '        if (scope["type"] != "http" or self._local_token is None or not server\n'
-     "                or not _NONCE_RE.fullmatch(nonce)):\n"
+     '        if scope["type"] != "http" or not server:\n'
      "            return None\n",
      "        return None\n"),
     ("any challenge is answered, and one not ASCII fails the request",
-     "                or not _NONCE_RE.fullmatch(nonce)):\n",
-     "                or not nonce):\n"),
+     "    if token is None or not _NONCE_RE.fullmatch(nonce):\n",
+     "    if token is None or not nonce:\n"),
     ("a launch's challenge is logged as a refusal",
      "                    if not proof:\n"
      "                        self._refusals.note(scope, client_ip,\n"
@@ -13440,10 +13453,12 @@ PROXY_SERVER_MUTATIONS = [
      "                    self._refusals.note(scope, client_ip,\n"
      "                                        self._disabled_reason + why_too)\n"),
     ("the body goes with the challenge, before any proof",
-     '        answer = _local_urlopen(request(path if data is None else "/api/whoami",\n'
-     "                                        {LOCAL_CHALLENGE_HEADER: nonce}), timeout=timeout)\n",
-     "        answer = _local_urlopen(request(path, {LOCAL_CHALLENGE_HEADER: nonce}, data),\n"
-     "                                timeout=timeout)\n"),
+     '    answer, failed, token = _challenge(port, path if data is None else "/api/whoami",\n'
+     "                                       timeout=timeout, headers=headers)\n",
+     '    answer, failed, token = _challenge(port, path, timeout=timeout, headers=headers)\n'
+     "    if data is not None:\n"
+     "        _local_urlopen(__import__('urllib.request').request.Request(\n"
+     '            f"http://127.0.0.1:{port}{path}", data=data, method="POST"), timeout=timeout)\n'),
     ("a launch's probe asks for no proof and shows no token",
      '            with _hub_urlopen(port, "/api/whoami", timeout=2.0) as resp:\n',
      '            with _local_urlopen(__import__("urllib.request").request.Request(\n'
@@ -13686,17 +13701,30 @@ HOSTNAMES_SERVER_MUTATIONS = [
      '        return (name == "localhost" or name.endswith(".ts.net")\n'
      "                or _parse_ip(name) is not None\n"),
     ("this machine's names are never looked up",
-     "            self._start_lookup()\n",
+     "            self.start_lookup()\n",
      ""),
+    ("the hub does not look its names up as it starts",
+     "    if _auth_middleware is not None and _auth_middleware.host_names is not None:\n"
+     "        _auth_middleware.host_names.start_lookup()\n",
+     ""),
+    ("a name not known while the lookup goes on is refused, never retried",
+     "            return self.known(name) or None\n",
+     "            return self.known(name)\n"),
+    ("a request told to try again is refused instead",
+     "                if wrong and wrong.pending:\n",
+     "                if False:\n"),
+    ("a socket told to try again is closed with a code the page never retries",
+     '            await send({"type": "websocket.close", "code": 1013,\n',
+     '            await send({"type": "websocket.close", "code": WS_CLOSE_UNKNOWN_HOST,\n'),
     ("every unknown name looks them up again",
      "            if time.monotonic() - self._looked_at < _HOST_NAMES_RESCAN:\n"
      "                return False\n",
      ""),
     ("they are looked up once, and never again",
      "        self._looked_at = time.monotonic()\n"
-     "        lookup = asyncio.ensure_future(asyncio.to_thread(_machine_host_names))\n",
+     "        lookup = asyncio.get_running_loop().run_in_executor(\n",
      "        self._looked_at = math.inf\n"
-     "        lookup = asyncio.ensure_future(asyncio.to_thread(_machine_host_names))\n"),
+     "        lookup = asyncio.get_running_loop().run_in_executor(\n"),
     ("a request waits on a slow lookup for as long as it takes",
      "            await asyncio.wait_for(asyncio.shield(self._lookup), _HOST_LOOKUP_WAIT)\n",
      "            await asyncio.shield(self._lookup)\n"),
@@ -13731,7 +13759,7 @@ HOSTNAMES_SERVER_MUTATIONS = [
      '            await send({"type": "websocket.close", "code": WS_CLOSE_UNKNOWN_HOST,\n'),
     ("a misaddressed request is not logged",
      "                    self._refusals.note(scope, client_ip, f\"it was sent to a name \"\n"
-     "                                        f\"this hub does not answer to ({wrong})\",\n"
+     "                                        f\"this hub does not answer to ({wrong.what})\",\n"
      "                                        kind=\"a misaddressed\")\n",
      ""),
     ("the next hub is not handed the names",
@@ -13741,8 +13769,16 @@ HOSTNAMES_SERVER_MUTATIONS = [
      "    else:\n        env.pop(ALLOWED_HOSTS_ENV, None)\n",
      ""),
     ("what the variable left out is not said at startup",
-     '    if getattr(cfg, "allowed_hosts_problem", None):\n',
-     "    if False:\n"),
+     '    if getattr(cfg, "allowed_hosts_problem", None):\n'
+     "        lines.append((logging.WARNING, cfg.allowed_hosts_problem))\n",
+     ""),
+    ("the next hub is not told what the variable left out",
+     '    if getattr(cfg, "allowed_hosts_problem", None):\n'
+     "        env[ALLOWED_HOSTS_PROBLEM_ENV] = cfg.allowed_hosts_problem\n",
+     ""),
+    ("the next hub inherits a stale problem",
+     "    env.pop(ALLOWED_HOSTS_PROBLEM_ENV, None)\n",
+     ""),
 ]
 
 HOSTNAMES_CONFIG_MUTATIONS = [
@@ -13754,11 +13790,19 @@ HOSTNAMES_CONFIG_MUTATIONS = [
      ""),
     ("what the variable holds that names no host is not said",
      "    problem = (f\"{ALLOWED_HOSTS_ENV} holds what names no host, left out: \"\n"
-     "               + \", \".join(repr(b) for b in bad)) if bad else None\n",
+     "               + \", \".join(repr(b) for b in bad)) if bad else handed_problem or None\n",
      "    problem = None\n"),
-    ("an international name is not made ASCII",
-     '            host = host.encode("idna").decode("ascii")\n',
-     "            pass\n"),
+    ("what the last hub's variable left out is not said",
+     "    problem = (f\"{ALLOWED_HOSTS_ENV} holds what names no host, left out: \"\n"
+     "               + \", \".join(repr(b) for b in bad)) if bad else handed_problem or None\n",
+     "    problem = (f\"{ALLOWED_HOSTS_ENV} holds what names no host, left out: \"\n"
+     "               + \", \".join(repr(b) for b in bad)) if bad else None\n"),
+    ("the problem handed over is left for everything the hub starts",
+     "    handed_problem = os.environ.pop(ALLOWED_HOSTS_PROBLEM_ENV, None)\n",
+     "    handed_problem = os.environ.get(ALLOWED_HOSTS_PROBLEM_ENV)\n"),
+    ("a bare IPv6 address is no host",
+     "        return str(ipaddress.ip_address(text.strip(\"[]\")))\n",
+     "        pass\n"),
     ("a name with a path is taken",
      '    if not host or parts.username is not None or parts.path not in ("", "/"):\n',
      "    if not host or parts.username is not None:\n"),
@@ -13852,6 +13896,12 @@ LINKACTIONS_SERVER_MUTATIONS = [
     ("the question comes with nothing to send again",
      '        "request": request,\n',
      '        "request": {},\n'),
+    ("what a link gave reaches the disk before the user answers (a UNC path)",
+     "    if account is None and _UUID_RE.fullmatch(sid):\n",
+     "    if True:\n"),
+    ("a link's account is read from before the user answers",
+     "    if account is None and _UUID_RE.fullmatch(sid):\n",
+     "    if _UUID_RE.fullmatch(sid):\n"),
 ]
 
 LINKACTIONS_APP_MUTATIONS = [
@@ -13920,20 +13970,23 @@ SWITCHPAGE_MUTATIONS = [
 # the user's local token.  tests/test_detach_identity.py.
 DETACH_IDENTITY_MUTATIONS = [
     ("anything that answers on the port is taken for the child (the bug)",
-     "    try:\n        return _proved_token(answer, nonce, port) is not None\n",
-     "    try:\n        return True\n"),
+     "        if token is None:\n            return False\n        data = json.loads(",
+     "        data = json.loads("),
+    ("another launch's child is taken for this one's",
+     '        return isinstance(data, dict) and data.get("pid") == pid\n',
+     "        return True\n"),
     ("the splash proves nothing",
      "                        + _splash_proof(head[1:], token, conn) +\n",
      "                        + b\"\" +\n"),
-    ("the splash answers a challenge of any form",
-     "            if not _NONCE_RE.fullmatch(nonce):\n                return b\"\"\n",
-     ""),
     ("the splash proves it for another address",
-     "                host, port = conn.getsockname()[:2]\n",
-     "                host, port = \"0.0.0.0\", 0\n"),
+     "                header = _proof_header(token, value.strip(), *conn.getsockname()[:2])\n",
+     "                header = _proof_header(token, value.strip(), \"0.0.0.0\", 0)\n"),
     ("the splash holds a token of its own",
      "    token = _local_token()\n",
      "    token = secrets.token_bytes(_SECRET_BYTES)\n"),
+    ("the splash does not say whose it is",
+     '                body = json.dumps({"ready": False, "pid": os.getpid()}).encode("ascii")\n',
+     '                body = json.dumps({"ready": False}).encode("ascii")\n'),
 ]
 
 HOSTNAMES_APP_MUTATIONS = [

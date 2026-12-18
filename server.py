@@ -92,6 +92,7 @@ from account import (
 )
 from config import (
     ALLOWED_HOSTS_ENV,
+    ALLOWED_HOSTS_PROBLEM_ENV,
     EXTERNAL_ACCESS_ENV,
     EXTERNAL_PASSWORD_ENV,
     EXTERNAL_PASSWORD_FILE_ENV,
@@ -331,6 +332,9 @@ def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
         env[ALLOWED_HOSTS_ENV] = ",".join(hosts)
     else:
         env.pop(ALLOWED_HOSTS_ENV, None)
+    env.pop(ALLOWED_HOSTS_PROBLEM_ENV, None)
+    if getattr(cfg, "allowed_hosts_problem", None):
+        env[ALLOWED_HOSTS_PROBLEM_ENV] = cfg.allowed_hosts_problem
     env.pop(LAN_TRUST_PROBLEM_ENV, None)
     if getattr(cfg, "lan_trust_problem", None):
         env[LAN_TRUST_PROBLEM_ENV] = cfg.lan_trust_problem
@@ -2156,6 +2160,10 @@ async def lifespan(app: FastAPI):
     proc_guard.install_process_reaper()
     _loop_watchdog = loop_watchdog.LoopWatchdog(asyncio.get_running_loop())
     _loop_watchdog.start()
+    # The names tabs reconnecting after a restart come back by, known before
+    # they come (_HostNames).
+    if _auth_middleware is not None and _auth_middleware.host_names is not None:
+        _auth_middleware.host_names.start_lookup()
 
     if config is None:
         config = parse_args()
@@ -3549,13 +3557,29 @@ def _tailnet_view_now() -> _TailnetView:
 #: on another network -- is let in on a retry within it.
 _HOST_NAMES_RESCAN = 30.0
 #: Seconds a request waits on that lookup (a host name through DNS, the
-#: Tailscale CLI) before it is refused: one that takes longer goes on, and
-#: its names count from when it ends.
-_HOST_LOOKUP_WAIT = 5.0
+#: Tailscale CLI) before it is told to try again (503; a socket, 1013), not
+#: refused: the name may be one the lookup will find.  The lookup goes on,
+#: and its names count from when it ends.
+_HOST_LOOKUP_WAIT = 3.0
+#: The thread the lookups run on, made on first need: one of their own, so
+#: a lookup does not wait behind the event loop's other work in its default
+#: executor (the lobby's scans of every session file).
+_host_lookup_executor: Any = None
 
 #: A Host header's value: a name or an address, an IPv6 one in brackets, and
 #: an optional port.  Nothing else -- no userinfo, no path, no spaces.
 _HOST_RE = re.compile(r"(\[[0-9A-Fa-f:.%]+\]|[^\s/@\[\]:]+)(?::\d*)?")
+
+
+class _Misaddressed(NamedTuple):
+    """A request sent to a name this hub does not answer to
+    (_HostNames.misaddressed)."""
+
+    #: The header that names it, as a refusal may quote it.
+    what: str
+    #: This machine's names were still being looked up: the name may be one
+    #: of them, so the request is to be tried again, not refused.
+    pending: bool
 
 
 def _host_name(value: bytes) -> str | None:
@@ -3608,37 +3632,53 @@ class _HostNames:
         return (name == "localhost" or _parse_ip(name) is not None
                 or name in self.extra or name in self._found)
 
-    async def misaddressed(self, headers: dict) -> str | None:
+    async def misaddressed(self, headers: dict) -> _Misaddressed | None:
         """What a request that carried *headers* names that is no name of
-        this hub's -- the header, as a refusal may quote it -- or None.  A
-        name not known looks this machine's names up again first, at most
-        every _HOST_NAMES_RESCAN.  A request with no ``Host`` is no
-        browser's, and passes."""
+        this hub's, or None.  A name not known looks this machine's names up
+        again first, at most every _HOST_NAMES_RESCAN, and one still unknown
+        while that lookup is under way is *pending*.  A request with no
+        ``Host`` is no browser's, and passes."""
         for header in (b"host", b"x-forwarded-host"):
             raw = headers.get(header, b"").split(b",")[0].strip()
             if not raw:
                 continue
             name = _host_name(raw)
-            if name is None or not (self.known(name) or await self._known_now(name)):
-                return f"{header.decode('ascii').title()}: {_shown(raw)}"
+            known = (False if name is None
+                     else self.known(name) or await self._known_now(name))
+            if not known:
+                return _Misaddressed(f"{header.decode('ascii').title()}: {_shown(raw)}",
+                                     pending=known is None)
         return None
 
-    async def _known_now(self, name: str) -> bool:
+    async def _known_now(self, name: str) -> bool | None:
         """Whether *name* is known once this machine's names are looked up
-        again, if they may be by now (_HOST_NAMES_RESCAN), or are being."""
+        again, if they may be by now (_HOST_NAMES_RESCAN), or are being; None
+        when the lookup has not ended after _HOST_LOOKUP_WAIT."""
         if self._lookup is None:
             if time.monotonic() - self._looked_at < _HOST_NAMES_RESCAN:
                 return False
-            self._start_lookup()
-        with contextlib.suppress(Exception):     # slow, or failed: not known
+            self.start_lookup()
+        try:
             await asyncio.wait_for(asyncio.shield(self._lookup), _HOST_LOOKUP_WAIT)
+        except asyncio.TimeoutError:
+            return self.known(name) or None
+        except Exception:                        # failed: logged, and not known
+            pass
         return self.known(name)
 
-    def _start_lookup(self) -> None:
-        """Look this machine's names up, off the event loop; what it finds
-        replaces what was found before, and is logged when it differs."""
+    def start_lookup(self) -> None:
+        """Look this machine's names up, on a thread of the lookups' own; what
+        it finds replaces what was found before, and is logged when it
+        differs.  The hub's start does it first (lifespan), so a tab
+        reconnecting by one of them does not wait on it."""
+        global _host_lookup_executor
+        if _host_lookup_executor is None:
+            import concurrent.futures
+            _host_lookup_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=1, thread_name_prefix="host-names")
         self._looked_at = time.monotonic()
-        lookup = asyncio.ensure_future(asyncio.to_thread(_machine_host_names))
+        lookup = asyncio.get_running_loop().run_in_executor(
+            _host_lookup_executor, _machine_host_names)
 
         def done(fut: Any) -> None:
             self._lookup = None
@@ -4302,11 +4342,14 @@ class _ExternalAuthMiddleware:
             # hub's to the browser (_HostNames).
             if self.host_names is not None:
                 wrong = await self.host_names.misaddressed(headers)
+                if wrong and wrong.pending:
+                    await self._try_again_soon(scope, receive, send)
+                    return
                 if wrong:
                     self._refusals.note(scope, client_ip, f"it was sent to a name "
-                                        f"this hub does not answer to ({wrong})",
+                                        f"this hub does not answer to ({wrong.what})",
                                         kind="a misaddressed")
-                    await self._reject_unknown_host(scope, receive, send, wrong)
+                    await self._reject_unknown_host(scope, receive, send, wrong.what)
                     return
             cookies = headers.get(b"cookie", b"")
             if scope["type"] == "http" and _cookie_values(cookies, _OLD_AUTH_COOKIE):
@@ -4594,14 +4637,11 @@ class _ExternalAuthMiddleware:
         which carried *headers*: proof that this hub holds the local token,
         for the address the request reached.  None for a socket, or without
         a token, or a challenge of the form _hub_urlopen sends."""
-        nonce = headers.get(_LOCAL_CHALLENGE_KEY, b"")
         server = scope.get("server")
-        if (scope["type"] != "http" or self._local_token is None or not server
-                or not _NONCE_RE.fullmatch(nonce)):
+        if scope["type"] != "http" or not server:
             return None
-        proof = _local_proof(self._local_token, nonce.decode("ascii"),
-                             str(server[0]), server[1])
-        return LOCAL_PROOF_HEADER.lower().encode("ascii"), proof.encode("ascii")
+        return _proof_header(self._local_token, headers.get(_LOCAL_CHALLENGE_KEY, b""),
+                             server[0], server[1])
 
     def _cookie_ok(self, cookie_header: bytes, name: str) -> bool:
         """True when the request carries a valid sign-in cookie, *name*."""
@@ -4688,6 +4728,26 @@ class _ExternalAuthMiddleware:
                         "reason": _ws_close_reason(
                             f"Refused: not a name of this hub's ({what}); "
                             "--allowed-host adds one")})
+
+    @staticmethod
+    async def _try_again_soon(scope: dict, receive: Any, send: Any) -> None:
+        """Answer a request or socket sent to a name not known yet, while
+        this machine's names are still being looked up (_HostNames): try
+        again in a moment.  A socket is closed with 1013 (Try Again Later),
+        which the page takes for a dropped connection and retries."""
+        if scope["type"] == "http":
+            body = (b"This hub is still looking up its own names (its host name, "
+                    b"its Tailscale name). Try again in a moment.")
+            await send({"type": "http.response.start", "status": 503,
+                        "headers": [[b"content-type", b"text/plain; charset=utf-8"],
+                                    [b"content-length", str(len(body)).encode()],
+                                    [b"retry-after", b"2"]]})
+            await send({"type": "http.response.body", "body": body})
+        else:
+            await receive()  # websocket.connect
+            await send({"type": "websocket.accept"})
+            await send({"type": "websocket.close", "code": 1013,
+                        "reason": "The hub is still looking up its names; retrying"})
 
     @staticmethod
     async def _reject(scope: dict, receive: Any, send: Any, message: str,
@@ -4828,6 +4888,19 @@ def _local_proof(token: bytes, nonce: str, host: str, port: int) -> str:
 _NONCE_RE = re.compile(rb"[0-9a-f]{16,64}")
 
 
+def _proof_header(token: bytes | None, nonce: bytes, host: Any,
+                  port: int) -> tuple[bytes, bytes] | None:
+    """The header, (name, value), with which a listener holding the local
+    *token*, reached at *host*:*port*, answers a challenge's *nonce*
+    (_local_proof) -- the hub's middleware (_proof_for) and its startup
+    splash (_splash_proof) alike.  None without a token, or for a nonce not
+    of the form a launch sends: anyone can send the header."""
+    if token is None or not _NONCE_RE.fullmatch(nonce):
+        return None
+    proof = _local_proof(token, nonce.decode("ascii"), str(host), port)
+    return LOCAL_PROOF_HEADER.lower().encode("ascii"), proof.encode("ascii")
+
+
 def _local_urlopen(req: Any, timeout: float) -> Any:
     """urllib's ``urlopen`` for a request to a hub on this machine, past any
     proxy the environment or the system names (urllib would send
@@ -4847,16 +4920,42 @@ def _local_urlopen(req: Any, timeout: float) -> Any:
 
 class HubNotProved(Exception):
     """What answers on a hub's port did not prove it holds this user's local
-    token (_hub_urlopen), so it was sent nothing.  *claims_hub*: it answered
-    as an orchestrator2 hub would -- an older hub of this user's, which
-    holds no token or another one, or another user's program on the port --
-    rather than as something else on it."""
+    token (_hub_urlopen), so it was sent nothing.  *whoami*: what it said of
+    itself, when it answered as an orchestrator2 hub would -- an older hub of
+    this user's, which holds no token or another one, a hub of another path
+    namespace (WSL's, whose user's home is another), or another user's
+    program on the port -- rather than as something else on it: its
+    ``/api/whoami``, or ``{}`` for one of a hub's refusals; else None."""
 
-    def __init__(self, port: int, claims_hub: bool) -> None:
+    def __init__(self, port: int, whoami: dict | None) -> None:
         super().__init__(f"what answers on port {port} did not prove it holds "
                          "this user's local token")
         self.port = port
-        self.claims_hub = claims_hub
+        self.whoami = whoami
+
+    @property
+    def claims_hub(self) -> bool:
+        return self.whoami is not None
+
+
+def _challenge(port: int, path: str, *, timeout: float,
+               headers: dict[str, str] | None = None) -> tuple[Any, bool, bytes | None]:
+    """GET *path* of this machine's *port* (_local_urlopen) with a fresh
+    challenge (LOCAL_CHALLENGE_HEADER) and *headers*, and nothing more:
+    ``(answer, failed, token)`` -- the response, or the HTTPError when
+    *failed*; and the local token if the answer proves the listener holds
+    it, for ``127.0.0.1``:*port* (_proved_token), else None.  Raises what
+    ``urlopen`` raises but an HTTPError."""
+    import urllib.error
+    import urllib.request
+    nonce = secrets.token_hex(16)
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
+                                 headers={**(headers or {}), LOCAL_CHALLENGE_HEADER: nonce})
+    try:
+        answer, failed = _local_urlopen(req, timeout=timeout), False
+    except urllib.error.HTTPError as exc:
+        answer, failed = exc, True
+    return answer, failed, _proved_token(answer, nonce, port)
 
 
 def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = None,
@@ -4868,39 +4967,33 @@ def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = N
     and a peer's question is no better answered by it.  The challenge goes
     first, alone, on a GET (of ``/api/whoami`` for a POST), and the body
     only after it; a hub answers it on whatever it answers, let in or
-    refused.  A hub started with ``--lan-trust off`` refuses a request
-    without the token, so one it refused is sent again with it.  The token
-    is read afresh: a hub may have made it since.
+    refused (_challenge).  The token itself goes only to a hub that proved
+    it and refused the challenge (_a_hub_refused): one started with
+    ``--lan-trust off``, which lets this machine's launches in by it.  The
+    token is read afresh: a hub may have made it since.
 
-    Raises HubNotProved when the answer proves nothing, and what ``urlopen``
-    raises."""
-    import urllib.error
+    Raises HubNotProved when the answer proves nothing, what a proved hub
+    failed with (a starting hub's 503), and what ``urlopen`` raises."""
     import urllib.request
-    nonce = secrets.token_hex(16)
-
-    def request(target: str, extra: dict[str, str], body: bytes | None = None) -> Any:
-        return urllib.request.Request(
-            f"http://127.0.0.1:{port}{target}", data=body,
-            method="POST" if body else "GET", headers={**(headers or {}), **extra})
-
-    try:
-        answer = _local_urlopen(request(path if data is None else "/api/whoami",
-                                        {LOCAL_CHALLENGE_HEADER: nonce}), timeout=timeout)
-        refused = False
-    except urllib.error.HTTPError as exc:
-        answer, refused = exc, True
-    token = _proved_token(answer, nonce, port)
+    answer, failed, token = _challenge(port, path if data is None else "/api/whoami",
+                                       timeout=timeout, headers=headers)
     if token is None:
-        claims = _claims_a_hub(answer, refused)
+        whoami = _what_answered(answer, failed)
         with contextlib.suppress(Exception):
             answer.close()
-        raise HubNotProved(port, claims)
+        raise HubNotProved(port, whoami)
+    refused = failed and _a_hub_refused(answer)
+    if failed and not refused:
+        raise answer
     if not refused and data is None:
         return answer
     with contextlib.suppress(Exception):    # the challenge's answer: done with
         answer.close()
-    return _local_urlopen(request(path, {LOCAL_TOKEN_HEADER: token.hex()}, data),
-                          timeout=timeout)
+    return _local_urlopen(urllib.request.Request(
+        f"http://127.0.0.1:{port}{path}", data=data, method="POST" if data else "GET",
+        headers={**(headers or {}),
+                 **({LOCAL_TOKEN_HEADER: token.hex()} if refused else {})}),
+        timeout=timeout)
 
 
 def _proved_token(answer: Any, nonce: str, port: int) -> bytes | None:
@@ -4919,18 +5012,19 @@ def _proved_token(answer: Any, nonce: str, port: int) -> bytes | None:
     return None
 
 
-def _claims_a_hub(answer: Any, refused: bool) -> bool:
-    """Whether *answer*, which proved nothing, is what a hub answers a
-    challenge with: one of its refusals (_a_hub_refused), or ``/api/whoami``
-    naming orchestrator2.  Not a starting hub's splash, nor anything else
-    on the port.  Reads at most 64 KiB of it."""
-    if refused:
-        return _a_hub_refused(answer)
+def _what_answered(answer: Any, failed: bool) -> dict | None:
+    """What *answer*, which proved nothing, says of itself as a hub
+    (HubNotProved's *whoami*): ``{}`` for one of a hub's refusals
+    (_a_hub_refused), a ``/api/whoami`` naming orchestrator2 for itself;
+    None for anything else on the port, a starting hub's splash among them.
+    Reads at most 64 KiB of it."""
+    if failed:
+        return {} if _a_hub_refused(answer) else None
     try:
         data = json.loads(answer.read(65536).decode("utf-8", "replace"))
     except Exception:
-        return False
-    return isinstance(data, dict) and data.get("app") == "orchestrator2"
+        return None
+    return data if isinstance(data, dict) and data.get("app") == "orchestrator2" else None
 
 
 def _sign_everyone_out() -> str:
@@ -8636,12 +8730,15 @@ def _said(text: str, limit: int = 300) -> str:
 
 async def _what_opening_does(sid: str, account: str | None, cwd: str | None) -> str:
     """What opening session *sid* of *account* in *cwd* does, as
-    _ask_first says it: the session by its title, where it is had, and
-    whose."""
-    try:
-        title = await asyncio.to_thread(read_session_title, sid, account)
-    except Exception:
-        title = None
+    _ask_first says it: the session, where it would run, and whose.  By its
+    title only when *sid* is a session id's shape and *account* the hub's:
+    the link gave both, and a path made of them -- a UNC one, on Windows --
+    would have the hub reach a machine of the link's choosing, sending it
+    the user's credentials, before the user has answered."""
+    title = None
+    if account is None and _UUID_RE.fullmatch(sid):
+        with contextlib.suppress(Exception):
+            title = await asyncio.to_thread(read_session_title, sid, None)
     what = (f"open the session \"{_said(title, 120)}\" ({_said(sid, 60)})" if title
             else f"open the session {_said(sid, 60)}")
     if cwd:
@@ -9719,19 +9816,14 @@ def _probe_hub(port: int) -> dict | None:
             # matching so a routine same-OS relaunch isn't split onto a second
             # port, and rely on the server-side cwd check in _create_runtime()
             # to reject the cross-namespace case.
-            theirs = data.get("namespace")
-            ours = _path_namespace()
-            if theirs is not None and theirs != ours:
-                print(f"A different orchestrator2 ({theirs}) is on port {port}; "
-                      f"this one is {ours} and can't share its paths — "
-                      f"starting a separate server.")
-                log.info("hub on port %d is namespace %r, we are %r — not joining",
-                         port, theirs, ours)
-                return None
-            return data
+            return None if _of_another_namespace(port, data) else data
         except HubNotProved as exc:
-            if exc.claims_hub:
+            # A hub of another path namespace (WSL's) holds another home's
+            # token, and is no hub to join, proved or not.
+            if exc.claims_hub and not _of_another_namespace(port, exc.whoami):
                 raise LaunchRefused(_unproved_hub_message(port)) from exc
+            if exc.claims_hub:
+                return None
             last_exc = exc              # a hub's splash, or no hub at all
         except urllib.error.HTTPError as exc:
             if _a_hub_refused(exc):
@@ -9746,6 +9838,23 @@ def _probe_hub(port: int) -> dict | None:
     if last_exc is not None:
         log.info("hub probe on port %d gave up after retries: %s", port, last_exc)
     return None
+
+
+def _of_another_namespace(port: int, whoami: dict) -> bool:
+    """Whether the hub on *port*, whose ``/api/whoami`` is *whoami*, reads
+    paths in another namespace than this launch (_path_namespace), and so
+    cannot be joined; if so the launch says it starts a server of its own.
+    One that says no namespace predates the check, and is taken to match."""
+    theirs = whoami.get("namespace")
+    ours = _path_namespace()
+    if theirs is None or theirs == ours:
+        return False
+    print(f"A different orchestrator2 ({theirs}) is on port {port}; "
+          f"this one is {ours} and can't share its paths — "
+          f"starting a separate server.")
+    log.info("hub on port %d is namespace %r, we are %r — not joining",
+             port, theirs, ours)
+    return True
 
 
 def _unproved_hub_message(port: int) -> str:
@@ -10335,7 +10444,9 @@ def _serve_splash_until(sock: _socket.socket, stop_event: "_threading.Event",
                 # during this splash window sees "not ready" and retries,
                 # instead of parsing the splash HTML as JSON, concluding "no
                 # hub here", and spinning up a second independent server.
-                body = b'{"ready": false}'
+                # Its pid tells its --detach launch it is that launch's child
+                # (_detached_child_serving).
+                body = json.dumps({"ready": False, "pid": os.getpid()}).encode("ascii")
                 resp = (b"HTTP/1.1 503 Service Unavailable\r\n"
                         b"Content-Type: application/json\r\n"
                         + _splash_proof(head[1:], token, conn) +
@@ -10373,37 +10484,34 @@ def _splash_proof(lines: list[bytes], token: bytes, conn: Any) -> bytes:
     for line in lines:
         name, _, value = line.partition(b":")
         if name.strip().lower() == _LOCAL_CHALLENGE_KEY:
-            nonce = value.strip()
-            if not _NONCE_RE.fullmatch(nonce):
-                return b""
             with contextlib.suppress(OSError):
-                host, port = conn.getsockname()[:2]
-                proof = _local_proof(token, nonce.decode("ascii"), str(host), port)
-                return f"{LOCAL_PROOF_HEADER}: {proof}\r\n".encode("ascii")
+                header = _proof_header(token, value.strip(), *conn.getsockname()[:2])
+                if header:
+                    return header[0] + b": " + header[1] + b"\r\n"
             return b""
     return b""
 
 
-def _detached_child_serving(port: int) -> bool:
-    """Whether the headless child of a ``--detach`` launch serves this
-    machine's *port* -- its startup splash or the hub -- as far as can be
-    told: what answers there proves it holds the user's local token
-    (_local_proof).  The launch let the port go for the child to bind, and
-    another program that took it meanwhile, taken for the child because it
-    accepted a connection, was where the browser was opened."""
-    import urllib.error
-    import urllib.request
-    nonce = secrets.token_hex(16)
-    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/whoami",
-                                 headers={LOCAL_CHALLENGE_HEADER: nonce})
+def _detached_child_serving(port: int, pid: int) -> bool:
+    """Whether the headless child of a ``--detach`` launch, process *pid*,
+    serves this machine's *port* -- its startup splash or the hub: what
+    answers there proves it holds the user's local token (_local_proof),
+    and says it is that process (its ``/api/whoami``, or the splash's
+    answer, names its pid).  The launch let the port go for the child to
+    bind, and what took it may be another program, or another hub of this
+    user's that a second launch started at once.  Waits 2 s for an answer:
+    longer than the splash gives a slow connection ahead of it."""
     try:
-        answer = _local_urlopen(req, timeout=0.5)
-    except urllib.error.HTTPError as exc:
-        answer = exc
+        answer, _failed, token = _challenge(port, "/api/whoami", timeout=2.0)
     except Exception:               # nothing listening yet, or no HTTP
         return False
     try:
-        return _proved_token(answer, nonce, port) is not None
+        if token is None:
+            return False
+        data = json.loads(answer.read(65536).decode("utf-8", "replace"))
+        return isinstance(data, dict) and data.get("pid") == pid
+    except Exception:
+        return False
     finally:
         with contextlib.suppress(Exception):
             answer.close()
@@ -11176,7 +11284,7 @@ def main() -> None:
                 except OSError:
                     pass
                 sys.exit(rc or 1)
-            serving = _detached_child_serving(actual_port)
+            serving = _detached_child_serving(actual_port, proc.pid)
             if serving:
                 break
             _time.sleep(0.1)
@@ -11186,16 +11294,19 @@ def main() -> None:
         # webbrowser.open() unreliable on Windows.  Not serving after 20 s,
         # with the child alive -- slow, or another program on the port, the
         # child then on one of its own -- the address is said, not opened.
-        print(f"orchestrator2 launched on {url}")
         _file_log(logging.INFO if serving else logging.WARNING,
                   "launch: started a headless server, pid %d, on port %d%s",
                   proc.pid, actual_port,
                   "" if serving else ", which was not serving after 20 s")
         if not serving:
-            print(f"Not opened in the browser: nothing on port {actual_port} has "
-                  "answered as this launch's server yet. If another program took "
-                  "the port, the server is on another one: its --log-file says.")
-        elif config.open_browser:
+            print(f"orchestrator2 is starting (pid {proc.pid}), but nothing on port "
+                  f"{actual_port} has answered as it within 20 s, so no browser was "
+                  f"opened. If it is only slow, it will be at {url}; if another "
+                  "program took the port meanwhile, it is on a port of its own, "
+                  "which its --log-file names.")
+        else:
+            print(f"orchestrator2 launched on {url}")
+        if serving and config.open_browser:
             # Attach straight to the just-launched primary session (bare URLs
             # now land in the lobby).  ``default`` resolves to the hub primary.
             webbrowser.open(f"{url}/?rid=default&t={int(time.time())}")

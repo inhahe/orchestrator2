@@ -553,6 +553,36 @@ def test_a_hub_that_lets_this_machine_in_proves_itself_first(monkeypatch, acct):
     assert [h.get("x-orch2-local-challenge") is not None for h, _ in seen] == [
         True, True, False, True]
     assert seen[1][1] is None and b'"cwd"' in seen[2][1]
+    # A hub that lets this machine in needs no token, and is sent none: what
+    # goes on a connection of its own after the proof is the body alone.
+    assert all("x-orch2-local-token" not in h for h, _ in seen)
+
+
+def test_a_proved_hub_that_fails_otherwise_is_not_asked_again(monkeypatch, acct):
+    """A hub still starting (a 503) that proves itself: the challenge's
+    answer is the answer, not a reason to send the token."""
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    seen = _open_hub(monkeypatch, answer=b'{"ready": false}', status=503)
+    with pytest.raises(urllib.error.HTTPError) as caught:
+        server._hub_urlopen(8420, "/api/whoami", timeout=5)
+    assert caught.value.code == 503 and len(seen) == 1
+    assert server._probe_hub(8420) is None
+    assert all("x-orch2-local-token" not in h for h, _ in seen)
+
+
+def test_a_hub_of_another_path_namespace_is_no_hub_to_join(monkeypatch, acct, capsys):
+    """A WSL launch reaching the Windows hub over shared loopback holds its
+    own home's token, so the hub proves nothing to it; it says it is of
+    another namespace, and the launch starts a server of its own, as before
+    hubs proved themselves."""
+    server._write_secret(session.local_token_path(), b"\1" * 32, replace=False)
+    _open_hub(monkeypatch, answer={**ANSWER, "namespace": "wsl:Made-up"})
+    assert server._probe_hub(8420) is None
+    assert "A different orchestrator2 (wsl:Made-up)" in capsys.readouterr().out
+    # Of the same namespace, or saying none, it stops the launch.
+    _open_hub(monkeypatch, answer={**ANSWER, "namespace": server._path_namespace()})
+    with pytest.raises(server.LaunchRefused):
+        server._probe_hub(8420)
 
 
 @pytest.mark.parametrize("listener", ["no proof", "a proof under another token"])

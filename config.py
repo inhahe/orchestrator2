@@ -9,6 +9,8 @@ in state.py.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import ipaddress
 import json
 import logging
 import os
@@ -225,6 +227,9 @@ TRUST_TAILSCALE_ENV = "ORCH2_TRUST_TAILSCALE"
 #: (--allowed-host): a reverse proxy's, a dynamic-DNS name.  Comma- or
 #: space-separated.
 ALLOWED_HOSTS_ENV = "ORCH2_ALLOWED_HOSTS"
+#: Set by a hub for the hub it starts, beside ORCH2_ALLOWED_HOSTS: what its
+#: own variable held that names no host (Config.allowed_hosts_problem).
+ALLOWED_HOSTS_PROBLEM_ENV = "ORCH2_ALLOWED_HOSTS_PROBLEM"
 #: What an on/off environment variable says when it says on.
 ON_WORDS = ("on", "1", "true", "yes")
 
@@ -861,13 +866,16 @@ def _launch_lan_trust(flag: str | None) -> tuple[str, str | None]:
 def host_name_given(value: str) -> str | None:
     """The host name or address *value* gives, as a browser sends it in
     ``Host`` and the hub compares it (server._HostNames): lower case (as
-    ``urlsplit`` gives it), an IPv6 address without its brackets, an
-    international name in its ASCII (punycode) form, and any scheme, port
-    and trailing dot left off.  None when it names no host: with a path or
-    a user in it, or a pattern (``*``, ``*.example.org``) -- names are let
-    in one by one, as each one let in is a name another site's page could
-    be served from were its DNS someone else's."""
+    ``urlsplit`` gives it), an IPv6 address without its brackets, and any
+    scheme, port and trailing dot left off.  None when it names no host:
+    with a path or a user in it, or a pattern (``*``, ``*.example.org``) --
+    names are let in one by one, as each one let in is a name another
+    site's page could be served from were its DNS someone else's -- or an
+    international name not in its ASCII (``xn--``) form: browsers make that
+    by IDNA 2008, which Python's own codec does not."""
     text = value.strip()
+    with contextlib.suppress(ValueError):    # an address, bracketed or not
+        return str(ipaddress.ip_address(text.strip("[]")))
     try:
         parts = urlsplit(text if "://" in text else "//" + text)
         host = parts.hostname
@@ -876,11 +884,6 @@ def host_name_given(value: str) -> str | None:
     if not host or parts.username is not None or parts.path not in ("", "/"):
         return None
     host = host.rstrip(".")
-    if not host.isascii():
-        try:
-            host = host.encode("idna").decode("ascii")
-        except UnicodeError:
-            return None
     return host if re.fullmatch(r"[a-z0-9._:-]+", host) else None
 
 
@@ -891,7 +894,8 @@ def _allowed_host_arg(value: str) -> str:
     if host is None:
         raise argparse.ArgumentTypeError(
             f"{value!r} is no host name: give the name a browser reaches the "
-            "hub by, such as hub.example.org, once per --allowed-host")
+            "hub by, such as hub.example.org (an international one in its "
+            "xn-- form), once per --allowed-host")
     return host
 
 
@@ -904,8 +908,11 @@ def _launch_allowed_hosts(flags: list[str] | None) -> tuple[tuple[str, ...], str
     rather than stopping the launch: left in a user's environment, it
     would stop every launch, joining ones too.  The variable is consumed,
     as the other settings for who may reach the hub are, and the next hub
-    handed what was resolved (server._hand_access_over)."""
+    handed what was resolved (server._hand_access_over), with what was left
+    out in ``ORCH2_ALLOWED_HOSTS_PROBLEM``, so that its startup says so
+    too."""
     env = os.environ.pop(ALLOWED_HOSTS_ENV, None)
+    handed_problem = os.environ.pop(ALLOWED_HOSTS_PROBLEM_ENV, None)
     if flags is not None:
         return tuple(dict.fromkeys(flags)), None
     names, bad = [], []
@@ -915,7 +922,7 @@ def _launch_allowed_hosts(flags: list[str] | None) -> tuple[tuple[str, ...], str
         host = host_name_given(item)
         (names if host else bad).append(host or item)
     problem = (f"{ALLOWED_HOSTS_ENV} holds what names no host, left out: "
-               + ", ".join(repr(b) for b in bad)) if bad else None
+               + ", ".join(repr(b) for b in bad)) if bad else handed_problem or None
     return tuple(dict.fromkeys(names)), problem
 
 

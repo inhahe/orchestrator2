@@ -298,8 +298,11 @@ you reach the hub by another name -- a reverse proxy's domain, a dynamic-DNS
 name, a name your router gives the PC that isn't its full name -- add it with
 `--allowed-host NAME` (once per name) or `ORCH2_ALLOWED_HOSTS=name1,name2`.
 A name the machine takes later (Tailscale started after the hub, a laptop on
-another network) is let in within half a minute of its first use. The port
-doesn't matter: `ssh -L 9001:localhost:8420` reaches it as `localhost:9001`.
+another network) is let in within half a minute of its first use; while the
+hub is still looking its names up, a page is told to try again in a moment,
+and the tab does. The port doesn't matter: `ssh -L 9001:localhost:8420`
+reaches it as `localhost:9001`. Give an international name in its `xn--`
+form.
 
 **External access is off by default, and there is no built-in password.** To
 reach the hub from outside the LAN you must set *both* the switch and a
