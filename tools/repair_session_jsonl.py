@@ -79,6 +79,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from file_replace import replace_retrying  # noqa: E402
 
 
+def put_in_place(tmp: Path, path: Path) -> bool:
+    """Rename the verified rewrite *tmp* over the transcript *path*, waiting
+    out another process holding either open for a moment (replace_retrying).
+    Whether it was; if not -- held longer, or refused for good -- *tmp* is
+    removed, as large as the transcript, and what happened is said."""
+    try:
+        replace_retrying(tmp, path)
+    except OSError as exc:
+        print(f"\nREPLACE FAILED -- original left untouched: {exc}")
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError as left:
+            print(f"  and the rewrite is left at {tmp}: {left}")
+        print("  Fix what keeps it from being replaced (a CLI or another program "
+              "holding it open, say) and run this again.")
+        return False
+    return True
+
+
 def scan(path: Path) -> list[dict]:
     """Describe every NUL-bearing line: offset, sizes, and the surviving text."""
     holes: list[dict] = []
@@ -563,7 +582,8 @@ def run_relink(path: Path, apply: bool, backup_dir: Path) -> int:
             print("  " + p)
         tmp.unlink(missing_ok=True)
         return 1
-    replace_retrying(tmp, path)
+    if not put_in_place(tmp, path):
+        return 1
     print("  verified; replaced.")
     print(f"  CLI now resumes at {result['leaf'][:8]} with a chain of "
           f"{result['chain_after']:,} records "
@@ -635,7 +655,8 @@ def main() -> int:
         tmp.unlink(missing_ok=True)
         return 1
 
-    replace_retrying(tmp, path)
+    if not put_in_place(tmp, path):
+        return 1
     print(f"  verified; replaced. {path.stat().st_size:,} bytes "
           f"({size - path.stat().st_size:,} smaller)")
     return 0

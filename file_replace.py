@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import stat
 import sys
 import time
 
@@ -25,15 +26,34 @@ _WAIT_S = 0.05
 
 
 def held_open(exc: OSError) -> bool:
-    """Whether *exc* is Windows refusing a file another process holds open
-    (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION), which passes once that
-    process lets go.  Elsewhere a refusal is the file's for good."""
-    return sys.platform == "win32" and getattr(exc, "winerror", None) in (5, 32)
+    """Whether *exc* is Windows refusing a file another process holds open,
+    which passes once that process lets go: ERROR_SHARING_VIOLATION, or
+    ERROR_ACCESS_DENIED -- which Windows also answers, for good, when the
+    file named is a folder or read-only, and that is not taken for one.
+    Elsewhere a refusal is the file's for good."""
+    if sys.platform != "win32":
+        return False
+    code = getattr(exc, "winerror", None)
+    if code == 5:
+        return not any(_denied_for_good(path) for path in (exc.filename, exc.filename2)
+                       if path is not None)
+    return code == 32
+
+
+def _denied_for_good(path: str | os.PathLike) -> bool:
+    """Whether *path* is a folder or a read-only file, which Windows refuses
+    to have renamed over whoever holds it."""
+    try:
+        st = os.stat(path)
+    except (OSError, TypeError, ValueError):
+        return False
+    return stat.S_ISDIR(st.st_mode) or bool(
+        getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY)
 
 
 def _on_event_loop() -> bool:
     """Whether this thread runs an asyncio event loop, which a wait here
-    would stall -- and with it every session on the hub."""
+    would stall -- and with it everything that loop serves."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
@@ -45,9 +65,10 @@ def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     """Rename the file *src* over *dst*, as ``os.replace`` does, trying again
     for about a second while Windows refuses because another process holds
     one of them open (held_open).  On a thread that runs an event loop it
-    tries once, as ``os.replace`` does: a wait there would stall the hub,
-    and those callers are saves made again at the next change.  Raises what
-    the last try raised -- any other refusal at once."""
+    tries once, as ``os.replace`` does, since a wait would stall all the
+    loop serves: code there that wants the wait renames in a worker thread
+    (``asyncio.to_thread``).  Raises what the last try raised -- any other
+    refusal at once."""
     for _ in range(_TRIES - 1 if not _on_event_loop() else 0):
         try:
             os.replace(src, dst)

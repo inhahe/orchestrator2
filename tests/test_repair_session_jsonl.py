@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tools import repair_session_jsonl as R  # noqa: E402
+from refusals import WINDOWS_ONLY, held_open_error, refuse_replace  # noqa: E402
 
 TITLE = (b'{"type":"custom-title","customTitle":"OS",'
          b'"sessionId":"7baa01e0-32f8-4db9-878e-ea12794ffb4d"}')
@@ -487,27 +488,11 @@ def test_meta_records_without_a_uuid_survive_the_rewrite(tmp_path, monkeypatch):
 # over it (ERROR_SHARING_VIOLATION) until it lets go: the repair waits that
 # out (file_replace.replace_retrying) rather than stop at a traceback.
 
-_WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses "
-                                   "to rename over a file another process holds open")
-
-
 def _held_open_twice(monkeypatch):
-    import os
-    import file_replace
-    real, refused = os.replace, []
-
-    def replace(src, dst):
-        if len(refused) < 2:
-            refused.append(dst)
-            raise OSError(None, "in use", None, 32)
-        real(src, dst)
-
-    monkeypatch.setattr(os, "replace", replace)
-    monkeypatch.setattr(file_replace.time, "sleep", lambda s: None)
-    return refused
+    return refuse_replace(monkeypatch, 2, lambda: held_open_error(32))[0]
 
 
-@_WINDOWS_ONLY
+@WINDOWS_ONLY
 def test_a_repair_waits_out_a_transcript_held_open_for_a_moment(tmp_path, monkeypatch,
                                                                  capsys):
     p = build(tmp_path, [rec("a"), b"\x00" * 500 + TITLE, rec("b", "a")])
@@ -518,7 +503,7 @@ def test_a_repair_waits_out_a_transcript_held_open_for_a_moment(tmp_path, monkey
     assert len(refused) == 2 and b"\x00" not in p.read_bytes()
 
 
-@_WINDOWS_ONLY
+@WINDOWS_ONLY
 def test_a_relink_waits_out_a_transcript_held_open_for_a_moment(tmp_path, monkeypatch,
                                                                 capsys):
     p = damaged(tmp_path)
@@ -529,3 +514,25 @@ def test_a_relink_waits_out_a_transcript_held_open_for_a_moment(tmp_path, monkey
     after = R.index_records(p)
     assert len(refused) == 2
     assert after.chain(after.resume_leaf()) == ["B1", "h1", "h2", "s1", "s2"]
+
+
+@pytest.mark.parametrize("how", ["repair", "relink"])
+def test_a_rewrite_that_cannot_be_put_in_place_is_removed_and_said(tmp_path, monkeypatch,
+                                                                   capsys, how):
+    """Refused for good, or held longer than the wait: no traceback, the
+    original untouched, and the rewrite beside it -- as large as the
+    transcript -- removed."""
+    if how == "repair":
+        p = build(tmp_path, [rec("a"), b"\x00" * 500 + TITLE, rec("b", "a")])
+        args = ["repair", str(p), "--apply"]
+    else:
+        p = damaged(tmp_path)
+        args = ["repair", str(p), "--relink", "--apply"]
+    before = p.read_bytes()
+    refused, _slept = refuse_replace(monkeypatch, 10 ** 6,
+                                     lambda: PermissionError(13, "Permission denied"))
+    monkeypatch.setattr(sys, "argv", args + ["--backup-dir", str(tmp_path / "b")])
+    assert R.main() == 1
+    assert len(refused) == 1 and p.read_bytes() == before
+    assert [f.name for f in p.parent.iterdir() if f.is_file()] == [p.name]
+    assert "REPLACE FAILED -- original left untouched" in capsys.readouterr().out

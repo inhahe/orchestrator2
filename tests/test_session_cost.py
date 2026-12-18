@@ -38,6 +38,7 @@ from session import (_sanitize_cwd, load_session_cost,   # noqa: E402
                      save_session_cost, saved_cost)
 from state import (State, apply_api_key_source, carry_cost,  # noqa: E402
                    init_state_from_config, restores_saved_cost, take_cost)
+from refusals import WINDOWS_ONLY, held_open_error, refuse_replace  # noqa: E402
 
 SID = "c0570000-0000-0000-0000-000000000001"
 OLD, NEW = "2.1.259", "2.1.280"
@@ -420,22 +421,11 @@ def test_a_restoring_cli_that_never_reported_is_looked_up_once(tmp_path, monkeyp
     assert s.st.total_cost_usd == pytest.approx(0.75)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses the rename "
-                    "while a reader holds the file open")
+@WINDOWS_ONLY
 def test_a_cost_record_is_renamed_into_place_again_when_refused(tmp_path, monkeypatch):
     # Windows refuses the rename while a reader has the file open
     # (ERROR_SHARING_VIOLATION); file_replace.replace_retrying waits it out.
-    import file_replace
-    monkeypatch.setattr(file_replace.time, "sleep", lambda s: None)
-    real, refused = os.replace, []
-
-    def flaky(src, dst):
-        if len(refused) < 2:
-            refused.append(dst)
-            raise OSError(None, "in use", None, 32)
-        return real(src, dst)
-
-    monkeypatch.setattr(os, "replace", flaky)
+    refused, _slept = refuse_replace(monkeypatch, 2, lambda: held_open_error(32))
     save_session_cost(SID, {"key_spent": 2.5}, str(tmp_path))
     assert len(refused) == 2
     assert load_session_cost(SID, str(tmp_path))["key_spent"] == 2.5
@@ -455,23 +445,42 @@ def test_key_spend_is_kept_across_the_hub(tmp_path):
     assert kept["cli_on_key"] is True
 
 
-def test_a_cost_record_being_replaced_is_read_again(tmp_path, monkeypatch):
-    # Windows refuses a read while another writer renames over the file.
+def _refuse_reads(monkeypatch, refusals, error):
+    """open() of a record, refused with *error()* the first *refusals*
+    times; the waits between tries, recorded and made instant.  (the
+    refusals made, the waits)."""
     import builtins
     import session as session_mod
-    save_session_cost(SID, {"key_spent": 37.2}, str(tmp_path))
-    monkeypatch.setattr(session_mod, "_COST_READ_WAIT_S", 0)
-    real_open, refused = builtins.open, []
+    real_open, refused, slept = builtins.open, [], []
 
     def flaky_open(path, *a, **k):
-        if str(path).endswith(".json") and len(refused) < 2:
+        if str(path).endswith(".json") and len(refused) < refusals:
             refused.append(path)
-            raise PermissionError(13, "in use")
+            raise error()
         return real_open(path, *a, **k)
 
     monkeypatch.setattr(builtins, "open", flaky_open)
+    monkeypatch.setattr(session_mod.time, "sleep", slept.append)
+    return refused, slept
+
+
+@WINDOWS_ONLY
+def test_a_cost_record_being_replaced_is_read_again(tmp_path, monkeypatch):
+    # Windows refuses a read while another writer renames over the file.
+    save_session_cost(SID, {"key_spent": 37.2}, str(tmp_path))
+    refused, _slept = _refuse_reads(monkeypatch, 2, held_open_error)
     kept = load_session_cost(SID, str(tmp_path))
     assert len(refused) == 2 and kept["key_spent"] == 37.2
+
+
+def test_a_cost_record_refused_for_good_is_not_waited_for(tmp_path, monkeypatch):
+    """POSIX's refusal (EACCES), say, is the file's for good: nothing to
+    wait out (file_replace.held_open), on every load."""
+    save_session_cost(SID, {"key_spent": 37.2}, str(tmp_path))
+    refused, slept = _refuse_reads(monkeypatch, 10 ** 6,
+                                   lambda: PermissionError(13, "Permission denied"))
+    assert load_session_cost(SID, str(tmp_path)) is None
+    assert len(refused) == 1 and slept == []
 
 
 # --------------------------------------------------------------------------

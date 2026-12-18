@@ -16,6 +16,7 @@ Everything here needs ``textual``.  Nothing in ``copy_session.py`` does.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from pathlib import Path
@@ -43,6 +44,21 @@ def note_copy(src_session: Path, new_id: str, src_dir: Path, dst_dir: Path) -> N
     it opens the copy (``session.note_copy``)."""
     from session import note_copy as note
     note(new_id, src_session.stem, str(src_dir), str(dst_dir))
+
+
+async def _copy_off_the_loop(src_session: Path, dest_file: Path, new_id: str,
+                             src_dir: Path, dst_dir: Path) -> None:
+    """Copy *src_session* (in account *src_dir*) to *dest_file* as *new_id*
+    (``copy_session_file``) and note the copy in account *dst_dir*
+    (note_copy), in a worker thread: the transcript may be large, and each
+    file is renamed into place waiting out another process holding it open,
+    which file_replace does only off an event loop -- the screens' here.
+    Raises OSError if the copy failed, and notes nothing then."""
+    def copy() -> None:
+        copy_session_file(src_session, dest_file, new_id)
+        note_copy(src_session, new_id, src_dir, dst_dir)
+
+    await asyncio.to_thread(copy)
 
 
 # ---------------------------------------------------------------------------
@@ -481,12 +497,11 @@ class CopyApp(App):
                 return
 
         try:
-            copy_session_file(src_session, dest_file, new_name)
+            await _copy_off_the_loop(src_session, dest_file, new_name, src_dir, dst_dir)
         except OSError as exc:
             self.result_summary = f"ERROR: copy failed: {exc}"
             self.exit()
             return
-        note_copy(src_session, new_name, src_dir, dst_dir)
 
         self.result_summary = (
             f"Copied '{src_session.stem}'  ->  {dest_file}\n"
@@ -670,11 +685,11 @@ class LaunchPickerApp(App):
         # Perform the copy (skip if the source already IS the destination).
         if dest_resolved != src_resolved:
             try:
-                copy_session_file(src_session, dest_file, new_name)
+                await _copy_off_the_loop(src_session, dest_file, new_name, src_dir,
+                                         dst_dir)
             except OSError as exc:
                 self.status_message = f"copy failed: {exc}"
                 return
-            note_copy(src_session, new_name, src_dir, dst_dir)
 
         # Resume only when the copy landed in THIS server's account; the server
         # can't resume a session under a different CLAUDE_CONFIG_DIR.  Even then,

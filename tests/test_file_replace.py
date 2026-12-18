@@ -21,9 +21,7 @@ import copy_session                                  # noqa: E402
 import file_replace                                  # noqa: E402
 import record_store                                  # noqa: E402
 import session                                       # noqa: E402
-
-_WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses "
-                                   "to rename over a file another process holds open")
+from refusals import WINDOWS_ONLY, held_open_error, refuse_replace  # noqa: E402
 
 
 def _files(tmp_path):
@@ -34,39 +32,21 @@ def _files(tmp_path):
     return new, kept
 
 
-def _refused(monkeypatch, refusals, error=lambda: OSError(None, "Access is denied",
-                                                          None, 5)):
-    """os.replace, refused with *error* the first *refusals* times, then
-    done; and time.sleep, recorded.  (the refusals, the sleeps)."""
-    real, refused, slept = os.replace, [], []
-
-    def replace(src, dst):
-        if len(refused) < refusals:
-            refused.append(dst)
-            raise error()
-        real(src, dst)
-
-    monkeypatch.setattr(file_replace.os, "replace", replace)
-    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
-    return refused, slept
-
-
-@_WINDOWS_ONLY
+@WINDOWS_ONLY
 @pytest.mark.parametrize("winerror", [5, 32])
 def test_a_file_held_open_for_a_moment_is_put_in_place(tmp_path, monkeypatch, winerror):
     new, kept = _files(tmp_path)
-    refused, slept = _refused(monkeypatch, 3,
-                              lambda: OSError(None, "in use", None, winerror))
+    refused, slept = refuse_replace(monkeypatch, 3, lambda: held_open_error(winerror))
     file_replace.replace_retrying(new, kept)
     assert len(refused) == 3 and slept == [file_replace._WAIT_S] * 3
     assert kept.read_text(encoding="utf-8") == "new" and not new.exists()
 
 
-@_WINDOWS_ONLY
+@WINDOWS_ONLY
 def test_a_file_held_open_for_good_is_given_up_on(tmp_path, monkeypatch):
     """After about a second, raising what Windows said, the file as it was."""
     new, kept = _files(tmp_path)
-    refused, slept = _refused(monkeypatch, 10 ** 6)
+    refused, slept = refuse_replace(monkeypatch, 10 ** 6)
     with pytest.raises(PermissionError):
         file_replace.replace_retrying(new, kept)
     assert len(refused) == file_replace._TRIES
@@ -80,10 +60,35 @@ def test_a_file_held_open_for_good_is_given_up_on(tmp_path, monkeypatch):
 ])
 def test_a_refusal_no_open_file_explains_is_raised_at_once(tmp_path, monkeypatch, error):
     new, kept = _files(tmp_path)
-    refused, slept = _refused(monkeypatch, 10 ** 6, error)
+    refused, slept = refuse_replace(monkeypatch, 10 ** 6, error)
     with pytest.raises(OSError):
         file_replace.replace_retrying(new, kept)
     assert len(refused) == 1 and slept == []
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("what", ["a folder", "a read-only file"])
+def test_a_refusal_for_good_is_raised_at_once(tmp_path, monkeypatch, what):
+    """For real: Windows refuses a rename over a folder, or over a read-only
+    file, with the same ERROR_ACCESS_DENIED as over a file held open -- but
+    for good, so no second is spent on it."""
+    import stat
+    new, kept = _files(tmp_path)
+    if what == "a folder":
+        kept.unlink()
+        kept.mkdir()
+    else:
+        os.chmod(kept, stat.S_IREAD)
+    slept = []
+    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    try:
+        with pytest.raises(PermissionError) as raised:
+            file_replace.replace_retrying(new, kept)
+        assert raised.value.winerror == 5 and slept == []
+        assert new.read_text(encoding="utf-8") == "new"
+    finally:
+        if what != "a folder":
+            os.chmod(kept, stat.S_IWRITE | stat.S_IREAD)
 
 
 def test_elsewhere_no_refusal_is_one_that_passes(monkeypatch):
@@ -101,7 +106,7 @@ def test_where_an_event_loop_runs_it_is_tried_once(tmp_path, monkeypatch):
     """A wait there would stall every session on the hub: once, as
     os.replace does, and the caller's next save tries again."""
     new, kept = _files(tmp_path)
-    refused, slept = _refused(monkeypatch, 10 ** 6)
+    refused, slept = refuse_replace(monkeypatch, 10 ** 6)
 
     async def on_the_loop():
         with pytest.raises(OSError):
@@ -111,12 +116,12 @@ def test_where_an_event_loop_runs_it_is_tried_once(tmp_path, monkeypatch):
     assert len(refused) == 1 and slept == []
 
 
-@_WINDOWS_ONLY
+@WINDOWS_ONLY
 def test_in_a_worker_thread_of_the_hub_it_waits(tmp_path, monkeypatch):
     """Where the hub's off-loop saves run (asyncio.to_thread): no loop runs
     on that thread, and the refusal is waited out."""
     new, kept = _files(tmp_path)
-    refused, _slept = _refused(monkeypatch, 2)
+    refused, _slept = refuse_replace(monkeypatch, 2)
 
     async def from_the_loop():
         await asyncio.to_thread(file_replace.replace_retrying, new, kept)
@@ -127,7 +132,7 @@ def test_in_a_worker_thread_of_the_hub_it_waits(tmp_path, monkeypatch):
 
 def test_a_file_nobody_holds_is_put_in_place_at_once(tmp_path, monkeypatch):
     new, kept = _files(tmp_path)
-    refused, slept = _refused(monkeypatch, 0)
+    refused, slept = refuse_replace(monkeypatch, 0)
     file_replace.replace_retrying(new, kept)
     assert kept.read_text(encoding="utf-8") == "new" and slept == []
 
@@ -211,7 +216,7 @@ _KEEPERS = {"the queue": _queue, "background tasks": _bg_tasks,
             "a session's copy": _session_copy}
 
 
-@_WINDOWS_ONLY
+@WINDOWS_ONLY
 @pytest.mark.parametrize("keeper", list(_KEEPERS))
 def test_every_file_the_hub_keeps_whole_waits_a_refusal_out(tmp_path, monkeypatch,
                                                             keeper):
@@ -219,6 +224,26 @@ def test_every_file_the_hub_keeps_whole_waits_a_refusal_out(tmp_path, monkeypatc
     process with none, while another process holds the file for a moment:
     kept all the same, rather than dropped."""
     save, saved = _KEEPERS[keeper](tmp_path, monkeypatch)
-    refused, _slept = _refused(monkeypatch, 2)
+    refused, _slept = refuse_replace(monkeypatch, 2)
     save()
     assert len(refused) == 2 and saved(), keeper
+
+
+@WINDOWS_ONLY
+def test_the_session_pickers_copy_waits_a_refusal_out(tmp_path, monkeypatch):
+    """The picker's screens run on an event loop, where file_replace waits
+    nothing out: the copy, and its note of the account it came from, are
+    made in a worker thread, and each file held open for a moment is kept
+    all the same."""
+    copy_session_tui = pytest.importorskip("copy_session_tui")      # textual's
+    new_id = "66666666-7777-8888-9999-000000000000"
+    a, b = tmp_path / "acct-a", tmp_path / "acct-b"
+    src, dest = a / "p" / f"{SID}.jsonl", b / "p" / f"{new_id}.jsonl"
+    src.parent.mkdir(parents=True)
+    dest.parent.mkdir(parents=True)
+    src.write_text(json.dumps({"type": "user", "sessionId": SID}) + "\n", encoding="utf-8")
+    refused, _slept = refuse_replace(monkeypatch, 1, each=True)
+    asyncio.run(copy_session_tui._copy_off_the_loop(src, dest, new_id, a, b))
+    assert len(refused) == 2
+    assert f'"sessionId": "{new_id}"' in dest.read_text(encoding="utf-8")
+    assert session._load_session_record("arrived", new_id, str(b))["stints"]

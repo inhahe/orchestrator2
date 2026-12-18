@@ -67,11 +67,12 @@ Targets:
              the port is never free for another program to take; only
              a restart or a --detach launch's child takes them
   file-      file_replace.py, session.py, record_store.py,
-   replace/  copy_session.py x test_file_replace.py; the repair tool x
-   session/  test_repair_session_jsonl.py
+   replace/  copy_session.py, copy_session_tui.py x test_file_replace.py;
+   session/  the repair tool x test_repair_session_jsonl.py
    store/    a file kept whole is put in its place while Windows
    copy/     refuses for a moment (another process holds it open):
-   repair    tried again off the event loop, once on it, given up on
+   picker/   tried again off the event loop, once on it, given up on,
+   repair    and a folder or read-only file in the way raised at once
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -9327,11 +9328,14 @@ COST_SESSION_MUTATIONS = [
      "        os.replace(tmp, path)\n"),
 
     ("a record being replaced is read as none, and saved over",
-     "        except PermissionError:\n"
-     "            if attempt == _COST_READ_TRIES - 1:\n"
+     "        except PermissionError as exc:\n"
+     "            if attempt == _COST_READ_TRIES - 1 or not held_open(exc):\n"
      "                return None\n"
      "            time.sleep(_COST_READ_WAIT_S)\n",
      ""),
+    ("a record refused for good is waited on, every load",
+     "            if attempt == _COST_READ_TRIES - 1 or not held_open(exc):\n",
+     "            if attempt == _COST_READ_TRIES - 1:\n"),
 
     ("two writes at once share one temporary file",
      '    tmp = path.with_name(f"{path.name}.{uuid_mod.uuid4().hex}.tmp")\n',
@@ -14309,11 +14313,27 @@ FILE_REPLACE_MUTATIONS = [
      "            if not held_open(exc):\n                raise\n",
      ""),
     ("a refusal is waited out on every platform",
-     '    return sys.platform == "win32" and getattr(exc, "winerror", None) in (5, 32)\n',
-     '    return getattr(exc, "winerror", None) in (5, 32)\n'),
+     '    if sys.platform != "win32":\n        return False\n',
+     ""),
     ("a sharing violation is not taken for a file held open",
-     '    return sys.platform == "win32" and getattr(exc, "winerror", None) in (5, 32)\n',
-     '    return sys.platform == "win32" and getattr(exc, "winerror", None) in (5,)\n'),
+     "    return code == 32\n",
+     "    return False\n"),
+    ("an access denied is not taken for a file held open",
+     "    if code == 5:\n",
+     "    if code == 0:\n"),
+    ("a folder or a read-only file in the way is waited on for a second",
+     "        return not any(_denied_for_good(path) for path in (exc.filename, exc.filename2)\n"
+     "                       if path is not None)\n",
+     "        return True\n"),
+    ("only the file renamed is looked at, not the one in its way",
+     "for path in (exc.filename, exc.filename2)\n",
+     "for path in (exc.filename,)\n"),
+    ("a folder in the way is waited on for a second",
+     "    return stat.S_ISDIR(st.st_mode) or bool(\n",
+     "    return False or bool(\n"),
+    ("a read-only file in the way is waited on for a second",
+     '        getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY)\n',
+     "        False)\n"),
     ("a refused rename is tried again at once",
      "            time.sleep(_WAIT_S)\n",
      "            pass\n"),
@@ -14357,12 +14377,32 @@ FILE_REPLACE_COPY_MUTATIONS = [
 ]
 
 FILE_REPLACE_REPAIR_MUTATIONS = [
-    ("a relink's rename is not tried again",
-     '    replace_retrying(tmp, path)\n    print("  verified; replaced.")\n',
-     '    __import__("os").replace(tmp, path)\n    print("  verified; replaced.")\n'),
-    ("a repair's rename is not tried again",
-     '    replace_retrying(tmp, path)\n    print(f"  verified; replaced. ',
-     '    __import__("os").replace(tmp, path)\n    print(f"  verified; replaced. '),
+    ("a rewrite's rename is not tried again",
+     "        replace_retrying(tmp, path)\n",
+     '        __import__("os").replace(tmp, path)\n'),
+    ("a rename that gives up ends in a traceback",
+     "        replace_retrying(tmp, path)\n    except OSError as exc:\n",
+     "        replace_retrying(tmp, path)\n    except ZeroDivisionError as exc:\n"),
+    ("a rewrite not put in place is left beside the transcript",
+     "            tmp.unlink(missing_ok=True)\n        except OSError as left:\n",
+     "            pass\n        except OSError as left:\n"),
+    ("a relink not put in place says it was",
+     '    if not put_in_place(tmp, path):\n        return 1\n    print("  verified; replaced.")\n',
+     '    put_in_place(tmp, path)\n    print("  verified; replaced.")\n'),
+    ("a repair not put in place says it was",
+     '    if not put_in_place(tmp, path):\n        return 1\n    print(f"  verified; replaced. ',
+     '    put_in_place(tmp, path)\n    print(f"  verified; replaced. '),
+]
+
+# The session picker's copy, made on its screens' event loop, waits a
+# refusal out all the same.  tests/test_file_replace.py.
+FILE_REPLACE_PICKER_MUTATIONS = [
+    ("the picker's copy is made on its event loop, where nothing is waited out",
+     "    await asyncio.to_thread(copy)\n",
+     "    copy()\n"),
+    ("the picker's copy is not noted",
+     "        note_copy(src_session, new_id, src_dir, dst_dir)\n",
+     ""),
 ]
 
 # A ⟳ Restart hands its listening sockets to the replacement, and the port is
@@ -16251,6 +16291,8 @@ TARGETS = {
                            FILE_REPLACE_STORE_MUTATIONS, "pytest"),
     "file-replace-copy": ("copy_session.py", "tests/test_file_replace.py",
                           FILE_REPLACE_COPY_MUTATIONS, "pytest"),
+    "file-replace-picker": ("copy_session_tui.py", "tests/test_file_replace.py",
+                            FILE_REPLACE_PICKER_MUTATIONS, "pytest"),
     "file-replace-repair": ("tools/repair_session_jsonl.py",
                             "tests/test_repair_session_jsonl.py",
                             FILE_REPLACE_REPAIR_MUTATIONS, "pytest"),

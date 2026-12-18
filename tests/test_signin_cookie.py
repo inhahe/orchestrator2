@@ -38,6 +38,7 @@ import session                                       # noqa: E402
 from config import parse_args                        # noqa: E402
 from server import _ExternalAuthMiddleware           # noqa: E402
 from tests.test_external_auth import _inner_app      # noqa: E402
+from refusals import WINDOWS_ONLY, refuse_replace    # noqa: E402
 
 PW = "made-up-pw-1"
 OTHER_PW = "made-up-pw-2"
@@ -244,28 +245,7 @@ def test_a_key_file_that_holds_no_key_is_replaced(acct, caplog, held):
     assert any("sign-in key" in r.getMessage() for r in caplog.records)
 
 
-def _held_open_for(monkeypatch, refusals):
-    """os.replace as Windows answers while another process holds the file it
-    would replace open: refused (ERROR_ACCESS_DENIED) *refusals* times, then
-    done; the waits between made instant.  The list of the refusals made."""
-    real_replace, refused = os.replace, []
-
-    def replace(src, dst):
-        if len(refused) < refusals:
-            refused.append(dst)
-            raise OSError(None, "Access is denied", None, 5)
-        real_replace(src, dst)
-
-    monkeypatch.setattr(os, "replace", replace)
-    monkeypatch.setattr(file_replace.time, "sleep", lambda s: None)
-    return refused
-
-
-_WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses "
-                                   "to replace a file another process holds open")
-
-
-@_WINDOWS_ONLY
+@WINDOWS_ONLY
 def test_a_key_file_held_open_for_a_moment_is_replaced_all_the_same(acct, caplog,
                                                                     monkeypatch):
     """Windows refuses to rename onto a file another process holds open -- a
@@ -276,7 +256,7 @@ def test_a_key_file_held_open_for_a_moment_is_replaced_all_the_same(acct, caplog
     path = session.signin_key_path()
     path.parent.mkdir(parents=True)
     path.write_text("not a key\n", encoding="utf-8")
-    refused = _held_open_for(monkeypatch, 3)
+    refused, _slept = refuse_replace(monkeypatch, 3)
     with caplog.at_level(logging.WARNING, logger="orchestrator2"):
         key = server._signin_key()
     assert len(refused) == 3
@@ -285,7 +265,7 @@ def test_a_key_file_held_open_for_a_moment_is_replaced_all_the_same(acct, caplog
     assert [p.name for p in path.parent.iterdir()] == ["sign-in-key"]
 
 
-@_WINDOWS_ONLY
+@WINDOWS_ONLY
 def test_a_key_file_held_open_for_good_is_given_up_on(acct, caplog, monkeypatch):
     """Not for ever: after about a second the hub takes a key of its own,
     as for any file it cannot write.  And /sign-out-all, which runs on the
@@ -294,7 +274,7 @@ def test_a_key_file_held_open_for_good_is_given_up_on(acct, caplog, monkeypatch)
     path = session.signin_key_path()
     path.parent.mkdir(parents=True)
     path.write_text("not a key\n", encoding="utf-8")
-    refused = _held_open_for(monkeypatch, 10 ** 6)
+    refused, _slept = refuse_replace(monkeypatch, 10 ** 6)
     with caplog.at_level(logging.WARNING, logger="orchestrator2"):
         key = server._signin_key()
     assert len(refused) == file_replace._TRIES

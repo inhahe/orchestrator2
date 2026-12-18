@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import replace_retrying
+from file_replace import held_open, replace_retrying
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -1384,6 +1384,7 @@ def _load_session_record(kind: str, session_id: str,
     A read refused while another writer replaces the file (Windows refuses
     access to a file being renamed over) is tried again: read as nothing, the
     record would be saved over with the figures of a session starting afresh.
+    Any other refusal is the file's for good (file_replace.held_open).
     """
     path = _session_record_file(kind, session_id, config_dir)
     for attempt in range(_COST_READ_TRIES):
@@ -1391,8 +1392,8 @@ def _load_session_record(kind: str, session_id: str,
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
             break
-        except PermissionError:
-            if attempt == _COST_READ_TRIES - 1:
+        except PermissionError as exc:
+            if attempt == _COST_READ_TRIES - 1 or not held_open(exc):
                 return None
             time.sleep(_COST_READ_WAIT_S)
         except (OSError, ValueError):

@@ -118,6 +118,37 @@ lets the port go"; `tests/test_restart_handover.py` (two real processes
 restarting, a probe binding the port throughout; and the same probe seeing
 the gap without the hand-over); mutation target `restart-handover`.
 
+## What waits out a held file waited on a folder in the way, skipped the session picker, and left the repair tool's rewrite behind — FIXED (2026-12-18)
+
+Found by the Opus and Fable reviews of the entry below:
+
+- **ERROR_ACCESS_DENIED is also Windows' refusal for good**, for a folder or
+  a read-only file where the file goes: every save of such a file still
+  waited out a second for nothing, though the entry below said that was
+  gone. `file_replace.held_open` now takes a code-5 refusal for a passing
+  one only when neither file named is a folder or read-only.
+- **The session picker copies on its screens' event loop** (Textual), where
+  `replace_retrying` tries once: the copy's arrival record, which retried
+  before, lost it, and the transcript's rename never had it. The copy and
+  its note now run in a worker thread (`_copy_off_the_loop`), which keeps
+  the screens drawing during a large copy too.
+- **A session record's read retried any `PermissionError`**, on every
+  platform: a record unreadable for good on POSIX cost four waits on every
+  load. It now retries only `held_open`'s refusals.
+- **The repair tool's rename that gave up** -- the transcript held longer
+  than the wait -- ended in a traceback and left the rewrite, as large as
+  the transcript, beside it. It now removes it and says so
+  (`put_in_place`), as its other failures do.
+
+And the entry below said every save left on the hub's event loop is made
+again at the next change: not so of a usage-limit resume's record, nor of
+`/sign-out-all`, which says the key was not kept. They stay on the loop,
+which also clears and re-keys those files (design.md §3, `file_replace.py`,
+says why). design.md §3; `tests/test_file_replace.py`,
+`tests/test_session_cost.py`, `tests/test_repair_session_jsonl.py`, their
+held-open fakes now one (`tests/refusals.py`); mutation targets
+`file-replace`, `-picker`, `-repair`, `cost-session`.
+
 ## Every file kept whole dropped its write when another process held it open for a moment — FIXED (2026-12-18)
 
 Left over from the entry below, by the Opus review of its fix. That fix
