@@ -13385,9 +13385,12 @@ PROXY_SERVER_MUTATIONS = [
      "        local_token=_local_token(),\n",
      '        local_token=_local_token() if _ext.lan_trust == "off" else None,\n'),
     ("the token is shown to a listener that proved nothing",
-     "    if token and hmac.compare_digest(\n"
-     '            proof, _local_proof(token, nonce, "127.0.0.1", port).encode("ascii")):\n',
+     "    if token and _header_proves(answer, LOCAL_PROOF_HEADER,\n"
+     '                                _local_proof(token, nonce, "127.0.0.1", port)):\n',
      "    if token:\n"),
+    ("any header is taken for the proof",
+     '    return hmac.compare_digest(given.encode("ascii", "replace"), proof.encode("ascii"))\n',
+     "    return True\n"),
     ("a listener that proves nothing is taken at its word, as under on before",
      "        if token is None:\n"
      "            raise HubNotProved(port, _what_answered(answer, failed))\n",
@@ -13467,11 +13470,8 @@ PROXY_SERVER_MUTATIONS = [
     # [::]:<port> is allowed with it, so no test here can tell the two apart.
     # It stays, as _bind_port's does, for the Windows builds that do allow it.
     ("the hub does not hold [::1]",
-     '            sock.bind(("::1", port))\n            return sock, False\n',
-     '            sock.close()\n            return None, False\n'),
-    ("a program on [::1] before the hub is not told from no IPv6",
-     "                        \"restart the hub.\", port, port, port)\n            return None, True\n",
-     "                        \"restart the hub.\", port, port, port)\n            return None, False\n"),
+     '            sock.bind(("::1", port))\n            return sock\n',
+     '            sock.close()\n            return None\n'),
     ("a program on [::1] before the hub is not said",
      '            log.warning("SECURITY: another program listens on [::1]:%d, where a "\n',
      '            log.info("SECURITY: another program listens on [::1]:%d, where a "\n'),
@@ -13516,16 +13516,16 @@ PROXY_SERVER_MUTATIONS = [
      '                f"http://127.0.0.1:{port}/api/session/launch", data=payload,\n'
      '                headers={"Content-Type": "application/json"})) as resp:\n'),
     ("the hub's requests go through the proxy the system names",
-     "            self._http.request(req.get_method(), req.selector, body=req.data,\n"
-     "                               headers=dict(req.header_items()))\n"
-     "            resp = self._http.getresponse()\n",
-     '            resp = __import__("urllib.request").request.urlopen(req, timeout=5)\n'),
+     "        self._http.request(req.get_method(), req.selector, body=req.data,\n"
+     "                           headers=dict(req.header_items()))\n"
+     "        resp = self._http.getresponse()\n",
+     '        resp = __import__("urllib.request").request.urlopen(req, timeout=5)\n'),
     ("the hub's requests follow a redirect",
-     "            self._http.request(req.get_method(), req.selector, body=req.data,\n"
-     "                               headers=dict(req.header_items()))\n"
-     "            resp = self._http.getresponse()\n",
-     '            _u = __import__("urllib.request").request\n'
-     "            resp = _u.build_opener(_u.ProxyHandler({})).open(req, timeout=5)\n"),
+     "        self._http.request(req.get_method(), req.selector, body=req.data,\n"
+     "                           headers=dict(req.header_items()))\n"
+     "        resp = self._http.getresponse()\n",
+     '        _u = __import__("urllib.request").request\n'
+     "        resp = _u.build_opener(_u.ProxyHandler({})).open(req, timeout=5)\n"),
     ("the request after the proof goes on a new connection (the gap of 2026-12-17)",
      "        return conn.open(urllib.request.Request(\n",
      "        return _local_connection(port, timeout).open(urllib.request.Request(\n"),
@@ -13535,9 +13535,6 @@ PROXY_SERVER_MUTATIONS = [
      "            # would open another for this request.\n"
      "            raise ConnectionNotKept(self.port)\n",
      ""),
-    ("a connection that broke is taken for no answer, not for one not kept",
-     "            if first:\n                raise\n            raise ConnectionNotKept(self.port) from exc\n",
-     "            raise\n"),
     ("a launch whose hub did not keep the connection starts a hub of its own",
      "    except ConnectionNotKept as exc:\n"
      "        raise LaunchRefused(_not_kept_message(port)) from exc\n"
@@ -13935,22 +13932,10 @@ HOSTNAMES_CONFIG_MUTATIONS = [
     ("an ASCII name is said to want idna",
      "    return not value.isascii() and importlib.util.find_spec(\"idna\") is None\n",
      "    return importlib.util.find_spec(\"idna\") is None\n"),
-    ("the trailing dot is left off before UTS #46, which makes a full stop one",
-     "    if not host.isascii():\n"
-     "        try:\n"
-     "            import idna\n"
-     "            host = idna.encode(host, uts46=True).decode(\"ascii\")\n"
-     "        except Exception:                     # no idna, or no such name\n"
-     "            return None\n"
-     "    # After UTS #46, which makes an ideographic or a fullwidth full stop one.\n"
-     "    host = host.rstrip(\".\")\n",
-     "    host = host.rstrip(\".\")\n"
-     "    if not host.isascii():\n"
-     "        try:\n"
-     "            import idna\n"
-     "            host = idna.encode(host, uts46=True).decode(\"ascii\")\n"
-     "        except Exception:                     # no idna, or no such name\n"
-     "            return None\n"),
+    ("the trailing dot is left off before UTS #46 only, which makes a full stop one",
+     "        # Again: UTS #46 makes an ideographic or a fullwidth full stop one.\n"
+     "        host = host.rstrip(\".\")\n",
+     ""),
     ("the problem handed over is left for everything the hub starts",
      "    handed_problem = os.environ.pop(ALLOWED_HOSTS_PROBLEM_ENV, None)\n",
      "    handed_problem = os.environ.get(ALLOWED_HOSTS_PROBLEM_ENV)\n"),
@@ -13964,8 +13949,8 @@ HOSTNAMES_CONFIG_MUTATIONS = [
      '    if not host or parts.username is not None or parts.path not in ("", "/"):\n',
      '    if not host or parts.path not in ("", "/"):\n'),
     ("a trailing dot is kept",
-     '    host = host.rstrip(".")\n',
-     ""),
+     '        return None\n    host = host.rstrip(".")\n',
+     "        return None\n"),
     ("an international name is refused",
      '            host = idna.encode(host, uts46=True).decode("ascii")\n',
      "            return None\n"),
@@ -14178,13 +14163,16 @@ SWITCHPAGE_MUTATIONS = [
 # tests/test_detach_identity.py.
 DETACH_IDENTITY_MUTATIONS = [
     ("anything that answers on the port is taken for the child (the bug)",
-     "        if not hmac.compare_digest(\n"
-     '                given, _launch_proof(key, nonce, "127.0.0.1", port).encode("ascii")):\n'
+     "        if not _header_proves(answer, LAUNCH_PROOF_HEADER,\n"
+     '                              _launch_proof(key, nonce, "127.0.0.1", port)):\n'
      "            return None\n",
      ""),
     ("another launch's child, or any hub of the user's, is taken for this one's",
-     '        given = str(headers.get(LAUNCH_PROOF_HEADER) or "").encode("ascii", "replace")\n',
-     '        given = str(headers.get(LOCAL_PROOF_HEADER) or "").encode("ascii", "replace")\n'),
+     "        if not _header_proves(answer, LAUNCH_PROOF_HEADER,\n",
+     "        if not _header_proves(answer, LOCAL_PROOF_HEADER,\n"),
+    ("any header is taken for the child's proof",
+     '    return hmac.compare_digest(given.encode("ascii", "replace"), proof.encode("ascii"))\n',
+     "    return True\n"),
     ("the splash proves nothing",
      "                + _splash_proof(head[1:], conn, peer) +\n",
      "                + b\"\" +\n"),
@@ -14214,7 +14202,7 @@ DETACH_IDENTITY_MUTATIONS = [
      '        "browser_host": _browser_host,\n',
      ""),
     ("the hub opens itself at localhost whatever holds [::1]",
-     '    _browser_host = "127.0.0.1" if v6_held else "localhost"\n',
+     '    _browser_host = "localhost" if sock6 is not None else "127.0.0.1"\n',
      '    _browser_host = "localhost"\n'),
     ("a launch that joins a hub opens localhost, whatever the hub says (the third review's)",
      "    url = f\"http://{_browser_host_in(hub.get('browser_host'))}:{port}/?rid={rid}\"\n",
@@ -14301,11 +14289,23 @@ RESTART_HANDOVER_MUTATIONS = [
      "                sock.detach()               # someone else's: not to be closed\n",
      ""),
     ("a listening socket of another port is taken",
-     "            if (sock.type != _socket.SOCK_STREAM or sock.getsockname()[1] != port\n",
-     "            if (sock.type != _socket.SOCK_STREAM\n"),
+     "                        and sock.getsockname()[1] == port\n",
+     ""),
     ("a socket not listening is taken",
-     "                    or not sock.getsockopt(_socket.SOL_SOCKET, _socket.SO_ACCEPTCONN)):\n",
-     "                    or False):\n"),
+     "                        and sock.getsockopt(_socket.SOL_SOCKET, _socket.SO_ACCEPTCONN))\n",
+     "                        and True)\n"),
+    ("a socket whose name cannot be asked is closed, someone else's or not",
+     "            except (OSError, IndexError, TypeError):    # unbound, not IP\n",
+     "            except ():\n"),
+    ("on POSIX the old hub is waited for by its start time and pid",
+     "    if sys.platform != \"win32\":\n"
+     "        deadline = time.monotonic() + wait_secs\n",
+     "    if False:\n"
+     "        deadline = time.monotonic() + wait_secs\n"),
+    ("a replacement that never started is said to leave the port unguarded",
+     '        log.warning("restart: the replacement could not be started with the "\n'
+     "                    \"port's sockets (%s); starting it without them\", e)\n",
+     '        log.warning("restart: the port is unguarded (%s)", e)\n'),
     ("what could not be taken over is kept, and the port's own bind fails",
      "        for sock in socks:\n"
      "            with contextlib.suppress(OSError):\n"
@@ -14322,8 +14322,8 @@ RESTART_HANDOVER_MUTATIONS = [
      "    if handed:\n        sock, actual_port = handed[0], config.port\n",
      "    if False:\n        sock, actual_port = handed[0], config.port\n"),
     ("the replacement binds [::1] though it was handed it",
-     "    if handed and handed[1] is not None:\n",
-     "    if False:\n"),
+     "    sock6 = (handed[1] if handed and handed[1] is not None else\n",
+     "    sock6 = (None if handed and handed[1] is not None else\n"),
     ("the hub does not record what it serves, and its restart hands nothing over",
      "    _listening = (sock, *more_socks)\n",
      ""),

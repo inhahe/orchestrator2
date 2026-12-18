@@ -1107,8 +1107,8 @@ def _probe_hub_running(port: int) -> dict[str, Any] | None:
         result = {m["session_id"]: m for m in body.get("running", [])
                   if isinstance(m, dict) and m.get("session_id")}
     except ConnectionNotKept as exc:
-        # A peer that proved itself and dropped the connection: not the
-        # usual noise of a peer coming or going, and its question unasked.
+        # A peer that proved itself and keeps no connection open: no hub of
+        # this version, and not the usual noise of one coming or going.
         log.warning("hub probe on port %s: %s", port, exc)
     except Exception as exc:
         # Expected whenever a peer is starting, stopping, wedged, or simply is
@@ -5024,10 +5024,11 @@ def _launch_proof(key: bytes, nonce: str, host: str, port: int) -> str:
     return _hmac_proof(key, "orch2 launch proof", nonce, host, port)
 
 
-#: The host a browser on this machine is to open this hub at: ``localhost``,
-#: unless another program holds ``[::1]:<port>``, where a browser opening
-#: ``localhost`` goes first (_bind_loopback_v6) -- then ``127.0.0.1``, which
-#: the hub always serves.  Set by main before the hub serves, and said to
+#: The host a browser on this machine is to open this hub at: ``localhost``
+#: only when the hub holds ``[::1]:<port>`` itself, where a browser opening
+#: ``localhost`` goes first (_bind_loopback_v6) -- else ``127.0.0.1``, which
+#: the hub always serves: another program may hold ``[::1]``, or take it, the
+#: hub having found no IPv6 it could bind.  Set by main before the hub serves, and said to
 #: every launch that opens a browser at it: one that joins it (its
 #: ``/api/whoami``) and the ``--detach`` launch that started it
 #: (BROWSER_HOST_HEADER, beside its launch proof).
@@ -5059,16 +5060,19 @@ def _launch_headers(nonce: bytes, host: Any, port: int) -> list[tuple[bytes, byt
 
 
 class ConnectionNotKept(ConnectionError):
-    """What answered a request's challenge on this machine's *port* did not
-    keep the connection open for the request to follow on it
-    (_LocalConnection), so that request was sent nowhere."""
+    """What answered a request's challenge on this machine's *port* said it
+    would close the connection after its answer (``Connection: close``),
+    so the request that was to follow on it was not sent (_LocalConnection):
+    a server that keeps no connection open, which a hub's request cannot go
+    through.  One that drops the connection without saying so -- a hub
+    exiting -- fails the request as any failure does."""
 
     def __init__(self, port: int) -> None:
         super().__init__(
-            f"what answered on port {port} closed the connection before the "
-            "request that was to follow on it could go, so that request was "
-            "sent nowhere: it goes only on the connection the hub proved "
-            "itself on, never on another")
+            f"what answered on port {port} said it would close the connection "
+            "after its answer, so the request that was to follow on it was not "
+            "sent: it goes only on the connection the hub proved itself on, "
+            "never on another")
         self.port = port
 
 
@@ -5103,11 +5107,12 @@ class _Answer:
 class _LocalConnection:
     """One HTTP/1.1 connection to the hub on this machine's *port*, at
     ``127.0.0.1``, for requests sent on it one after another -- and never
-    another connection: once the first has gone (the listener closed it, or
-    exited), a request after the first is sent nowhere (ConnectionNotKept).
-    So a request that follows a challenge (_hub_urlopen) reaches only the
-    process that proved itself in answering it, not one that took the port
-    from it in between.  Past any proxy the environment or the system names
+    another connection: a request after the first goes on the first's, or
+    not at all -- refused (ConnectionNotKept) when the listener said it
+    would close it, failing when it dropped it.  So a request that follows a
+    challenge (_hub_urlopen) reaches only the process that proved itself in
+    answering it, not one that took the port from it in between.  Past any
+    proxy the environment or the system names
     (``http.client`` asks none; urllib would send ``127.0.0.1`` to a system
     proxy, and a request's API key and local token with it), following no
     redirect: a hub sends none, and whatever holds the port must not send a
@@ -5133,27 +5138,22 @@ class _LocalConnection:
         connection, and read its answer whole: an _Answer, or, for a status
         other than 2xx -- a redirect among them, which is not followed --
         raised as the HTTPError ``urlopen`` raises.  Raises
-        ConnectionNotKept for a request after the first that cannot go on
-        the first's connection, and what the connection raises otherwise."""
-        import http.client
+        ConnectionNotKept for a request after the first whose connection the
+        listener said it would close, and what the connection raises
+        otherwise -- a connection dropped included, which is never made
+        again: http.client opens another only for one it let go of."""
         import urllib.error
-        first = self._sock is None
-        if first:
+        if self._sock is None:
             self._http.connect()
             self._sock = self._http.sock
         elif self._http.sock is not self._sock:
             # http.client let it go (the answer said Connection: close), and
             # would open another for this request.
             raise ConnectionNotKept(self.port)
-        try:
-            self._http.request(req.get_method(), req.selector, body=req.data,
-                               headers=dict(req.header_items()))
-            resp = self._http.getresponse()
-            body = resp.read(_MAX_ANSWER + 1)
-        except (OSError, http.client.HTTPException) as exc:
-            if first:
-                raise
-            raise ConnectionNotKept(self.port) from exc
+        self._http.request(req.get_method(), req.selector, body=req.data,
+                           headers=dict(req.header_items()))
+        resp = self._http.getresponse()
+        body = resp.read(_MAX_ANSWER + 1)
         if len(body) > _MAX_ANSWER:
             self.close()
             raise OSError(f"what answered on port {self.port} sent more than "
@@ -5230,8 +5230,9 @@ def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = N
 
     Raises HubNotProved when the answer proves nothing (a starting hub's
     splash among them), ConnectionNotKept when the hub that proved itself
-    did not keep the connection for what follows, what a proved hub failed
-    with otherwise (an error of its own), and what the connection raises."""
+    said it would not keep the connection for what follows, what a proved
+    hub failed with otherwise (an error of its own), and what the
+    connection raises -- one dropped in between among them."""
     import urllib.request
     with _local_connection(port, timeout) as conn:
         answer, failed, nonce = _challenge(
@@ -5251,30 +5252,37 @@ def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = N
 
 
 def _not_kept_message(port: int) -> str:
-    """What a launch says when the hub on *port* proved itself and then did
-    not keep the connection for its request (ConnectionNotKept)."""
-    return (f"The orchestrator2 hub on port {port} proved it is yours, then closed "
-            "the connection before this launch's request could follow on it, so "
-            "the request was sent nowhere: a launch sends a hub nothing but on the "
-            "connection the hub proved itself on, never on a new one, which "
-            "whatever took the port in between could hold. The hub may have just "
-            "exited, or restarted: run the launch again.")
+    """What a launch says when the hub on *port* proved itself and then said
+    it would not keep the connection for its request (ConnectionNotKept)."""
+    return (f"The orchestrator2 hub on port {port} proved it is yours, then said it "
+            "would close the connection rather than keep it for this launch's "
+            "request, so the request was not sent: a launch sends a hub nothing "
+            "but on the connection the hub proved itself on, never on a new one, "
+            "which whatever took the port in between could hold. A hub of this "
+            "version keeps it open; restart that one (Restart server, in its "
+            "lobby), or start this launch with --standalone --port <another port>.")
 
 
 def _proved_token(answer: Any, nonce: str, port: int) -> bytes | None:
     """The local token, if *answer* -- a response or an HTTPError -- proves
     the hub that sent it, at ``127.0.0.1``:*port*, holds it (_local_proof of
     *nonce*); else None."""
-    proof = str((getattr(answer, "headers", None) or {}).get(LOCAL_PROOF_HEADER)
-                or "").encode("ascii", "replace")
     try:
         token = _read_secret(local_token_path())
     except OSError:
         return None
-    if token and hmac.compare_digest(
-            proof, _local_proof(token, nonce, "127.0.0.1", port).encode("ascii")):
+    if token and _header_proves(answer, LOCAL_PROOF_HEADER,
+                                _local_proof(token, nonce, "127.0.0.1", port)):
         return token
     return None
+
+
+def _header_proves(answer: Any, header: str, proof: str) -> bool:
+    """Whether the header *header* of *answer* -- a response or an
+    HTTPError -- is the proof *proof* (_local_proof, _launch_proof), in
+    constant time."""
+    given = str((getattr(answer, "headers", None) or {}).get(header) or "")
+    return hmac.compare_digest(given.encode("ascii", "replace"), proof.encode("ascii"))
 
 
 def _what_answered(answer: Any, failed: bool) -> dict | None:
@@ -6244,15 +6252,18 @@ async def api_restart() -> dict[str, Any]:
         if not handover:
             log.exception("restart: failed to spawn replacement")
             return {"ok": False, "error": f"spawn failed: {e}"}
-        log.warning("restart: the port's sockets could not be handed to the "
-                    "replacement (%s): it binds the port again once this hub has "
-                    "exited, and until then the port is unguarded", e)
+        # Perhaps for the hand-over (a handle list refused), perhaps not:
+        # without it, the spawn says which.
+        log.warning("restart: the replacement could not be started with the "
+                    "port's sockets (%s); starting it without them", e)
         env.pop(HANDED_SOCKETS_ENV, None)
         try:
             proc = subprocess.Popen(child, env=env, **kwargs)
         except Exception as e2:
             log.exception("restart: failed to spawn replacement")
             return {"ok": False, "error": f"spawn failed: {e2}"}
+        log.warning("restart: the replacement binds the port again once this hub "
+                    "has exited, and until then the port is unguarded")
 
     # Crash-check window: the child does not serve until we exit, so we
     # can't poll for "serving" — but we CAN catch an immediate crash (bad
@@ -10867,12 +10878,10 @@ def _detached_child_serving(port: int, key: bytes) -> str | None:
     except Exception:               # nothing there, not HTTP, or no answer in time
         return None
     try:
-        headers = getattr(answer, "headers", None) or {}
-        given = str(headers.get(LAUNCH_PROOF_HEADER) or "").encode("ascii", "replace")
-        if not hmac.compare_digest(
-                given, _launch_proof(key, nonce, "127.0.0.1", port).encode("ascii")):
+        if not _header_proves(answer, LAUNCH_PROOF_HEADER,
+                              _launch_proof(key, nonce, "127.0.0.1", port)):
             return None
-        return _browser_host_in(headers.get(BROWSER_HOST_HEADER))
+        return _browser_host_in(answer.headers.get(BROWSER_HOST_HEADER))
     finally:
         with contextlib.suppress(Exception):
             answer.close()
@@ -10902,26 +10911,25 @@ def _detached_child_joined(said: str, pid: int, open_browser: bool) -> bool:
     return True
 
 
-def _bind_loopback_v6(port: int, wait_secs: float = 0.0
-                      ) -> tuple[_socket.socket | None, bool]:
+def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | None:
     """A socket of the hub's on ``[::1]:<port>``, beside its IPv4 one
     (_bind_port), bound as that is for its own use.  The hub serves IPv4,
     and a browser opening ``localhost`` tries ``::1`` first, where another
     program -- another user's -- could listen in the hub's place and be
     sent its cookies.  With *wait_secs*, tries again that long while
-    something holds it (a restart's old hub, letting go).  ``(socket,
-    held)``: no socket where IPv6 is not to be had, nor when another program
-    holds it -- *held*, said as a SECURITY warning, and the hub opens the
-    browser at ``127.0.0.1`` instead (main)."""
+    something holds it (a restart's old hub, letting go).  None where IPv6
+    is not to be had, or when another program holds it, which is said as a
+    SECURITY warning: the hub then opens the browser at ``127.0.0.1``
+    instead, and says to (main, _browser_host)."""
     import errno
     if not _socket.has_ipv6:
-        return None, False
+        return None
     deadline = time.monotonic() + max(0.0, wait_secs)
     while True:
         try:
             sock = _socket.socket(_socket.AF_INET6, _socket.SOCK_STREAM)
         except OSError:
-            return None, False
+            return None
         try:
             sock.setsockopt(_socket.IPPROTO_IPV6, _socket.IPV6_V6ONLY, 1)
             if sys.platform == "win32":
@@ -10929,14 +10937,14 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0
             else:
                 sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
             sock.bind(("::1", port))
-            return sock, False
+            return sock
         except OSError as exc:
             sock.close()
             held = (exc.errno in (errno.EADDRINUSE, errno.EACCES)
                     or getattr(exc, "winerror", None) in (10048, 10013))
             if not held:
                 log.debug("no [::1]:%d for this hub: %s", port, exc)
-                return None, False
+                return None
             if time.monotonic() < deadline:
                 time.sleep(0.2)
                 continue
@@ -10945,7 +10953,7 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0
                         "hub, and send it this hub's cookies. Open "
                         "http://127.0.0.1:%d/ instead, or stop that program and "
                         "restart the hub.", port, port, port)
-            return None, True
+            return None
 
 
 # --- A restart hands its listening sockets over -------------------------------
@@ -11025,8 +11033,13 @@ def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0
     try:
         for number in handed.get("sockets") or ():
             sock = _socket.socket(fileno=int(number))
-            if (sock.type != _socket.SOCK_STREAM or sock.getsockname()[1] != port
-                    or not sock.getsockopt(_socket.SOL_SOCKET, _socket.SO_ACCEPTCONN)):
+            try:
+                ours = (sock.type == _socket.SOCK_STREAM
+                        and sock.getsockname()[1] == port
+                        and sock.getsockopt(_socket.SOL_SOCKET, _socket.SO_ACCEPTCONN))
+            except (OSError, IndexError, TypeError):    # unbound, not IP
+                ours = False
+            if not ours:
                 sock.detach()               # someone else's: not to be closed
                 raise OSError(f"{number} is no socket listening on port {port}")
             socks.append(sock)
@@ -11053,8 +11066,22 @@ def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0
 def _await_old_hub(pid: int, started: float, wait_secs: float) -> None:
     """Wait up to *wait_secs* for the hub that handed this replacement its
     sockets -- process *pid*, which started at *started* -- to exit; at
-    once if it has, its pid now perhaps another's.  Raises TimeoutError if
-    it has not."""
+    once if it has.  Raises TimeoutError if it has not.
+
+    On POSIX the old hub is this process's parent until it exits: a
+    process is given another parent as its own exits, not once that is
+    reaped, whatever either reads of the clock (psutil's start time is the boot
+    time plus ticks, and the boot time each process reads moves when the
+    clock is stepped).  On Windows a process's start time is its own, the
+    same read from any, and tells it from another given its pid since."""
+    if sys.platform != "win32":
+        deadline = time.monotonic() + wait_secs
+        while os.getppid() == pid:
+            if time.monotonic() > deadline:
+                raise TimeoutError(f"the old hub, pid {pid}, has not exited in "
+                                   f"{wait_secs:.0f} s")
+            time.sleep(0.05)
+        return
     import psutil
     try:
         old = psutil.Process(pid)
@@ -12027,17 +12054,16 @@ def main() -> None:
     _prepare_agent_comms_env()
 
     # And [::1] beside it, where a browser opening localhost tries first;
-    # another program holding it already, the hub is said and opened at
-    # 127.0.0.1 instead -- by this launch and every one that opens a browser
-    # at it (_browser_host).  Before the splash, which says it too.  A
-    # restart's old hub handed it over, if it had it.
-    if handed and handed[1] is not None:
-        sock6, v6_held = handed[1], False
-    else:
-        sock6, v6_held = _bind_loopback_v6(actual_port,
-                                           wait_secs=20.0 if config.wait_port else 0.0)
+    # without it -- another program holding it already, or no IPv6 to bind
+    # -- the hub is said and opened at 127.0.0.1 instead, by this launch and
+    # every one that opens a browser at it (_browser_host).  Before the
+    # splash, which says it too.  A restart's old hub handed it over, if it
+    # had it.
+    sock6 = (handed[1] if handed and handed[1] is not None else
+             _bind_loopback_v6(actual_port,
+                               wait_secs=20.0 if config.wait_port else 0.0))
     more_socks = (sock6,) if sock6 is not None else ()
-    _browser_host = "127.0.0.1" if v6_held else "localhost"
+    _browser_host = "localhost" if sock6 is not None else "127.0.0.1"
     url = f"http://{_browser_host}:{actual_port}"
     msg = f"orchestrator2 starting on {url}"
     if config.config_dir:

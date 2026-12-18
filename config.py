@@ -885,14 +885,15 @@ def host_name_given(value: str) -> str | None:
         return None
     if not host or parts.username is not None or parts.path not in ("", "/"):
         return None
+    host = host.rstrip(".")
     if not host.isascii():
         try:
             import idna
             host = idna.encode(host, uts46=True).decode("ascii")
         except Exception:                     # no idna, or no such name
             return None
-    # After UTS #46, which makes an ideographic or a fullwidth full stop one.
-    host = host.rstrip(".")
+        # Again: UTS #46 makes an ideographic or a fullwidth full stop one.
+        host = host.rstrip(".")
     return host if re.fullmatch(r"[a-z0-9._:-]+", host) else None
 
 

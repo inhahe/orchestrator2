@@ -6998,10 +6998,19 @@ hub that exits between the two, its port taken at once by another
 program, takes the connection with it, and nothing follows (until
 2026-12-18 each went on a connection of its own, which that program would
 have got -- known-issues.md, "The local token is a bearer secret"). A
-connection the listener closed after its answer (`Connection: close`, or
-dropped) is not opened again: the request is sent nowhere
-(`ConnectionNotKept`), and a launch stops saying so (`_not_kept_message`),
-a peer's question is logged unasked. The hub keeps it: uvicorn keeps an
+connection is never opened again. One the listener said it would close
+after its answer (`Connection: close`, which has `http.client` let it go
+and open another for the next request) refuses the request
+(`ConnectionNotKept`): a server that keeps none open cannot be sent one,
+and a launch stops saying so (`_not_kept_message`), a peer's question is
+logged as a warning. One dropped -- a hub exiting or restarting -- fails
+the request as any failure does, as does an answer that never comes after
+the request went (fourth Opus review: such a request may have been
+delivered, and was said to have been sent nowhere): a launch goes on as
+for a hub that could not open its session (main then finds the port held,
+by a restart's replacement, and joins it once it answers), a probe asks
+again from the challenge, on a connection of its own, and a peer's
+question is the usual noise. The hub keeps it: uvicorn keeps an
 HTTP/1.1 connection, a refusal of the middleware's included, and the
 middleware asks for no close. The address is in the proof so that whoever holds the one a
 launch asked cannot pass on the proof of a hub elsewhere: another port, or
@@ -7056,9 +7065,11 @@ is not to be had it does without; one another program holds already is
 said at startup, as a `SECURITY:` warning naming `127.0.0.1:<port>` to use
 instead, and the browser the hub opens itself goes there (Opus review). So
 does every browser a launch opens at it (`_browser_host`, set by `main`
-before the splash: `localhost`, or `127.0.0.1` when `[::1]` is held; third
-Opus review: a launch that joined the hub still opened `localhost`, the
-commonest launch of all). The hub says it in its `/api/whoami`
+before the splash: `localhost` only when the hub holds `[::1]` itself,
+else `127.0.0.1` -- another program may hold `[::1]`, or take it where the
+hub found none it could bind (fourth Opus review); third Opus review: a
+launch that joined the hub still opened `localhost`, the commonest launch
+of all). The hub says it in its `/api/whoami`
 (`browser_host`), which a joining launch has from `_probe_hub` once the hub
 proved itself, and to the `--detach` launch that started it beside its
 launch proof (`X-Orch2-Browser-Host`, `_launch_headers`, below); a launch
@@ -7080,8 +7091,12 @@ replacement takes out of its environment first thing (`main`), as it does
 `ORCH2_LAUNCH_KEY`. The replacement (`--wait-port`) checks they are
 listening sockets on its port (`_take_handed_sockets`), waits up to 20 s
 for the old hub to exit, as it waited for the port before, so that one hub
-serves it at a time (`_await_old_hub`, by `psutil`; a pid whose start time
-is another's has gone), and serves them, the splash first. On Windows the
+serves it at a time (`_await_old_hub`: on POSIX until this process's
+parent is no longer it, which changes as it exits, not when it is reaped,
+and whatever the clock -- psutil's start time there is a boot time each
+process reads, which moves when the clock is stepped (fourth Opus review);
+on Windows by `psutil`, a pid whose start time is another's having gone),
+and serves them, the splash first. On Windows the
 old hub's asyncio proactor tied each to its I/O completion port, and that
 outlives the process: the replacement's proactor then fails every accept
 (WinError 87, checked 2026-12-18), so the association is removed first

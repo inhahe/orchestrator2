@@ -729,10 +729,9 @@ def test_nor_beside_it_on_ipv6s_loopback(caplog):
     """The hub serves IPv4, and a browser opening localhost tries [::1]
     first: the hub holds that too, for its own use."""
     import socket
-    sock6, held = server._bind_loopback_v6(_free_port())
+    sock6 = server._bind_loopback_v6(_free_port())
     if sock6 is None:
         pytest.skip("no IPv6 loopback here")
-    assert not held
     sock6.listen(1)
     port = sock6.getsockname()[1]
     beside = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
@@ -748,7 +747,7 @@ def test_nor_beside_it_on_ipv6s_loopback(caplog):
 def test_another_program_on_ipv6s_loopback_is_said(caplog):
     """Taken before the hub started: the hub cannot have it, says that a
     browser at localhost may reach that program, and is opened at
-    127.0.0.1 (main, on *held*)."""
+    127.0.0.1 (main, holding no [::1])."""
     import socket
     if not socket.has_ipv6:
         pytest.skip("no IPv6")
@@ -761,7 +760,7 @@ def test_another_program_on_ipv6s_loopback_is_said(caplog):
     other.listen(1)
     caplog.set_level(logging.WARNING, logger="orchestrator2")
     try:
-        assert server._bind_loopback_v6(other.getsockname()[1]) == (None, True)
+        assert server._bind_loopback_v6(other.getsockname()[1]) is None
     finally:
         other.close()
     assert any(r.getMessage().startswith("SECURITY: another program listens on [::1]")
@@ -1013,9 +1012,9 @@ def test_what_follows_the_proof_goes_on_the_connection_proved(monkeypatch, acct,
 @pytest.mark.parametrize("trust", ["off", "on"])
 def test_a_hub_that_does_not_keep_the_connection_is_sent_nothing_more(
         monkeypatch, acct, caplog, client, trust):
-    """It proved itself and closed the connection: what was to follow is
-    sent nowhere -- not on a new connection, which whatever holds the port
-    by then would get -- and the launch says why."""
+    """It proved itself and said it would close the connection: what was to
+    follow is not sent -- not on a new connection, which whatever holds the
+    port by then would get -- and the launch stops, saying why."""
     server._write_secret(session.local_token_path(), TOKEN, replace=False)
     seen = _off_hub(monkeypatch) if trust == "off" else _open_hub(monkeypatch)
     inner = server._local_connection
@@ -1030,9 +1029,9 @@ def test_a_hub_that_does_not_keep_the_connection_is_sent_nothing_more(
     follows = trust == "off" or client == "a launch's session"
     if client == "a peer's question":
         assert (server._probe_hub_running(8420) is None) == follows
-        assert ("closed the connection" in caplog.text) == follows
+        assert ("close the connection" in caplog.text) == follows
     elif follows:
-        with pytest.raises(server.LaunchRefused, match="closed the connection"):
+        with pytest.raises(server.LaunchRefused, match="close the connection"):
             CLIENTS[client](acct)
     else:
         assert CLIENTS[client](acct)            # nothing was to follow
@@ -1040,13 +1039,51 @@ def test_a_hub_that_does_not_keep_the_connection_is_sent_nothing_more(
     assert all(body is None for *_, body in seen)
 
 
+@pytest.mark.parametrize("client", list(CLIENTS))
+def test_a_hub_that_drops_the_connection_fails_the_request_as_any_failure(
+        monkeypatch, acct, caplog, client):
+    """A hub exiting -- a restart -- between the proof and the request: the
+    request fails as any does, sent on no other connection.  A launch goes
+    on as for a hub that could not open its session (main then finds the
+    port held, by a restart's replacement, and joins it once it answers); a
+    probe asks again, from the challenge, on a connection of its own; a
+    peer's question is the usual noise.  Under off, where the probe's
+    request follows too."""
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    seen = _off_hub(monkeypatch)
+    inner = server._local_connection
+
+    def drops_after_one(port, timeout=None):
+        conn, answered = inner(port, timeout), []
+        first = conn.open
+
+        def open_(req):
+            if answered:
+                raise ConnectionResetError("made up: the hub exited")
+            answered.append(req)
+            return first(req)
+
+        conn.open = open_
+        return conn
+
+    monkeypatch.setattr(server, "_local_connection", drops_after_one)
+    made = _connections_made(monkeypatch)
+    caplog.set_level(logging.DEBUG, logger="orchestrator2")
+    assert CLIENTS[client](acct) is None
+    assert len(made) == (3 if client == "a launch's probe" else 1)
+    assert len(seen) == len(made), "something went after a proof, or on no proof"
+    assert all("x-orch2-local-token" not in h and body is None for h, _, body in seen)
+    assert "close the connection" not in caplog.text
+
+
 class _KeepsOrCloses:
     """A hub on a real socket, HTTP/1.1, holding TOKEN: it proves itself to
     a challenge, takes a launch, and counts its connections; with *closes*,
     it closes each after its first answer -- "saying so" in that answer
-    (Connection: close), or "silently"."""
+    (Connection: close), or "silently"; with *stalls*, it takes a launch
+    and answers it only after *stalls* seconds."""
 
-    def __init__(self, closes=False):
+    def __init__(self, closes=False, stalls=0.0):
         import http.server
         import threading
         owner = self
@@ -1080,12 +1117,17 @@ class _KeepsOrCloses:
             def do_POST(self):
                 length = int(self.headers.get("Content-Length") or 0)
                 owner.requests.append(("POST", self.path, self.rfile.read(length)))
+                time.sleep(stalls)
                 self._answer(json.dumps({"ok": True, "rid": "s1"}).encode())
 
             def log_message(self, *a):
                 pass
 
-        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        class Server(http.server.ThreadingHTTPServer):
+            def handle_error(self, request, client_address):
+                pass                    # its client gone: what a stall is for
+
+        self.http = Server(("127.0.0.1", 0), Handler)
         self.port = self.http.server_address[1]
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
 
@@ -1098,22 +1140,48 @@ class _KeepsOrCloses:
 def test_a_launch_sends_its_session_on_the_proved_connection_for_real(
         monkeypatch, acct, closes):
     """On real sockets: the challenge and the session on one connection; a
-    hub that closes it after the proof gets no session at all."""
+    hub that closes it after the proof gets no session at all -- one that
+    said it would stops the launch, keeping no connection open as a hub
+    does; one that dropped it, as a hub exiting does, fails it, and the
+    launch goes on as for any hub that could not open its session."""
     server._write_secret(session.local_token_path(), TOKEN, replace=False)
     monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
     hub = _KeepsOrCloses(closes)
     try:
         launch = lambda: server._launch_into_hub(       # noqa: E731
             hub.port, cwd=str(acct), resume=None, no_continue=False, api_key="made-up-key")
-        if closes:
-            with pytest.raises(server.LaunchRefused, match="closed the connection"):
+        if closes == "saying so":
+            with pytest.raises(server.LaunchRefused, match="close the connection"):
                 launch()
+        elif closes:
+            assert launch() is None
+        if closes:
             assert hub.requests == [("GET", "/api/whoami")], "the session went"
         else:
             assert launch() == "s1"
             assert [r[:2] for r in hub.requests] == [("GET", "/api/whoami"),
                                                     ("POST", "/api/session/launch")]
             assert b'"made-up-key"' in hub.requests[1][2]
+        assert hub.connections == 1
+    finally:
+        hub.stop()
+
+
+def test_a_request_that_went_and_had_no_answer_is_no_connection_not_kept(
+        monkeypatch, acct):
+    """The session went, on the proved connection, and the hub took longer
+    than the launch waits: a failure as any other, never said to have been
+    sent nowhere -- the hub may have opened it, and its prompt with it."""
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
+    hub = _KeepsOrCloses(stalls=3.0)
+    try:
+        with pytest.raises(OSError) as caught:
+            server._hub_urlopen(hub.port, "/api/session/launch", data=b'{"cwd": "x"}',
+                                timeout=1.0)
+        assert not isinstance(caught.value, server.ConnectionNotKept)
+        assert [r[:2] for r in hub.requests] == [("GET", "/api/whoami"),
+                                                ("POST", "/api/session/launch")]
         assert hub.connections == 1
     finally:
         hub.stop()

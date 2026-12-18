@@ -50,7 +50,7 @@ OLD = textwrap.dedent("""
 
     async def run():
         sock, port = server._bind_port("127.0.0.1", 0)
-        six, _held = server._bind_loopback_v6(port)
+        six = server._bind_loopback_v6(port)
         socks = [sock] + ([six] if six else [])
         for s in socks:
             await asyncio.start_server(answer, sock=s)
@@ -186,8 +186,10 @@ def _restart_hub(monkeypatch, popen):
 
 @pytest.fixture
 def listening(monkeypatch):
-    """The made-up hub's listening socket, as main records it."""
+    """The made-up hub's listening socket, as main records it: not made
+    inheritable, as the [::1] one is not (_bind_loopback_v6)."""
     sock, _port = server._bind_port("127.0.0.1", 0)
+    sock.set_inheritable(False)
     sock.listen(1)
     monkeypatch.setattr(server, "_listening", (sock,))
     yield sock
@@ -226,6 +228,23 @@ def test_a_hand_over_that_fails_falls_back_to_binding_again(monkeypatch, listeni
     assert len(started) == 2 and "crashed" in answer["error"]
     assert "startupinfo" not in started[1] and "pass_fds" not in started[1]
     assert "the port is unguarded" in caplog.text
+
+
+def test_a_spawn_that_fails_either_way_is_reported_as_it_failed(monkeypatch, listening,
+                                                                caplog):
+    """It may not be the hand-over's doing: the spawn without it says, and
+    no port is said unguarded for a replacement that never started."""
+    started = []
+
+    def popen(args, **kw):
+        started.append(kw)
+        raise OSError("made up: no such interpreter")
+
+    caplog.set_level(logging.WARNING, logger="orchestrator2")
+    answer = _restart_hub(monkeypatch, popen)
+    assert len(started) == 2 and "no such interpreter" in answer["error"]
+    assert "could not be started with the port's sockets" in caplog.text
+    assert "unguarded" not in caplog.text
 
 
 def test_a_hub_with_no_sockets_says_the_port_is_unguarded(monkeypatch, caplog):
@@ -326,22 +345,61 @@ def test_a_socket_whose_completion_port_cannot_be_let_go_of_is_not_taken(
         kernel32.CloseHandle(other)
 
 
-@pytest.mark.parametrize("what", ["another port", "not listening", "no socket"])
-def test_what_is_not_the_ports_listening_socket_is_not_taken(caplog, what):
-    sock, port = server._bind_port("127.0.0.1", 0)
-    if what != "not listening":
+class _Unaskable(socket.socket):
+    """A socket whose name cannot be asked once it is made: an unbound
+    AF_UNIX one's is empty on Linux, and an unbound one's is refused on
+    Windows (there before it is made, which then fails)."""
+
+    def getsockname(self):
+        raise OSError("made up: no name to give")
+
+
+@pytest.mark.parametrize("what", ["another port", "not listening", "unbound",
+                                  "its name not to be asked", "no socket"])
+def test_what_is_not_the_ports_listening_socket_is_not_taken(monkeypatch, caplog, what):
+    if what == "unbound":
+        sock, port = socket.socket(socket.AF_INET, socket.SOCK_STREAM), 1
+    else:
+        sock, port = server._bind_port("127.0.0.1", 0)
+    if what not in ("not listening", "unbound"):
         sock.listen(1)
     caplog.set_level(logging.WARNING, logger="orchestrator2")
     handed = _handed(sock, started=1.0)
     if what == "no socket":
         handed["sockets"] = [999999]
     try:
-        assert server._take_handed_sockets(
-            handed, port + 1 if what == "another port" else port, wait_secs=0.1) is None
+        with monkeypatch.context() as m:
+            if what == "its name not to be asked":
+                m.setattr(server._socket, "socket", _Unaskable)
+            taken = server._take_handed_sockets(
+                handed, port + 1 if what == "another port" else port, wait_secs=0.1)
+        assert taken is None
         assert "binding port" in caplog.text
-        sock.getsockname()          # a socket not the port's was left alone
+        import gc
+        gc.collect()
+        sock.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE)   # left alone, not closed
     finally:
         sock.close()
+
+
+def test_on_posix_the_old_hub_is_waited_for_as_this_ones_parent(monkeypatch):
+    """Not by its start time, which psutil reckons from a boot time each
+    process reads, and which moves when the clock is stepped; nor by its
+    pid's existence, which outlasts its exit until it is reaped.  It is this
+    process's parent until it exits."""
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    parents = [4242, 4242, 4242, 1]
+    monkeypatch.setattr(server.os, "getppid",
+                        lambda: parents.pop(0) if len(parents) > 1 else parents[0])
+    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    server._await_old_hub(4242, 123.0, wait_secs=5.0)
+    assert parents == [1]
+    monkeypatch.setattr(server.os, "getppid", lambda: 4242)       # never exits
+    clock = [0.0]
+    monkeypatch.setattr(server.time, "monotonic",
+                        lambda: clock.__setitem__(0, clock[0] + 1.0) or clock[0])
+    with pytest.raises(TimeoutError, match="has not exited"):
+        server._await_old_hub(4242, 123.0, wait_secs=5.0)
 
 
 class _Bound(Exception):
@@ -367,7 +425,7 @@ def test_the_replacement_serves_what_it_was_handed(monkeypatch, six):
     monkeypatch.setattr(server, "_bind_port", lambda *a, **k: pytest.fail("bound"))
     bound6 = []
     monkeypatch.setattr(server, "_bind_loopback_v6",
-                        lambda port, wait_secs=0.0: bound6.append(port) or (None, False))
+                        lambda port, wait_secs=0.0: bound6.append(port) or None)
     monkeypatch.setattr(server, "_require_dependencies", lambda **kw: None)
     monkeypatch.setattr(server, "_prepare_agent_comms_env", lambda: None)
     splash = []

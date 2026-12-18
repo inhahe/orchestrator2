@@ -427,7 +427,8 @@ make a new one. The hub also binds its port for its own use alone, on
 `127.0.0.1` and on IPv6's `[::1]`, which a browser opening `localhost` tries
 first, so no other program can listen there beside it; if one already does
 when the hub starts, the hub warns you to open `http://127.0.0.1:8420`
-instead, and opens the browser there itself, as does every launch that
+instead. Whenever it holds no `[::1]` of its own, it opens the browser at
+`127.0.0.1` itself, as does every launch that
 opens one at it: a launch that joins it, and a `--detach` one. A `--detach`
 launch, too, opens the browser only once the hub it started has proved it
 is that one. ⟳ Restart hands the port to the new hub without ever letting

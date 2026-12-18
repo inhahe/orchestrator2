@@ -68,8 +68,10 @@ The user chose the first (2026-12-18). Every request of the hub's to a hub
 -- a launch's probe and session, a peer's question, a `--detach` launch's
 of its child -- goes on one `_LocalConnection` (`http.client`, HTTP/1.1),
 and what follows the challenge goes on the challenge's own connection or
-nowhere: one the listener closed after its answer is not opened again
-(`ConnectionNotKept`), and the launch stops, saying so. Nothing else in the
+nowhere: a connection is never opened again. One the listener said it
+would close (`Connection: close`) refuses the request (`ConnectionNotKept`),
+and the launch stops, saying so; one dropped -- a hub exiting -- fails it
+as any failure does. Nothing else in the
 protocol changed: the headers, the proof and the token are as they were,
 and a hub of the last version already kept the connection. design.md §9,
 "What follows the proof goes on the proof's own connection";

@@ -620,6 +620,8 @@ def test_the_tailscale_cli_is_never_the_working_directorys(monkeypatch, tmp_path
     ("faß.example", "xn--fa-hia.example"),
     ("bücher.example", "xn--bcher-kva.example"),
     ("bücher.example.", "xn--bcher-kva.example"),
+    ("faß.example..", "xn--fa-hia.example"),     # as an ASCII name's dots are
+    ("hub.example..", "hub.example"),
     # Typed with an input method: UTS #46 makes an ideographic, a fullwidth
     # or a halfwidth ideographic full stop a dot, which a browser leaves off.
     ("bücher.example。", "xn--bcher-kva.example"),

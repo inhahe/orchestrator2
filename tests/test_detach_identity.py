@@ -209,10 +209,13 @@ class _Boom(Exception):
     """main() got as far as building the app."""
 
 
-@pytest.mark.parametrize("held,where", [(True, "127.0.0.1"), (False, "localhost")])
-def test_the_hub_opens_itself_where_it_says(monkeypatch, held, where):
-    """[::1] another program's as the hub started: it is opened at 127.0.0.1,
-    and says so to every launch from then on."""
+@pytest.mark.parametrize("holds,where", [(True, "localhost"), (False, "127.0.0.1")])
+def test_the_hub_opens_itself_where_it_says(monkeypatch, holds, where):
+    """localhost only when the hub holds [::1] itself: without it --
+    another program's as the hub started, or no IPv6 the hub could bind,
+    which another program may yet -- it is opened at 127.0.0.1, and says so
+    to every launch from then on."""
+    six = types.SimpleNamespace(close=lambda: None) if holds else None
     monkeypatch.setattr(server, "_browser_host", "unset")
     monkeypatch.setattr(server, "config", None)
     monkeypatch.setattr(sys, "argv", ["server.py", "--standalone", "--skip-auto-login",
@@ -221,7 +224,7 @@ def test_the_hub_opens_itself_where_it_says(monkeypatch, held, where):
         types.SimpleNamespace(close=lambda: None), 8299))
     monkeypatch.setattr(server, "_require_dependencies", lambda **kw: None)
     monkeypatch.setattr(server, "_prepare_agent_comms_env", lambda: None)
-    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: (None, held))
+    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: six)
     monkeypatch.setattr(server, "_serve_splash_until",
                         lambda sock, stop, ready, more: ready.set())
     opened = []
