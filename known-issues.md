@@ -1,30 +1,51 @@
 # Known issues / tech debt — orchestrator2
 
-## Another site's page can drive the hub — OPEN, found 2026-12-17; to be fixed next
+## DNS rebinding can make another site's page the hub's own — OPEN, needs the user's decision (2026-12-17)
 
-Nothing checks where a request comes from (`Origin`, `Sec-Fetch-Site`):
+A name an attacker controls (`evil.example`) can be made to resolve first to
+their server, then to `127.0.0.1` or a LAN address. Their page, loaded from
+the first, then talks to the hub as `http://evil.example:8420`: to the
+browser that is the page's own origin, so `Sec-Fetch-Site` says
+`same-origin` and `Origin` matches `Host`, and the cross-site check (below)
+lets it in. On a hub that trusts loopback or the LAN it needs no credential,
+and can do what the hub's own page can. Browsers' private-network rules
+(Chrome's Local Network Access) narrow this, unevenly.
+
+Fix: refuse a request whose `Host` is not a name the hub may be reached by:
+an IP address, `localhost`, this machine's own names (its host name, with
+`.local` and the LAN's suffix), Tailscale's `*.ts.net`, and names the user
+adds (a proxy's, a dynamic-DNS name), with `--allowed-hosts` or the like.
+Which names, and whether a refused name is told how to add itself, is the
+user's decision: one left out locks out whoever reaches the hub by it.
+
+## Another site's page could drive the hub — FIXED, all but DNS rebinding (2026-12-17)
+
+Nothing checked where a request came from (`Origin`, `Sec-Fetch-Site`):
 
 * **A WebSocket has no same-origin rule.** Any page, in any browser on the
-  machine or on a LAN device, can open `ws://localhost:8420/ws` (or the LAN
-  address). The hub sees a loopback or LAN address and lets it in with no
-  credential: it can read every session and send prompts, which the agents
+  machine or on a LAN device, could open `ws://localhost:8420/ws` (or the LAN
+  address). The hub saw a loopback or LAN address and let it in with no
+  credential: it could read every session and send prompts, which the agents
   act on, running commands on the machine. The sign-in cookie is
-  `SameSite`, so another site's socket does not carry it, but the LAN needs
+  `SameSite`, so another site's socket did not carry it, but the LAN needs
   none.
-* **POSTs without a body** (`/api/shutdown`, `/api/restart`, ...) can be sent
-  by any page, a form or a `fetch` in `no-cors` mode, and stop or restart the
-  hub. (A JSON body is refused without `Content-Type: application/json`,
-  FastAPI's strict content type, which another site cannot send without a
-  preflight the hub never answers.)
-* **A link from anywhere** to `/?new=1&cwd=<dir>` opens a session there.
-* **DNS rebinding**: a name of an attacker's that comes to resolve to
-  `127.0.0.1` makes the attacker's page same-origin with the hub.
+* **POSTs without a body** (`/api/shutdown`, `/api/restart`,
+  `/api/todos/clear`, `/api/theme/reset`) could be sent by any page, a form
+  or a `fetch` in `no-cors` mode. (A JSON body is refused without
+  `Content-Type: application/json`, FastAPI's strict content type, which
+  another site cannot send without a preflight the hub never answers.)
+* **A GET from any page**, an `<img>`, to `/?cwd=<dir>` or `/?resume=<id>`
+  stopped the hub's session and started it elsewhere.
+* **A link from anywhere** to `/?new=1&cwd=<dir>` opened a session there.
 
-Fix: refuse a request the browser says came from another site
-(`Sec-Fetch-Site: cross-site` or `same-site`), other than a top-level
-navigation; from a browser that does not say, one whose `Origin` is not the
-host it asked for. DNS rebinding needs the `Host` checked against the names
-the hub may be reached by, which takes a decision on which names.
+Now the middleware refuses, from any address and with any credential, what
+the browser says another site's page made (`Sec-Fetch-Site` other than
+`same-origin` or `none`), except the browser opening a page at top level;
+a browser that does not say is judged by `Origin`, which must name the host
+the request was sent to. A link from another site that asks the page to open
+or switch a session is redirected to the page without that. design.md §9,
+"Another site's page is refused"; `tests/test_cross_site.py`; mutation
+target `crosssite-server`. DNS rebinding is above.
 
 ## A proxy that does not say who its visitor is lets everyone in as local — FIXED: a forwarding header makes a request an outside one, and --lan-trust, the user's choice (2026-12-17)
 

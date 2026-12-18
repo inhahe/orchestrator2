@@ -41,6 +41,9 @@ Targets:
    config/   says which addresses pass at all, and under off the hub's
    commands/ own launches show the local token
    session
+  crosssite- server.py x test_cross_site.py
+   server    another site's page is refused, from any address, with any
+             credential; a link from it opens the page, not a session
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -13402,6 +13405,52 @@ PROXY_SESSION_MUTATIONS = [
      '    return _orch2_state_dir() / "local-token"\n'),
 ]
 
+# A request or socket another site's page made is refused, from any address
+# and with any credential; a link from another site may open the page, not
+# ask it to open a session.  tests/test_cross_site.py.
+CROSSSITE_SERVER_MUTATIONS = [
+    ("another site's page is let in (the original hole)",
+     "            if cross:\n",
+     "            if False:\n"),
+    ("a page on the same site counts as the hub's own",
+     '        if site in (b"same-origin", b"none") or _top_level_navigation(scope, headers):\n',
+     '        if site in (b"same-origin", b"none", b"same-site") or _top_level_navigation(scope, headers):\n'),
+    ("a form's POST passes as a navigation",
+     '    return (scope["type"] == "http" and scope.get("method") in ("GET", "HEAD")\n',
+     '    return (scope["type"] == "http"\n'),
+    ("a frame passes as a navigation",
+     '            and headers.get(b"sec-fetch-mode") == b"navigate"\n'
+     '            and headers.get(b"sec-fetch-dest") == b"document")\n',
+     '            and headers.get(b"sec-fetch-mode") == b"navigate")\n'),
+    ("a browser that does not say is let in whatever its origin",
+     "    if origin is None or _origin_is_host(origin, headers):\n",
+     "    if True:\n"),
+    ("Origin: null passes",
+     '        if default is None or not o.hostname:\n'
+     '            return False                    # "null", or no web page\'s\n',
+     '        if default is None or not o.hostname:\n'
+     '            return True\n'),
+    ("a port left out is no port",
+     "        want = (o.hostname, o.port or default)\n",
+     "        want = (o.hostname, o.port)\n"),
+    ("a proxy's X-Forwarded-Host is not asked",
+     '        for header in (b"host", b"x-forwarded-host"):\n',
+     '        for header in (b"host",):\n'),
+    ("a link from anywhere may have the page open a session",
+     "            dropped = _link_actions_dropped(scope, headers)\n",
+     "            dropped = None\n"),
+    ("the browser's own link may not ask either",
+     '            or headers.get(b"sec-fetch-site") not in (b"cross-site", b"same-site")):\n',
+     '            or headers.get(b"sec-fetch-site") not in (b"cross-site", b"same-site", b"none")):\n'),
+    ("everything in the link's address is dropped",
+     "    kept = [(k, v) for k, v in query if k not in _LINK_ACTIONS]\n",
+     "    kept = []\n"),
+    ("a refusal is not logged",
+     '                self._refusals.note(scope, client_ip, f"another site\'s page "\n'
+     '                                    f"made it ({cross})", kind="a cross-site")\n',
+     ""),
+]
+
 # The suite's failed launches write where it says, never over the record a
 # real failed launch left.  tests/test_launch_errors.py.
 LAUNCHRECORD_MUTATIONS = [
@@ -15144,6 +15193,8 @@ TARGETS = {
                        PROXY_COMMANDS_MUTATIONS, "pytest"),
     "proxy-session": ("session.py", "tests/test_proxy_trust.py",
                       PROXY_SESSION_MUTATIONS, "pytest"),
+    "crosssite-server": ("server.py", "tests/test_cross_site.py",
+                         CROSSSITE_SERVER_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

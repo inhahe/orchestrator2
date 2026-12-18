@@ -55,7 +55,7 @@ import limit_resume
 import result_images
 import text_store
 import wakeup_store
-from urllib.parse import quote, unquote
+from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import dataclasses
 import webbrowser
@@ -3696,6 +3696,95 @@ def _came_over_https(scope: dict, headers: dict) -> bool:
     return False
 
 
+#: What a page on the link's site may not have the page it opens do: open,
+#: start or switch a session (``index``; ``app.js``'s ``_connect``).
+_LINK_ACTIONS = frozenset({"new", "open", "cwd", "account", "resume", "continue"})
+
+
+def _cross_site(scope: dict, headers: dict) -> str | None:
+    """Why the request *scope*, which carried *headers*, is one another
+    site's page made, which the hub refuses; None if it is not, or if it is
+    the browser opening a page of the hub's at top level, which a link
+    anywhere may do (_link_actions_dropped).
+
+    Nothing else stops such a page: a socket has no same-origin rule, so a
+    page anywhere could open one to ``localhost`` or a LAN address and drive
+    every session with no credential; a form or a ``no-cors`` fetch can POST
+    to an endpoint that takes no body (``/api/shutdown``); an ``<img>`` can
+    GET ``/?cwd=``.  A browser says where a request comes from in
+    ``Sec-Fetch-Site``: only ``same-origin`` (the hub's own pages) and
+    ``none`` (a typed address, a bookmark, the launcher) pass.  One that
+    does not say (Safari before 16.4) still sends ``Origin`` with a socket
+    and a POST, which must name the host it was sent to (``Host``, or a
+    proxy's ``X-Forwarded-Host``); ``Origin: null`` names none.  A request
+    with neither is no page's -- a launch, curl -- or a navigation."""
+    site = headers.get(b"sec-fetch-site")
+    if site is not None:
+        if site in (b"same-origin", b"none") or _top_level_navigation(scope, headers):
+            return None
+        return f"Sec-Fetch-Site: {_shown(site)}"
+    origin = headers.get(b"origin")
+    if origin is None or _origin_is_host(origin, headers):
+        return None
+    return f"Origin: {_shown(origin)}"
+
+
+def _shown(value: bytes) -> str:
+    """A header's *value*, as the log and a refusal may quote it: anyone's
+    page sets it, so what is not printable ASCII is shown as ``?``, and it
+    is cut at 100 characters."""
+    text = "".join(c if " " <= c <= "~" else "?" for c in value.decode("latin-1"))
+    return text if len(text) <= 100 else text[:100] + "..."
+
+
+def _top_level_navigation(scope: dict, headers: dict) -> bool:
+    """Whether the browser is opening the request *scope* as a page of its
+    own (a GET of a document, not one in a frame)."""
+    return (scope["type"] == "http" and scope.get("method") in ("GET", "HEAD")
+            and headers.get(b"sec-fetch-mode") == b"navigate"
+            and headers.get(b"sec-fetch-dest") == b"document")
+
+
+def _origin_is_host(origin: bytes, headers: dict) -> bool:
+    """Whether *origin* is the host the request was sent to: its ``Host``,
+    or the first ``X-Forwarded-Host`` a proxy that rewrote that gives;
+    a port left out is the scheme's.  (``urlsplit`` gives host names in
+    lower case.)"""
+    try:
+        o = urlsplit(origin.decode("latin-1").strip())
+        default = {"http": 80, "https": 443}.get(o.scheme)
+        if default is None or not o.hostname:
+            return False                    # "null", or no web page's
+        want = (o.hostname, o.port or default)
+        for header in (b"host", b"x-forwarded-host"):
+            given = headers.get(header, b"").split(b",")[0].strip()
+            if given:
+                h = urlsplit("//" + given.decode("latin-1"))
+                if h.hostname and (h.hostname, h.port or default) == want:
+                    return True
+    except ValueError:                      # a port that is no number
+        return False
+    return False
+
+
+def _link_actions_dropped(scope: dict, headers: dict) -> str | None:
+    """Where to send a browser that a link on another site sent to the
+    hub's page with an action in its address (_LINK_ACTIONS: open or start
+    a session, switch the hub's): the same page without it.  None when the
+    link is the browser's own (``Sec-Fetch-Site: none``), the hub's, or asks
+    for nothing.  The page is let in from anywhere, as a link to it is how
+    another app opens the hub; what it does on its own once loaded is not."""
+    if (scope["type"] != "http" or scope.get("path") != "/"
+            or headers.get(b"sec-fetch-site") not in (b"cross-site", b"same-site")):
+        return None
+    query = parse_qsl((scope.get("query_string") or b"").decode("latin-1"),
+                      keep_blank_values=True)
+    kept = [(k, v) for k, v in query if k not in _LINK_ACTIONS]
+    if len(kept) == len(query):
+        return None
+    return "/" + ("?" + urlencode(kept) if kept else "")
+
+
 def _ws_close_reason(text: str) -> str:
     """*text*'s first paragraph, cut to the 123 bytes a close frame's reason
     can hold (a longer one makes the close itself fail)."""
@@ -3743,9 +3832,9 @@ class _RefusalLog:
         self._held_from: set[str] = set()
         self._flush_armed = False
 
-    def note(self, scope: dict, ip: str, why: str) -> None:
+    def note(self, scope: dict, ip: str, why: str, kind: str = "an outside") -> None:
         """Record that the request or socket *scope*, from *ip*, was refused
-        because *why*."""
+        because *why*: *kind* of one, "an outside" or "a cross-site"."""
         now = time.monotonic()
         while self._written and now - self._written[0] >= 60.0:
             self._written.popleft()
@@ -3754,7 +3843,7 @@ class _RefusalLog:
                 or len(self._written) >= self.PER_MINUTE):
             self._hold(ip)
             return
-        log.info("refused an outside %s from %s: %s", _refused_what(scope), ip, why)
+        log.info("refused %s %s from %s: %s", kind, _refused_what(scope), ip, why)
         self._written.append(now)
         self._last_from.pop(ip, None)              # re-inserted as the newest
         self._last_from[ip] = now
@@ -3795,6 +3884,10 @@ class _ExternalAuthMiddleware:
       one of the hub's own launches.
     * A request a proxy passed on (_forwarding_header) is an external one,
       whatever its address.
+    * A request or socket another site's page made is refused, from any
+      address, with any credential (_cross_site); a link from another site
+      may open the page, but not ask it to open a session
+      (_link_actions_dropped).
     * External + correct password → pass through.
     * External + wrong / missing credentials → 401.
     * ``password is None`` → block ALL external access (no password set).
@@ -3905,6 +3998,26 @@ class _ExternalAuthMiddleware:
                     "SameSite=Lax").encode())
             client = scope.get("client")
             client_ip = client[0] if client else "127.0.0.1"
+            # Another site's page is refused whoever runs it, before any
+            # credential is looked at: a LAN's or this machine's browser
+            # needs none, and one signed in carries its Basic credentials
+            # to a form's POST.
+            cross = _cross_site(scope, headers)
+            if cross:
+                self._refusals.note(scope, client_ip, f"another site's page "
+                                    f"made it ({cross})", kind="a cross-site")
+                await self._reject_cross_site(scope, receive, send, cross)
+                return
+            dropped = _link_actions_dropped(scope, headers)
+            if dropped is not None:
+                log.info("a link from another site opened the hub's page asking "
+                         "it to open or switch a session; it opens %s instead",
+                         dropped)
+                await send({"type": "http.response.start", "status": 303,
+                            "headers": [(b"location", dropped.encode("ascii")),
+                                        (b"content-length", b"0")]})
+                await send({"type": "http.response.body", "body": b""})
+                return
             proxy = _forwarding_header(scope)
             if proxy or not (
                     _ip_in(client_ip, self._trusted_nets)
@@ -4152,6 +4265,24 @@ class _ExternalAuthMiddleware:
             + ("; Secure" if _came_over_https(scope, headers) else "")
         ).encode()
         return _with_set_cookie(send, cookie)
+
+    @staticmethod
+    async def _reject_cross_site(scope: dict, receive: Any, send: Any,
+                                 why: str) -> None:
+        """Refuse a request or socket another site's page made (_cross_site),
+        saying *why*.  A socket is closed before it is accepted, which the
+        page that made it sees as a failed handshake: it is no page of the
+        hub's, which would want to be told why."""
+        if scope["type"] == "http":
+            body = (f"Refused: another site's page made this request ({why}). "
+                    "Open the hub's own page instead.").encode("utf-8")
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [[b"content-type", b"text/plain; charset=utf-8"],
+                                    [b"content-length", str(len(body)).encode()]]})
+            await send({"type": "http.response.body", "body": body})
+        else:
+            await receive()  # websocket.connect
+            await send({"type": "websocket.close", "code": 1008})
 
     @staticmethod
     async def _reject(scope: dict, receive: Any, send: Any, message: str,

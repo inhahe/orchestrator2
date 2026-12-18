@@ -7014,10 +7014,9 @@ each other's under one name. Attributes:
   protect little more, since a browser sends the Basic credentials it
   remembers whatever site starts the navigation, and would ask for the
   password whenever another app opened the hub's address. The tabs and the
-  lobby open each other on one origin, where either works. (A page loaded
-  with `?new=` or `?open=` acts on it once connected, so a link from
-  anywhere can open a session; the LAN needs no cookie for that at all.
-  known-issues.md, "Another site's page can drive the hub".)
+  lobby open each other on one origin, where either works. (What a link
+  from another site may have the page do is limited for every browser,
+  cookie or not: "Another site's page is refused", below.)
 - `Secure` when the browser came over HTTPS (`_came_over_https`): the scheme,
   which uvicorn sets from `X-Forwarded-Proto` for a proxy it trusts, or what
   `X-Forwarded-Proto` or `Forwarded`'s first entry (the browser's own hop)
@@ -7043,6 +7042,65 @@ The brute-force throttle's treatment of a cookie is unchanged (next
 section): proof of a past success, honoured during a lockout, clearing
 nothing. Tests: `tests/test_signin_cookie.py`; mutation targets
 `signin-server` and `signin-commands`.
+
+### Another site's page is refused
+
+Found 2026-12-17, beside the two fixes above: nothing looked at where a
+request came from. A WebSocket has no same-origin rule, so any page, in any
+browser on the machine or the LAN, could open `ws://localhost:8420/ws` and,
+the hub seeing a loopback or LAN address, read every session and send prompts
+the agents act on -- commands run on the machine by visiting a web page. A
+form or a `no-cors` fetch could POST to the endpoints that take no body
+(`/api/shutdown`, `/api/restart`, `/api/todos/clear`, `/api/theme/reset`); an
+`<img>` could GET `/?cwd=`, which stops the hub's session and starts it in
+another directory (`index`, `_reconfigure`); a link could open
+`/?new=1&cwd=<dir>`. (A JSON body was safe: FastAPI's
+`strict_content_type` parses one only under `Content-Type: application/json`,
+which another site cannot send without a preflight nobody answers.)
+
+The middleware now refuses, first of all -- from any address, with any
+credential, since the LAN needs none and a browser sends the Basic
+credentials it remembers with a form's POST from anywhere -- what
+`_cross_site` says another site's page made:
+
+- **`Sec-Fetch-Site`**, which the browser sets and no page can: only
+  `same-origin` (the hub's own pages) and `none` (a typed address, a
+  bookmark, the launcher's `webbrowser.open`) pass. `same-site` does not: on
+  an IP address the site is the address, so another program's page on the
+  same machine or LAN host would count.
+- Except the browser opening a page of the hub's at top level (a GET, mode
+  `navigate`, destination `document`; `_top_level_navigation`): a link from
+  a chat message or another app is how the hub is opened. A frame is not
+  (clickjacking), nor a form's POST.
+- A browser that sends no `Sec-Fetch-Site` (Safari before 16.4) sends
+  `Origin` on a socket and a POST, which must name the host the request was
+  sent to: `Host`, or the first `X-Forwarded-Host` of a proxy that rewrote
+  it; a port left out is the scheme's (`_origin_is_host`). `Origin: null`
+  names none. A request with neither header is no page's (a launch, curl) or
+  a navigation, and passes.
+
+A refused request gets a 403 saying why; a refused socket is closed before it
+is accepted (an HTTP 403 on the upgrade): it is no page of the hub's, which
+would want the reason. The refusal log writes "refused a cross-site socket
+from <ip>: another site's page made it (Sec-Fetch-Site: cross-site)", under
+the same caps (`_RefusalLog.note`'s `kind`).
+
+**A link may open the page, not have it act.** A top-level navigation from
+another site (`Sec-Fetch-Site` `cross-site` or `same-site`) to `/` whose
+address asks for an action -- `new`, `open`, `cwd`, `account`, `resume`,
+`continue` (`_LINK_ACTIONS`) -- is redirected (303) to the same address
+without them (`_link_actions_dropped`): `?rid=` stays, and a bare `/` is the
+lobby. The browser's own links (`none`) keep them, as the launcher and the
+lobby use them.
+
+Still open: **DNS rebinding** -- a name of an attacker's that comes to
+resolve to `127.0.0.1` makes the attacker's page same-origin with the hub.
+That takes the `Host` checked against the names the hub may be reached by,
+which is the user's decision (known-issues.md, "DNS rebinding"). And a browser
+older than `Sec-Fetch-Site` sends no `Origin` with a navigation, so a link
+there can still ask the page to act.
+
+Tests: `tests/test_cross_site.py`; mutation target `crosssite-server`.
 
 ### Only a wrong password is a failed attempt
 
@@ -7524,7 +7582,8 @@ section 6), which sessions the lobby calls running
 auth throttle (`test_external_access_policy.py`, section 9), what the sign-in
 cookie is and where its key is kept (`test_signin_cookie.py`, section 9), that
 a request a proxy passed on is an outside one and what `--lan-trust` lets in
-(`test_proxy_trust.py`, section 9), that the
+(`test_proxy_trust.py`, section 9), that another site's page cannot drive
+the hub (`test_cross_site.py`, section 9), that the
 self-paced wakeup loop can be stopped from either side
 (`test_loop_control.py`, section 6), that it survives the hub restarting but
 not the session being closed (`test_loops_survive_restart.py`, section 4), what
