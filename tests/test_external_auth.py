@@ -543,6 +543,21 @@ def test_a_long_path_is_cut_short(mw, refusals):
     assert len(line) < 300, len(line)
 
 
+@pytest.mark.parametrize("fmt,args", [
+    ('%s - "%s %s HTTP/%s" %d', ("8.8.8.8:5", "GET", "/?rid=s1&password=made-up-pw-6&t=1",
+                                 "1.1", 200)),
+    ('%s - "WebSocket %s" [accepted]', ("8.8.8.8:5", "/ws?Password=made-up-pw-6")),
+])
+def test_uvicorns_access_log_hides_a_password_in_the_address(fmt, args):
+    """uvicorn writes each request line, query and all, to the console."""
+    record = logging.LogRecord("uvicorn.access", logging.INFO, __file__, 1, fmt,
+                               args, None)
+    assert server._hide_passwords(record) is True
+    line = record.getMessage()
+    assert "made-up-pw-6" not in line and "[hidden]" in line, line
+    assert line.startswith("8.8.8.8:5 - "), line
+
+
 def test_each_address_gets_its_first_refusal_written(mw, refusals):
     # A bot's refusal a moment earlier must not hide the phone's.
     _drive(mw, ip="198.51.100.9", query=b"password=guess")

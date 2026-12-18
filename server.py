@@ -3889,6 +3889,20 @@ def _refused_what(scope: dict) -> str:
     return f"request for {path}"
 
 
+#: A ``password`` parameter's value in a request line's query string.
+_PASSWORD_IN_QUERY = re.compile(r"([?&]password=)[^&\s\"]*", re.IGNORECASE)
+
+
+def _hide_passwords(record: logging.LogRecord) -> bool:
+    """A filter for uvicorn's access log, which writes each request line
+    with its query string: the value of a ``?password=`` in it, the external
+    password itself, is written as ``[hidden]``.  Keeps every record."""
+    if isinstance(record.args, tuple):
+        record.args = tuple(_PASSWORD_IN_QUERY.sub(r"\1[hidden]", a)
+                            if isinstance(a, str) else a for a in record.args)
+    return True
+
+
 class _RefusalLog:
     """Writes refused outside connections to the log, without letting a flood
     of them flood it.
@@ -10851,6 +10865,7 @@ def main() -> None:
     for handler in logging.getLogger().handlers:
         if isinstance(handler, logging.FileHandler):
             uvicorn_log.addHandler(handler)
+    logging.getLogger("uvicorn.access").addFilter(_hide_passwords)
     server = uvicorn.Server(uvi_config)
 
     # Stop the splash pre-server and hand the still-listening socket to uvicorn.

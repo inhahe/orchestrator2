@@ -7382,7 +7382,10 @@ and its socket never reached the hub.
 
 uvicorn's own console line for a refused socket now reads `[accepted]`, since
 it was. That line is not ours and not in `--log-file`; `_RefusalLog`'s line
-is the authority on what was refused.
+is the authority on what was refused. uvicorn's access lines carry the query
+string, though, and so a `?password=`: `main` gives the `uvicorn.access`
+logger a filter that writes its value as `[hidden]` (`_hide_passwords`;
+2026-12-17).
 
 Pinned by `test_external_auth.py` (the codes and reasons, the codes' parity
 with `app.js`, what is and is not logged, per-address and global caps, the held

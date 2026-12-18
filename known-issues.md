@@ -1,5 +1,20 @@
 # Known issues / tech debt — orchestrator2
 
+## A ?password= in a page's address was printed in the hub's console — FIXED (2026-12-17)
+
+The middleware takes the external password from `?password=` as well as from
+Basic auth, and never writes the query string to the log (`_refused_what`).
+uvicorn's own access log did: its `uvicorn.access` logger prints every
+request line, query and all (`GET /?password=... HTTP/1.1`), to the hub's
+console (not to `--log-file`: that logger does not propagate). So a sign-in
+by address left the password in the console window's scrollback, and in
+whatever captured it. Found while working on the sign-in cookie.
+
+Now `main` gives that logger a filter (`_hide_passwords`) that writes a
+`password` parameter's value as `[hidden]`, in either case.
+`tests/test_external_auth.py`; mutation target `extauth`. The filter's
+attachment, in `main` after uvicorn configures its logging, has no test.
+
 ## A launch takes whatever answers on the hub's port for its hub — OPEN, needs a design (2026-12-17)
 
 A launch that joins a hub (`_probe_hub`, `_launch_into_hub`) asks

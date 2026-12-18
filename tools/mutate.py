@@ -785,6 +785,12 @@ EXTAUTH_MUTATIONS = [
      "    if len(path) > 200:",
      "    if False:"),
 
+    ("uvicorn's access log keeps a ?password= in the address",
+     '        record.args = tuple(_PASSWORD_IN_QUERY.sub(r"\\1[hidden]", a)\n',
+     "        record.args = tuple(a\n"),
+    ("a ?Password= in capitals is kept",
+     '_PASSWORD_IN_QUERY = re.compile(r"([?&]password=)[^&\\s\\"]*", re.IGNORECASE)\n',
+     '_PASSWORD_IN_QUERY = re.compile(r"([?&]password=)[^&\\s\\"]*")\n'),
     ("the query string, and a ?password= in it, is logged",
      '    return f"request for {path}"',
      """    return f"request for {path}?{(scope.get('query_string') or b'').decode()}\""""),
