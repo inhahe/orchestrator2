@@ -12909,9 +12909,15 @@ def _serve_with_uvicorn(serving: list[_socket.socket], port: int,
     # CPU/IO load — the browser can't respond in time, the connection
     # drops, and auto-shutdown fires.  Keepalive pings exist to detect
     # dead connections through NATs/proxies; localhost doesn't need them.
+    #
+    # asyncio's own loop, never uvloop, which uvicorn takes wherever it is
+    # installed (uvicorn[standard], which fastapi[standard] brings): a ⟳
+    # Restart stops and starts accepting through asyncio's servers
+    # (_stop_accepting, _accept_again), and uvloop's have no protocol
+    # factory to start again with -- every restart there was called off.
     uvi_config = uvicorn.Config(
         fastapi_app, host="0.0.0.0", port=port, log_level="info",
-        ws_ping_interval=None, ws_ping_timeout=None,
+        ws_ping_interval=None, ws_ping_timeout=None, loop="asyncio",
     )
     # uvicorn's config (applied just above) gives its "uvicorn" logger a
     # console handler of its own and stops it propagating, so its errors --

@@ -7194,7 +7194,11 @@ draws it):
    started for what it no longer has would open the wrong session, or run
    one without its key. Anything different calls the restart off, saying
    to restart again (Fable review). Then it stops accepting (`_stop_accepting`): it
-   closes uvicorn's asyncio servers, keeping a `dup` of each socket, so
+   closes uvicorn's asyncio servers (asyncio's always: `_serve_with_uvicorn`
+   gives uvicorn `loop="asyncio"`, since uvloop's servers, which uvicorn
+   takes wherever uvloop is installed -- `uvicorn[standard]`, which
+   `fastapi[standard]` brings -- have no protocol factory to accept again
+   with, and every restart there was called off; Opus review), keeping a `dup` of each socket, so
    that the port is never let go, to accept on again; and
    closes its idle HTTP connections (and the busy ones once answered:
    uvicorn's protocol `shutdown`), so that a browser's next request goes

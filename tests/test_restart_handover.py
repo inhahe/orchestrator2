@@ -1404,6 +1404,39 @@ def test_the_replacement_serves_what_it_was_handed(monkeypatch, six):
     assert server._listening == ((four, v6) if six else (four,))
 
 
+def test_the_hub_serves_on_asyncios_loop_with_uvloop_installed(monkeypatch):
+    """uvicorn takes uvloop wherever it is installed (uvicorn[standard],
+    which fastapi[standard] brings), whose servers have no protocol factory
+    for a restart to accept again with (_stop_accepting): every restart
+    there would be called off."""
+    import uvicorn
+    uvloop = types.ModuleType("uvloop")
+    uvloop.new_event_loop = lambda: pytest.fail("uvloop's loop")
+    monkeypatch.setitem(sys.modules, "uvloop", uvloop)
+    monkeypatch.delitem(sys.modules, "uvicorn.loops.uvloop", raising=False)
+    configs = []
+
+    class Server:
+        def __init__(self, cfg):
+            configs.append(cfg)
+
+        def handle_exit(self, sig, frame):
+            pass
+
+        def run(self, sockets):
+            pass
+
+    monkeypatch.setattr(uvicorn, "Server", Server)
+    monkeypatch.setattr(server, "build_app", lambda: object())
+    monkeypatch.setattr(server, "_takeover", None)
+    monkeypatch.setattr(server, "_uvicorn_server", None)
+    monkeypatch.setattr(server, "_listening", ())
+    server._serve_with_uvicorn([], 8299, splash=None)
+    (cfg,) = configs
+    from uvicorn.loops.asyncio import asyncio_loop_factory
+    assert cfg.get_loop_factory() is asyncio_loop_factory(use_subprocess=cfg.use_subprocess)
+
+
 def test_only_a_restart_takes_what_it_was_handed(monkeypatch):
     """A launch of the user's, which a variable left in its environment
     named sockets for, binds its port as ever: only a restart's replacement
