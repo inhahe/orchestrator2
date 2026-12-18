@@ -28,9 +28,9 @@ _WAIT_S = 0.05
 def held_open(exc: OSError) -> bool:
     """Whether *exc* is Windows refusing a file another process holds open,
     which passes once that process lets go: ERROR_SHARING_VIOLATION, or
-    ERROR_ACCESS_DENIED -- which Windows also answers, for good, when the
-    file named is a folder or read-only, and that is not taken for one.
-    Elsewhere a refusal is the file's for good."""
+    ERROR_ACCESS_DENIED unless a file it names is a folder or read-only,
+    for which Windows says the same for good.  Elsewhere a refusal is the
+    file's for good."""
     if sys.platform != "win32":
         return False
     code = getattr(exc, "winerror", None)

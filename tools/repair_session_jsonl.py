@@ -82,8 +82,8 @@ from file_replace import replace_retrying  # noqa: E402
 def put_in_place(tmp: Path, path: Path) -> bool:
     """Rename the verified rewrite *tmp* over the transcript *path*, waiting
     out another process holding either open for a moment (replace_retrying).
-    Whether it was; if not -- held longer, or refused for good -- *tmp* is
-    removed, as large as the transcript, and what happened is said."""
+    Whether it was; if not -- held longer, or refused for good -- *tmp*, as
+    large as the transcript, is removed, and what happened is said."""
     try:
         replace_retrying(tmp, path)
     except OSError as exc:

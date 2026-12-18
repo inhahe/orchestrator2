@@ -11897,9 +11897,9 @@ def main() -> None:
             "0.0.0.0", config.port, wait_secs=20.0 if config.wait_port else 0.0
         )
     if detach_child and actual_port != config.port:
-        # Not handed the port, or unable to take it, and it is held: a hub
-        # here on another port, or one joined, is one its launch never
-        # opens, and says it failed to start.
+        # Not handed the port, or unable to take what was, and the port is
+        # held: a hub served here on another port is one its launch never
+        # opens, and one joined there exits as if this had failed to start.
         sock.close()
         _stop_launch(f"Port {config.port}, which this server's --detach launch bound "
                      "for it, is held by something else now, so it does not start: the "
@@ -12110,12 +12110,13 @@ def main() -> None:
     # (occasionally much longer under Windows process-launch overhead); binding
     # a port is instant, but the browser can't be pointed at it until *something*
     # answers there.  So we spin up a stdlib pre-server on the already-bound,
-    # listening socket (answering in ~0.3s), open the browser at it immediately, and load
-    # the heavy stack on this thread meanwhile.  The pre-server shows a
-    # "starting…" splash whose JS polls /api/ready; once we hand the (still
-    # listening) socket to uvicorn, that poll returns 200 and the page redirects
-    # to the real UI.  This makes the tab appear near-instantly instead of after
-    # the framework import, and eliminates the "can't connect" race entirely.
+    # listening socket (answering in ~0.3s), open the browser at it
+    # immediately, and load the heavy stack on this thread meanwhile.  The
+    # pre-server shows a "starting…" splash whose JS polls /api/ready; once we
+    # hand the (still listening) socket to uvicorn, that poll returns 200 and
+    # the page redirects to the real UI.  This makes the tab appear
+    # near-instantly instead of after the framework import, and eliminates the
+    # "can't connect" race entirely.
     _splash_stop = _threading.Event()
     _splash_ready = _threading.Event()
     _splash_thread = _threading.Thread(
