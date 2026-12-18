@@ -6101,36 +6101,15 @@ def _with_launch_cwd(argv: list[str], cwd: str) -> list[str]:
     return out
 
 
-@_route("post", "/api/restart")
-async def api_restart() -> dict[str, Any]:
-    """Restart the whole server process in place: the one in-place restart.
-
-    Starts a fresh server that runs this process's launch command (so it
-    picks up any code changes) and resumes the current primary session, and
-    hands it this hub's port (_restart_in_place): this hub serves until the
-    new one is ready, and leaves once it serves the same port -- or, if it
-    does not, stops it and serves on, the answer saying why.  A restart
-    never moves the hub to another port.
-    """
-    import subprocess
-
-    port = config.port if config is not None else 8420
-
-    # The replacement reads the password file afresh (_hand_access_over).
-    # One that gives none now would have it refuse every outside connection,
-    # the tab that asked for the restart perhaps among them: say so, and stay.
-    _enforced = _external_auth
-    if (_enforced is not None and _enforced.enabled
-            and getattr(config, "external_password_file", None)):
-        _password, _why = _configured_password(config)
-        if _password is None:
-            return {"ok": False,
-                    "error": f"Not restarted: external access is on, but {_why}, "
-                             "so the new server would refuse every connection "
-                             "from outside the LAN. Fix the file, then restart; "
-                             "or, to stop outside access, start the server again "
-                             "without --external-access on."}
-
+def _replacement_launch(port: int, base: dict[str, str]
+                        ) -> tuple[list[str], dict[str, str]]:
+    """What a ⟳ Restart starts its replacement with, from this hub as it
+    is now: the command line, serving *port*, and the environment, made
+    from *base* (this process's, as the restart found it).  Asked again
+    once the replacement is ready (_restart_in_place): this hub serves on
+    while it starts, and what the replacement is to take over -- this
+    hub's own session, the name and labels it goes by, the sessions' API
+    keys -- may change meanwhile."""
     # Rebuild argv from our own launch command, normalising the bits that
     # must change for an in-place restart.  The external password goes in
     # its environment instead (below).
@@ -6251,7 +6230,7 @@ async def api_restart() -> dict[str, Any]:
 
     # Hand the account over: the replacement adopts it, as this one did.
     env = child_env(
-        getattr(config, "config_dir", None) if config is not None else None)
+        getattr(config, "config_dir", None) if config is not None else None, base=base)
     # The sessions' API keys go to the replacement in its environment, which
     # it empties at once: each by its session's id, the resumed primary's
     # included, for whenever the session is opened there.  A primary with no
@@ -6265,6 +6244,41 @@ async def api_restart() -> dict[str, Any]:
     if keys:
         env[HANDOVER_KEYS_ENV] = json.dumps(keys)
     _hand_access_over(env, config)
+    return child, env
+
+
+@_route("post", "/api/restart")
+async def api_restart() -> dict[str, Any]:
+    """Restart the whole server process in place: the one in-place restart.
+
+    Starts a fresh server that runs this process's launch command (so it
+    picks up any code changes) and resumes the current primary session, and
+    hands it this hub's port (_restart_in_place): this hub serves until the
+    new one is ready, and leaves once it serves the same port -- or, if it
+    does not, stops it and serves on, the answer saying why.  A restart
+    never moves the hub to another port.
+    """
+    import subprocess
+
+    port = config.port if config is not None else 8420
+
+    # The replacement reads the password file afresh (_hand_access_over).
+    # One that gives none now would have it refuse every outside connection,
+    # the tab that asked for the restart perhaps among them: say so, and stay.
+    _enforced = _external_auth
+    if (_enforced is not None and _enforced.enabled
+            and getattr(config, "external_password_file", None)):
+        _password, _why = _configured_password(config)
+        if _password is None:
+            return {"ok": False,
+                    "error": f"Not restarted: external access is on, but {_why}, "
+                             "so the new server would refuse every connection "
+                             "from outside the LAN. Fix the file, then restart; "
+                             "or, to stop outside access, start the server again "
+                             "without --external-access on."}
+
+    base = dict(os.environ)
+    child, env = _replacement_launch(port, base)
 
     # Give the replacement its OWN visible console rather than running it
     # headless.  Two reasons, both learned the hard way:
@@ -6295,7 +6309,8 @@ async def api_restart() -> dict[str, Any]:
     if _restart_lock.locked():
         return {"ok": False, "error": "Not restarted: a restart is already under way."}
     async with _restart_lock:
-        return await _restart_in_place(child, env, port, kwargs)
+        return await _restart_in_place(child, env, port, kwargs,
+                                       again=lambda: _replacement_launch(port, base))
 
 
 @_route("get", "/api/status")
@@ -11640,7 +11655,12 @@ async def _after_the_old_hub(start: Callable[[], Any]) -> Any:
 
 
 class _CalledOff(Exception):
-    """Why a ⟳ Restart is called off, the old hub staying (_restart_in_place)."""
+    """Why a ⟳ Restart is called off, the old hub staying (_restart_in_place).
+    *logged*: whether the new server's own record may say more of it."""
+
+    def __init__(self, why: str, *, logged: bool = True) -> None:
+        super().__init__(why)
+        self.logged = logged
 
 
 def _wait_quietly(proc: Any, timeout: float) -> None:
@@ -11823,14 +11843,21 @@ def _restart_called_off(port: int, why: str, *, trouble: str | None = None,
 
 
 async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
-                            popen: dict[str, Any]) -> dict[str, Any]:
+                            popen: dict[str, Any], *,
+                            again: Callable[[], tuple[list[str], dict[str, str]]]
+                            ) -> dict[str, Any]:
     """⟳ Restart, once api_restart has made the replacement's command line
     *args*, its environment *env* and Popen's other arguments *popen*:
     start it, handed this hub's port, and hand the port over (the protocol
-    above), or call the restart off.  The answer for the tab that asked."""
+    above), or call the restart off.  *again*: what makes *args* and *env*
+    afresh (_replacement_launch), asked once the replacement is ready, the
+    hub having served on meanwhile: a replacement started for what this hub
+    has no longer would take over the wrong session, or not every key, and
+    the restart is called off.  The answer for the tab that asked."""
     global _handing_over_to
     if _exiting:
         return {"ok": False, "error": "Not restarted: this server is shutting down."}
+    launched = (list(args), dict(env))
     key = secrets.token_bytes(_SECRET_BYTES)
     env[LAUNCH_KEY_ENV] = key.hex()     # what it proves it holds once it serves
     mine, theirs = _socket.socketpair()
@@ -11848,6 +11875,11 @@ async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
     stopped = None
     try:
         how = await rep.ready(_RESTART_READY_WAIT)
+        if again() != launched:
+            raise _CalledOff(
+                "what the new server was started to take over changed while it started "
+                "-- this server's own session, the name or labels it goes by, or a "
+                "session's API key -- so restart again", logged=False)
         stopped = _stop_accepting(let_go=how == "bind")
         rep.go()
         await rep.serves(port, key, _RESTART_SERVE_WAIT)
@@ -11863,7 +11895,8 @@ async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
             log.info("restart: called off, as this hub is shutting down")
             return {"ok": False, "error": "Restart called off: this server is shutting down."}
         trouble = await _accept_again(stopped, port) if stopped is not None else None
-        return _restart_called_off(port, why, trouble=trouble, started=True)
+        return _restart_called_off(port, why, trouble=trouble,
+                                   started=getattr(exc, "logged", True))
     finally:
         _handing_over_to = None
     log.info("restart: the replacement (pid %s) serves port %s; this hub leaves",

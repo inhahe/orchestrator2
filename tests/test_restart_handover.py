@@ -288,7 +288,7 @@ def test_a_second_restart_asked_while_one_is_under_way_is_refused(monkeypatch, l
     monkeypatch.setattr(server, "_picker_mode", False)
     calls = []
 
-    async def restart(*a):
+    async def restart(*a, **k):
         calls.append(a)
         await asyncio.sleep(0.2)
         return {"ok": False, "error": "made up"}
@@ -498,12 +498,14 @@ def test_two_restarts_called_off_in_a_row_each_accept_again(monkeypatch):
     current.close()
 
 
-def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None):
+def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None,
+              again=None):
     """Run _restart_in_place with a made-up replacement: *replacement*(its
     _Control, events) speaks for it on a real control channel, in a thread,
     and its launch proof answers if *proves* -- or as *asking*(port, key)
     answers, if given -- and *during*(), if given, awaited a moment after
-    the restart starts.  What the hub did goes in
+    the restart starts; what the hub would start the replacement with now
+    is *again*() (None: what it did).  What the hub did goes in
     events, in order -- "stopped (let go)" or "stopped (kept)", "go" as it
     says it, "accepting again", "killed", "leaving" -- and what the
     replacement records.  (The answer, the events.)"""
@@ -546,7 +548,8 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None
     monkeypatch.setattr(server, "_RESTART_READY_WAIT", 5.0)
 
     async def go():
-        restart = asyncio.create_task(server._restart_in_place(["new"], {}, 8431, {}))
+        restart = asyncio.create_task(server._restart_in_place(
+            ["new"], {}, 8431, {}, again=again or (lambda: (["new"], {}))))
         if during is not None:
             await asyncio.sleep(0.2)
             await during()
@@ -631,6 +634,57 @@ def test_a_hand_over_that_fails_unforeseen_is_called_off_like_any_other(monkeypa
     assert "restart: the hand-over failed" in caplog.text
 
 
+def test_a_restart_whose_hub_changed_while_the_new_server_started_is_called_off(monkeypatch):
+    """The hub serves on while the new server starts -- up to two minutes --
+    and what it was started to take over may change meanwhile: a new
+    conversation's first prompt gives it its id, /clear or /resume swaps
+    it, a session is opened with a key of its own.  Handed the port, it
+    would open the wrong session, or run one without its key.  Asked again
+    once the new server is ready, the restart is called off before the hub
+    stops accepting -- and the new server's own record says nothing of it."""
+    answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}),
+                               again=lambda: (["new", "--resume", "made-up-id"], {}))
+    assert answer == {"ok": False, "error": (
+        "Restart called off: what the new server was started to take over changed while "
+        "it started -- this server's own session, the name or labels it goes by, or a "
+        "session's API key -- so restart again. This server goes on serving port 8431.")}
+    assert events == ["killed"], events
+
+
+def test_what_a_restart_starts_its_replacement_with_is_made_afresh_when_asked(monkeypatch):
+    """_replacement_launch reads the hub as it is: the same while nothing
+    has changed; another once a new conversation has its id, or a session
+    a key of its own."""
+    from state import State
+    got = {}
+
+    async def restart(args, env, port, popen, *, again):
+        got.update(args=args, env=env, again=again)
+        return {"ok": True}
+
+    monkeypatch.setattr(server, "_restart_in_place", restart)
+    monkeypatch.setattr(sys, "argv", ["server.py"])
+    monkeypatch.setattr(server, "config", parse_args([]))
+    st = State()                                # a new conversation: no id yet
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "_picker_mode", False)
+    monkeypatch.setattr(server, "_session_api_keys", {})
+    monkeypatch.setattr(server, "runtimes", {})
+    asyncio.run(server.api_restart())
+    assert "--start-fresh" in got["args"]
+    # Not this process's environment as it is by then: a bridge connecting
+    # meanwhile sets a variable or two of the CLI's in it (sdk_bridge).
+    monkeypatch.setenv("CLAUDE_CODE_STREAM_CLOSE_TIMEOUT", "made up")
+    assert got["again"]() == (got["args"], got["env"])
+    st.session_id = "11111111-2222-3333-4444-555555555555"      # its first prompt
+    args, _env = got["again"]()
+    assert args[args.index("--resume") + 1] == st.session_id and "--start-fresh" not in args
+    st.session_id = None
+    server._session_api_keys["22222222-3333-4444-5555-666666666666"] = "sk-made-up"
+    _args, env = got["again"]()
+    assert server.HANDOVER_KEYS_ENV in env and server.HANDOVER_KEYS_ENV not in got["env"]
+
+
 @pytest.mark.parametrize("when", ["starting", "told go"])
 @pytest.mark.parametrize("how", ["Shut down server", "auto-shutdown", "Ctrl+C"])
 def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypatch, how,
@@ -677,7 +731,8 @@ def test_a_restart_asked_of_a_hub_shutting_down_is_refused(monkeypatch):
     """Its replacement would outlive it, and take the port as from a crash."""
     monkeypatch.setattr(server, "_exiting", True)
     monkeypatch.setattr(server, "_start_handing_over", lambda *a, **k: pytest.fail("started"))
-    assert asyncio.run(server._restart_in_place(["new"], {}, 8431, {})) == {
+    assert asyncio.run(server._restart_in_place(["new"], {}, 8431, {},
+                                                again=lambda: (["new"], {}))) == {
         "ok": False, "error": "Not restarted: this server is shutting down."}
 
 
@@ -1474,9 +1529,10 @@ HUB = textwrap.dedent("""
         print(json.dumps({{"port": port}}), flush=True)
         popen = ({{"creationflags": subprocess.CREATE_NO_WINDOW}}
                  if sys.platform == "win32" else {{}})
-        answer = await server._restart_in_place(
-            [sys.executable, new_py, str(port), how.replace("no sockets, ", ""), said],
-            dict(os.environ), port, popen)
+        args = [sys.executable, new_py, str(port), how.replace("no sockets, ", ""), said]
+        env = dict(os.environ)
+        answer = await server._restart_in_place(list(args), dict(env), port, popen,
+                                                again=lambda: (args, env))
         print(json.dumps(answer), flush=True)
         await asyncio.sleep(3.0)
 
