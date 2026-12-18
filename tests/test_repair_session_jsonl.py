@@ -529,8 +529,9 @@ def test_a_rewrite_that_cannot_be_put_in_place_is_removed_and_said(tmp_path, mon
         p = damaged(tmp_path)
         args = ["repair", str(p), "--relink", "--apply"]
     before = p.read_bytes()
-    refused, _slept = refuse_replace(monkeypatch, 10 ** 6,
-                                     lambda: PermissionError(13, "Permission denied"))
+    # Naming a folder: for good on Windows too (file_replace.held_open).
+    refused, _slept = refuse_replace(monkeypatch, 10 ** 6, lambda: PermissionError(
+        13, "Permission denied", str(tmp_path)))
     monkeypatch.setattr(sys, "argv", args + ["--backup-dir", str(tmp_path / "b")])
     assert R.main() == 1
     assert len(refused) == 1 and p.read_bytes() == before

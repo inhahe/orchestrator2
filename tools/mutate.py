@@ -14347,6 +14347,12 @@ FILE_REPLACE_MUTATIONS = [
     ("an access denied is not taken for a file held open",
      "    if code == 5:\n",
      "    if code == 0:\n"),
+    ("what open() says of a file held open is not taken for one (no read is tried again)",
+     "    if code is None and exc.errno == errno.EACCES:\n        code = 5\n",
+     ""),
+    ("anything open() says is taken for a file held open",
+     "    if code is None and exc.errno == errno.EACCES:\n",
+     "    if code is None:\n"),
     ("a folder or a read-only file in the way is waited on for a second",
      "        return not any(_denied_for_good(path) for path in (exc.filename, exc.filename2)\n"
      "                       if path is not None)\n",

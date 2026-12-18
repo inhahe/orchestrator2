@@ -465,20 +465,53 @@ def _refuse_reads(monkeypatch, refusals, error):
 
 
 @WINDOWS_ONLY
-def test_a_cost_record_being_replaced_is_read_again(tmp_path, monkeypatch):
-    # Windows refuses a read while another writer renames over the file.
+def test_a_cost_record_held_open_for_a_moment_is_read_again(tmp_path, monkeypatch):
+    """For real: Windows refuses a read while another process holds the
+    record without sharing it -- a writer renaming over it, a virus
+    scanner -- and open() says so as EACCES, with no Windows error (the C
+    runtime's); read once it has let go, rather than taken for none and
+    saved over with the figures of a session starting afresh."""
+    import _winapi
+    import session
     save_session_cost(SID, {"key_spent": 37.2}, str(tmp_path))
-    refused, _slept = _refuse_reads(monkeypatch, 2, held_open_error)
-    kept = load_session_cost(SID, str(tmp_path))
-    assert len(refused) == 2 and kept["key_spent"] == 37.2
+    path = session._session_record_file("costs", SID, str(tmp_path))
+    held = [_winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0,
+                               _winapi.OPEN_EXISTING, 0, 0)]
+    slept = []
+
+    def let_go(secs):
+        slept.append(secs)
+        if held:
+            _winapi.CloseHandle(held.pop())
+
+    monkeypatch.setattr(session.time, "sleep", let_go)
+    try:
+        kept = load_session_cost(SID, str(tmp_path))
+    finally:
+        if held:
+            _winapi.CloseHandle(held.pop())
+    assert slept == [session._COST_READ_WAIT_S] and kept["key_spent"] == 37.2
+
+
+@WINDOWS_ONLY
+def test_a_folder_where_a_cost_record_should_be_is_not_waited_for(tmp_path, monkeypatch):
+    """For real: open() refuses a folder with the same EACCES as a file
+    held open, but for good (file_replace.held_open)."""
+    import session
+    session._session_record_file("costs", SID, str(tmp_path)).mkdir(parents=True)
+    slept = []
+    monkeypatch.setattr(session.time, "sleep", slept.append)
+    assert load_session_cost(SID, str(tmp_path)) is None and slept == []
 
 
 def test_a_cost_record_refused_for_good_is_not_waited_for(tmp_path, monkeypatch):
-    """POSIX's refusal (EACCES), say, is the file's for good: nothing to
-    wait out (file_replace.held_open), on every load."""
+    """POSIX's refusal (EACCES) is the file's for good: nothing to wait out
+    (file_replace.held_open), on every load."""
+    import file_replace
     save_session_cost(SID, {"key_spent": 37.2}, str(tmp_path))
     refused, slept = _refuse_reads(monkeypatch, 10 ** 6,
                                    lambda: PermissionError(13, "Permission denied"))
+    monkeypatch.setattr(file_replace.sys, "platform", "linux")
     assert load_session_cost(SID, str(tmp_path)) is None
     assert len(refused) == 1 and slept == []
 

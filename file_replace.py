@@ -14,6 +14,7 @@ with a secret of its own.  ``replace_retrying`` waits it out.
 from __future__ import annotations
 
 import asyncio
+import errno
 import os
 import stat
 import sys
@@ -29,11 +30,15 @@ def held_open(exc: OSError) -> bool:
     """Whether *exc* is Windows refusing a file another process holds open,
     which passes once that process lets go: ERROR_SHARING_VIOLATION, or
     ERROR_ACCESS_DENIED unless a file it names is a folder or read-only,
-    for which Windows says the same for good.  Elsewhere a refusal is the
-    file's for good."""
+    for which Windows says the same for good.  ``open()`` carries no
+    Windows error at all: the C runtime it opens through says both as
+    EACCES, which is taken as ERROR_ACCESS_DENIED.  Elsewhere a refusal is
+    the file's for good."""
     if sys.platform != "win32":
         return False
     code = getattr(exc, "winerror", None)
+    if code is None and exc.errno == errno.EACCES:
+        code = 5
     if code == 5:
         return not any(_denied_for_good(path) for path in (exc.filename, exc.filename2)
                        if path is not None)

@@ -54,11 +54,13 @@ def test_a_file_held_open_for_good_is_given_up_on(tmp_path, monkeypatch):
     assert kept.read_text(encoding="utf-8") == "old"
 
 
-@pytest.mark.parametrize("error", [
-    lambda: PermissionError(13, "Permission denied"),        # POSIX's: for good
-    lambda: OSError(None, "Incorrect function", None, 1),    # no file held open
+@pytest.mark.parametrize("error,platform", [
+    (lambda: PermissionError(13, "Permission denied"), "linux"),    # POSIX's: for good
+    (lambda: OSError(None, "Incorrect function", None, 1), sys.platform),  # no file held open
 ])
-def test_a_refusal_no_open_file_explains_is_raised_at_once(tmp_path, monkeypatch, error):
+def test_a_refusal_no_open_file_explains_is_raised_at_once(tmp_path, monkeypatch, error,
+                                                           platform):
+    monkeypatch.setattr(file_replace.sys, "platform", platform)
     new, kept = _files(tmp_path)
     refused, slept = refuse_replace(monkeypatch, 10 ** 6, error)
     with pytest.raises(OSError):
@@ -98,6 +100,24 @@ def test_elsewhere_no_refusal_is_one_that_passes(monkeypatch):
     held.winerror = 5               # as Windows' carries it, wherever this runs
     monkeypatch.setattr(file_replace.sys, "platform", "win32")
     assert file_replace.held_open(held)
+    monkeypatch.setattr(file_replace.sys, "platform", "linux")
+    assert not file_replace.held_open(held)
+
+
+def test_what_open_says_of_a_file_held_open_is_taken_for_one(tmp_path, monkeypatch):
+    """open() carries no Windows error: the C runtime says a file held open
+    as EACCES (checked 2026-12-18), as it does a folder, which is refused
+    for good.  Elsewhere EACCES is always for good."""
+    import errno
+    kept = tmp_path / "kept"
+    kept.write_text("old", encoding="utf-8")
+    held = PermissionError(errno.EACCES, "Permission denied", str(kept))
+    monkeypatch.setattr(file_replace.sys, "platform", "win32")
+    assert file_replace.held_open(held)
+    assert not file_replace.held_open(
+        PermissionError(errno.EACCES, "Permission denied", str(tmp_path)))
+    assert not file_replace.held_open(PermissionError(errno.EPERM, "Not permitted",
+                                                      str(kept)))
     monkeypatch.setattr(file_replace.sys, "platform", "linux")
     assert not file_replace.held_open(held)
 
