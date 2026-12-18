@@ -1287,11 +1287,15 @@ ANSWER = textwrap.dedent("""
 #: both with asyncio (on Windows tying them to its completion port, as
 #: uvicorn does), stands in uvicorn's server for what a restart stops and
 #: starts accepting on, and restarts by the hub's own _restart_in_place --
-#: handing its sockets over, or with "no sockets" none.  It prints its
-#: port, then the restart's answer, and serves on for a few seconds (if it
-#: is still there: a restart that worked leaves at once).
+#: handing its sockets over, or with "no sockets" none.  Throughout, it
+#: holds a connection it accepted, as a hub holds the restart's own request
+#: and its tabs' WebSockets: with SO_EXCLUSIVEADDRUSE, Microsoft documents
+#: such a connection as refusing any new bind of the port, which would end
+#: the no-sockets fallback (Windows 11 allows the bind; checked 2026-12-18).
+#: It prints its port, then the restart's answer, and serves on for a few
+#: seconds (if it is still there: a restart that worked leaves at once).
 HUB = textwrap.dedent("""
-    import asyncio, json, os, subprocess, sys, types
+    import asyncio, json, os, socket, subprocess, sys, types
     sys.path.insert(0, {root!r})
     import server
     {answer}
@@ -1307,6 +1311,8 @@ HUB = textwrap.dedent("""
             config=types.SimpleNamespace(backlog=128))
         server._listening = () if how.startswith("no sockets") else tuple(socks)
         server._RESTART_SERVE_WAIT = 3.0
+        held = socket.create_connection(("127.0.0.1", port))    # it says nothing: held open
+        await asyncio.sleep(0.2)
         print(json.dumps({{"port": port}}), flush=True)
         popen = ({{"creationflags": subprocess.CREATE_NO_WINDOW}}
                  if sys.platform == "win32" else {{}})
@@ -1370,6 +1376,15 @@ def _who_answers(port):
     return body.decode() if body in (b"old", b"new") else "lost"
 
 
+def _still_running(proc, secs):
+    """Whether *proc* is still running *secs* seconds from now."""
+    try:
+        proc.wait(secs)
+    except subprocess.TimeoutExpired:
+        return True
+    return False
+
+
 def _hand_over(tmp_path, how):
     """Restart a made-up hub for real, *how* the replacement does: what
     came of it -- ``port``; ``taken``, whether another program could take
@@ -1393,7 +1408,9 @@ def _hand_over(tmp_path, how):
     try:
         deadline = time.monotonic() + 120
         while hub.poll() is None and time.monotonic() < deadline:
-            taken = taken or _another_program_binds(port)
+            # Free with the old hub still there; not merely gone a moment
+            # before the probe, which its exit at the end is, after its poll.
+            taken = taken or (_another_program_binds(port) and _still_running(hub, 0.25))
             who = _who_answers(port)
             (after if answer else before).append(who)
             time.sleep(0.01)
