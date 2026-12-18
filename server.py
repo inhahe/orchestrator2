@@ -503,7 +503,7 @@ def _launch_settings_to_state(cfg: Config, st: Any) -> None:
     compaction, and its ``--model``, ``--effort``, ``--no-thinking`` and
     ``--bell`` -- which are the hub's defaults besides, for every session it
     opens after.  Those four not for a ⟳ Restart's replacement
-    (``--wait-port``), which is not that launch again: the session it resumes
+    (``--take-over``), which is not that launch again: the session it resumes
     has its own kept by its id, what the launch gave it among them, and a
     /model since over it.  (A restart drops the compaction flags instead,
     which are no default.)"""
@@ -511,7 +511,7 @@ def _launch_settings_to_state(cfg: Config, st: Any) -> None:
         st._compact_at = cfg.compact_at
     if getattr(cfg, "auto_compact_given", False):
         st._auto_compact = cfg.auto_compact
-    if getattr(cfg, "wait_port", False):
+    if getattr(cfg, "take_over", False):
         return
     for name, value in (("model", cfg.model), ("effort", cfg.effort),
                         ("thinking", "off" if cfg.no_thinking else None),
@@ -600,6 +600,15 @@ class LaunchRefused(Exception):
     Unlike a hub that could not open the session, this must stop the launch:
     falling back to a server of its own would do there what was refused here.
     """
+
+
+class JoinUnanswered(Exception):
+    """A launch's request that its hub open the session got no answer from a
+    hub (_launch_into_hub): the connection failed or timed out, or what
+    answered was no hub by then -- one exiting, or starting again in its
+    splash.  Unlike a hub that answered that it could not open the
+    session, the hub may yet: the launch waits for it there, as for one
+    still starting (_port_for_launch)."""
 
 
 def _disk_names(sid: str, config_dir: str | None
@@ -1248,7 +1257,10 @@ async def _session_list_payload(include_recent: bool = True) -> dict[str, Any]:
     # the disk scan and were listed under "recent" while actively working
     # (reported 2026-09-03: OSb, OSc and Good Photons all shown as recent).
     # Promote them, flagged, so the list tells the truth about what is alive.
-    holders = await loop.run_in_executor(None, _foreign_holders)
+    # Not those of the hub a restart is replacing, which open here.
+    holders = {sid: holder for sid, holder in
+               (await loop.run_in_executor(None, _foreign_holders)).items()
+               if not _the_old_hubs(holder)}
     if holders:
         # The scan says *who* holds each session; the owning hub is the only
         # thing that knows what that session is *doing*.  Ask it (one request
@@ -1751,6 +1763,10 @@ _server_ready = _threading.Event()
 # — the bridge is now built off the hot startup path, so there's a brief
 # window after the page loads where ``bridge is None``.
 _bridge_ready = asyncio.Event()
+#: Why that bridge could not be built (_deferred_bridge_startup), as the log
+#: has it: what a ⟳ Restart's replacement tells its old hub (lifespan).
+#: None unless it failed.
+_bridge_failed: str | None = None
 
 # Resume id stashed by lifespan for _deferred_bridge_startup to apply once the
 # bridge object exists.
@@ -2078,10 +2094,16 @@ def _attach_queue_persistence(st, cwd: str, config_dir: str | None = None) -> in
     be sent twice, or one queued later
     lost; written now, the old hub's would be overwritten.  The attach is
     kept for then (_the_old_hub_left), and 0 returned; what was queued here
-    meanwhile goes after what the old hub left.
+    meanwhile goes after what the old hub left.  A State attached again
+    meanwhile keeps its last attach alone, as it would have once wired:
+    restored then, the first would read the queue by the id it has by
+    then -- a picker's session, picked meanwhile -- as the last does, and
+    the session would be sent every prompt twice.
     """
     gone = _previous_hub_gone
     if gone is not None and not gone.is_set():
+        _queues_after_the_old_hub[:] = [q for q in _queues_after_the_old_hub
+                                        if q[0] is not st]
         _queues_after_the_old_hub.append((st, cwd, config_dir))
         return 0
     saved: list[str] = []
@@ -2121,7 +2143,7 @@ def _launch_picker_mode(cfg: Config) -> str | None:
     """Which picker a launch shows before its hub starts: "copy" for
     ``--copy``, "resume" for ``--resume`` with no id, else None.
 
-    A restart's replacement (``--wait-port``) still to choose shows none: it
+    A restart's replacement (``--take-over``) still to choose shows none: it
     goes straight to the picker in the tabs it takes over.  Nor does the
     ``--detach`` child of a launch whose own terminal picker could not run
     (``--browser-picker``): it would fail the same way, and a picker that was
@@ -2129,7 +2151,7 @@ def _launch_picker_mode(cfg: Config) -> str | None:
     """
     if cfg.copy:
         return "copy"
-    if cfg.resume == _PICKER_SENTINEL and not cfg.wait_port and not cfg.browser_picker:
+    if cfg.resume == _PICKER_SENTINEL and not cfg.take_over and not cfg.browser_picker:
         return "resume"
     return None
 
@@ -2288,13 +2310,18 @@ async def lifespan(app: FastAPI):
     # uvicorn serves it once this yields (_TakeOver).  Its bridge is built
     # first: the sdk_bridge import, the heaviest part of a start, runs on
     # this loop, and run once the old hub had stopped accepting it would
-    # keep this one from accepting, against _RESTART_SERVE_WAIT.
+    # keep this one from accepting, against _RESTART_SERVE_WAIT.  One that
+    # could not be built -- sdk_bridge failing to import, say -- runs no
+    # session: the old hub, whose bridge does, serves on.
     if _takeover is not None:
         await _bridge_ready.wait()
+        if bridge is None:
+            why = f"its session bridge could not be built ({_bridge_failed})"
+            _takeover.failed(why)
+            raise RuntimeError(why)
         await asyncio.to_thread(_takeover.take)
         _takeover.watch_the_old_hub(asyncio.get_running_loop(), _the_old_hub_left)
-        # The old hub's tabs, reloaded onto this one, see that it is new.
-        _new_restart_notice("restarted", "Restarted: this is the new server.")
+        _say_restarted()
 
     _server_ready.set()
     yield
@@ -2337,7 +2364,7 @@ async def _deferred_bridge_startup(*, start: bool) -> None:
     spawning the Claude CLI don't delay the HTTP server accepting connections.
     Sets ``_bridge_ready`` when done so the WebSocket handler can proceed.
     """
-    global bridge
+    global bridge, _bridge_failed
     try:
         _bcast = _default_runtime.broadcast if _default_runtime is not None else broadcast
         bridge = _new_bridge(config, state, _bcast)
@@ -2350,7 +2377,8 @@ async def _deferred_bridge_startup(*, start: bool) -> None:
             log.info("server started on port %s, cwd=%s, account=%s",
                      getattr(config, "port", "?"), getattr(config, "cwd", "?"),
                      account_dir())
-    except Exception:
+    except Exception as exc:
+        _bridge_failed = f"{type(exc).__name__}: {exc}"
         log.exception("deferred bridge startup failed")
     finally:
         _bridge_ready.set()
@@ -2388,19 +2416,26 @@ async def _why_not_resumable(sid: str) -> str | None:
     return None
 
 
+def _the_old_hubs(holder: Any) -> bool:
+    """Whether *holder*, a session's CLI another process runs
+    (proc_guard.ForeignHolder), is one the hub a ⟳ Restart is replacing
+    has yet to stop: it stops its sessions' CLIs as it leaves, for up to
+    _RESTART_EXIT_DEADLINE after this hub serves, and this hub starts the
+    session's own once it has gone (SDKBridge.before_connect) -- the
+    session is not elsewhere but on its way here."""
+    gone = _previous_hub_gone
+    return (_takeover is not None and gone is not None and not gone.is_set()
+            and holder.server_pid == _takeover.old[0])
+
+
 async def _held_by_another(sid: str) -> Any:
     """Who else holds session *sid* (proc_guard.find_foreign_session_holder),
-    or None -- for anyone, with ``--allow-duplicate-session``.  Not the hub
-    a ⟳ Restart is replacing: it stops its sessions' CLIs as it leaves, for
-    up to _RESTART_EXIT_DEADLINE after this hub serves, and this hub starts
-    the session's own only once it has gone (SDKBridge.before_connect), so
-    the session is not elsewhere but on its way here."""
+    or None -- for anyone, with ``--allow-duplicate-session``, and for the
+    hub a ⟳ Restart is replacing (_the_old_hubs)."""
     if config and getattr(config, "allow_duplicate_session", False):
         return None
     holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)
-    gone = _previous_hub_gone
-    if (holder is not None and _takeover is not None and gone is not None
-            and not gone.is_set() and holder.server_pid == _takeover.old[0]):
+    if holder is not None and _the_old_hubs(holder):
         return None
     return holder
 
@@ -6178,7 +6213,7 @@ def _replacement_launch(port: int, base: dict[str, str]
         # by its id (_sync_session_settings) with any /autocompact since;
         # passed again, the launch's would undo that.  Its --model, --effort
         # and --no-thinking stay, as they are the hub's defaults too: the
-        # replacement (--wait-port) does not take them for the resumed
+        # replacement (--take-over) does not take them for the resumed
         # session's own (_launch_settings_to_state).
         if sid and a in ("--auto-compact", "--no-compact"):
             i += 1
@@ -6247,7 +6282,7 @@ def _replacement_launch(port: int, base: dict[str, str]
         child.append("--confirm-close")
     if config is not None and config.auto_shutdown:
         child.append("--auto-shutdown")
-    # --take-over (config.wait_port), which code of before the hand-over does
+    # --take-over (config.take_over), which code of before the hand-over does
     # not know: a restart into such code (checked out to bisect, say) stops
     # at once on an unknown flag, and is called off, rather than run beside
     # this hub -- that code neither takes the port over nor waits to start
@@ -6285,9 +6320,11 @@ def _replacement_launch(port: int, base: dict[str, str]
                   if state is not None and not sid else None)
     if launch_key:
         env["ANTHROPIC_API_KEY"] = launch_key
+    # In one order whatever order the sessions gained or closed them in: the
+    # restart compares this launch with one made again later (_restart_in_place).
     keys = _session_keys_to_hand_over()
     if keys:
-        env[HANDOVER_KEYS_ENV] = json.dumps(keys)
+        env[HANDOVER_KEYS_ENV] = json.dumps(keys, sort_keys=True)
     _hand_access_over(env, config)
     return child, env
 
@@ -6361,17 +6398,16 @@ async def api_restart() -> dict[str, Any]:
         # (_leave_for_the_replacement), and is left under way until then.
         before = _restart_notice
         starting = _new_restart_notice("starting", _RESTART_STARTING)
-        await _tell_lobbies_of_restart()
         answer: dict[str, Any] | None = None
         try:
+            await _tell_lobbies_of_restart()
             # This hub a restart's replacement whose old hub is still
             # stopping its CLIs: the next replacement waits only for this
             # one to exit, and would start its own on sessions that hub
             # still runs.
             await _the_old_hub_gone()
-            child, env = _replacement_launch(port, base)
-            answer = await _restart_in_place(child, env, port, kwargs,
-                                             again=lambda: _replacement_launch(port, base))
+            answer = await _restart_in_place(port, kwargs,
+                                             launch=lambda: _replacement_launch(port, base))
         finally:
             # Neither called off nor going -- refused, or raised: what every
             # lobby is told is what it was.
@@ -7635,13 +7671,19 @@ def _maybe_start_shutdown_timer() -> None:
 
 
 async def _shutdown_after_grace() -> None:
-    """Wait for the grace period, then exit if no tabs reconnected."""
+    """Wait for the grace period, then exit if no tabs reconnected -- for
+    good once it begins: a tab that connects while the sessions stop does
+    not call it off (_cancel_shutdown_timer), which would leave a hub with
+    its sessions stopped that refuses every restart as shutting down."""
+    global _shutdown_timer
     await asyncio.sleep(_SHUTDOWN_GRACE_SECONDS)
     if not _ws_clients:
         log.info(
             "no browser tabs connected for %ds — shutting down",
             _SHUTDOWN_GRACE_SECONDS,
         )
+        if _shutdown_timer is asyncio.current_task():
+            _shutdown_timer = None
         _stop_the_restart_with_the_hub()
         # Let every runtime's bridge clean up, then hard-exit.  os._exit
         # avoids blocking on uvicorn's graceful-shutdown timeout.
@@ -10645,7 +10687,7 @@ def _announce_joined(port: int, rid: str, open_browser: bool, hub: dict) -> None
     url = f"http://{_browser_host_in(hub.get('browser_host'))}:{port}/?rid={rid}"
     print(f"Joined running orchestrator2 hub on port {port}: session {rid} at {url}")
     if open_browser:
-        webbrowser.open(f"{url}&t={int(time.time())}")
+        _open_in_browser(f"{url}&t={int(time.time())}")
     else:
         print("(Not opened in a tab; --open does that.)")
 
@@ -10668,10 +10710,10 @@ def _launch_into_hub(
 ) -> str | None:
     """Ask a running hub to open a session; return its ``rid``.
 
-    None when the hub could not open it, and the launch may fall back to a
-    server of its own; ``LaunchRefused`` when the hub declined it on purpose,
-    or what answers as a hub did not prove it is this user's (_hub_urlopen),
-    and the launch must stop.
+    None when the hub answered that it could not open it, saying why;
+    ``JoinUnanswered`` when no hub answered; ``LaunchRefused`` when the hub
+    declined it on purpose, or what answers as a hub did not prove it is
+    this user's (_hub_urlopen), and the launch must stop.
 
     ``bell_on`` is forwarded for the same reason ``model``/``effort`` are: a
     launch that finds a hub already running never builds its own ``Config``,
@@ -10738,12 +10780,12 @@ def _launch_into_hub(
         if exc.claims_hub:
             raise LaunchRefused(_unproved_hub_message(port)) from exc
         log.warning("hub session launch failed: %s", exc)
-        return None
+        raise JoinUnanswered(str(exc)) from exc
     except ConnectionNotKept as exc:
         raise LaunchRefused(_not_kept_message(port)) from exc
     except Exception as exc:
         log.warning("hub session launch failed: %s", exc)
-        return None
+        raise JoinUnanswered(str(exc)) from exc
     if isinstance(data, dict) and not data.get("ok") and data.get("refused"):
         raise LaunchRefused(str(data.get("error") or "The hub refused the launch."))
     if not isinstance(data, dict) or not data.get("ok"):
@@ -10900,19 +10942,24 @@ def _launch_keeps_its_port(cfg: Config) -> str | None:
     return None
 
 
-def _join_hub(cfg: Config, join_account: str, hub: dict) -> None:
+def _join_hub(cfg: Config, join_account: str, hub: dict) -> bool:
     """Open the session this launch is for in *hub*, the user's hub on its
-    port (_hub_on's), and exit, as a launch that joins one does; return if
-    the hub could not open it, which it has said why.  *join_account*: the
-    account the launch sends.  A hub that refuses the launch stops it
-    (_stop_launch)."""
+    port (_hub_on's), and exit, as a launch that joins one does.  Returns
+    whether the hub answered: True when it could not open the session,
+    which it has said why, and is asked no more; False when no answer came
+    (JoinUnanswered), for the launch to wait for it as for a hub starting.
+    *join_account*: the account the launch sends.  A hub that refuses the
+    launch stops it (_stop_launch)."""
     try:
         rid = _launch_into_hub(cfg.port, **_hub_launch_kwargs(cfg, join_account))
     except LaunchRefused as exc:
         _stop_launch(str(exc), dialog=cfg.open_browser)
+    except JoinUnanswered:
+        return False
     if rid:
         _announce_joined(cfg.port, rid, cfg.open_browser, hub)
         sys.exit(0)
+    return True
 
 
 def _port_for_launch(cfg: Config, hub: Any, join_account: str
@@ -10921,21 +10968,22 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
     restart's replacement nor a ``--detach`` launch's child, which serve the
     port they were started for (main) -- and its Config, on the port that
     is.  *hub*: what the look before the bind found on the port (_hub_on)
-    -- a hub of the user's there only if it could not open the session, as
-    main exits once one has; *join_account*: the account a launch that
-    joins a hub sends.
+    -- a hub of the user's there only if it answered that it could not open
+    the session, as main exits once one has opened it; *join_account*: the
+    account a launch that joins a hub sends.
 
     ``--port 0`` is a port the system picks: no port is busy, and no hub is
     looked for.  A busy port is held by something: a hub of the user's
     still in its startup splash, which the look before the bind could not
-    join yet, is waited for, up to _JOIN_WAIT, and joined -- the launch
-    exits then -- and a holder that lets the port go meanwhile (a hub
-    still exiting) leaves it to this launch, which binds it again as it
-    waits.  A hub of the user's that answers and cannot open the session
-    is asked no more: it has said why.  Otherwise a launch that must keep
-    its port (_launch_keeps_its_port) refuses to start, naming what holds
-    it (_port_holder), and any other starts on a port the system picks,
-    saying so (README).  ``--standalone`` and the browser picker join no
+    join yet, or one whose answer to the join never came, is waited for,
+    up to _JOIN_WAIT, and joined -- the launch exits then -- and a holder
+    that lets the port go meanwhile (a hub still exiting) leaves it to this
+    launch, which binds it again as it waits.  A hub of the user's that
+    answers and cannot open the session is asked no more: it has said why
+    (_join_hub).  Otherwise a launch that must keep its port
+    (_launch_keeps_its_port) refuses to start, naming what holds it
+    (_port_holder), and any other starts on a port the system picks, saying
+    so (README).  ``--standalone`` and the browser picker join no
     hub."""
     if cfg.port == 0:
         sock, actual = _bind_port("0.0.0.0", 0)
@@ -10955,9 +11003,10 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
         while time.monotonic() < deadline:
             hub = _hub_on(cfg.port, cfg.open_browser)
             if hub:
-                _join_hub(cfg, join_account, hub)
-                break
-            if hub is OTHER_NAMESPACE:
+                if _join_hub(cfg, join_account, hub):
+                    break
+                hub = None              # no answer: not one that could not open it
+            elif hub is OTHER_NAMESPACE:
                 break
             with contextlib.suppress(PortUnavailable):
                 sock, _bound = _bind_port("0.0.0.0", cfg.port)
@@ -11195,17 +11244,13 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
             return None
 
 
-def _the_ports_sockets(port: int, wait_secs: float = 0.0, *,
-                       four: _socket.socket | None = None,
+def _the_ports_sockets(port: int, four: _socket.socket, wait_secs: float = 0.0, *,
                        six: _socket.socket | None = None) -> list[_socket.socket]:
-    """The listening sockets a hub serves on *port*: IPv4's -- *four*, else
-    bound (_bind_port, which raises PortUnavailable) -- and ``[::1]``'s
-    beside it -- *six*, else bound where it can be (_bind_loopback_v6) --
-    each bind trying again up to *wait_secs* while the port is held.  Sets
-    _browser_host to match: ``localhost`` only with ``[::1]``'s."""
+    """The listening sockets a hub serves on *port*: IPv4's, *four*, and
+    ``[::1]``'s beside it -- *six*, else bound where it can be
+    (_bind_loopback_v6), trying again up to *wait_secs* while it is held.
+    Sets _browser_host to match: ``localhost`` only with ``[::1]``'s."""
     global _browser_host
-    if four is None:
-        four, _port = _bind_port("0.0.0.0", port, wait_secs)
     if six is None:
         six = _bind_loopback_v6(port, wait_secs)
     _browser_host = "localhost" if six is not None else "127.0.0.1"
@@ -11249,8 +11294,7 @@ _FILE_REPLACE_COMPLETION_INFORMATION = 61
 
 
 def _inherit_sockets(env: dict[str, str], socks: tuple[_socket.socket, ...] | list,
-                     *, exiting: bool, control: _socket.socket | None = None
-                     ) -> dict[str, Any]:
+                     *, control: _socket.socket | None = None) -> dict[str, Any]:
     """The ``Popen`` arguments that hand the process they start the
     listening sockets *socks* -- a port's, and ``[::1]``'s beside it -- to
     serve, so that the port is never let go: between the giver's letting go
@@ -11259,14 +11303,14 @@ def _inherit_sockets(env: dict[str, str], socks: tuple[_socket.socket, ...] | li
     Windows by their handles and no others (``handle_list``; Popen adds the
     standard handles), on POSIX by their descriptors (``pass_fds``) -- and
     named in *env*, the new hub's environment (HANDED_SOCKETS_ENV), which
-    takes them (_take_handed_sockets).  With *exiting*, this process is a
-    hub that is to exit, and its id and start time go with them: a
-    restart's replacement serves them once this hub has stopped accepting
-    (_TakeOver); without, the new hub serves them at once (a ``--detach``
-    launch's child, whose launch waits for it).  *control*: a restart's
+    takes them (_take_handed_sockets).  *control*: a restart's
     replacement's end of their control channel (_Control), handed the same
-    way, beside the sockets.  Raises what keeps them from being handed
-    over -- *socks* empty among it."""
+    way, beside the sockets; with it this process is a hub that is to exit,
+    and its id and start time go with them: the replacement serves them
+    once this hub has stopped accepting (_TakeOver).  Without, the new hub
+    serves them at once (a ``--detach`` launch's child, whose launch waits
+    for it).  Raises what keeps them from being handed over -- *socks*
+    empty among it."""
     if not socks:
         raise OSError("no listening socket to hand over")
     every = [*socks, *([control] if control is not None else [])]
@@ -11275,10 +11319,9 @@ def _inherit_sockets(env: dict[str, str], socks: tuple[_socket.socket, ...] | li
     handles = [s.fileno() for s in every]
     handed: dict[str, Any] = {"sockets": [s.fileno() for s in socks]}
     if control is not None:
-        handed["control"] = control.fileno()
-    if exiting:
         import psutil
-        handed.update({"from": os.getpid(), "started": psutil.Process().create_time()})
+        handed.update({"control": control.fileno(), "from": os.getpid(),
+                       "started": psutil.Process().create_time()})
     if sys.platform == "win32":
         import subprocess
         info = subprocess.STARTUPINFO()
@@ -11305,8 +11348,7 @@ def _start_handing_over(args: list[str], env: dict[str, str],
     unguarded."""
     import subprocess
     try:
-        return subprocess.Popen(args, env=env, **popen,
-                                **_inherit_sockets(env, socks, exiting=False))
+        return subprocess.Popen(args, env=env, **popen, **_inherit_sockets(env, socks))
     except Exception as exc:
         # Perhaps for the hand-over, perhaps not: without it, the spawn says
         # which.
@@ -11566,8 +11608,9 @@ _restart_notice_ids = itertools.count(1)
 #: The longest a notice's message, or its detail, may be: it rides every
 #: session_list, which every lobby is sent every two seconds.
 _RESTART_NOTICE_CHARS = 1000
-#: Seconds a replacement's lobbies say it is the new server: the old hub's
-#: tabs, reloaded onto it, see it; a lobby opened later has no need to.
+#: Seconds a replacement's lobbies say it is the new server (_say_restarted):
+#: the old hub's tabs, reloaded onto it, see it; a lobby opened later has no
+#: need to.
 _RESTARTED_NOTICE_SECS = 60.0
 #: What every lobby says while a restart is under way.
 _RESTART_STARTING = "Starting the new server… this one serves until it is ready."
@@ -11588,29 +11631,35 @@ def _new_restart_notice(state: str, message: str, detail: str = "") -> dict[str,
     saying *message* and *detail*, cut to _RESTART_NOTICE_CHARS each; the
     notice before it, if any, goes.  Returns it."""
     global _restart_notice
-
-    def bounded(text: str) -> str:
-        if len(text) <= _RESTART_NOTICE_CHARS:
-            return text
-        return text[:_RESTART_NOTICE_CHARS - 1] + "…"
-
     _restart_notice = {"id": next(_restart_notice_ids), "state": state,
-                       "at": time.time(), "message": bounded(message),
-                       "detail": bounded(detail)}
+                       "at": time.time(),
+                       "message": _truncate(message, _RESTART_NOTICE_CHARS),
+                       "detail": _truncate(detail, _RESTART_NOTICE_CHARS)}
     return _restart_notice
+
+
+def _say_restarted() -> None:
+    """A replacement that has taken the port says it is the new server, so
+    that the old hub's tabs, reloaded onto it, see the restart happened: for
+    _RESTARTED_NOTICE_SECS by the event loop's clock, which a change of the
+    wall clock does not move -- unless a newer notice has replaced it."""
+    notice = _new_restart_notice("restarted", "Restarted: this is the new server.")
+
+    def forget() -> None:
+        global _restart_notice
+        if _restart_notice is notice:
+            _restart_notice = None
+
+    asyncio.get_running_loop().call_later(_RESTARTED_NOTICE_SECS, forget)
 
 
 def _restart_notice_payload() -> dict[str, Any] | None:
     """The restart's notice as every lobby is sent it (session_list's
     ``restart``): _restart_notice, with ``when``, its time of day by the
     hub's clock, worded as it is sent so that a notice of yesterday says
-    so; None for none, and for a replacement's "restarted" once
-    _RESTARTED_NOTICE_SECS have passed."""
+    so; None for none."""
     notice = _restart_notice
     if notice is None:
-        return None
-    if (notice["state"] == "restarted"
-            and time.time() - notice["at"] > _RESTARTED_NOTICE_SECS):
         return None
     return dict(notice, when=fmt_reset_time(int(notice["at"])))
 
@@ -11734,7 +11783,7 @@ class _TakeOver:
         for sockets handed that are not the port's, or none: main stops
         this hub saying so, which calls the restart off."""
         four, six = _take_handed_sockets(self.handed, self.port, now=False)
-        self.sockets = _the_ports_sockets(self.port, four=four, six=six)
+        self.sockets = _the_ports_sockets(self.port, four, six=six)
         return self.sockets
 
     def take(self) -> None:
@@ -11771,7 +11820,12 @@ class _TakeOver:
         log.info("took port %d over from the old hub, pid %d", self.port, self.old[0])
 
     def failed(self, why: str) -> None:
-        """Tell the old hub this one cannot take the port, and *why*."""
+        """Tell the old hub this one cannot take the port, and *why* --
+        having first written it to launch-error.log and the --log-file
+        (_record_launch_failure), where the old hub sends the user, and
+        which it would not be there to write once told: the old hub stops
+        it then."""
+        _record_launch_failure(why)
         with contextlib.suppress(OSError):
             self.control.send(failed=why)
 
@@ -11957,14 +12011,20 @@ def _stop_accepting() -> _Stopped:
 async def _accept_again(stopped: _Stopped, port: int) -> str | None:
     """Accept connections on this hub's *port* again, a ⟳ Restart called off
     once it had stopped (_stop_accepting): on the copies it kept, freed of
-    the replacement's completion port (Windows).  None once it accepts;
-    else why it cannot."""
+    the replacement's completion port (Windows).  None once it accepts, or
+    once it has been told to exit meanwhile (_exiting), which it then does
+    not; else why it cannot."""
     try:
         await asyncio.to_thread(_free_of_completion_ports, stopped.kept, 3.0)
         loop = asyncio.get_running_loop()
         for sock in stopped.kept:
             server = await loop.create_server(stopped.factory, sock=sock,
                                               backlog=stopped.backlog)
+            # Told to exit while it waited (Ctrl+C): uvicorn's shutdown has
+            # closed, or is to close, only the servers it had by then.
+            if _exiting:
+                server.close()
+                return None
             if _uvicorn_server is not None:
                 _uvicorn_server.servers.append(server)
     except Exception as exc:
@@ -11999,23 +12059,23 @@ def _restart_called_off(port: int, why: str, *, trouble: str | None = None,
     return answer
 
 
-async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
-                            popen: dict[str, Any], *,
-                            again: Callable[[], tuple[list[str], dict[str, str]]]
+async def _restart_in_place(port: int, popen: dict[str, Any], *,
+                            launch: Callable[[], tuple[list[str], dict[str, str]]]
                             ) -> dict[str, Any]:
-    """⟳ Restart, once api_restart has made the replacement's command line
-    *args*, its environment *env* and Popen's other arguments *popen*:
-    start it, handed this hub's port, and hand the port over (the protocol
-    above), or call the restart off.  *again*: what makes *args* and *env*
-    afresh (_replacement_launch), asked once the replacement is ready, the
-    hub having served on meanwhile: a replacement started for what this hub
-    has no longer would take over the wrong session, or not every key, and
-    the restart is called off.  The answer for the tab that asked."""
+    """⟳ Restart: start the replacement as *launch* makes it -- its command
+    line and environment, from this hub as it is then (_replacement_launch)
+    -- with Popen's other arguments *popen*, handed this hub's *port*, and
+    hand the port over (the protocol above), or call the restart off.
+    *launch* is asked again once the replacement is ready, the hub having
+    served on meanwhile: a replacement started for what this hub has no
+    longer would take over the wrong session, or not every key, and the
+    restart is called off.  The answer for the tab that asked."""
     import subprocess
     global _handing_over_to
     if _exiting:
         return {"ok": False, "error": "Not restarted: this server is shutting down."}
-    launched = (list(args), dict(env))
+    launched = launch()
+    args, env = launch()                # its own: added to below, as launched is not
     key = secrets.token_bytes(_SECRET_BYTES)
     env[LAUNCH_KEY_ENV] = key.hex()     # what it proves it holds once it serves
     mine, theirs = _socket.socketpair()
@@ -12024,7 +12084,7 @@ async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
         # itself would leave it unguarded between this hub's letting go
         # and its bind.
         handover = _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],
-                                    exiting=True, control=theirs)
+                                    control=theirs)
         proc = subprocess.Popen(args, env=env, **popen, **handover)
     except Exception as exc:
         mine.close()
@@ -12033,10 +12093,14 @@ async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
     finally:
         theirs.close()                  # the replacement's own, if it started
     rep = _handing_over_to = _Replacement(proc, _Control(mine))
+    # An exit signal handled while it was being started found no replacement
+    # to stop (_stop_the_restart_with_the_hub): it is stopped now.
+    if _exiting:
+        _stop_the_restart_with_the_hub()
     stopped = None
     try:
         await rep.ready(_RESTART_READY_WAIT)
-        if again() != launched:
+        if launch() != launched:
             raise _CalledOff(
                 "what the new server was started to take over changed while it started "
                 "-- this server's own session, the name or labels it goes by, or a "
@@ -12047,17 +12111,20 @@ async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
     except Exception as exc:
         # Whatever stops the hand-over calls it off: this hub neither
         # leaving nor accepting would leave nobody to accept on the port.
-        if not isinstance(exc, _CalledOff):
+        # The new server's own record says more only of what it said or did.
+        called_off = isinstance(exc, _CalledOff)
+        if not called_off:
             log.exception("restart: the hand-over failed")
-        why = str(exc) if isinstance(exc, _CalledOff) else f"the hand-over failed ({exc!r})"
+        why = str(exc) if called_off else f"the hand-over failed ({exc!r})"
         await rep.stop()
         rep.control.close()
+        trouble = (await _accept_again(stopped, port)
+                   if stopped is not None and not _exiting else None)
         if _exiting:
             log.info("restart: called off, as this hub is shutting down")
             return {"ok": False, "error": "Restart called off: this server is shutting down."}
-        trouble = await _accept_again(stopped, port) if stopped is not None else None
         return _restart_called_off(port, why, trouble=trouble,
-                                   started=getattr(exc, "logged", True))
+                                   started=called_off and exc.logged)
     finally:
         _handing_over_to = None
     log.info("restart: the replacement (pid %s) serves port %s; this hub leaves",
@@ -12461,7 +12528,7 @@ def _report_launch_failure(message: str, *, dialog: bool = False) -> None:
     the caller says so (*dialog*), for a launch that meant to open a tab.
     """
     body = _record_launch_failure(message)
-    if (dialog or _console_is_hidden()) and not os.environ.get("ORCH2_NO_DIALOG"):
+    if dialog or _console_is_hidden():
         _show_error_dialog("orchestrator2 — launch failed", body)
 
 
@@ -12490,7 +12557,7 @@ def _tell_launch(message: str, *, dialog: bool) -> None:
     picker that had a console of its own, gone with it, would have shown."""
     print(message)
     _file_log(logging.INFO, "launch: %s", message)
-    if dialog and not os.environ.get("ORCH2_NO_DIALOG"):
+    if dialog:
         _show_error_dialog("orchestrator2", message)
 
 
@@ -12499,12 +12566,10 @@ def _stop_launch(message: str, *, dialog: bool, code: int = 2) -> NoReturn:
     ``launch-error.log`` and the ``--log-file``, and in a dialog if *dialog*
     (see ``_report_launch_failure``); the process exits with *code*.  A
     restart's replacement says it to the old hub instead of in a dialog
-    (_TakeOver.failed): the old hub calls the restart off and tells the tab
-    that asked, sending it to the record -- written first, as the old hub
-    stops this hub as soon as it is told."""
+    (_TakeOver.failed, which records it first): the old hub calls the
+    restart off and tells the tab that asked, sending it to the record."""
     print(message, file=sys.stderr)
     if _takeover is not None:
-        _record_launch_failure(message)
         _takeover.failed(message)
     else:
         _report_launch_failure(message, dialog=dialog)
@@ -12541,8 +12606,11 @@ def _show_error_dialog(title: str, body: str, timeout_ms: int = 120_000) -> None
 
     Prefers ``MessageBoxTimeoutW`` (present in user32 since XP, undocumented
     but stable) so an unattended launch eventually gives up and exits instead
-    of leaving an invisible process pinned on a dialog nobody sees.
+    of leaving an invisible process pinned on a dialog nobody sees.  None at
+    all under ORCH2_NO_DIALOG (_no_window).
     """
+    if _no_window():
+        return
     try:
         import ctypes
         u = ctypes.windll.user32
@@ -12554,6 +12622,20 @@ def _show_error_dialog(title: str, body: str, timeout_ms: int = 120_000) -> None
             u.MessageBoxW(None, body, title, flags)
     except Exception:
         pass
+
+
+def _no_window() -> bool:
+    """Whether this process may show the user no window -- no dialog, no
+    browser tab: ORCH2_NO_DIALOG, which the suite and a mutation sweep set
+    for every process they start, and automation may."""
+    return bool(os.environ.get("ORCH2_NO_DIALOG"))
+
+
+def _open_in_browser(url: str) -> None:
+    """Open *url* in the user's browser, unless no window is to be shown
+    (_no_window)."""
+    if not _no_window():
+        webbrowser.open(url)
 
 
 def _parse_args_or_report():
@@ -12636,18 +12718,18 @@ def main() -> None:
     # A --detach launch's child (it holds its launch's key, and is no
     # restart's replacement) serves the port its launch bound, and no other:
     # that is the port the launch opens.
-    detach_child = _launch_key is not None and not config.wait_port
+    detach_child = _launch_key is not None and not config.take_over
     # Served only by the processes they are handed to, which say so: a
-    # restart's replacement (--wait-port) and a --detach launch's child --
+    # restart's replacement (--take-over) and a --detach launch's child --
     # not a launch whose environment a variable was left in.
-    handed_to_me = handed_over if config.wait_port or detach_child else None
+    handed_to_me = handed_over if config.take_over or detach_child else None
     # A restart's replacement handed a control channel takes the port from
     # the old hub by the hand-over (_TakeOver), and starts no CLI before
     # that hub has gone; made now, so that what stops it from here on is
     # said to the old hub, which calls the restart off.  One handed none
     # was started by a hub of before 2026-12-18, which exits whatever it
     # does: it takes the port once that hub has (_take_handed_sockets).
-    if config.wait_port and handed_to_me and "control" in handed_to_me:
+    if config.take_over and handed_to_me and "control" in handed_to_me:
         _takeover = _TakeOver(handed_to_me, config.port)
 
     # This launch's API key is the session's it opens (see HANDOVER_KEYS_ENV),
@@ -12680,11 +12762,11 @@ def main() -> None:
     if config.log_file:
         _setup_file_logging(config.log_file, _FILE_LOG_FMT)
 
-    # A ⟳ Restart replacement (--wait-port) joins no hub, so nothing argues
+    # A ⟳ Restart replacement (--take-over) joins no hub, so nothing argues
     # for checking late (see the general pre-flight below), and it checks
     # first, before the session search and its wait for the port: what it
     # lacks is said to the old hub at once, which calls the restart off.
-    if config.wait_port:
+    if config.take_over:
         _require_dependencies(dialog=config.open_browser)
 
     # --resume (no id) / --copy: show the full-screen terminal picker so the
@@ -12770,7 +12852,7 @@ def main() -> None:
     # account, sent by name (the default as ~/.claude).  Skipped by --standalone and the in-browser resume
     # picker.  Runs before --detach so a hub short-circuits the spawn.
     #
-    # Also skipped by a restart's replacement (config.wait_port), whose whole
+    # Also skipped by a restart's replacement (config.take_over), whose whole
     # job is to take the port over from the old hub, which serves it until
     # this one is ready: joined as a hub session there, it would exit 0, and
     # the old hub would call the restart off.  And by a --detach launch's
@@ -12778,16 +12860,19 @@ def main() -> None:
     # what answers there now is itself.
     hub = None
     if (not config.standalone
-            and not config.wait_port
+            and not config.take_over
             and not detach_child
             and config.resume != _PICKER_SENTINEL
             and config.port != 0            # a port the system picks: no hub there
             and (hub := _hub_on(config.port, config.open_browser))):
-        _join_hub(config, join_account, hub)
-        # The hub could not open the session, and has said why: its port is
-        # busy, for _port_for_launch to refuse or move off, asking it no more.
-        _file_log(logging.WARNING, "launch: the hub on port %d could not open "
-                  "the session", config.port)
+        if _join_hub(config, join_account, hub):
+            # The hub could not open the session, and has said why: its port
+            # is busy, for _port_for_launch to refuse or move off, asking it
+            # no more.
+            _file_log(logging.WARNING, "launch: the hub on port %d could not open "
+                      "the session", config.port)
+        else:
+            hub = None      # no answer came: waited for, as a hub starting is
 
     # A server of this launch's own opens the session the hub would have, and
     # under this launch's name, so the hub's refusal to rename a session the
@@ -12824,7 +12909,7 @@ def main() -> None:
     # Bind the socket ourselves so we know the actual port before
     # uvicorn starts (needed for --open and the startup message) -- or, in a
     # --detach launch, before its headless child starts, which is handed it.
-    # A restart child (--wait-port) and a --detach launch's child serve the
+    # A restart child (--take-over) and a --detach launch's child serve the
     # sockets they were handed, so the port is never free for another
     # program to take (_take_handed_sockets) -- a restart's once the old hub
     # has stopped accepting (_TakeOver), or, the old hub being of before the
@@ -12839,7 +12924,7 @@ def main() -> None:
         sock = None         # the old hub's until this one is ready (lifespan)
     elif handed:
         sock = handed[0]
-    elif config.wait_port or detach_child:
+    elif config.take_over or detach_child:
         # The port this server was started for, and no other: a restart's
         # replacement, the old hub's -- tabs reload there, and whoever comes
         # from elsewhere comes back there -- riding out the old one's exit;
@@ -12848,7 +12933,7 @@ def main() -> None:
         # and one joined there exits as if this had failed to start.
         try:
             sock, _bound = _bind_port("0.0.0.0", config.port,
-                                      wait_secs=20.0 if config.wait_port else 0.0)
+                                      wait_secs=20.0 if config.take_over else 0.0)
         except PortUnavailable:
             busy = _how_busy(_port_holder(config.port))
             _stop_launch(
@@ -12871,8 +12956,7 @@ def main() -> None:
         # one another program holds is said here, in this visible terminal.
         # Both listen from their bind: what arrives before the child serves
         # waits in the backlog.
-        sock6 = _bind_loopback_v6(actual_port)
-        socks = (sock, sock6) if sock6 is not None else (sock,)
+        socks = tuple(_the_ports_sockets(actual_port, sock))
         child_argv = _detach_child_argv(sys.argv, config, actual_port)
 
         import subprocess
@@ -12995,7 +13079,7 @@ def main() -> None:
         if open_at and config.open_browser:
             # Attach straight to the just-launched primary session (bare URLs
             # now land in the lobby).  ``default`` resolves to the hub primary.
-            webbrowser.open(f"{url}/?rid=default&t={int(time.time())}")
+            _open_in_browser(f"{url}/?rid=default&t={int(time.time())}")
 
         sys.exit(0)
 
@@ -13006,7 +13090,7 @@ def main() -> None:
     # so checking earlier would reject launches that would have worked; and
     # checking later would leave a splash page listening on a bound socket
     # while the real import dies with a traceback behind it.
-    if not config.wait_port:
+    if not config.take_over:
         _require_dependencies(dialog=config.open_browser)
     _prepare_agent_comms_env()
 
@@ -13028,8 +13112,9 @@ def main() -> None:
     # every one that opens a browser at it (_browser_host).  Before the
     # splash, which says it too.  A restart's old hub handed it over, if it
     # had it.
-    more_socks = tuple(_the_ports_sockets(actual_port, 20.0 if config.wait_port else 0.0,
-                                          four=sock, six=handed[1] if handed else None)[1:])
+    more_socks = tuple(_the_ports_sockets(actual_port, sock,
+                                          20.0 if config.take_over else 0.0,
+                                          six=handed[1] if handed else None)[1:])
     url = f"http://{_browser_host}:{actual_port}"
     msg = f"orchestrator2 starting on {url}"
     if config.config_dir:
@@ -13064,7 +13149,7 @@ def main() -> None:
         # Cache-buster forces a fresh navigation instead of re-focusing a stale
         # tab with the same URL.  Attach straight to the primary session
         # (``default`` sentinel) since bare URLs now land in the lobby.
-        webbrowser.open(f"{url}/?rid=default&t={int(time.time())}")
+        _open_in_browser(f"{url}/?rid=default&t={int(time.time())}")
 
     _serve_with_uvicorn([sock, *more_socks], actual_port,
                         splash=(_splash_stop, _splash_thread))
@@ -13094,7 +13179,7 @@ def _serve_with_uvicorn(serving: list[_socket.socket], port: int,
     # installed (uvicorn[standard], which fastapi[standard] brings): a ⟳
     # Restart stops and starts accepting through asyncio's servers
     # (_stop_accepting, _accept_again), and uvloop's have no protocol
-    # factory to start again with -- every restart there was called off.
+    # factory to start again with, so no restart there could go through.
     uvi_config = uvicorn.Config(
         fastapi_app, host="0.0.0.0", port=port, log_level="info",
         ws_ping_interval=None, ws_ping_timeout=None, loop="asyncio",
@@ -13121,7 +13206,7 @@ def _serve_with_uvicorn(serving: list[_socket.socket], port: int,
         stop.set()
         thread.join(timeout=5)
 
-    # What a ⟳ Restart hands its replacement (_start_handing_over); a
+    # What a ⟳ Restart hands its replacement (_restart_in_place); a
     # replacement's, once it has taken the port (_TakeOver.take).
     if _takeover is None:
         _listening = tuple(serving)

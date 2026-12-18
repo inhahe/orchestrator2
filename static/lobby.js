@@ -514,6 +514,9 @@ const Lobby = (() => {
       const told = data ? _restartNoticeFrom(data.restart) : null;
       if (told) {
         _restartNotice = told;
+        // The band says it.  The bar says "Starting..." if this tab asked
+        // before the hub's first list told it that the hub keeps a notice.
+        _say('');
       } else {
         // Said where the hub's other notices go.  The hub's own error is a
         // sentence that says so; anything else did not get that far.

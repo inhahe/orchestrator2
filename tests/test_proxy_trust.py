@@ -669,12 +669,13 @@ def test_a_listener_that_answers_as_a_hub_and_proves_nothing_is_sent_nothing(
 def test_anything_else_on_the_port_is_no_hub(monkeypatch, acct, answer, status):
     """What answers as no hub would is no hub: the launch serves the session
     from a hub of its own on another port, as a busy port always has
-    (README), having sent it nothing."""
+    (README), having sent it nothing -- a hub's launch that meets it, the
+    port changed hands since the look, has had no answer of a hub's."""
     server._write_secret(session.local_token_path(), TOKEN, replace=False)
     seen = _open_hub(monkeypatch, prove=False, answer=answer, status=status)
     assert server._probe_hub(8420) is None
-    assert server._launch_into_hub(8420, cwd=str(acct), resume=None,
-                                   no_continue=False) is None
+    with pytest.raises(server.JoinUnanswered):
+        server._launch_into_hub(8420, cwd=str(acct), resume=None, no_continue=False)
     assert all(body is None for _, body in seen)
 
 
@@ -1045,9 +1046,9 @@ def test_a_hub_that_does_not_keep_the_connection_is_sent_nothing_more(
 def test_a_hub_that_drops_the_connection_fails_the_request_as_any_failure(
         monkeypatch, acct, caplog, client):
     """A hub exiting -- a restart -- between the proof and the request: the
-    request fails as any does, sent on no other connection.  A launch goes
-    on as for a hub that could not open its session (main then finds the
-    port held, by a restart's replacement, and joins it once it answers); a
+    request fails as any does, sent on no other connection.  A launch has
+    had no answer of the hub's (JoinUnanswered: main then finds the port
+    held, by a restart's replacement, and joins it once it answers); a
     probe asks again, from the challenge, on a connection of its own; a
     peer's question is the usual noise.  Under off, where the probe's
     request follows too."""
@@ -1071,7 +1072,11 @@ def test_a_hub_that_drops_the_connection_fails_the_request_as_any_failure(
     monkeypatch.setattr(server, "_local_connection", drops_after_one)
     made = _connections_made(monkeypatch)
     caplog.set_level(logging.DEBUG, logger="orchestrator2")
-    assert CLIENTS[client](acct) is None
+    if client == "a launch's session":
+        with pytest.raises(server.JoinUnanswered, match="made up: the hub exited"):
+            CLIENTS[client](acct)
+    else:
+        assert CLIENTS[client](acct) is None
     assert len(made) == (3 if client == "a launch's probe" else 1)
     assert len(seen) == len(made), "something went after a proof, or on no proof"
     assert all("x-orch2-local-token" not in h and body is None for h, _, body in seen)
@@ -1144,8 +1149,8 @@ def test_a_launch_sends_its_session_on_the_proved_connection_for_real(
     """On real sockets: the challenge and the session on one connection; a
     hub that closes it after the proof gets no session at all -- one that
     said it would stops the launch, keeping no connection open as a hub
-    does; one that dropped it, as a hub exiting does, fails it, and the
-    launch goes on as for any hub that could not open its session."""
+    does; one that dropped it, as a hub exiting does, fails it, the hub's
+    answer never come (JoinUnanswered), and the launch waits for a hub."""
     server._write_secret(session.local_token_path(), TOKEN, replace=False)
     monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
     hub = _KeepsOrCloses(closes)
@@ -1156,7 +1161,8 @@ def test_a_launch_sends_its_session_on_the_proved_connection_for_real(
             with pytest.raises(server.LaunchRefused, match="close the connection"):
                 launch()
         elif closes:
-            assert launch() is None
+            with pytest.raises(server.JoinUnanswered):
+                launch()
         if closes:
             assert hub.requests == [("GET", "/api/whoami")], "the session went"
         else:

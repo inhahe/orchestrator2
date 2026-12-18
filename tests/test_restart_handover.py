@@ -1,16 +1,12 @@
 """A ⟳ Restart hands its port to its replacement, or is called off.
 
-Between the old hub's exit and the replacement's bind, the port was free:
-another program could take it and be what browsers and launches reached.
-Then the old hub handed the replacement its sockets -- the port's and
-[::1]'s -- which the replacement served once the old one had exited; but
-the old hub exited whatever became of the replacement, which, failing,
-took a port nobody knew.  Now (2026-12-18) the old hub serves until the
-replacement says it is ready, stops accepting, and leaves only once the
-replacement proves it serves the same port; anything else calls the
-restart off, the old hub stopping the replacement and serving on.
-Sockets that cannot be handed over call the restart off too: the port is
-never let go.
+The port is never free: another program could take it and be what
+browsers and launches reach.  So the old hub hands the replacement its
+sockets -- the port's and [::1]'s -- serves until the replacement says it
+is ready, stops accepting, and leaves only once the replacement proves it
+serves the same port; anything else calls the restart off, the old hub
+stopping the replacement and serving on, never a port nobody knows.
+Sockets that cannot be handed over call the restart off too.
 
 The processes of the tests marked "for real" are real: two Pythons, as the
 old hub and its replacement, running the hand-over's own code; everything
@@ -30,6 +26,7 @@ import sys
 import textwrap
 import time
 import types
+from pathlib import Path
 
 import pytest
 
@@ -41,11 +38,13 @@ from config import parse_args                        # noqa: E402
 
 #: The old hub: binds a port as the hub does, and [::1] beside it, serves
 #: both with asyncio's proactor (on Windows that ties them to its
-#: completion port, as uvicorn does), hands them to its replacement as
-#: api_restart does, serves a second more, and exits at once, as a hub does.
+#: completion port, as uvicorn does), hands them to its replacement as a
+#: hub of before the control channel does, serves a second more, and exits
+#: at once, whatever the replacement does.
 OLD = textwrap.dedent("""
     import asyncio, json, os, subprocess, sys
     sys.path.insert(0, {root!r})
+    import psutil
     import server
 
     async def answer(reader, writer):
@@ -63,9 +62,14 @@ OLD = textwrap.dedent("""
         args = [sys.executable, sys.argv[1], str(port), sys.argv[2]]
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         if sys.argv[3] == "hand over":
+            # As a hub of before hands them: no control channel, and its id
+            # and start time, for the replacement to wait for its exit.
             env = dict(os.environ)
-            child = subprocess.Popen(args, env=env, creationflags=flags,
-                                     **server._inherit_sockets(env, socks, exiting=True))
+            handover = server._inherit_sockets(env, socks)
+            handed = json.loads(env[server.HANDED_SOCKETS_ENV])
+            handed.update({{"from": os.getpid(), "started": psutil.Process().create_time()}})
+            env[server.HANDED_SOCKETS_ENV] = json.dumps(handed)
+            child = subprocess.Popen(args, env=env, creationflags=flags, **handover)
         else:
             child = subprocess.Popen(args, creationflags=flags)
         print(json.dumps({{"port": port, "child": child.pid, "six": six is not None}}),
@@ -164,14 +168,6 @@ def _restart(tmp_path, how="hand over"):
 # ---------------------------------------------------------------------------
 # The old hub's side: api_restart
 # ---------------------------------------------------------------------------
-
-@pytest.fixture(autouse=True)
-def _no_restart_notice(monkeypatch):
-    """The notice every lobby is told of the last restart
-    (tests/test_restart_notice.py), which a restart called off here sets:
-    none before each test, and none left for the next."""
-    monkeypatch.setattr(server, "_restart_notice", None)
-
 
 def _as_said(answer):
     """*answer* less the notice every lobby is told of it (``restart``),
@@ -318,8 +314,8 @@ def test_a_replacement_restarts_only_once_its_own_old_hub_has_gone(monkeypatch):
     from state import State
     started = []
 
-    async def restart(args, env, port, popen, *, again):
-        started.append(args)
+    async def restart(port, popen, *, launch):
+        started.append(launch())
         return {"ok": True}
 
     monkeypatch.setattr(server, "_restart_in_place", restart)
@@ -523,16 +519,17 @@ def test_two_restarts_called_off_in_a_row_each_accept_again(monkeypatch):
 
 
 def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None,
-              again=None):
+              later=None, spawning=None):
     """Run _restart_in_place with a made-up replacement: *replacement*(its
     _Control, events) speaks for it on a real control channel, in a thread,
     and its launch proof answers if *proves* -- or as *asking*(port, key)
     answers, if given -- and *during*(), if given, awaited a moment after
-    the restart starts; what the hub would start the replacement with now
-    is *again*() (None: what it did).  What the hub did goes in
-    events, in order -- "stopped" accepting, "go" as it says it,
-    "accepting again", "killed", "leaving" -- and what the replacement
-    records.  (The answer, the events.)"""
+    the restart starts; what the hub would start the replacement with once
+    it is ready is *later*() (None: what it did); *spawning*(), if given,
+    runs as it is started, before it is.  What the hub did goes in events,
+    in order -- "stopped" accepting, "go" as it says it, "accepting again",
+    "killed", "leaving" -- and what the replacement records.  (The answer,
+    the events.)"""
     import threading
     events = []
     monkeypatch.setattr(server, "_exiting", False)
@@ -545,11 +542,19 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None
     def start(args, **kw):
         handed = json.loads(kw["env"][server.HANDED_SOCKETS_ENV])
         assert handed["sockets"] == [listening.fileno()]
+        if spawning is not None:
+            spawning()
         inherited = socket.socket(fileno=handed["control"])
         control = server._Control(inherited.dup())  # its own: the hub closes its copy
         inherited.detach()
         threading.Thread(target=replacement, args=(control, events, proc), daemon=True).start()
         return proc
+
+    launches = []
+
+    def launch():
+        launches.append(1)
+        return later() if later is not None and len(launches) > 2 else (["new"], {})
 
     def stop_accepting():
         events.append("stopped")
@@ -578,8 +583,7 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None
     monkeypatch.setattr(server, "_RESTART_READY_WAIT", 5.0)
 
     async def go():
-        restart = asyncio.create_task(server._restart_in_place(
-            ["new"], {}, 8431, {}, again=again or (lambda: (["new"], {}))))
+        restart = asyncio.create_task(server._restart_in_place(8431, {}, launch=launch))
         if during is not None:
             await asyncio.sleep(0.2)
             await during()
@@ -660,6 +664,8 @@ def test_a_hand_over_that_fails_unforeseen_is_called_off_like_any_other(monkeypa
     assert answer["error"] == (
         "Restart called off: the hand-over failed (RuntimeError('made up: nobody foresaw "
         "this')). This server goes on serving port 8431."), answer
+    # This hub's own failure: the new server's record says nothing of it.
+    assert "detail" not in answer and answer["restart"]["detail"] == "", answer
     assert events == ["stopped", "go", "killed", "accepting again"], events
     assert "restart: the hand-over failed" in caplog.text
 
@@ -673,7 +679,7 @@ def test_a_restart_whose_hub_changed_while_the_new_server_started_is_called_off(
     once the new server is ready, the restart is called off before the hub
     stops accepting -- and the new server's own record says nothing of it."""
     answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}),
-                               again=lambda: (["new", "--resume", "made-up-id"], {}))
+                               later=lambda: (["new", "--resume", "made-up-id"], {}))
     assert _as_said(answer) == {"ok": False, "error": (
         "Restart called off: what the new server was started to take over changed while "
         "it started -- this server's own session, the name or labels it goes by, or a "
@@ -688,8 +694,8 @@ def test_what_a_restart_starts_its_replacement_with_is_made_afresh_when_asked(mo
     from state import State
     got = {}
 
-    async def restart(args, env, port, popen, *, again):
-        got.update(args=args, env=env, again=again)
+    async def restart(port, popen, *, launch):
+        got.update(launch=launch, first=launch())
         return {"ok": True}
 
     monkeypatch.setattr(server, "_restart_in_place", restart)
@@ -701,18 +707,39 @@ def test_what_a_restart_starts_its_replacement_with_is_made_afresh_when_asked(mo
     monkeypatch.setattr(server, "_session_api_keys", {})
     monkeypatch.setattr(server, "runtimes", {})
     asyncio.run(server.api_restart())
-    assert "--start-fresh" in got["args"]
+    first_args, first_env = got["first"]
+    assert "--start-fresh" in first_args
     # Not this process's environment as it is by then: a bridge connecting
     # meanwhile sets a variable or two of the CLI's in it (sdk_bridge).
     monkeypatch.setenv("CLAUDE_CODE_STREAM_CLOSE_TIMEOUT", "made up")
-    assert got["again"]() == (got["args"], got["env"])
+    assert got["launch"]() == got["first"]
     st.session_id = "11111111-2222-3333-4444-555555555555"      # its first prompt
-    args, _env = got["again"]()
+    args, _env = got["launch"]()
     assert args[args.index("--resume") + 1] == st.session_id and "--start-fresh" not in args
     st.session_id = None
     server._session_api_keys["22222222-3333-4444-5555-666666666666"] = "sk-made-up"
-    _args, env = got["again"]()
-    assert server.HANDOVER_KEYS_ENV in env and server.HANDOVER_KEYS_ENV not in got["env"]
+    _args, env = got["launch"]()
+    assert server.HANDOVER_KEYS_ENV in env and server.HANDOVER_KEYS_ENV not in first_env
+
+
+def test_the_same_keys_in_another_order_are_no_change(monkeypatch):
+    """The sessions' keys, gained or let go in another order while the new
+    server started -- a keyed session closing moves its key among the ones
+    remembered: the same keys, and the restart goes ahead."""
+    from state import State
+    monkeypatch.setattr(sys, "argv", ["server.py"])
+    monkeypatch.setattr(server, "config", parse_args([]))
+    st = State()
+    st.session_id = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "_picker_mode", False)
+    monkeypatch.setattr(server, "runtimes", {})
+    a = ("22222222-3333-4444-5555-666666666666", "sk-made-up-a")
+    b = ("33333333-4444-5555-6666-777777777777", "sk-made-up-b")
+    monkeypatch.setattr(server, "_session_api_keys", dict([a, b]))
+    first = server._replacement_launch(8420, {})
+    monkeypatch.setattr(server, "_session_api_keys", dict([b, a]))
+    assert server._replacement_launch(8420, {}) == first
 
 
 def test_a_replacement_is_started_with_a_flag_code_of_before_refuses(monkeypatch):
@@ -733,7 +760,7 @@ def test_a_replacement_is_started_with_a_flag_code_of_before_refuses(monkeypatch
     monkeypatch.setattr(server, "_session_api_keys", {})
     args, _env = server._replacement_launch(8420, {})
     assert args.count("--take-over") == 1 and "--wait-port" not in args, args
-    assert parse_args(["--take-over"]).wait_port and parse_args(["--wait-port"]).wait_port
+    assert parse_args(["--take-over"]).take_over and parse_args(["--wait-port"]).take_over
 
 
 @pytest.mark.parametrize("when", ["starting", "told go"])
@@ -781,9 +808,76 @@ def test_a_restart_asked_of_a_hub_shutting_down_is_refused(monkeypatch):
     """Its replacement would outlive it, and take the port as from a crash."""
     monkeypatch.setattr(server, "_exiting", True)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("started"))
-    assert asyncio.run(server._restart_in_place(["new"], {}, 8431, {},
-                                                again=lambda: (["new"], {}))) == {
+    assert asyncio.run(server._restart_in_place(8431, {}, launch=lambda: (["new"], {}))) == {
         "ok": False, "error": "Not restarted: this server is shutting down."}
+
+
+def test_a_hub_told_to_exit_as_its_replacement_is_started_stops_it(monkeypatch):
+    """Ctrl+C handled while the replacement's process is being started,
+    before the hub holds it to stop: it is stopped as soon as the hub does,
+    and the restart called off, rather than take the port of a hub the user
+    stopped."""
+    answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}),
+                               spawning=server._stop_the_restart_with_the_hub)
+    assert answer == {"ok": False, "error": "Restart called off: this server is shutting down."}
+    # (What it said before it was stopped may still be read: told go, it
+    # serves nothing, being gone.)
+    assert events[0] == "killed" and "leaving" not in events, events
+
+
+def test_an_auto_shutdown_begun_is_not_called_off_by_a_tab_that_connects(monkeypatch):
+    """Its sessions stopping, a tab that connects meanwhile does not call it
+    off: the hub would serve on with them stopped, refusing every restart
+    as shutting down."""
+    exits, stopping = [], []
+    monkeypatch.setattr(server.os, "_exit", exits.append)
+    monkeypatch.setattr(server, "_exiting", False)
+    monkeypatch.setattr(server, "_handing_over_to", None)
+    monkeypatch.setattr(server, "_SHUTDOWN_GRACE_SECONDS", 0)
+    monkeypatch.setattr(server, "_ws_clients", set())
+    monkeypatch.setattr(server, "_has_had_clients", True)
+    monkeypatch.setattr(server, "config", parse_args(["--auto-shutdown"]))
+    monkeypatch.setattr(server, "_shutdown_timer", None)
+
+    class Bridge:
+        async def stop(self, *, hub_exiting=False):
+            stopping.append(hub_exiting)
+            server._cancel_shutdown_timer()             # a tab connects
+            await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(server, "runtimes", {"s1": types.SimpleNamespace(bridge=Bridge())})
+
+    async def go():
+        server._maybe_start_shutdown_timer()
+        timer = server._shutdown_timer
+        await asyncio.wait({timer}, timeout=5)
+        return timer
+
+    timer = asyncio.run(go())
+    assert stopping == [True] and exits == [0] and not timer.cancelled()
+
+
+def test_a_hub_told_to_exit_as_it_would_accept_again_does_not(monkeypatch):
+    """Ctrl+C while a restart called off frees the sockets it kept: uvicorn's
+    shutdown closes only the servers it has, and one added after would
+    serve on in a hub exiting."""
+    sock, port = server._bind_port("127.0.0.1", 0)
+
+    def freeing(socks, wait_secs=0.0):
+        server._stop_the_restart_with_the_hub()         # Ctrl+C meanwhile
+
+    monkeypatch.setattr(server, "_exiting", False)
+    monkeypatch.setattr(server, "_handing_over_to", None)
+    monkeypatch.setattr(server, "_free_of_completion_ports", freeing)
+    uvicorn_server = types.SimpleNamespace(servers=[])
+    monkeypatch.setattr(server, "_uvicorn_server", uvicorn_server)
+    try:
+        trouble = asyncio.run(server._accept_again(
+            server._Stopped([sock], asyncio.Protocol, 64), port))
+        assert trouble is None and uvicorn_server.servers == []
+        assert sock.fileno() == -1, "the port is still served"
+    finally:
+        sock.close()
 
 
 def test_the_old_hub_leaves_telling_its_tabs_and_keeping_its_loops(monkeypatch):
@@ -923,6 +1017,42 @@ def test_a_session_the_old_hub_is_still_stopping_is_not_held_elsewhere(monkeypat
     assert sent == ["session_elsewhere"] * 2
 
 
+def test_the_lobby_lists_a_session_the_old_hub_is_still_stopping_as_one_to_open(
+        monkeypatch):
+    """Not "running in another window", at this hub's own port, while
+    opening it opens it here (above): listed with the recent sessions
+    until the old hub has gone.  Another hub's is running elsewhere all
+    the same."""
+    import proc_guard
+    old_pid = 4242
+    stopping_sid = "11111111-2222-3333-4444-555555555555"
+    elsewhere_sid = "22222222-3333-4444-5555-666666666666"
+    holders = {stopping_sid: proc_guard.ForeignHolder(77, "made up", old_pid, 8431),
+               elsewhere_sid: proc_guard.ForeignHolder(78, "made up", 99, 8500)}
+    monkeypatch.setattr(server, "_takeover", types.SimpleNamespace(old=(old_pid, 1.0)))
+    monkeypatch.setattr(server, "runtimes", {})
+    monkeypatch.setattr(server, "_recent_disk_sessions", lambda limit=40: [
+        {"session_id": sid, "title": sid, "mtime": 0} for sid in holders])
+    monkeypatch.setattr(server, "_foreign_holders", lambda: holders)
+    monkeypatch.setattr(server, "_probe_foreign_hubs", lambda holders: {})
+    monkeypatch.setattr(server, "stale_sources", lambda: {"count": 0})
+    monkeypatch.setattr(server, "_halts_payload", lambda: None)
+
+    def listed(payload):
+        return ([m["session_id"] for m in payload["running"]],
+                [s["session_id"] for s in payload["recent"]])
+
+    async def go():
+        monkeypatch.setattr(server, "_previous_hub_gone", asyncio.Event())
+        stopping = listed(await server._session_list_payload())
+        server._previous_hub_gone.set()
+        return stopping, listed(await server._session_list_payload())
+
+    stopping, gone = asyncio.run(go())
+    assert stopping == ([elsewhere_sid], [stopping_sid])
+    assert sorted(gone[0]) == sorted(holders) and gone[1] == []
+
+
 def test_no_hub_but_a_replacement_waits_for_one_before_it(monkeypatch):
     monkeypatch.setattr(server, "_previous_hub_gone", None)
     assert asyncio.run(asyncio.wait_for(server._after_the_old_hub(
@@ -1048,9 +1178,26 @@ def test_a_replacement_told_nothing_says_so_and_stops(monkeypatch):
         takeover.control.close()
 
 
+def _told_with_the_record(monkeypatch, takeover):
+    """What *takeover* says to its old hub, each beside what the launch
+    record (server.LAUNCH_ERROR_LOG) held as it said it: the list it is
+    put in."""
+    record = Path(server.LAUNCH_ERROR_LOG)
+    told, send = [], takeover.control.send
+
+    def recorded_send(**message):
+        told.append((message, record.read_text(encoding="utf-8") if record.exists() else ""))
+        send(**message)
+
+    monkeypatch.setattr(takeover.control, "send", recorded_send)
+    return told
+
+
 def test_a_replacement_that_cannot_free_its_sockets_says_why(monkeypatch):
     """Still bound to the old hub's completion port once the wait is over:
-    told why, the old hub calls the restart off and accepts again."""
+    told why, the old hub calls the restart off and accepts again, and
+    sends the user to the new server's record -- written first, as the old
+    hub stops it as soon as it is told."""
     why = "made up: still bound to another process's completion port"
 
     def stuck(socks, wait_secs=0.0):
@@ -1058,12 +1205,14 @@ def test_a_replacement_that_cannot_free_its_sockets_says_why(monkeypatch):
 
     takeover, old, _waited = _handed_a_socket(monkeypatch, go=True)
     monkeypatch.setattr(server, "_free_of_completion_ports", stuck)
+    told = _told_with_the_record(monkeypatch, takeover)
     try:
         takeover.prepare()
         with pytest.raises(OSError, match="still bound"):
             takeover.take()
         assert old.receive(1.0) == {"ready": "handed"}
         assert old.receive(1.0) == {"failed": why}
+        assert told[-1][0] == {"failed": why} and why in told[-1][1], told
     finally:
         for s in takeover.sockets:
             s.close()
@@ -1123,26 +1272,27 @@ def test_main_stops_a_replacement_that_cannot_take_its_sockets_saying_why(monkey
         old.close()
 
 
-def test_a_replacement_that_stops_says_why_to_the_old_hub(monkeypatch, tmp_path, capsys):
+def test_a_replacement_that_stops_says_why_to_the_old_hub(monkeypatch, capsys):
     """Whatever stops it -- a --resume nobody has, a port held -- the old
     hub passes on to the tab that asked, sending it to the record, which is
     written by then: the old hub stops this hub as soon as it is told.  No
     dialog: the tab is told."""
-    record = tmp_path / "launch-error.log"
-    said = []
-
-    def failed(why):
-        said.append((why, record.read_text(encoding="utf-8") if record.exists() else ""))
-
-    monkeypatch.setattr(server, "_takeover", types.SimpleNamespace(failed=failed))
-    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(record))
+    takeover, old, _waited = _takeover(monkeypatch)
+    told = _told_with_the_record(monkeypatch, takeover)
+    monkeypatch.setattr(server, "_takeover", takeover)
     monkeypatch.delenv("ORCH2_NO_DIALOG", raising=False)
     monkeypatch.setattr(server, "_console_is_hidden", lambda: True)
     monkeypatch.setattr(server, "_show_error_dialog", lambda *a, **k: pytest.fail("a dialog"))
-    with pytest.raises(SystemExit):
-        server._stop_launch("made up: no session called that", dialog=True, code=2)
-    ((why, recorded),) = said
-    assert why == "made up: no session called that" and why in recorded
+    why = "made up: no session called that"
+    try:
+        with pytest.raises(SystemExit):
+            server._stop_launch(why, dialog=True, code=2)
+        ((message, recorded),) = told
+        assert message == {"failed": why} and why in recorded
+        assert old.receive(1.0) == message
+    finally:
+        old.close()
+        takeover.control.close()
 
 
 def test_only_a_replacement_holding_the_key_is_no_detach_child(monkeypatch):
@@ -1179,14 +1329,21 @@ def test_only_a_replacement_holding_the_key_is_no_detach_child(monkeypatch):
         mine.close()
 
 
-def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old_hub(
-        monkeypatch):
-    """Everything of its start that can fail done -- its bridge built, the
-    heaviest import of all, which would otherwise hold up its first accept
-    -- the lifespan takes the port, and only once the old hub has gone are
-    its loops, limit resumes and cut-short deletions restored."""
+class _Bridge:
+    """A replacement's bridge, built."""
+
+    async def stop(self, *, hub_exiting=False):
+        pass
+
+
+def _replacements_lifespan(monkeypatch, *, builds=True):
+    """A replacement's lifespan, everything around it made up: its bridge
+    built a moment after it starts -- the sdk_bridge import -- if *builds*,
+    else failing to be, as a syntax error there fails it.  (What happened,
+    in order -- "bridge" built, "take" of the port, each restore by name --
+    the old hub's watches, what it was told failed.)"""
     import proc_guard
-    order = []
+    order, watched, failed = [], [], []
 
     async def inert(*_a, **_k):
         pass
@@ -1198,13 +1355,18 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
 
     async def build_the_bridge(*, start):
         await asyncio.sleep(0.2)                # the sdk_bridge import
-        order.append("bridge")
+        if builds:
+            server.bridge = _Bridge()
+            order.append("bridge")
+        else:
+            server._bridge_failed = "SyntaxError: made up (sdk_bridge.py, line 1)"
         server._bridge_ready.set()
 
     for name in ("_status_ticker", "_model_cache_loop", "_broadcast_shutdown"):
         monkeypatch.setattr(server, name, inert)
     monkeypatch.setattr(server, "_deferred_bridge_startup", build_the_bridge)
     monkeypatch.setattr(server, "_bridge_ready", asyncio.Event())
+    monkeypatch.setattr(server, "_bridge_failed", None)
     for name in ("_resurrect_scheduled_wakeups", "_restore_limit_resumes",
                  "_finish_interrupted_deletions"):
         monkeypatch.setattr(server, name, restoring(name))
@@ -1220,7 +1382,6 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
     monkeypatch.setattr(server, "config", parse_args([]))
     monkeypatch.setattr(server, "bridge", None)
     monkeypatch.setattr(server, "runtimes", {})
-    watched = []
 
     class Takeover:
         def take(self):
@@ -1229,9 +1390,22 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
         def watch_the_old_hub(self, loop, gone):
             watched.append((loop, gone))
 
+        def failed(self, why):
+            failed.append(why)
+
     monkeypatch.setattr(server, "_takeover", Takeover())
     monkeypatch.setattr(server, "_previous_hub_gone", None)
     monkeypatch.setattr(server, "_queues_after_the_old_hub", [])
+    return order, watched, failed
+
+
+def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old_hub(
+        monkeypatch):
+    """Everything of its start that can fail done -- its bridge built, the
+    heaviest import of all, which would otherwise hold up its first accept
+    -- the lifespan takes the port, and only once the old hub has gone are
+    its loops, limit resumes and cut-short deletions restored."""
+    order, watched, _failed = _replacements_lifespan(monkeypatch)
 
     async def go():
         async with server.lifespan(server.app):
@@ -1254,6 +1428,41 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
     asyncio.run(asyncio.wait_for(go(), 10))
     assert sorted(order[2:]) == sorted(["_resurrect_scheduled_wakeups", "_restore_limit_resumes",
                                         "_finish_interrupted_deletions", "clean"])
+
+
+def test_a_replacement_whose_bridge_could_not_be_built_does_not_take_the_port(monkeypatch):
+    """It could run no session -- sdk_bridge did not import, say -- and the
+    old hub, whose bridge runs them, would have left for it: it tells the
+    old hub why, which calls the restart off and serves on, and stops."""
+    order, watched, failed = _replacements_lifespan(monkeypatch, builds=False)
+
+    async def go():
+        async with server.lifespan(server.app):
+            pytest.fail("it started")
+
+    with pytest.raises(RuntimeError, match="its session bridge could not be built"):
+        asyncio.run(asyncio.wait_for(go(), 10))
+    assert order == [] and watched == []
+    assert failed == ["its session bridge could not be built (SyntaxError: made up "
+                      "(sdk_bridge.py, line 1))"]
+
+
+def test_a_bridge_that_could_not_be_built_keeps_why(monkeypatch):
+    """What the replacement tells its old hub: the build's own error, as
+    the log has it -- the console it is in goes with the replacement."""
+    def broken(*_a, **_k):
+        raise SyntaxError("made up: invalid syntax (sdk_bridge.py, line 1)")
+
+    monkeypatch.setattr(server, "_new_bridge", broken)
+    monkeypatch.setattr(server, "snapshot_sources", lambda: 0)
+    monkeypatch.setattr(server, "_bridge_ready", asyncio.Event())
+    monkeypatch.setattr(server, "_bridge_failed", None)
+    monkeypatch.setattr(server, "bridge", None)
+    monkeypatch.setattr(server, "_default_runtime", None)
+    asyncio.run(server._deferred_bridge_startup(start=False))
+    assert server.bridge is None and server._bridge_ready.is_set()
+    assert server._bridge_failed == (
+        "SyntaxError: made up: invalid syntax (sdk_bridge.py, line 1)")
 
 
 def test_a_replacement_restores_a_sessions_queue_once_the_old_hub_has_gone(monkeypatch,
@@ -1295,6 +1504,33 @@ def test_a_replacement_restores_a_sessions_queue_once_the_old_hub_has_gone(monke
     assert asyncio.run(go()) == [["B", "C", "D"]]
     assert load_persisted_queue(cwd, sid, config_dir=account) == ["B", "C", "D"]
     assert server._queues_after_the_old_hub == []
+
+
+def test_a_session_picked_before_the_old_hub_has_gone_gets_its_queue_once(monkeypatch,
+                                                                          tmp_path):
+    """A picker's replacement attaches its State's queue in its lifespan,
+    nothing picked yet, and again once a session is picked, the old hub
+    still stopping its CLIs: restored once that hub has gone, by the id the
+    State has then, the queue comes back once -- not twice, each prompt
+    sent twice."""
+    from session import load_persisted_queue, save_persisted_queue
+    from state import PersistentDeque
+    sid = "11111111-2222-3333-4444-555555555555"
+    cwd, account = str(tmp_path / "project"), str(tmp_path / "account")
+    st = types.SimpleNamespace(session_id=None, queued_prompts=PersistentDeque())
+    monkeypatch.setattr(server, "_queues_after_the_old_hub", [])
+    save_persisted_queue(cwd, ["A", "B"], sid, account)
+
+    async def go():
+        monkeypatch.setattr(server, "_previous_hub_gone", asyncio.Event())
+        server._attach_queue_persistence(st, cwd, account)     # the lifespan's
+        st.session_id = sid                                    # picked
+        server._attach_queue_persistence(st, cwd, account)     # _resume_picked's
+        server._the_old_hub_left()
+
+    asyncio.run(go())
+    assert list(st.queued_prompts) == ["A", "B"]
+    assert load_persisted_queue(cwd, sid, config_dir=account) == ["A", "B"]
 
 
 def test_a_bridge_starts_no_cli_before_the_old_hub_has_gone(monkeypatch):
@@ -1696,8 +1932,8 @@ HUB = textwrap.dedent("""
                  if sys.platform == "win32" else {{}})
         args = [sys.executable, new_py, str(port), how, said]
         env = dict(os.environ)
-        answer = await server._restart_in_place(list(args), dict(env), port, popen,
-                                                again=lambda: (args, env))
+        answer = await server._restart_in_place(port, popen,
+                                                launch=lambda: (list(args), dict(env)))
         print(json.dumps(answer), flush=True)
         await asyncio.sleep(3.0)
 

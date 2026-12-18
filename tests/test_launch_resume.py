@@ -571,9 +571,8 @@ def test_a_launch_joining_a_hub_hands_over_the_account_it_inherited(
 
 
 def test_joining_says_where_the_session_is(monkeypatch, capsys):
-    import webbrowser
     opened = []
-    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+    monkeypatch.setattr(server, "_open_in_browser", opened.append)
 
     server._announce_joined(8420, "s12", False, {"browser_host": "localhost"})
 
@@ -583,9 +582,8 @@ def test_joining_says_where_the_session_is(monkeypatch, capsys):
 
 
 def test_and_opens_it_when_asked(monkeypatch, capsys):
-    import webbrowser
     opened = []
-    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
+    monkeypatch.setattr(server, "_open_in_browser", opened.append)
 
     server._announce_joined(8420, "s12", True, {"browser_host": "localhost"})
 

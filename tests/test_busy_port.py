@@ -16,6 +16,8 @@ is made up.  The ports a test really binds are the system's picks.
 
 from __future__ import annotations
 
+import io
+import json
 import os
 import socket
 import sys
@@ -52,13 +54,15 @@ def _held(*ports):
 
 
 def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
-            looks=True, first_look=False, opens="s7", asked=None):
+            looks=True, first_look=False, opens="s7", asked=None, requests=None):
     """Run main() on *argv*, its binds by *bind* (None: the real one), what
     holds a port named *holder* (None: the real lookup), and a hub of the
     user's that answers on its port from the second look on if *hub* (from
     the first with *first_look*) -- looking for one failing the test unless
     *looks* -- and opens the session as *opens* (None: it cannot), each
-    launch into it put in the list *asked*.  Time is made up: each of the
+    launch into it put in the list *asked* -- or, with *requests*, answers
+    each launch's request to it (_hub_urlopen) as the next of them does: an
+    exception raised, or what it answers.  Time is made up: each of the
     launch's waits is as long as it asks.  (How it ended: the SystemExit, or
     _Served.)"""
     monkeypatch.setattr(server, "config", None)
@@ -77,8 +81,19 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
             asked.append(port)
         return opens
 
+    def request(port, path, **kw):
+        if asked is not None:
+            asked.append(port)
+        answer = requests.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return io.BytesIO(json.dumps(answer).encode("utf-8"))
+
     monkeypatch.setattr(server, "_probe_hub", look)
-    monkeypatch.setattr(server, "_launch_into_hub", launch)
+    if requests is None:
+        monkeypatch.setattr(server, "_launch_into_hub", launch)
+    else:
+        monkeypatch.setattr(server, "_hub_urlopen", request)
     monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
     monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
     if bind is not None:
@@ -252,6 +267,43 @@ def test_a_hub_that_cannot_open_the_session_is_asked_once(monkeypatch, tmp_path,
         assert isinstance(ended, _Served) and server.config.port == 8555
         assert (f"Port 8420 is busy, held by {HOLDER}, your hub there, which could not "
                 "open the session, so orchestrator2 starts on port 8555 instead.") in out
+
+
+@pytest.mark.parametrize("first_look", [True, False], ids=["at the first look", "waited for"])
+@pytest.mark.parametrize("flags", [[], ["--port", "8431"]], ids=["plain", "--port"])
+def test_a_join_that_gets_no_answer_is_asked_again(monkeypatch, tmp_path, capsys, flags,
+                                                   first_look):
+    """The hub proved itself and then never answered the launch -- it was
+    stopped, or restarted, as it was asked, and the connection dropped: it
+    said nothing of the session, so the launch waits for it as for a hub
+    starting, and joins it, rather than start a second hub beside it (a
+    plain launch) or refuse the port as held by a hub that could not open
+    the session (one that keeps its port)."""
+    port = 8431 if flags else DEFAULT_PORT
+    bind, _tries = _held(port)
+    asked = []
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind, first_look=first_look,
+                    asked=asked, hub={"app": "orchestrator2", "browser_host": "127.0.0.1"},
+                    requests=[ConnectionResetError(10054, "made up: the hub went"),
+                              {"ok": True, "rid": "s7"}])
+    assert isinstance(ended, SystemExit) and ended.code == 0, ended
+    assert asked == [port, port]
+    assert f"session s7 at http://127.0.0.1:{port}/?rid=s7" in capsys.readouterr().out
+
+
+def test_a_hub_that_never_answers_the_join_is_not_said_to_have_refused_it(monkeypatch,
+                                                                         tmp_path, capsys):
+    """Asked all the half-minute, it never answered: the refusal says no hub
+    of the user's there could be joined -- not that the hub there could not
+    open the session, which it never said."""
+    bind, _tries = _held(8431)
+    ended = _launch(monkeypatch, tmp_path, ["--port", "8431"], bind=bind,
+                    hub={"app": "orchestrator2", "browser_host": "127.0.0.1"},
+                    requests=[ConnectionResetError(10054, "made up: no answer")] * 200)
+    err = capsys.readouterr().err
+    assert isinstance(ended, SystemExit) and ended.code == 1, ended
+    assert (f"Port 8431 is busy, held by {HOLDER}, and no hub of yours there could be "
+            "joined, so orchestrator2 does not start") in err, err
 
 
 @pytest.mark.parametrize("flags", [[], ["--external-access", "on"]],

@@ -1,13 +1,12 @@
 /* Every lobby says what the hub says of its last restart.
  *
- * A restart called off used to be said only in the answer to the tab that
- * asked, and in the hub's log: a tab whose request was lost, and every other
- * tab, never heard why.  Now the hub keeps its last restart's notice and puts
- * it in every session_list (`restart`): one under way, which keeps Restart
- * disabled in every lobby; one called off, and why, until a lobby dismisses
- * it, for all of them; and, in the new server for a moment, that it is the
- * new one.  A hub of before sends no `restart`, and the page shows nothing
- * of it, its own restart said in its notice bar as before.
+ * Not only the tab whose request got the answer: a tab whose request was
+ * lost, and every other tab, hear why too.  The hub keeps its last restart's
+ * notice and puts it in every session_list (`restart`): one under way, which
+ * keeps Restart disabled in every lobby; one called off, and why, until a
+ * lobby dismisses it, for all of them; and, in the new server for a moment,
+ * that it is the new one.  A hub of before sends no `restart`, and the page
+ * shows nothing of it, its own restart said in its notice bar.
  */
 
 const fs = require('fs');
@@ -212,6 +211,21 @@ function makePage() {
     assert(p.notice() === '', 'said twice, in the notice bar too: ' + p.notice());
     assert(!p.restartButton().disabled, 'Restart stayed disabled');
     assert(p.errors.length === 0, JSON.stringify(p.errors));
+  });
+
+  await test('asked before the first list, a restart called off leaves the bar empty',
+             async () => {
+    // The page cannot yet tell the hub keeps a notice: it says "Starting..."
+    // in its bar, as for a hub of before -- and the answer says it does.
+    const p = makePage();
+    await p.clickRestart({ status: 200, body: {
+      ok: false, error: CALLED_OFF.message, detail: CALLED_OFF.detail, restart: CALLED_OFF } });
+    assert(p.notice() === STARTING, 'while awaited: ' + JSON.stringify(p.notice()));
+    p.release();
+    await p.settle();
+    assert(p.bandText() === CALLED_OFF.message + ' ' + CALLED_OFF.detail,
+           JSON.stringify(p.bandText()));
+    assert(p.notice() === '', 'the bar still says: ' + p.notice());
   });
 
   await test("a restart refused is said to the tab that asked, the hub's notice left as it was",

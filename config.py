@@ -765,7 +765,7 @@ class Config:
     # on a command line, and kept out of repr() so no log line can carry it.
     api_key: str | None = field(default=None, repr=False)
     skip_auto_login: bool = False      # internal: child skips the login check
-    wait_port: bool = False            # internal: retry binding --port while an old instance releases it (restart)
+    take_over: bool = False            # internal: a ⟳ Restart's replacement (--take-over)
     start_fresh: bool = False          # internal: open a new conversation, as --no-continue does, but only at startup (restart)
     browser_picker: bool = False       # internal: --resume's picker in the browser, the terminal one having failed (--detach child)
 
@@ -1703,7 +1703,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         # hands the port over (server._TakeOver), --wait-port from a hub of
         # before that, which exits whatever the replacement does
         "--wait-port", "--take-over",
-        dest="wait_port",
+        dest="take_over",
         action="store_true",
         help=argparse.SUPPRESS,
     )
@@ -1837,7 +1837,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         # a relative path against its own directory.
         cli_path=os.path.abspath(args.cli_path) if args.cli_path else None,
         skip_auto_login=args.skip_auto_login,
-        wait_port=args.wait_port,
+        take_over=args.take_over,
         start_fresh=args.start_fresh,
         browser_picker=args.browser_picker,
     )

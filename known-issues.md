@@ -20,6 +20,82 @@ deletion -- `open_retrying` opening through `CreateFile` with
 `FILE_SHARE_DELETE` on Windows -- so that no hub's read ever refuses
 another hub's rename or delete (a virus scanner's still can).
 
+## The restart's hand-over, reviewed a third time: eight holes, a join taken for a refusal, and the lobby's loose ends — FIXED (2026-12-18)
+
+Found by an Opus `max` and a Fable `xhigh` review of `d6364fe..e2e3bbc`
+(the two reviews' fixes, the restart notice), each checked against the
+code as `e2e3bbc..850a0ca` left it:
+
+- **A replacement whose session bridge could not be built took the port**
+  -- a syntax error in `sdk_bridge.py`, caught and only logged -- and the
+  old hub, whose bridge worked, exited. It now tells the old hub why and
+  stops; the restart is called off.
+- **An exit signal during the replacement's spawn** found nothing to
+  stop, and the replacement took the port of the hub the user stopped. It
+  is stopped once the hub holds it.
+- **Ctrl+C while a restart called off freed the sockets it kept** added a
+  server after uvicorn's shutdown had closed the others: it served on in a
+  hub exiting. It is closed at once now.
+- **An auto-shutdown that a tab connected into was cancelled half done**:
+  sessions stopped, the hub serving on, and every later Restart refused as
+  "shutting down" (`_exiting` was never cleared). Once begun it finishes.
+- **A picker's replacement restored a picked session's queue twice**, so
+  every prompt was sent twice: its State was attached once in the lifespan
+  and again once picked, and both ran after the old hub had gone. A State
+  keeps its last attach alone.
+- **The same API keys in another order called a restart off** as a
+  change. They go sorted.
+- **A replacement that failed once told go** (in `_TakeOver.take`) told the
+  old hub before writing its launch record, and was stopped before it could:
+  the answer pointed at a record that was not there. `_TakeOver.failed`
+  writes it first, for every caller.
+- **A failure of the old hub's own** in the hand-over sent the user to the
+  new server's record, which says nothing of it. It no longer does.
+- **A launch whose join got no answer** -- the hub exiting or restarting
+  mid-request, a dropped connection -- was taken for a hub that answered it
+  could not open the session: a plain launch started a second hub beside
+  it, and one that keeps its port refused it. No answer (`JoinUnanswered`)
+  is waited for and asked again, as before the first review's change.
+- **The lobby**: asked before the hub's first list, the tab that asked kept
+  "Starting the new server..." in its notice bar beside the band saying the
+  restart was called off; a request cancelled while it told the lobbies left
+  "under way" for good, Restart disabled everywhere; the new server's notice
+  expired by the wall clock; and the old hub's sessions were listed as
+  running in another window at the hub's own port while opening one opened
+  it here. Each fixed.
+
+Cleanups the reviews listed: `--wait-port` was `Config.wait_port` (now
+`take_over`, `--take-over`'s); `ORCH2_NO_DIALOG` is asked by
+`_show_error_dialog` and the one browser opener, `_open_in_browser`, rather
+than by each caller -- browser opens never asked it, so a process a test
+started could open a real tab; `_restart_in_place` takes the launch's maker
+alone; `_inherit_sockets` tells a restart by its control channel;
+`_the_ports_sockets` no longer binds the IPv4 socket (no caller let it), and
+the `--detach` launch makes its pair with it; the notice's own truncation is
+`_truncate`; comments that narrated history say the constraint; the suite
+resets the restart notice for every test, and writes no test's launch record
+beside `server.py`.
+
+Dismissed, each checked: Ctrl+C in the replacement's own console during the
+hand-over (stopping the new server is what the user asked; that the old one
+has gone too by then is what stopping the server does); the agent name
+filling itself in on the first connect calling a restart off (only in the
+second or two after a fresh launch, before the remembered name is looked
+up, and "restart again" works -- telling which name the replacement would
+find for itself would cost more than it saves); a restart waiting for its
+own old hub delaying Ctrl+C (at most the old hub's 30 s exit deadline, and a
+second Ctrl+C forces uvicorn out); a timed-out send of "go" reported as the
+replacement gone (20 bytes on a fresh socket pair do not time out); only
+the first holder of a session checked against the old hub (a second holder
+behind the old hub's CLI is still caught by the bridge's duplicate check,
+so no second agent reaches the session); the restart's session-list push
+under the lock (the lobby's ticker keeps its caches warm: one ordinary
+tick); the busy port's probe before its bind (logged above, as what it
+really is). design.md §4 "A busy port", §9 "A restart never changes the
+port", §10; `tests/test_restart_handover.py`, `tests/test_restart_notice.py`,
+`tests/lobby_restart_notice.test.js`, `tests/test_busy_port.py`,
+`tests/test_proxy_trust.py`, `tests/test_launch_errors.py`.
+
 ## The rename pins were saved over by a hub that could not read them, or had read them before another hub pinned — FIXED (2026-12-18)
 
 Found with the entry below. `~/.orchestrator2_renames.json` -- the only

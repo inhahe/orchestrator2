@@ -98,6 +98,30 @@ def _no_hub_built_before(monkeypatch):
         monkeypatch.setattr(server, "_auth_middleware", None)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_launch_record(monkeypatch, tmp_path_factory):
+    """No test writes the record a real failed launch leaves beside
+    server.py (server.LAUNCH_ERROR_LOG), nor does any process a test
+    starts, which the variable naming it reaches: a restart's replacement
+    that cannot go on writes it before it tells its old hub, made up or
+    not.  Each test's goes to a file of its own."""
+    log = tmp_path_factory.mktemp("launch-record") / "launch-error.log"
+    monkeypatch.setenv("ORCH2_LAUNCH_ERROR_LOG", str(log))
+    server = sys.modules.get("server")
+    if server is not None:
+        monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", log)
+
+
+@pytest.fixture(autouse=True)
+def _no_restart_notice(monkeypatch):
+    """The notice every lobby is told of the hub's last restart
+    (server._restart_notice), which a restart a test calls off leaves: none
+    before each test, so that no test's session lists carry another's."""
+    server = sys.modules.get("server")
+    if server is not None:
+        monkeypatch.setattr(server, "_restart_notice", None)
+
+
 #: What a test would have shown the user, had _no_window_shown not stopped
 #: it: (what, its arguments).  Its own test asserts on it.
 WINDOWS_REFUSED: list[tuple[str, tuple]] = []
@@ -110,12 +134,13 @@ def _no_window_shown(monkeypatch):
     tools/lowprio.py, as a mutation sweep's run, where a launch that fails
     shows a dialog (server._report_launch_failure, _tell_launch) that
     nothing would close, and a mutant sends launches down paths no test
-    meant.  ORCH2_NO_DIALOG says so to the hub's code, and to every process
-    a test starts; and should a test take it away, or code not ask it,
-    the dialog itself (server._show_error_dialog), the message boxes
-    beneath it and webbrowser's opens fail the test, recorded in
-    WINDOWS_REFUSED.  A test of the dialog path stands in a
-    _show_error_dialog of its own, which it then asserts on."""
+    meant.  ORCH2_NO_DIALOG says so to the hub's code
+    (server._show_error_dialog and _open_in_browser show nothing under it),
+    and to every process a test starts; and should a test take it away, or
+    code not ask it, the message boxes beneath the dialog and webbrowser's
+    opens fail the test, recorded in WINDOWS_REFUSED.  A test of the dialog
+    path stands in a _show_error_dialog of its own, which it then asserts
+    on."""
     monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
 
     def refused(what):
@@ -131,9 +156,6 @@ def _no_window_shown(monkeypatch):
         import ctypes
         for name in ("MessageBoxW", "MessageBoxA", "MessageBoxTimeoutW"):
             monkeypatch.setattr(ctypes.windll.user32, name, refused("a message box"))
-    server = sys.modules.get("server")
-    if server is not None:
-        monkeypatch.setattr(server, "_show_error_dialog", refused("a dialog"))
     before = len(WINDOWS_REFUSED)
     yield
     # One refused in a thread of the test's fails nothing there.

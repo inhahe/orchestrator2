@@ -1,9 +1,8 @@
 """Every lobby is told what became of the hub's last ⟳ Restart.
 
-A restart called off used to be said only in the answer to the tab that
-asked, and in the hub's log: a tab whose request was lost (its connection
-dropped, a phone suspended it, a proxy gave up), and every other tab, never
-heard why.  Now (2026-12-18) the hub keeps its last restart's notice
+Not only the tab whose request got the answer: a tab whose request was
+lost (its connection dropped, a phone suspended it, a proxy gave up), and
+every other tab, hear why too.  The hub keeps its last restart's notice
 (``server._restart_notice``) and every session_list carries it
 (``restart``): pushed to every lobby when it changes, and to a lobby that
 connects later with its first list.  One under way says so -- why a second
@@ -37,7 +36,6 @@ def hub(monkeypatch):
     list made offline; ``api_restart`` asked of it starts no replacement
     unless a test says how."""
     from state import State
-    monkeypatch.setattr(server, "_restart_notice", None)
     monkeypatch.setattr(server, "runtimes", {})
     monkeypatch.setattr(server, "lobby_clients", set())
     monkeypatch.setattr(server, "_lobby_watchers", set())
@@ -79,7 +77,7 @@ def _restart_ending(monkeypatch, end, seen=None):
     """Have the hand-over (_restart_in_place) end as *end* says -- called
     with nothing, it returns the answer or raises -- having first noted in
     *seen* the notice each lobby had been sent by then."""
-    async def restart(args, env, port, popen, *, again):
+    async def restart(port, popen, *, launch):
         if seen is not None:
             seen.extend(_told(ws) for ws in
                         list(server.lobby_clients) + list(server._lobby_watchers))
@@ -190,7 +188,7 @@ def test_one_under_way_cannot_be_dismissed(monkeypatch):
     landing, _watching = _lobbies()
     seen = []
 
-    async def restart(args, env, port, popen, *, again):
+    async def restart(port, popen, *, launch):
         notice = server._restart_notice
         await server._handle_lobby_message(
             landing, {"type": "dismiss_restart_notice", "id": notice["id"]})
@@ -236,9 +234,28 @@ def test_a_restart_neither_called_off_nor_going_leaves_the_notice_as_it_was(monk
     assert server._restart_notice["id"] == earlier["id"]
 
 
+def test_a_restart_whose_request_ends_as_it_tells_the_lobbies_leaves_none_under_way(
+        monkeypatch):
+    """Cancelled as it pushes "under way" to every lobby: left under way, it
+    could be neither dismissed nor ended, and every lobby's Restart would
+    stay disabled."""
+    pushed = []
+
+    async def cancelled():
+        pushed.append(server._restart_notice)
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(server, "_tell_lobbies_of_restart", cancelled)
+    monkeypatch.setattr(server, "_restart_in_place",
+                        lambda *a, **k: pytest.fail("went on to restart"))
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(server.api_restart())
+    assert pushed[0]["state"] == "starting" and server._restart_notice is None
+
+
 def test_a_second_restart_refused_leaves_the_first_under_way(monkeypatch):
     """Refused before it takes the lock: the notice is the first's."""
-    async def restart(args, env, port, popen, *, again):
+    async def restart(port, popen, *, launch):
         await asyncio.sleep(0.2)
         return {"ok": True}
 
@@ -269,15 +286,34 @@ def test_the_notice_rides_every_session_list_bounded():
 
 
 def test_the_new_server_says_so_for_a_moment(monkeypatch):
-    server._new_restart_notice("restarted", "Restarted: this is the new server.")
-    assert server._restart_notice_payload()["state"] == "restarted"
-    later = server._restart_notice["at"] + server._RESTARTED_NOTICE_SECS + 1
-    monkeypatch.setattr(server.time, "time", lambda: later)
-    assert server._restart_notice_payload() is None
-    # A notice called off stays, however old.
-    server._new_restart_notice("called_off", "Restart called off: x.")
-    monkeypatch.setattr(server.time, "time", lambda: later + 86400)
-    assert server._restart_notice_payload()["state"] == "called_off"
+    """For _RESTARTED_NOTICE_SECS by the event loop's clock: the wall
+    clock put back a day meanwhile keeps it no longer."""
+    monkeypatch.setattr(server, "_RESTARTED_NOTICE_SECS", 0.1)
+
+    async def go():
+        server._say_restarted()
+        said = server._restart_notice_payload()
+        monkeypatch.setattr(server.time, "time", lambda: said["at"] - 86400)
+        await asyncio.sleep(0.2)
+        return said, server._restart_notice_payload()
+
+    said, later = asyncio.run(go())
+    assert said["state"] == "restarted" and said["message"] == (
+        "Restarted: this is the new server.") and later is None
+
+
+def test_a_notice_given_since_outlasts_the_new_servers(monkeypatch):
+    """A restart called off within the minute: its notice stays, however
+    old, until a lobby dismisses it."""
+    monkeypatch.setattr(server, "_RESTARTED_NOTICE_SECS", 0.1)
+
+    async def go():
+        server._say_restarted()
+        server._new_restart_notice("called_off", "Restart called off: x.")
+        await asyncio.sleep(0.2)
+        return server._restart_notice_payload()
+
+    assert asyncio.run(go())["state"] == "called_off"
 
 
 def test_its_time_is_worded_by_the_hubs_clock_as_it_is_sent(monkeypatch):

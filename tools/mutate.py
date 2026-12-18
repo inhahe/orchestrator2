@@ -1894,7 +1894,7 @@ PREFLIGHT_MUTATIONS = [
      '    print("\\n".join(lines))\n    _report_launch_failure("\\n".join(lines))\n    sys.exit(1)'),
 
     ("a restart replacement checks only after waiting for the old hub's port",
-     "    if config.wait_port:\n        _require_dependencies(dialog=config.open_browser)\n\n",
+     "    if config.take_over:\n        _require_dependencies(dialog=config.open_browser)\n\n",
      ""),
 
     ("the --detach child keeps writing into the parent's file for its lifetime",
@@ -3546,7 +3546,7 @@ MOVESTOP_MUTATIONS = [
 
 MOVESTOP_WAKEUP_MUTATIONS = [
     ("a recorded wakeup can never be read back, so no loop survives a move",
-     "        return rec if self._valid(rec) else None\n",
+     "        return rec if rec is not None and self._valid(rec) else None\n",
      "        return None\n"),
 ]
 
@@ -5306,8 +5306,9 @@ AGENTNAME_SERVER_MUTATIONS = [
      '    if False:\n'),
 
     ('a refused launch falls back to a server of its own',
-     '    except LaunchRefused as exc:\n        _stop_launch(str(exc), dialog=cfg.open_browser)\n    if rid:\n',
-     '    except LaunchRefused as exc:\n        rid = None\n    if rid:\n'),
+     '    except LaunchRefused as exc:\n        _stop_launch(str(exc), dialog=cfg.open_browser)\n'
+     '    except JoinUnanswered:\n',
+     '    except LaunchRefused as exc:\n        rid = None\n    except JoinUnanswered:\n'),
 
     ('a launch starting its own hub renames the session anyway',
      '            if _refusal:\n                _stop_launch(_refusal, dialog=config.open_browser)\n',
@@ -6191,8 +6192,8 @@ LAUNCHRESUME_SERVER_MUTATIONS = [
      "    print(f\"Joined running orchestrator2 hub on port {port}: session {rid}\")\n"),
 
     ("a joined launch opens a tab without --open",
-     "    if open_browser:\n        webbrowser.open(f\"{url}&t={int(time.time())}\")\n",
-     "    if True:\n        webbrowser.open(f\"{url}&t={int(time.time())}\")\n"),
+     "    if open_browser:\n        _open_in_browser(f\"{url}&t={int(time.time())}\")\n",
+     "    if True:\n        _open_in_browser(f\"{url}&t={int(time.time())}\")\n"),
 
     ("nothing says why no tab opened",
      "        print(\"(Not opened in a tab; --open does that.)\")\n",
@@ -6438,8 +6439,8 @@ RESUMEPICKER_SERVER_MUTATIONS = [
      "            else:\n"),
 
     ("what the picker would have said, in a console of its own, is said nowhere",
-     "    if dialog and not os.environ.get(\"ORCH2_NO_DIALOG\"):\n",
-     "    if False:\n"),
+     "    if dialog:\n        _show_error_dialog(\"orchestrator2\", message)\n",
+     "    if False:\n        _show_error_dialog(\"orchestrator2\", message)\n"),
 
     ("only a hidden console, not a missing one, gets the dialog",
      "        own_console = not _console_is_visible()\n",
@@ -6472,8 +6473,8 @@ RESUMEPICKER_SERVER_MUTATIONS = [
      ""),
 
     ("the marked child shows the terminal picker anyway",
-     "    if cfg.resume == _PICKER_SENTINEL and not cfg.wait_port and not cfg.browser_picker:\n",
-     "    if cfg.resume == _PICKER_SENTINEL and not cfg.wait_port:\n"),
+     "    if cfg.resume == _PICKER_SENTINEL and not cfg.take_over and not cfg.browser_picker:\n",
+     "    if cfg.resume == _PICKER_SENTINEL and not cfg.take_over:\n"),
 
     ("a restart carries the marker",
      '                 "--browser-picker", "--take-over",\n',
@@ -9143,7 +9144,7 @@ SESSIONKEY_SERVER_MUTATIONS = [
      "        pass\n"),
 
     ("a restart hands no keys over",
-     "    if keys:\n        env[HANDOVER_KEYS_ENV] = json.dumps(keys)\n",
+     "    if keys:\n        env[HANDOVER_KEYS_ENV] = json.dumps(keys, sort_keys=True)\n",
      ""),
 
     ("a restart hands over only the closed sessions' keys",
@@ -9183,7 +9184,7 @@ SESSIONKEY_SERVER_MUTATIONS = [
      "                             ))\n"),
 
     ("a restart's replacement still to choose shows a console picker",
-     "    if cfg.resume == _PICKER_SENTINEL and not cfg.wait_port and not cfg.browser_picker:\n",
+     "    if cfg.resume == _PICKER_SENTINEL and not cfg.take_over and not cfg.browser_picker:\n",
      "    if cfg.resume == _PICKER_SENTINEL and not cfg.browser_picker:\n"),
 
     ("the new hub leaves the handed-over keys in its environment",
@@ -12146,11 +12147,11 @@ OWNSETTINGS_SERVER_MUTATIONS = [
      "        if value:\n"),
 
     ("the hub's launch gives its session nothing of its own",
-     "    if getattr(cfg, \"wait_port\", False):\n        return\n",
+     "    if getattr(cfg, \"take_over\", False):\n        return\n",
      "    if True:\n        return\n"),
 
     ("a restart's replacement takes the launch's as the resumed session's own",
-     "    if getattr(cfg, \"wait_port\", False):\n        return\n",
+     "    if getattr(cfg, \"take_over\", False):\n        return\n",
      "    if False:\n        return\n"),
 
     ("another session in the hub's tab takes the launch's as its own",
@@ -13512,8 +13513,15 @@ PROXY_SERVER_MUTATIONS = [
      "    if looked and hub is None:\n",
      "    if looked and not hub:\n"),
     ("the launch waits on a hub of another namespace found while it waits",
-     "            if hub is OTHER_NAMESPACE:\n                break\n",
+     "            elif hub is OTHER_NAMESPACE:\n                break\n",
      ""),
+    ("a launch's request met by what is no hub now is taken for the hub's answer",
+     "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
+     "        log.warning(\"hub session launch failed: %s\", exc)\n"
+     "        raise JoinUnanswered(str(exc)) from exc\n",
+     "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
+     "        log.warning(\"hub session launch failed: %s\", exc)\n"
+     "        return None\n"),
     ("the session's request to a listener that proves nothing falls back to a hub beside it",
      "        if exc.claims_hub:\n"
      "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
@@ -14298,7 +14306,7 @@ DETACH_IDENTITY_MUTATIONS = [
      "        _announce_joined(cfg.port, rid, cfg.open_browser, hub)\n",
      "        _announce_joined(cfg.port, rid, cfg.open_browser, {})\n"),
     ("a launch that joins once the port is found held joins no hub",
-     "            if hub:\n                _join_hub(cfg, join_account, hub)\n                break\n",
+     "            if hub:\n                if _join_hub(cfg, join_account, hub):\n                    break\n",
      "            if hub:\n                break\n"),
     ("a --detach launch opens localhost, whatever its child says",
      "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
@@ -14311,9 +14319,10 @@ DETACH_IDENTITY_MUTATIONS = [
     ("the launch lets the port go for its child to bind",
      "                child_argv, child_env_vars, socks,\n",
      "                child_argv, child_env_vars, (),\n"),
-    ("the child waits for its launch to exit before it serves",
-     "                                **_inherit_sockets(env, socks, exiting=False))\n",
-     "                                **_inherit_sockets(env, socks, exiting=True))\n"),
+    ("the child is handed its port as a restart's replacement, to wait for its launch to exit",
+     "        return subprocess.Popen(args, env=env, **popen, **_inherit_sockets(env, socks))\n",
+     "        return subprocess.Popen(args, env=env, **popen,\n"
+     "                                **_inherit_sockets(env, socks, control=socks[0]))\n"),
     ("a child whose sockets could not be handed over is not said to be",
      '        log.warning("%s could not be started with the port\'s sockets (%s); "\n',
      '        log.info("%s could not be started with the port\'s sockets (%s); "\n'),
@@ -14328,7 +14337,7 @@ DETACH_IDENTITY_MUTATIONS = [
      '                "unguarded", what)\n'
      "    proc = subprocess.Popen(args, env=env, **popen)\n"),
     ("the launch hands its child the port's socket, and not [::1]'s",
-     "        socks = (sock, sock6) if sock6 is not None else (sock,)\n",
+     "        socks = tuple(_the_ports_sockets(actual_port, sock))\n",
      "        socks = (sock,)\n"),
     ("the launch keeps its own copy of the port",
      "        for s in socks:\n            s.close()       # the child's now, or its to bind again\n",
@@ -14351,14 +14360,14 @@ DETACH_IDENTITY_MUTATIONS = [
      "            and not detach_child\n",
      ""),
     ("a --detach launch's child does not serve what it was handed",
-     "    handed_to_me = handed_over if config.wait_port or detach_child else None\n",
-     "    handed_to_me = handed_over if config.wait_port else None\n"),
+     "    handed_to_me = handed_over if config.take_over or detach_child else None\n",
+     "    handed_to_me = handed_over if config.take_over else None\n"),
     ("a --detach launch's child is taken for any launch",
-     "    detach_child = _launch_key is not None and not config.wait_port\n",
+     "    detach_child = _launch_key is not None and not config.take_over\n",
      "    detach_child = False\n"),
     ("a --detach child whose port is held serves another, or joins the hub there",
-     "    elif config.wait_port or detach_child:\n",
-     "    elif config.wait_port:\n"),
+     "    elif config.take_over or detach_child:\n",
+     "    elif config.take_over:\n"),
     ("a hub's --log-file does not say where it went from a busy port",
      "    _file_log(logging.WARNING, \"launch: port %d is %s, so the hub serves on port %d \"\n"
      "              \"instead\", cfg.port, busy, actual)\n",
@@ -14638,15 +14647,30 @@ BUSY_PORT_MUTATIONS = [
      "    if looked and hub is None:\n",
      "    if looked:\n"),
     ("a hub found as the launch waits is asked again once it could not open the session",
-     "                _join_hub(cfg, join_account, hub)\n                break\n",
-     "                _join_hub(cfg, join_account, hub)\n"),
+     "                if _join_hub(cfg, join_account, hub):\n                    break\n",
+     "                if _join_hub(cfg, join_account, hub):\n                    pass\n"),
     ("a launch whose hub could not open the session says it starts a server of its own",
-     "        _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
-     "                  \"the session\", config.port)\n",
-     "        print(\"Hub was running but couldn't open the session -- starting a \"\n"
-     "              \"separate server.\")\n"
-     "        _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
-     "                  \"the session\", config.port)\n"),
+     "            _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
+     "                      \"the session\", config.port)\n",
+     "            print(\"Hub was running but couldn't open the session -- starting a \"\n"
+     "                  \"separate server.\")\n"
+     "            _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
+     "                      \"the session\", config.port)\n"),
+    # A join that got no answer is no hub's refusal: waited for, and asked again.
+    ("a join that got no answer is taken for a hub that could not open the session",
+     "    except JoinUnanswered:\n        return False\n",
+     "    except JoinUnanswered:\n        return True\n"),
+    ("a launch's request that got no answer is taken for the hub's answer",
+     "    except Exception as exc:\n        log.warning(\"hub session launch failed: %s\", exc)\n"
+     "        raise JoinUnanswered(str(exc)) from exc\n",
+     "    except Exception as exc:\n        log.warning(\"hub session launch failed: %s\", exc)\n"
+     "        return None\n"),
+    ("a join with no answer at the first look is not waited for",
+     "        else:\n            hub = None      # no answer came: waited for, as a hub starting is\n",
+     ""),
+    ("a hub that never answered the launch is said as one that could not open the session",
+     "                hub = None              # no answer: not one that could not open it\n",
+     ""),
     ("the refusal does not say what holds the port",
      "        _stop_launch(f\"Port {cfg.port} is {busy}, so orchestrator2 does not start: \"\n",
      "        _stop_launch(f\"Port {cfg.port} is busy, so orchestrator2 does not start: \"\n"),
@@ -14667,7 +14691,7 @@ BUSY_PORT_MUTATIONS = [
      "            and config.port != 0            # a port the system picks: no hub there\n",
      ""),
     ("a restart's replacement whose port is held is taken for a launch",
-     "    elif config.wait_port or detach_child:\n",
+     "    elif config.take_over or detach_child:\n",
      "    elif detach_child:\n"),
     ("what holds a port is not named",
      "            names.append(f\"{psutil.Process(pid).name()} (pid {pid})\")\n",
@@ -14712,11 +14736,11 @@ RESTART_HANDOVER_MUTATIONS = [
      "        handover = _inherit_sockets(env, [],\n"),
     ("a restart whose sockets cannot be handed over starts the replacement without them",
      "        handover = _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],\n"
-     "                                    exiting=True, control=theirs)\n"
+     "                                    control=theirs)\n"
      "        proc = subprocess.Popen(args, env=env, **popen, **handover)\n",
      "        try:\n"
      "            handover = _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],\n"
-     "                                        exiting=True, control=theirs)\n"
+     "                                        control=theirs)\n"
      "            proc = subprocess.Popen(args, env=env, **popen, **handover)\n"
      "        except Exception:\n"
      "            proc = subprocess.Popen(args, env=env, **popen)\n"),
@@ -14745,8 +14769,9 @@ RESTART_HANDOVER_MUTATIONS = [
      "    raw = os.environ.pop(HANDED_SOCKETS_ENV, None)\n",
      "    raw = os.environ.get(HANDED_SOCKETS_ENV)\n"),
     ("a restart's hand-over does not say the old hub is exiting",
-     "                                    exiting=True, control=theirs)\n",
-     "                                    exiting=False, control=theirs)\n"),
+     "        handed.update({\"control\": control.fileno(), \"from\": os.getpid(),\n"
+     "                       \"started\": psutil.Process().create_time()})\n",
+     "        handed.update({\"control\": control.fileno()})\n"),
     ("a replacement of a hub of before serves while that hub still does",
      '        if now and "from" in handed:\n',
      "        if False:\n"),
@@ -14799,17 +14824,14 @@ RESTART_HANDOVER_MUTATIONS = [
      '        log.warning("the sockets handed over could not be taken (%s); binding port "\n',
      '        log.info("the sockets handed over could not be taken (%s); binding port "\n'),
     ("a launch that is no restart takes what a variable names",
-     "    handed_to_me = handed_over if config.wait_port or detach_child else None\n",
+     "    handed_to_me = handed_over if config.take_over or detach_child else None\n",
      "    handed_to_me = handed_over\n"),
     ("the replacement binds its port though it was handed it",
      "    elif handed:\n        sock = handed[0]\n",
      "    elif False:\n        sock = handed[0]\n"),
     ("the replacement binds [::1] though it was handed it",
-     "                                          four=sock, six=handed[1] if handed else None)[1:])\n",
-     "                                          four=sock, six=None)[1:])\n"),
-    ("the port's IPv4 socket is bound again though one was handed",
-     "    if four is None:\n        four, _port = _bind_port(\"0.0.0.0\", port, wait_secs)\n",
-     "    four, _port = _bind_port(\"0.0.0.0\", port, wait_secs)\n"),
+     "                                          six=handed[1] if handed else None)[1:])\n",
+     "                                          six=None)[1:])\n"),
     ("the hub serves on uvloop wherever it is installed, where no restart works",
      "        ws_ping_interval=None, ws_ping_timeout=None, loop=\"asyncio\",\n",
      "        ws_ping_interval=None, ws_ping_timeout=None,\n"),
@@ -14819,11 +14841,11 @@ RESTART_HANDOVER_MUTATIONS = [
     # The old hub's side: _restart_in_place, _Replacement.
     # What the replacement was started with, asked again once it is ready.
     ("a restart whose hub changed while the new server started goes ahead",
-     "        if again() != launched:\n",
+     "        if launch() != launched:\n",
      "        if False:\n"),
-    ("what the replacement was started with is taken with the key and sockets in it",
-     "    launched = (list(args), dict(env))\n",
-     "    launched = (args, env)\n"),
+    ("what the replacement was started with is the environment the key and sockets go in",
+     "    launched = launch()\n    args, env = launch()",
+     "    launched = args, env = launch()\n   "),
     ("a replacement is started with a flag code of before knows, which runs beside this hub",
      "    child.extend([\"--port\", str(port), \"--skip-auto-login\", \"--take-over\"])\n",
      "    child.extend([\"--port\", str(port), \"--skip-auto-login\", \"--wait-port\"])\n"),
@@ -14831,11 +14853,15 @@ RESTART_HANDOVER_MUTATIONS = [
      "                 \"--browser-picker\", \"--take-over\",\n",
      "                 \"--browser-picker\",\n"),
     ("a replacement restarts with its own old hub still there",
-     "            await _the_old_hub_gone()\n            child, env = _replacement_launch(port, base)\n",
-     "            child, env = _replacement_launch(port, base)\n"),
+     "            await _the_old_hub_gone()\n            answer = await _restart_in_place(",
+     "            answer = await _restart_in_place("),
     ("a restart asks the hub afresh no more",
-     "                                             again=lambda: _replacement_launch(port, base))\n",
-     "                                             again=lambda: (child, env))\n"),
+     "                                             launch=lambda: _replacement_launch(port, base))\n",
+     "                                             launch=lambda first=_replacement_launch(port, base):\n"
+     "                                             (list(first[0]), dict(first[1])))\n"),
+    ("the same keys in another order call a restart off",
+     "        env[HANDOVER_KEYS_ENV] = json.dumps(keys, sort_keys=True)\n",
+     "        env[HANDOVER_KEYS_ENV] = json.dumps(keys)\n"),
     ("what a restart starts its replacement with is made from the environment as it is then",
      "        getattr(config, \"config_dir\", None) if config is not None else None, base=base)\n",
      "        getattr(config, \"config_dir\", None) if config is not None else None)\n"),
@@ -14843,8 +14869,11 @@ RESTART_HANDOVER_MUTATIONS = [
      "                \"session's API key -- so restart again\", logged=False)\n",
      "                \"session's API key -- so restart again\")\n"),
     ("every restart called off sends the user to the new server's log",
-     "                                   started=getattr(exc, \"logged\", True))\n",
+     "                                   started=called_off and exc.logged)\n",
      "                                   started=True)\n"),
+    ("a failure of the old hub's own sends the user to the new server's log",
+     "                                   started=called_off and exc.logged)\n",
+     "                                   started=getattr(exc, \"logged\", True))\n"),
     ("the old hub leaves once the replacement says it is ready, unproved",
      "        await rep.serves(port, key, _RESTART_SERVE_WAIT)\n",
      ""),
@@ -14859,11 +14888,13 @@ RESTART_HANDOVER_MUTATIONS = [
      "        await rep.stop()\n        rep.control.close()\n",
      "        rep.control.close()\n"),
     ("a called-off restart that stopped accepting does not accept again",
-     "        trouble = await _accept_again(stopped, port) if stopped is not None else None\n",
+     "        trouble = (await _accept_again(stopped, port)\n"
+     "                   if stopped is not None and not _exiting else None)\n",
      "        trouble = None\n"),
     ("the old hub accepts again with the replacement still there",
      "        await rep.stop()\n        rep.control.close()\n",
-     "        trouble = await _accept_again(stopped, port) if stopped is not None else None\n"
+     "        trouble = (await _accept_again(stopped, port)\n"
+     "                   if stopped is not None and not _exiting else None)\n"
      "        await rep.stop()\n        rep.control.close()\n"),
     ("a hand-over that fails unforeseen leaves the old hub neither leaving nor accepting",
      "    except Exception as exc:\n        # Whatever stops the hand-over calls it off",
@@ -14902,11 +14933,23 @@ RESTART_HANDOVER_MUTATIONS = [
      "    if _exiting:\n        return {\"ok\": False, \"error\": \"Not restarted: this server is "
      "shutting down.\"}\n",
      ""),
-    ("a restart called off as the hub exits accepts again",
+    ("a restart called off as the hub exits is said as the hub serving on",
      "        if _exiting:\n            log.info(\"restart: called off, as this hub is shutting "
      "down\")\n",
      "        if False:\n            log.info(\"restart: called off, as this hub is shutting "
      "down\")\n"),
+    ("a restart called off as the hub exits accepts again",
+     "                   if stopped is not None and not _exiting else None)\n",
+     "                   if stopped is not None else None)\n"),
+    ("an exit signal handled as the replacement is started leaves it to take the port",
+     "    if _exiting:\n        _stop_the_restart_with_the_hub()\n    stopped = None\n",
+     "    stopped = None\n"),
+    ("a hub told to exit as it would accept again serves on",
+     "            if _exiting:\n                server.close()\n                return None\n",
+     ""),
+    ("an auto-shutdown begun is called off by a tab that connects",
+     "        if _shutdown_timer is asyncio.current_task():\n            _shutdown_timer = None\n",
+     ""),
     ("the old hub does not leave once its replacement serves",
      "    task = asyncio.create_task(_leave_for_the_replacement(), name=\"restart-leave\")\n",
      "    task = asyncio.create_task(asyncio.sleep(0), name=\"restart-leave\")\n"),
@@ -15007,14 +15050,16 @@ RESTART_HANDOVER_MUTATIONS = [
      "        _listening = tuple(self.sockets)\n",
      ""),
     ("a replacement that stops does not say why to the old hub",
-     "        _record_launch_failure(message)\n        _takeover.failed(message)\n",
-     "        _record_launch_failure(message)\n"),
+     "    if _takeover is not None:\n        _takeover.failed(message)\n    else:\n",
+     "    if _takeover is not None:\n        pass\n    else:\n"),
     ("a replacement tells the old hub why before it has recorded it",
-     "        _record_launch_failure(message)\n        _takeover.failed(message)\n",
-     "        _takeover.failed(message)\n        _record_launch_failure(message)\n"),
-    ("a replacement that stops records nothing of why",
-     "        _record_launch_failure(message)\n        _takeover.failed(message)\n",
-     "        _takeover.failed(message)\n"),
+     "        _record_launch_failure(why)\n        with contextlib.suppress(OSError):\n"
+     "            self.control.send(failed=why)\n",
+     "        with contextlib.suppress(OSError):\n"
+     "            self.control.send(failed=why)\n        _record_launch_failure(why)\n"),
+    ("a replacement that cannot go on records nothing of why",
+     "        _record_launch_failure(why)\n        with contextlib.suppress(OSError):\n",
+     "        with contextlib.suppress(OSError):\n"),
     ("a replacement that stops says why in a dialog too",
      "        _takeover.failed(message)\n    else:\n"
      "        _report_launch_failure(message, dialog=dialog)\n",
@@ -15024,8 +15069,16 @@ RESTART_HANDOVER_MUTATIONS = [
      "        await asyncio.to_thread(_takeover.take)\n",
      ""),
     ("the replacement says it is ready before its bridge is built",
-     "        await _bridge_ready.wait()\n        await asyncio.to_thread(_takeover.take)\n",
-     "        await asyncio.to_thread(_takeover.take)\n"),
+     "        await _bridge_ready.wait()\n        if bridge is None:\n",
+     "        if bridge is None:\n"),
+    ("a replacement whose bridge could not be built takes the port",
+     "        if bridge is None:\n"
+     "            why = f\"its session bridge could not be built ({_bridge_failed})\"\n"
+     "            _takeover.failed(why)\n            raise RuntimeError(why)\n",
+     ""),
+    ("a replacement whose bridge could not be built does not say why",
+     "        _bridge_failed = f\"{type(exc).__name__}: {exc}\"\n",
+     ""),
     ("the replacement waits for no old hub",
      "    if _takeover is not None:\n        _previous_hub_gone = asyncio.Event()\n",
      ""),
@@ -15042,7 +15095,13 @@ RESTART_HANDOVER_MUTATIONS = [
      "        _takeover.watch_the_old_hub(asyncio.get_running_loop(), _previous_hub_gone.set)\n"),
     ("a replacement restores a session's queue with the old hub still there",
      "    if gone is not None and not gone.is_set():\n"
+     "        _queues_after_the_old_hub[:] = [q for q in _queues_after_the_old_hub\n"
+     "                                        if q[0] is not st]\n"
      "        _queues_after_the_old_hub.append((st, cwd, config_dir))\n        return 0\n",
+     ""),
+    ("a State attached again before the old hub has gone has its queue restored twice",
+     "        _queues_after_the_old_hub[:] = [q for q in _queues_after_the_old_hub\n"
+     "                                        if q[0] is not st]\n",
      ""),
     ("the queues kept for the old hub's going are never restored",
      "    while _queues_after_the_old_hub:\n"
@@ -15064,21 +15123,23 @@ RESTART_HANDOVER_MUTATIONS = [
      "    await _the_old_hub_gone()\n    return await start()\n",
      "    return await start()\n"),
     ("a session the old hub is still stopping is held elsewhere",
-     "    if (holder is not None and _takeover is not None and gone is not None\n"
-     "            and not gone.is_set() and holder.server_pid == _takeover.old[0]):\n"
-     "        return None\n",
+     "    if holder is not None and _the_old_hubs(holder):\n        return None\n",
      ""),
+    ("the lobby lists a session the old hub is still stopping as running elsewhere",
+     "               if not _the_old_hubs(holder)}\n",
+     "               if True}\n"),
     ("--allow-duplicate-session lets no session another process holds be opened",
      "    if config and getattr(config, \"allow_duplicate_session\", False):\n"
      "        return None\n"
      "    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)\n",
      "    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)\n"),
     ("another hub's CLI is taken for the old hub's",
-     "            and not gone.is_set() and holder.server_pid == _takeover.old[0]):\n",
-     "            and not gone.is_set()):\n"),
+     "    return (_takeover is not None and gone is not None and not gone.is_set()\n"
+     "            and holder.server_pid == _takeover.old[0])\n",
+     "    return (_takeover is not None and gone is not None and not gone.is_set())\n"),
     ("a CLI the old hub left is not elsewhere once it has gone",
-     "            and not gone.is_set() and holder.server_pid == _takeover.old[0]):\n",
-     "            and holder.server_pid == _takeover.old[0]):\n"),
+     "    return (_takeover is not None and gone is not None and not gone.is_set()\n",
+     "    return (_takeover is not None and gone is not None\n"),
     ("a session's open asks no notice of the old hub's going",
      "    holder = await _held_by_another(sid)\n    if holder is None:\n",
      "    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)\n"
@@ -15099,10 +15160,10 @@ RESTART_HANDOVER_MUTATIONS = [
      "        except ZeroDivisionError as exc:\n"
      "            _stop_launch(f\"The sockets the old hub handed over could not be taken \"\n"),
     ("a replacement handed a control channel takes the port as a replacement of before",
-     "    if config.wait_port and handed_to_me and \"control\" in handed_to_me:\n",
+     "    if config.take_over and handed_to_me and \"control\" in handed_to_me:\n",
      "    if False:\n"),
     ("a replacement's lobbies are not told it is the new server",
-     "        _new_restart_notice(\"restarted\", \"Restarted: this is the new server.\")\n",
+     "        _say_restarted()\n",
      ""),
 ]
 
@@ -15186,8 +15247,11 @@ RESTART_NOTICE_LOBBY_MUTATIONS = [
      "      if (box) { box.remove(); box = null; }\n"
      "      if (!box) {\n        box = _bannerBox('lobby-restart-notice', 'lobby-restart-notice');\n"),
     ("the tab that asked says a restart called off twice, in its notice bar too",
-     "        _restartNotice = told;\n",
-     "        _restartNotice = told;\n        _say(data.error);\n"),
+     "        _say('');\n      } else {\n",
+     "        _say(data.error);\n      } else {\n"),
+    ("asked before the first list, a restart called off leaves \"Starting...\" in the bar",
+     "        _say('');\n      } else {\n",
+     "      } else {\n"),
     ("the tab that asked ignores the notice its answer carries",
      "      const told = data ? _restartNoticeFrom(data.restart) : null;\n",
      "      const told = null;\n"),
@@ -15216,9 +15280,13 @@ RESTART_NOTICE_LOBBY_MUTATIONS = [
 # tests/test_restart_notice.py.
 RESTART_NOTICE_MUTATIONS = [
     ("a restart under way is not pushed, the lobbies learning it at the next tick",
-     "        starting = _new_restart_notice(\"starting\", _RESTART_STARTING)\n"
-     "        await _tell_lobbies_of_restart()\n",
-     "        starting = _new_restart_notice(\"starting\", _RESTART_STARTING)\n"),
+     "        try:\n            await _tell_lobbies_of_restart()\n",
+     "        try:\n"),
+    ("a restart whose request ends as it tells the lobbies is left under way for good",
+     "        answer: dict[str, Any] | None = None\n        try:\n"
+     "            await _tell_lobbies_of_restart()\n",
+     "        answer: dict[str, Any] | None = None\n        await _tell_lobbies_of_restart()\n"
+     "        try:\n"),
     ("a restart under way is no notice at all",
      "        starting = _new_restart_notice(\"starting\", _RESTART_STARTING)\n",
      "        starting = _restart_notice\n"),
@@ -15263,14 +15331,14 @@ RESTART_NOTICE_MUTATIONS = [
      "            if _restart_notice is starting and not (answer or {}).get(\"ok\"):\n",
      "            if _restart_notice is starting:\n"),
     ("a notice is not cut, however long",
-     "        if len(text) <= _RESTART_NOTICE_CHARS:\n",
-     "        if True:\n"),
+     "                       \"message\": _truncate(message, _RESTART_NOTICE_CHARS),\n",
+     "                       \"message\": message,\n"),
     ("a replacement says it is new for ever",
-     "            and time.time() - notice[\"at\"] > _RESTARTED_NOTICE_SECS):\n",
-     "            and False):\n"),
+     "    asyncio.get_running_loop().call_later(_RESTARTED_NOTICE_SECS, forget)\n",
+     ""),
     ("a restart called off is forgotten as soon as \"restarted\" is",
-     "    if (notice[\"state\"] == \"restarted\"\n",
-     "    if (True\n"),
+     "        if _restart_notice is notice:\n            _restart_notice = None\n",
+     "        _restart_notice = None\n"),
     ("a notice says nothing of when",
      "    return dict(notice, when=fmt_reset_time(int(notice[\"at\"])))\n",
      "    return dict(notice)\n"),
@@ -15288,6 +15356,21 @@ LAUNCHRECORD_MUTATIONS = [
     ("the record's place is not taken from the environment",
      "LAUNCH_ERROR_LOG = Path(os.environ.get(LAUNCH_ERROR_LOG_ENV)\n",
      "LAUNCH_ERROR_LOG = Path(None\n"),
+]
+
+# Under ORCH2_NO_DIALOG -- the suite, a mutation sweep, and every process
+# they start -- the hub shows no window: its dialog and its browser opens
+# ask it themselves.  tests/test_launch_errors.py.
+NOWINDOW_MUTATIONS = [
+    ("the dialog is shown under ORCH2_NO_DIALOG",
+     "    if _no_window():\n        return\n    try:\n",
+     "    try:\n"),
+    ("a browser tab is opened under ORCH2_NO_DIALOG",
+     "    if not _no_window():\n        webbrowser.open(url)\n",
+     "    webbrowser.open(url)\n"),
+    ("no window is ever shown, ORCH2_NO_DIALOG or not",
+     "    return bool(os.environ.get(\"ORCH2_NO_DIALOG\"))\n",
+     "    return True\n"),
 ]
 
 # A tool's row in the side panel is sent its summary line, never its input
@@ -17000,6 +17083,8 @@ TARGETS = {
                      LAUNCHSECRET_MUTATIONS, "pytest"),
     "launchrecord": ("server.py", "tests/test_launch_errors.py",
                      LAUNCHRECORD_MUTATIONS, "pytest"),
+    "nowindow": ("server.py", "tests/test_launch_errors.py",
+                 NOWINDOW_MUTATIONS, "pytest"),
     "extpass-config": ("config.py", "tests/test_external_password.py",
                        EXTPASS_CONFIG_MUTATIONS, "pytest"),
     "extpass-server": ("server.py", "tests/test_external_password.py",

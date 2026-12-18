@@ -131,28 +131,34 @@ def test_no_console_is_not_the_tray_case():
 
 def test_no_test_shows_the_user_a_window(monkeypatch):
     """The suite's guard (conftest._no_window_shown): ORCH2_NO_DIALOG is set
-    for every test; a launch failure that asks for a dialog with it taken
-    away fails the test instead of showing one, and so does a message box
-    asked of Windows itself, or a browser tab.  A mutant once put "launch
-    failed" dialogs on the desktop of whoever was at the machine."""
+    for every test, and so for every process a test starts, and under it
+    the hub shows no dialog and opens no browser tab; with it taken away,
+    a launch failure that asks for a dialog fails the test instead of
+    showing one, and so does a message box asked of Windows itself, or a
+    browser tab."""
     import os
     import webbrowser
     import conftest
     assert os.environ.get("ORCH2_NO_DIALOG") == "1"
-    monkeypatch.delenv("ORCH2_NO_DIALOG")
     before = len(conftest.WINDOWS_REFUSED)
+    server._report_launch_failure("made up: a launch that failed", dialog=True)
+    server._open_in_browser("http://127.0.0.1:9/")
+    assert conftest.WINDOWS_REFUSED[before:] == []
+    monkeypatch.delenv("ORCH2_NO_DIALOG")
+    boxes = ["a message box"] if sys.platform == "win32" else []
     try:
-        with pytest.raises(pytest.fail.Exception, match="a dialog"):
-            server._report_launch_failure("made up: a launch that failed", dialog=True)
-        with pytest.raises(pytest.fail.Exception, match="a browser tab"):
-            webbrowser.open("http://127.0.0.1:9/")
-        boxes = ["a message box"] if sys.platform == "win32" else []
         if boxes:
+            with pytest.raises(pytest.fail.Exception, match="a message box"):
+                server._report_launch_failure("made up: a launch that failed",
+                                              dialog=True)
             import ctypes
             with pytest.raises(pytest.fail.Exception, match="a message box"):
                 ctypes.windll.user32.MessageBoxW(None, "made up", "made up", 0)
+        for open_it in (server._open_in_browser, webbrowser.open):
+            with pytest.raises(pytest.fail.Exception, match="a browser tab"):
+                open_it("http://127.0.0.1:9/")
         assert [what for what, _args in conftest.WINDOWS_REFUSED[before:]] == [
-            "a dialog", "a browser tab", *boxes]
+            *boxes, *boxes, "a browser tab", "a browser tab"]
     finally:
         del conftest.WINDOWS_REFUSED[before:]
 

@@ -201,7 +201,7 @@ def test_a_launch_that_joins_a_hub_opens_it_where_the_hub_says(monkeypatch, caps
     """The most common launch of all: it joins the hub, which may have found
     [::1] another program's as it started."""
     opened = []
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    monkeypatch.setattr(server, "_open_in_browser", opened.append)
     server._announce_joined(8420, "s5", True, said)
     assert f"session s5 at http://{where}:8420/?rid=s5" in capsys.readouterr().out
     assert len(opened) == 1 and opened[0].startswith(f"http://{where}:8420/?rid=s5&t=")
@@ -235,7 +235,7 @@ def test_the_hub_opens_itself_where_it_says(monkeypatch, holds, where):
     monkeypatch.setattr(server, "_serve_splash_until",
                         lambda sock, stop, ready, more: ready.set())
     opened = []
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    monkeypatch.setattr(server, "_open_in_browser", opened.append)
 
     def boom():
         raise _Boom()
@@ -276,7 +276,7 @@ def test_main_opens_a_joined_session_where_its_hub_says(monkeypatch, tmp_path,
     monkeypatch.setattr(server, "_bind_port", bind)
     monkeypatch.setattr(time, "sleep", lambda s: None)
     opened = []
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    monkeypatch.setattr(server, "_open_in_browser", opened.append)
     with pytest.raises(SystemExit) as ei:
         server.main()
     assert ei.value.code == 0
@@ -457,7 +457,7 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
 
     monkeypatch.setattr(subprocess, "Popen", _Child)
     opened = []
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    monkeypatch.setattr(server, "_open_in_browser", opened.append)
     try:
         with pytest.raises(SystemExit) as ei:
             server.main()
@@ -521,7 +521,7 @@ def test_a_launch_whose_spawn_refuses_the_hand_over_starts_its_child_without_it(
 
 def test_a_launch_that_cannot_hand_its_sockets_over_starts_its_child_without_them(
         monkeypatch, tmp_path, caplog):
-    def cannot(env, socks, *, exiting):
+    def cannot(env, socks, **_kw):
         raise OSError("made up: not inheritable")
 
     monkeypatch.setattr(server, "_inherit_sockets", cannot)
@@ -631,7 +631,7 @@ def test_a_detach_launch_whose_port_is_held_joins_the_hub_that_comes_up_there(
     monkeypatch.setattr(subprocess, "Popen",
                         lambda *a, **kw: pytest.fail("a second hub was started"))
     opened = []
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    monkeypatch.setattr(server, "_open_in_browser", opened.append)
     with pytest.raises(SystemExit) as ei:
         server.main()
     assert ei.value.code == 0
@@ -833,7 +833,7 @@ def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
     monkeypatch.setattr(subprocess, "Popen",
                         lambda *a, **kw: children.append(real_popen(*a, **kw)) or children[-1])
     opened = []
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    monkeypatch.setattr(server, "_open_in_browser", opened.append)
     try:
         with pytest.raises(SystemExit) as ei:
             server.main()
@@ -846,7 +846,8 @@ def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
                 child.kill()
                 child.wait(10)
     out = capsys.readouterr()
-    host = "localhost" if six and six[0] is not None else "127.0.0.1"
+    assert len(six) == 1, "[::1] was not bound to be handed over"
+    host = "localhost" if six[0] is not None else "127.0.0.1"
     assert ei.value.code == 0, out
     assert len(opened) == 1, out
     assert opened[0].startswith(f"http://{host}:{bound[0]}/?rid=default&t="), opened

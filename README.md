@@ -136,7 +136,8 @@ one starts its sessions once the old one has stopped theirs. Meanwhile
 lists, "Starting the new server… this one serves until it is ready.", with
 the time it began -- and its Restart button waits, in every tab and on every
 device: a second restart would be refused. If the new
-server fails to start (it has two minutes), can't take the port, or doesn't
+server fails to start (it has two minutes) -- an error in its code, say,
+even in the part that runs the sessions -- can't take the port, or doesn't
 prove it is serving it within 20 seconds of being handed it, the restart is
 **called off**: the new server is
 stopped, the old one goes on serving the same port, and **every lobby says
@@ -203,8 +204,9 @@ the same port. Notes:
 ### When the port is busy
 
 A launch that finds its port held by something other than a hub of yours
-(waiting up to half a minute for one that is still starting there, and
-joining it -- or for the port to be let go, by a hub still shutting down,
+(waiting up to half a minute for one that is still starting there, or that
+never answered its request -- stopped or restarting as it asked -- and
+joining it; or for the port to be let go, by a hub still shutting down,
 say, and taking it) either moves to a free port or refuses to start:
 
 - **It refuses** when whoever reaches the hub by its port would be stranded
