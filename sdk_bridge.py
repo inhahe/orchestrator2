@@ -1170,6 +1170,11 @@ class SDKBridge:
         # session's kept settings -- its compaction, which the CLI takes from
         # its environment, and its model, effort and thinking, from its options.
         self.sync_settings: Callable[[str, Config], Awaitable[None]] | None = None
+        # Awaited before every CLI this bridge starts (connect): returns once
+        # one may start.  A ⟳ Restart's replacement serves before the old hub
+        # has stopped its sessions' CLIs, which may be on the same sessions
+        # (server._previous_hub_gone).
+        self.before_connect: Callable[[], Awaitable[Any]] | None = None
         # Told an effort level the CLI refused (_effort_refused), so the hub
         # can drop it from the Config the session is rebuilt from.
         self.on_effort_refused: Callable[[str], None] | None = None
@@ -1868,6 +1873,8 @@ class SDKBridge:
         *recovering*: see :meth:`_make_options`.  Only :meth:`reconnect` sets it.
         """
         self._warn_if_foreign_task("connect")
+        if self.before_connect is not None:
+            await self.before_connect()
         # The name the new CLI starts with is the person-chosen title of the
         # session it lands on (see _addressable_name).  Re-read only when that
         # session changes -- a hub restart, /clear -- not on every /model

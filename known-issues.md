@@ -1,5 +1,40 @@
 # Known issues / tech debt — orchestrator2
 
+## A ⟳ Restart could leave no hub, or one on a port nobody knew — FIXED: the old hub serves until the replacement serves the same port, the user's choice (2026-12-18)
+
+Raised by the user: a hub on another port is useless to whoever reaches it
+remotely -- they can't see the new port, and it is in neither the router's
+port forward nor the firewall's exception -- so a restart done over the
+internet could strand them. Until now `api_restart` started the replacement
+handed the hub's sockets, waited ~3 s for it to crash, and exited whatever
+it did next. A replacement that failed after those 3 s -- an import, the
+session search, the lifespan -- left no hub at all; one that could not take
+the sockets bound the port again for 20 s and, held, took a port the system
+picked (`_bind_port`'s fallback), which no tab, launch or forward knew.
+
+Now a restart ends with the replacement serving the same port, or is called
+off with the old hub serving it still. The old hub hands its replacement
+the sockets and a control channel, and serves on while the replacement
+starts up -- imports, app, lifespan, accepting nothing -- and says it is
+ready. Then the old hub stops accepting (keeping copies of its sockets),
+the replacement frees them of the old one's completion port and serves, and
+the old hub leaves only once the port answers with the replacement's launch
+proof; the replacement starts its sessions' CLIs only once the old hub has
+exited. Anything else -- it exits, says it cannot, or neither says nor
+proves it in time -- calls the restart off: the old hub stops it by its
+pid, accepts again, and the tab that asked is told why in the lobby's
+notice bar (and the log). A replacement handed no sockets binds the port
+itself once the old hub has let it go, and the old hub binds it again if it
+does not serve: the one window left, a moment wide, in a fallback nothing
+here triggers but a spawn that refuses a handle list. `_bind_port` never
+picks a free port by itself any more. A replacement started by a hub of
+before this change takes the port the old way, but never moves either.
+design.md §9, "A restart never changes the port, and never lets it go";
+`tests/test_restart_handover.py` (five two-process tests running the
+hand-over's own code, and its steps with the replacement made up),
+`tests/lobby_restart.test.js`; mutation targets `restart-handover`,
+`restart-handover-bridge`, `restart-lobby`.
+
 ## A --detach launch whose child could not be started at all ended in a traceback — FIXED (2026-12-18)
 
 `main`'s `--detach` path starts its headless child through
@@ -130,6 +165,15 @@ one fix for it, is a design of its own. design.md §9, "A restart never
 lets the port go"; `tests/test_restart_handover.py` (two real processes
 restarting, a probe binding the port throughout; and the same probe seeing
 the gap without the hand-over); mutation target `restart-handover`.
+
+Since the same day the old hub serves until the replacement is ready and
+leaves only once it serves the same port (entry at the top, "A ⟳ Restart
+could leave no hub"), and a hand-over that fails no longer exits and binds
+again: the old hub lets the port go only once the replacement is ready,
+which binds it at once, and binds it again itself if the replacement does
+not serve -- a moment's window, not the old one of a second or more.
+design.md §9, now "A restart never changes the port, and never lets it
+go".
 
 ## What waits out a held file waited on a folder in the way, skipped the session picker, and left the repair tool's rewrite behind — FIXED (2026-12-18)
 
@@ -5233,7 +5277,7 @@ All 11 mutations of these fixes are caught by the tests.
   launch response + the launcher's browser-open is the remaining piece.
 
 
-## A server that falls back to a random port is orphaned forever — OPEN for a plain launch; a launch reached from elsewhere refuses instead (found 2026-08-28; 2026-12-18)
+## A server that falls back to a random port is orphaned forever — OPEN for a plain launch; a launch reached from elsewhere refuses instead, and a restart never moves (found 2026-08-28; 2026-12-18)
 
 Found while checking a user's control experiment ("I started a session from
 Windows, then tried WSL again, same problem"). It didn't test what it looked
@@ -5286,6 +5330,11 @@ like it tested, and this is why.
   the hub record the "Proper fix" above describes. design.md §4, "A busy
   port"; `tests/test_busy_port.py`; mutation targets `busy-port`,
   `busy-port-config`.
+- **The restart part is closed (2026-12-18).** "When the fallback fires,
+  consider re-trying the canonical port ... so the common restart case lands
+  back on 8420": a restart now never changes the port. The old hub serves
+  until its replacement serves the same one, or calls the restart off and
+  serves on (entry at the top, "A ⟳ Restart could leave no hub").
 
 ## A WSL launch joined the Windows hub and got an invented `D:\mnt\d\…` cwd — FIXED (2026-08-28)
 

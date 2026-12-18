@@ -3,7 +3,9 @@
  * Only an answer of ok:true means the hub is going.  Anything else -- an
  * error status, a body that is not the restart's, ok:false -- leaves the hub
  * up, and the "restarting..." page would find it answering at once and
- * reload as if it had restarted.
+ * reload as if it had restarted.  It is said in the lobby's notice bar, where
+ * the hub's other notices go: a restart called off says why, and that this
+ * server goes on.
  */
 
 const fs = require('fs');
@@ -42,7 +44,9 @@ const IDS = [
 ];
 
 /* A lobby whose POST /api/restart answers *status* with *body* (an object,
- * or a string that is not JSON); returns what the user was shown. */
+ * or a string that is not JSON); returns what the user was shown: the
+ * alerts, whether the restarting page, the notice bar's text while the
+ * answer was awaited and after it. */
 async function restartAnswered(status, body) {
   const html = IDS.map((id) => `<div id="${id}"></div>`).join('');
   const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`,
@@ -53,8 +57,12 @@ async function restartAnswered(status, body) {
   win.confirm = () => true;
   const alerts = [];
   win.alert = (m) => alerts.push(m);
+  let waiting = null;
   win.fetch = async (url) => {
     if (url === '/api/restart') {
+      const bar = win.document.getElementById('lobby-notice');
+      waiting = bar.classList.contains('hidden') ? ''
+        : win.document.getElementById('lobby-notice-text').textContent;
       return {
         ok: status >= 200 && status < 300,
         status,
@@ -73,8 +81,11 @@ async function restartAnswered(status, body) {
   win.document.getElementById('lobby-restart').click();
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   const splash = /restarting orchestrator2/.test(win.document.body.textContent);
+  const bar = win.document.getElementById('lobby-notice');
+  const notice = !bar || bar.classList.contains('hidden') ? ''
+    : win.document.getElementById('lobby-notice-text').textContent;
   dom.window.close();
-  return { alerts, splash };
+  return { alerts, splash, waiting, notice };
 }
 
 (async () => {
@@ -85,26 +96,33 @@ async function restartAnswered(status, body) {
     assert(got.splash && got.alerts.length === 0, JSON.stringify(got));
   });
 
-  await test('a replacement that failed to start is reported', async () => {
-    const got = await restartAnswered(200, { ok: false, error: 'spawn failed: x' });
+  await test('while the new server starts, the lobby says this one serves on', async () => {
+    const got = await restartAnswered(200, { ok: true, message: 'restarting' });
+    assert(/this one serves until it is ready/.test(got.waiting), JSON.stringify(got));
+  });
+
+  await test('a restart called off is said in the notice bar, with why', async () => {
+    const error = 'Restart called off: the new server did not prove it serves port 8420 '
+      + 'within 20 s. This server goes on serving port 8420.';
+    const got = await restartAnswered(200, { ok: false, error,
+                                             detail: 'What the new server said of it is in x.log.' });
     assert(!got.splash, 'showed the restarting page');
-    assert(got.alerts.length === 1 && got.alerts[0].includes('spawn failed: x'),
-           JSON.stringify(got.alerts));
+    assert(got.alerts.length === 0, 'an alert, not the notice bar: ' + JSON.stringify(got.alerts));
+    assert(got.notice === error + ' What the new server said of it is in x.log.',
+           JSON.stringify(got.notice));
   });
 
   await test('a request that never reached the restart is reported', async () => {
     // 422: the route called something else.
     const got = await restartAnswered(422, { detail: [{ msg: 'Field required' }] });
     assert(!got.splash, 'a 422 was taken for a restart');
-    assert(got.alerts.length === 1 && got.alerts[0].includes('HTTP 422'),
-           JSON.stringify(got.alerts));
+    assert(got.notice.startsWith('Restart failed: HTTP 422.'), JSON.stringify(got.notice));
   });
 
   await test('a server error is reported', async () => {
     const got = await restartAnswered(500, 'Internal Server Error');
     assert(!got.splash, 'a 500 was taken for a restart');
-    assert(got.alerts.length === 1 && got.alerts[0].includes('HTTP 500'),
-           JSON.stringify(got.alerts));
+    assert(got.notice === 'Restart failed: HTTP 500.', JSON.stringify(got.notice));
   });
 
   console.log(`\n${ran - failures}/${ran} passed`);

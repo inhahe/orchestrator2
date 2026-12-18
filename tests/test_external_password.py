@@ -755,7 +755,7 @@ def test_a_restart_that_would_lock_outside_clients_out_is_refused(monkeypatch, t
     would refuse every outside connection, the phone that asked included."""
     answer, started = _restart_with(monkeypatch, tmp_path, file_now)
     assert not started
-    assert answer["ok"] is False and answer["error"].startswith("not restarted")
+    assert answer["ok"] is False and answer["error"].startswith("Not restarted")
     assert PW not in answer["error"] and OTHER not in answer["error"]
 
 

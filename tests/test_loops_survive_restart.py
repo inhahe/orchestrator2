@@ -181,7 +181,9 @@ def test_a_restart_brings_the_loop_back(hub, monkeypatch):
 
 #: The four ways the whole hub goes down.  Every bridge stop inside them keeps
 #: the loop; every other bridge stop is a session closing and must not.
-HUB_EXITS = {"lifespan", "api_shutdown", "api_restart", "_shutdown_after_grace"}
+#: A restart's old hub leaves once its replacement serves (_leave_for_the_replacement).
+HUB_EXITS = {"lifespan", "api_shutdown", "_leave_for_the_replacement",
+             "_shutdown_after_grace"}
 
 
 def _bridge_stops():

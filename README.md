@@ -127,6 +127,18 @@ replacement gets its **own console window** so the `claude` subprocess draws
 into it (no stray window) and any startup failure is visible rather than
 silent.
 
+**A restart never changes the port**, so a phone or laptop reaching the hub
+from outside (through your router's port forward, or over Tailscale) finds it
+again where it was. The old server goes on serving while the new one starts
+-- the lobby says so -- and hands it the port only once it is ready; the new
+one starts its sessions once the old one has stopped theirs. If the new
+server fails to start (it has two minutes), can't take the port, or doesn't
+prove it is serving it within 20 seconds of being handed it, the restart is
+**called off**: the new server is
+stopped, the old one goes on serving the same port, and the lobby's notice
+bar says why ("Restart called off: the new server could not start: … This
+server goes on serving port 8420."), as does the log.
+
 A launch only reuses a hub with the **same account** (`CLAUDE_CONFIG_DIR`) on
 the same port. Notes:
 
@@ -196,7 +208,9 @@ joining it) either moves to a free port or refuses to start:
   with what held its port.
 
 `--port 0` asks for any free port, chosen by the system: no port is busy then,
-and no hub is looked for on it. ⟳ Restart never moves a hub to another port.
+and no hub is looked for on it. ⟳ Restart never moves a hub to another port:
+the new server serves the same one, or the restart is called off and the old
+server goes on (see the lobby's buttons, above).
 
 ### A second hub, with several sessions in it
 
@@ -472,8 +486,12 @@ is busy, it waits for a hub of yours coming up there and joins it, as any
 launch does, or else takes a free port, saying which and why -- or refuses to
 start, as any launch does when moving would strand whoever reaches the hub by
 its port (*When the port is busy*). ⟳ Restart hands the port to the new hub without ever letting
-it go, so no program can take it in between; the one moment another
-program can be on the port first is before a hub's very first start. (The hub's own requests
+it go, so no program can take it in between, and leaves only once the new
+hub has proved it is the one serving there; the one moment another program
+can be on the port first is before a hub's very first start. (Should the
+sockets ever fail to be handed over, the old hub lets the port go only once
+the new one is ready, which binds it at once: a moment in which another
+program could take it, and if one does the restart is called off.) (The hub's own requests
 to a hub on this machine never go through a proxy your system or
 environment names.)
 

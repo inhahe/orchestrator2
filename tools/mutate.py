@@ -62,10 +62,15 @@ Targets:
              the hub says (localhost, or 127.0.0.1 if [::1] is held);
              the launch hands its child the port it bound, riding out
              one held as any launch does, and the child serves it
-  restart-   server.py x tests/test_restart_handover.py        (pytest)
-   handover  a restart hands its listening sockets to the replacement:
-             the port is never free for another program to take; only
-             a restart or a --detach launch's child takes them
+  restart-   server.py, sdk_bridge.py x tests/test_restart_handover.py;
+   handover/ lobby.js x tests/lobby_restart.test.js
+   handover- a restart hands its port to the replacement or is called
+   bridge/   off: the old hub serves until the replacement is ready,
+   lobby     stops accepting, and leaves once it proves it serves the
+             same port; the port is never free (but in the no-sockets
+             fallback), never another; the replacement starts no CLI
+             before the old hub has gone; the lobby says a restart
+             called off in its notice bar
   busy-port/ server.py, config.py x tests/test_busy_port.py    (pytest)
    busy-     a launch whose port is busy joins the user's hub there,
    port-     refuses to start (external access, --trust-tailscale,
@@ -8801,7 +8806,8 @@ MOVEWHOLE_SERVER_MUTATIONS = [
      ""),
 
     ("a deletion cut short by a restart is never finished",
-     "    asyncio.create_task(_finish_interrupted_deletions(), name=\"move-trash-restore\")\n",
+     "    asyncio.create_task(_after_the_old_hub(_finish_interrupted_deletions),\n"
+     "                        name=\"move-trash-restore\")\n",
      ""),
 
     ("a session being deleted can be opened meanwhile",
@@ -12624,7 +12630,7 @@ TEXTSTORE_SERVER_MUTATIONS = [
      "    state = init_state_from_config(config)\n"),
 
     ("the hub's start leaves the texts of hubs gone",
-     "    asyncio.create_task(asyncio.to_thread(text_store.clean_stale),\n"
+     "    asyncio.create_task(_after_the_old_hub(lambda: asyncio.to_thread(text_store.clean_stale)),\n"
      "                        name=\"text-store-clean\")\n",
      ""),
 
@@ -14277,7 +14283,7 @@ DETACH_IDENTITY_MUTATIONS = [
      "    handed_to_me = handed_over if config.wait_port or detach_child else None\n",
      "    handed_to_me = handed_over if config.wait_port else None\n"),
     ("a --detach launch's child is taken for any launch",
-     "    detach_child = _launch_key is not None\n",
+     "    detach_child = _launch_key is not None and not config.wait_port\n",
      "    detach_child = False\n"),
     ("a --detach child whose port is held serves another, or joins the hub there",
      "    elif config.wait_port or detach_child:\n",
@@ -14493,21 +14499,26 @@ BUSY_PORT_CONFIG_MUTATIONS = [
      "    if False:\n"),
 ]
 
-# A ⟳ Restart hands its listening sockets to the replacement, and the port is
-# never free for another program to take.  tests/test_restart_handover.py.
+# A ⟳ Restart hands its port to the replacement, or is called off: the old
+# hub serves until the replacement is ready, stops accepting, and leaves
+# once it proves it serves the same port; a replacement handed no sockets
+# binds the port once the old hub lets it go.  tests/test_restart_handover.py.
 RESTART_HANDOVER_MUTATIONS = [
     ("the restart hands nothing over, and the port is free a moment (the gap)",
-     "        proc = _start_handing_over(child, env, [s for s in _listening if s.fileno() != -1],\n",
-     "        proc = _start_handing_over(child, env, [],\n"),
+     "        proc = _start_handing_over(args, env, [s for s in _listening if s.fileno() != -1],\n",
+     "        proc = _start_handing_over(args, env, [],\n"),
     ("the hand-over names no sockets",
-     '    handed: dict[str, Any] = {"sockets": handles}\n',
+     '    handed: dict[str, Any] = {"sockets": [s.fileno() for s in socks]}\n',
      '    handed: dict[str, Any] = {"sockets": []}\n'),
     ("the sockets are not inherited (Windows)",
      '        info.lpAttributeList = {"handle_list": handles}\n',
      "        info.lpAttributeList = {}\n"),
     ("the sockets are not made inheritable",
-     "    for s in socks:\n        s.set_inheritable(True)\n",
-     "    for s in socks:\n        pass\n"),
+     "    for s in every:\n        s.set_inheritable(True)\n",
+     "    for s in every:\n        pass\n"),
+    ("the control channel is not inherited",
+     "    every = [*socks, *([control] if control is not None else [])]\n",
+     "    every = [*socks]\n"),
     ("sockets that cannot be handed over are not said to be",
      '        log.warning("%s cannot be handed the port\'s sockets (%s)", what, exc)\n',
      '        log.info("%s cannot be handed the port\'s sockets (%s)", what, exc)\n'),
@@ -14520,29 +14531,32 @@ RESTART_HANDOVER_MUTATIONS = [
     ("the spawn without the hand-over still names the sockets",
      "            env.pop(HANDED_SOCKETS_ENV, None)\n",
      ""),
+    ("a replacement whose sockets were refused is started with no control channel",
+     "    handover = ({} if control is None else\n"
+     "                _inherit_sockets(env, (), exiting=exiting, control=control))\n",
+     "    handover = {}\n"),
     ("a spawn that fails either way is said to leave the port unguarded",
-     "    proc = subprocess.Popen(args, env=env, **popen)\n"
+     "    proc = subprocess.Popen(args, env=env, **popen, **handover)\n"
      '    log.warning("%s binds the port again itself, and until it has, the port is "\n'
      '                "unguarded", what)\n',
      '    log.warning("%s binds the port again itself, and until it has, the port is "\n'
      '                "unguarded", what)\n'
-     "    proc = subprocess.Popen(args, env=env, **popen)\n"),
+     "    proc = subprocess.Popen(args, env=env, **popen, **handover)\n"),
     ("the hand-over is left in the environment, for all the replacement starts",
      "    raw = os.environ.pop(HANDED_SOCKETS_ENV, None)\n",
      "    raw = os.environ.get(HANDED_SOCKETS_ENV)\n"),
     ("a restart's hand-over does not say the old hub is exiting",
      '                                   exiting=True, what="restart: the replacement",\n',
      '                                   exiting=False, what="restart: the replacement",\n'),
-    ("the replacement serves while the old hub still does",
-     '        if "from" in handed:\n'
-     '            _await_old_hub(int(handed["from"]), float(handed["started"]), wait_secs)\n',
-     ""),
+    ("a replacement of a hub of before serves while that hub still does",
+     '        if now and "from" in handed:\n',
+     "        if False:\n"),
     ("a hub that has gone, its pid another's, is waited for",
      "        if old.create_time() != started:\n            return\n",
      ""),
-    ("the old hub's completion port is not let go of",
-     "            _let_go_of_completion_port(sock)\n",
-     "            pass\n"),
+    ("the giver's completion port is not let go of",
+     "                _let_go_of_completion_port(sock)\n                break\n",
+     "                break\n"),
     ("a socket still bound to another completion port is taken",
      "        if not create_port(sock.fileno(), trial, 0, 0):\n",
      "        if False:\n"),
@@ -14593,14 +14607,194 @@ RESTART_HANDOVER_MUTATIONS = [
      "    handed_to_me = handed_over if config.wait_port or detach_child else None\n",
      "    handed_to_me = handed_over\n"),
     ("the replacement binds its port though it was handed it",
-     "    if handed:\n        sock = handed[0]\n",
-     "    if False:\n        sock = handed[0]\n"),
+     "    elif handed:\n        sock = handed[0]\n",
+     "    elif False:\n        sock = handed[0]\n"),
     ("the replacement binds [::1] though it was handed it",
      "    sock6 = (handed[1] if handed and handed[1] is not None else\n",
      "    sock6 = (None if handed and handed[1] is not None else\n"),
     ("the hub does not record what it serves, and its restart hands nothing over",
-     "    _listening = (sock, *more_socks)\n",
+     "        _listening = tuple(serving)\n",
      ""),
+    # The old hub's side: _restart_in_place, _Replacement.
+    ("the old hub leaves once the replacement says it is ready, unproved",
+     "        await rep.serves(port, key, _RESTART_SERVE_WAIT)\n",
+     ""),
+    ("the old hub stops accepting before the replacement is ready",
+     "        how = await rep.ready(_RESTART_READY_WAIT)\n"
+     "        stopped = _stop_accepting(let_go=how == \"bind\")\n",
+     "        stopped = _stop_accepting(let_go=False)\n"
+     "        how = await rep.ready(_RESTART_READY_WAIT)\n"),
+    ("the old hub says go before it has stopped accepting, both accepting",
+     "        stopped = _stop_accepting(let_go=how == \"bind\")\n        rep.go()\n",
+     "        rep.go()\n        stopped = _stop_accepting(let_go=how == \"bind\")\n"),
+    ("the old hub lets go of the port its replacement was handed",
+     "        stopped = _stop_accepting(let_go=how == \"bind\")\n",
+     "        stopped = _stop_accepting(let_go=True)\n"),
+    ("the old hub keeps the port a replacement is to bind itself",
+     "        stopped = _stop_accepting(let_go=how == \"bind\")\n",
+     "        stopped = _stop_accepting(let_go=False)\n"),
+    ("a replacement that never proves itself is left running",
+     "        await rep.stop()\n        rep.control.close()\n",
+     "        rep.control.close()\n"),
+    ("a called-off restart that stopped accepting does not accept again",
+     "        trouble = await _accept_again(stopped, port) if stopped is not None else None\n",
+     "        trouble = None\n"),
+    ("the old hub accepts again with the replacement still there",
+     "        await rep.stop()\n        rep.control.close()\n"
+     "        trouble = await _accept_again(stopped, port) if stopped is not None else None\n",
+     "        trouble = await _accept_again(stopped, port) if stopped is not None else None\n"
+     "        await rep.stop()\n        rep.control.close()\n"),
+    ("the old hub does not leave once its replacement serves",
+     "    task = asyncio.create_task(_leave_for_the_replacement(), name=\"restart-leave\")\n",
+     "    task = asyncio.create_task(asyncio.sleep(0), name=\"restart-leave\")\n"),
+    ("what answers on the port is taken for the replacement, proved or not",
+     "            if await asyncio.to_thread(_detached_child_serving, port, key):\n",
+     "            if True:\n"),
+    ("the replacement's launch proof is asked under no key of the restart's",
+     "    env[LAUNCH_KEY_ENV] = key.hex()     # what it proves it holds once it serves\n",
+     ""),
+    ("a failure the replacement says before it is ready is not passed on",
+     "            if \"failed\" in said:\n"
+     "                raise _CalledOff(f\"the new server could not start: {said['failed']}\")\n",
+     ""),
+    ("the replacement's exit is read before what it said, before it is ready",
+     "        while True:\n            left = deadline - time.monotonic()\n",
+     "        while True:\n            if self.proc.poll() is not None:\n"
+     "                raise self._ended(\"it was ready to serve\")\n"
+     "            left = deadline - time.monotonic()\n"),
+    ("a failure the replacement says once told go is not passed on",
+     "            if said and \"failed\" in said:\n"
+     "                raise _CalledOff(f\"the new server could not take port {port}: \"\n"
+     "                                 f\"{said['failed']}\")\n",
+     ""),
+    ("the replacement's exit is read before what it said, once told go",
+     "            # What it said first, as in ready().\n",
+     "            if self.proc.poll() is not None:\n"
+     "                raise self._ended(f\"it served port {port}\")\n"),
+    ("two restarts at once both run",
+     "    if _restart_lock.locked():\n",
+     "    if False:\n"),
+    ("the old hub's tabs are not told it is going",
+     "        await broadcast({\"type\": \"server_restart\", \"reason\": \"Server restarting…\"})\n",
+     "        pass\n"),
+    ("the old hub's leaving erases its loops",
+     "                await rt.bridge.stop(hub_exiting=True)\n            except Exception:\n"
+     "                pass\n    # Time for the restart's answer",
+     "                await rt.bridge.stop(hub_exiting=False)\n            except Exception:\n"
+     "                pass\n    # Time for the restart's answer"),
+    ("the old hub does not exit once it has stopped its sessions",
+     "    asyncio.get_running_loop().call_later(0.5, lambda: os._exit(0))\n\n\n# Every record",
+     "\n\n# Every record"),
+    ("the old hub stays as long as its CLIs take to stop",
+     "    deadline.start()\n",
+     ""),
+    # _stop_accepting, _accept_again.
+    ("the old hub keeps no copy of its sockets to accept on again",
+     "    kept = [] if let_go else [s.dup() for s in _listening if s.fileno() != -1]\n",
+     "    kept = []\n"),
+    ("the old hub goes on accepting beside its replacement",
+     "    for server in servers:\n        server.close()              # and the sockets it serves",
+     "    for server in ():\n        server.close()              # and the sockets it serves"),
+    ("idle HTTP connections stay with the old hub",
+     "            with contextlib.suppress(Exception):\n                conn.shutdown()\n",
+     "            pass\n"),
+    ("the old hub's WebSockets are closed with its HTTP connections",
+     '        if type(conn).__module__.startswith("uvicorn.protocols.http."):\n',
+     "        if True:\n"),
+    ("a socket kept is not freed of the completion port it was served with",
+     "            await asyncio.to_thread(_free_of_completion_ports, socks, 3.0)\n",
+     "            pass\n"),
+    ("a port let go is not bound again",
+     "            four, _port = await asyncio.to_thread(_bind_port, \"0.0.0.0\", port, 5.0)\n"
+     "            six = await asyncio.to_thread(_bind_loopback_v6, port, 5.0)\n"
+     "            socks = [four] + ([six] if six is not None else [])\n",
+     "            socks = []\n"),
+    ("a port taken while it was let go is not said with what holds it",
+     "        return f\"port {port} is held by {_port_holder(port)} now\"\n",
+     "        return \"made up\"\n"),
+    # The replacement's side: _TakeOver, the lifespan, the bridge's gate.
+    ("the replacement serves before the old hub says go",
+     "            said = self.control.receive(_TAKEOVER_GO_WAIT)\n",
+     "            said = {\"go\": True}\n"),
+    ("a replacement told nothing serves all the same",
+     "            self.failed(f\"the old hub did not say go within {_TAKEOVER_GO_WAIT:.0f} s\")\n"
+     "            raise\n",
+     "            said = {\"go\": True}\n"),
+    ("the replacement does not free the old hub's completion port",
+     "                _free_of_completion_ports(self.sockets, wait_secs=3.0)\n",
+     "                pass\n"),
+    ("a replacement that binds the port waits nothing for the old hub to let it go",
+     "                four, _port = _bind_port(\"0.0.0.0\", self.port, wait_secs=5.0)\n",
+     "                four, _port = _bind_port(\"0.0.0.0\", self.port, wait_secs=0.0)\n"),
+    ("a replacement that cannot bind tells the old hub nothing",
+     "            self.failed(f\"port {self.port} is held by {_port_holder(self.port)}\")\n",
+     ""),
+    ("a replacement whose old hub went before go stops",
+     "            _await_old_hub(*self.old, wait_secs=5.0)\n"
+     "            log.warning(\"the old hub went before it said go; taking port %d\", self.port)\n",
+     "            raise OSError(\"the old hub went\")\n"),
+    ("the replacement's control channel is handed on to what it starts",
+     "        sock.set_inheritable(False)     # nothing this hub starts speaks on it\n",
+     ""),
+    ("the replacement does not record what it serves",
+     "        _listening = tuple(self.sockets)\n",
+     ""),
+    ("a replacement that stops does not say why to the old hub",
+     "    if _takeover is not None:\n        _takeover.failed(message)\n",
+     ""),
+    ("the replacement never takes the port in its lifespan",
+     "        await asyncio.to_thread(_takeover.take)\n",
+     ""),
+    ("the replacement waits for no old hub",
+     "    if _takeover is not None:\n        _previous_hub_gone = asyncio.Event()\n",
+     ""),
+    ("the replacement never stops waiting for the old hub",
+     "            loop.call_soon_threadsafe(gone.set)\n",
+     ""),
+    ("the replacement restores loops with the old hub still there",
+     "    asyncio.create_task(_after_the_old_hub(_resurrect_scheduled_wakeups),\n",
+     "    asyncio.create_task(_resurrect_scheduled_wakeups(),\n"),
+    ("the replacement restores usage-limit resumes with the old hub still there",
+     "    asyncio.create_task(_after_the_old_hub(_restore_limit_resumes),\n",
+     "    asyncio.create_task(_restore_limit_resumes(),\n"),
+    ("nothing waits for the old hub",
+     "    await _the_old_hub_gone()\n    return await start()\n",
+     "    return await start()\n"),
+    ("a bridge starts its CLI with the old hub still there",
+     "    br.before_connect = _the_old_hub_gone\n",
+     ""),
+    ("a replacement handed sockets it cannot take is not told so",
+     "        if not now:\n            raise OSError(str(exc)) from None\n",
+     ""),
+    ("a replacement that cannot take its sockets ends in a traceback, the old hub unknowing",
+     "        except OSError as exc:\n"
+     "            _stop_launch(f\"The sockets the old hub handed over could not be taken \"\n",
+     "        except ZeroDivisionError as exc:\n"
+     "            _stop_launch(f\"The sockets the old hub handed over could not be taken \"\n"),
+    ("a replacement handed a control channel takes the port as a replacement of before",
+     "    if config.wait_port and handed_to_me and \"control\" in handed_to_me:\n",
+     "    if False:\n"),
+]
+
+RESTART_HANDOVER_BRIDGE_MUTATIONS = [
+    ("a bridge's connect does not wait for what it is told to",
+     "        if self.before_connect is not None:\n            await self.before_connect()\n",
+     ""),
+]
+
+# The lobby's Restart says when the restart did not happen, in its notice
+# bar, and that this server serves on while the new one starts.
+# tests/lobby_restart.test.js.
+RESTART_LOBBY_MUTATIONS = [
+    ("a restart called off is alerted, not said in the notice bar",
+     "      showNotice(why + detail);\n",
+     "      window.alert(why + detail);\n"),
+    ("the hub's own reason is not said",
+     "      const why = (data && typeof data.error === 'string' && data.error)\n",
+     "      const why = (false)\n"),
+    ("nothing is said while the new server starts",
+     "    if (elNotice) elNotice.classList.remove('hidden');\n    let resp;\n",
+     "    let resp;\n"),
 ]
 
 HOSTNAMES_APP_MUTATIONS = [
@@ -16371,6 +16565,10 @@ TARGETS = {
                         DETACH_IDENTITY_MUTATIONS, "pytest"),
     "restart-handover": ("server.py", "tests/test_restart_handover.py",
                          RESTART_HANDOVER_MUTATIONS, "pytest"),
+    "restart-handover-bridge": ("sdk_bridge.py", "tests/test_restart_handover.py",
+                                RESTART_HANDOVER_BRIDGE_MUTATIONS, "pytest"),
+    "restart-lobby": ("static/lobby.js", "tests/lobby_restart.test.js",
+                      RESTART_LOBBY_MUTATIONS, "node"),
     "busy-port": ("server.py", "tests/test_busy_port.py", BUSY_PORT_MUTATIONS, "pytest"),
     "busy-port-config": ("config.py", "tests/test_busy_port.py",
                          BUSY_PORT_CONFIG_MUTATIONS, "pytest"),

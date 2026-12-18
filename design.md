@@ -172,11 +172,11 @@ would reject hub joins that need none of those packages, later would leave a
 splash listening on a bound socket with a traceback behind it. A ⟳ Restart
 replacement (`--wait-port`), which joins no hub, checks as soon as its log is
 set up, before the session search (which can span every directory and
-account) and before it waits up to 20 s for the old hub to exit (to serve
-the sockets it was handed, §9, or else `_bind_port`'s wait for the port):
-the old hub hands the port over if
-the replacement is still alive ~3 s after starting, so only a check inside
-that window keeps the old hub up when the replacement cannot run.
+account): what it lacks then stops it through `_stop_launch`, which tells
+the old hub, and the old hub, still serving, calls the restart off saying
+so (§9, "A restart never changes the port"). Until 2026-12-18 the old hub
+handed the port over once the replacement had stayed alive ~3 s, and only a
+check inside that window kept it up.
 
 ### Central-hub reuse
 
@@ -7100,8 +7100,8 @@ from it. A known-issues entry of 2026-12-17 said `_bind_port` set no
 `localhost` tries `::1` first, where another program could listen in the
 hub's place and be sent its cookies (Fable review): so the hub also binds
 `[::1]:<port>` for its own use (`_bind_loopback_v6`: `IPV6_V6ONLY`,
-exclusive on Windows; a restart's replacement waits for it as for the IPv4
-one), serves it from the splash on (`_serve_splash_until`'s *more*, served
+exclusive on Windows; a restart hands it over with the IPv4 one, or the
+replacement binds it as it binds that), serves it from the splash on (`_serve_splash_until`'s *more*, served
 with `select`) and hands it to uvicorn beside the IPv4 socket. Where IPv6
 is not to be had it does without; one another program holds already is
 said at startup, as a `SECURITY:` warning naming `127.0.0.1:<port>` to use
@@ -7122,56 +7122,160 @@ loopback with no forwarding header (`_proofs_for`; Fable review): every
 challenger is on this machine, and to an outside one a proof would only
 make its refusal one the log keeps quiet about.
 
-**A restart never lets the port go.** ⟳ Restart (`api_restart`, the one
-in-place restart) hands its replacement the hub's listening sockets, the
-port's and `[::1]`'s (from `_listening`, which `main` sets as it serves;
-`_start_handing_over` starts the replacement, and `_inherit_sockets` does
-the handing): inherited by their handles alone on Windows
-(`STARTUPINFO.lpAttributeList["handle_list"]`, so no other handle goes
-with them) or their descriptors on POSIX (`pass_fds`), and named in
-`ORCH2_HANDED_SOCKETS` with the old hub's pid and start time, which the
-replacement takes out of its environment first thing (`main`), as it does
-`ORCH2_LAUNCH_KEY`. A `--detach` launch hands its headless child the port
-it bound the same way, without the pid: the child serves at once (§10a).
-Only these two take what they were handed (`main`'s `handed_to_me`: the
-replacement's `--wait-port`, the child's launch key, `detach_child`); a
-launch that a variable left in its environment names sockets for binds its
-port as ever. The replacement (`--wait-port`) checks they are
-listening sockets on its port (`_take_handed_sockets`, which wraps and
-checks every one handed, and when any fails closes every one listening on
-the port, so that none is left holding it with nothing to accept on it --
-Opus review: it stopped at the first that failed, leaving the rest open,
-and the hub's own bind of the port then failed), waits up to 20 s
-for the old hub to exit, as it waited for the port before, so that one hub
-serves it at a time (`_await_old_hub`: on POSIX until this process's
-parent is no longer it, which changes as it exits, not when it is reaped,
-and whatever the clock -- psutil's start time there is a boot time each
-process reads, which moves when the clock is stepped (fourth Opus review);
-on Windows by `psutil`, a pid whose start time is another's having gone),
-and serves them, the splash first. On Windows the
-old hub's asyncio proactor tied each to its I/O completion port, and that
-outlives the process: the replacement's proactor then fails every accept
-(WinError 87, checked 2026-12-18), so the association is removed first
-(`_let_go_of_completion_port`: `NtSetInformationFile` with
-FileReplaceCompletionInformation and no port, Windows 8.1 and later), and
-checked removed by a trial port only a free socket can take -- the
-removal fails alike for a socket with no association. The connections
-that arrive meanwhile wait in the socket's backlog. Whatever fails -- the
-old hub holds no socket, the spawn refuses the handle list, the sockets
-are not the port's, the old hub has not exited, the association stays --
-falls back to exiting and binding again, as before, with a warning that the
-port is unguarded until then (`_start_handing_over` starts the new hub
-without the sockets when they cannot be made inheritable or the spawn
-refuses them, for a restart and a `--detach` launch alike; a spawn that
-fails without them too is reported as it failed, and nothing is said
-unguarded). The replacement holds the same secrets as
-before: it reads the token and the sign-in key from their files, and is
-handed the access settings and the sessions' API keys in its environment
-(`_hand_access_over`, `HANDOVER_KEYS_ENV`), which it empties; nothing new
-is handed over but the sockets. (Until 2026-12-18 the old hub exited and
-the replacement bound the port again, retrying for 20 s: between the two,
-another program could take the port and be what tabs reloading after the
-restart, and launches, reached -- known-issues.md.)
+**A restart never changes the port, and never lets it go.** Asked
+2026-12-18: a hub on another port is useless to whoever reaches it from
+elsewhere -- they cannot see the new port, and it is in neither the
+router's port forward nor the firewall's exception -- so a restart done
+over the internet could strand the user. ⟳ Restart (`api_restart`, the one
+in-place restart; `_restart_in_place`) ends with the replacement serving
+the same port, or is called off with the old hub serving it still.
+
+*What is handed.* The old hub hands its replacement the hub's listening
+sockets, the port's and `[::1]`'s (`_listening`, which `main` and
+`_serve_with_uvicorn` set as it serves), and its end of a control channel,
+a connected socket pair (`_Control`: a JSON object a line), through
+`_start_handing_over` and `_inherit_sockets`: inherited by their handles
+alone on Windows (`STARTUPINFO.lpAttributeList["handle_list"]`, so no
+other handle goes with them) or their descriptors on POSIX (`pass_fds`),
+and named in `ORCH2_HANDED_SOCKETS` (`sockets`, `control`, the old hub's
+pid and start time), which the replacement takes out of its environment
+first thing (`main`); and a key of its own in `ORCH2_LAUNCH_KEY`, which it
+proves it holds once it serves, as a `--detach` child does (§10a; a
+replacement holding it is no `--detach` child: `detach_child` is the key
+without `--wait-port`). Only the processes they are for take what they
+were handed (`main`'s `handed_to_me`: the replacement's `--wait-port`, the
+child's launch key); a launch that a variable left in its environment
+names sockets for binds its port as ever.
+
+*The hand-over* (the comment above `_RESTART_READY_WAIT` in `server.py`
+draws it):
+
+1. The replacement (`--wait-port` with a `control` handed: `_TakeOver`,
+   made in `main` as soon as the command line is read) starts up as any
+   hub does -- the pre-flight, the session search, the imports, the app
+   built, uvicorn's config, the lifespan's startup -- accepting nothing:
+   no splash, and the sockets handed only checked
+   (`_take_handed_sockets(now=False)`, which wraps and checks every one,
+   and when any fails closes every one listening on the port and raises:
+   sockets handed that are not the port's stop the replacement through
+   `_stop_launch`, calling the restart off, rather than have it bind the
+   port in a gap of its own). At the end of its lifespan's startup it says
+   it is ready (`_TakeOver.take`, in a thread): `handed`, on the sockets it
+   took, or `bind`, handed none (the spawn refused them).
+2. The old hub, serving all the while (up to `_RESTART_READY_WAIT`, 120 s:
+   the replacement may start slowly on a busy machine; the lobby says the
+   old one serves meanwhile), stops accepting (`_stop_accepting`): it
+   closes uvicorn's asyncio servers, keeping a `dup` of each socket to
+   accept on again -- none for `bind`, which lets the port go -- and
+   closes its idle HTTP connections (and the busy ones once answered:
+   uvicorn's protocol `shutdown`), so that a browser's next request goes
+   to the replacement; its WebSockets stay until it leaves. One process
+   accepts at a time: two accepting on one socket would split the
+   connections, a tab's reconnect landing on the hub about to exit. It
+   says go.
+3. The replacement frees the sockets of the old hub's I/O completion port
+   (Windows: the old hub's proactor tied each to its completion port, and
+   while that stands the replacement's proactor fails every accept,
+   WinError 87, checked 2026-12-18; `_let_go_of_completion_port` removes it
+   with `NtSetInformationFile`, FileReplaceCompletionInformation and no
+   port, Windows 8.1 and later, and checks it removed by a trial port only
+   a free socket can take). An association stays bound until the old
+   hub's loop has finished the accept it cancelled, a turn of its loop
+   (checked), so `_free_of_completion_ports` tries again for up to 3 s.
+   With `bind` it binds the port (`_bind_port`, waiting up to 5 s for the
+   old hub to let it go) and `[::1]`. The lifespan yields, and uvicorn
+   serves the list main handed it (`_TakeOver.sockets`, which `take`
+   fills for `bind`: uvicorn reads it after the lifespan's startup). What
+   arrived since the old hub stopped waits in the socket's backlog.
+4. The old hub asks the port for the replacement's launch proof
+   (`_Replacement.serves`, `_detached_child_serving`, up to
+   `_RESTART_SERVE_WAIT`, 20 s): this hub accepts nothing there now, so
+   what answers proving it holds the key is the replacement, accepting on
+   the port for real. It answers the tab that asked `ok`, and leaves
+   (`_leave_for_the_replacement`): tells its tabs (`server_restart`),
+   stops every session's CLI keeping its loops (`hub_exiting=True`), and
+   exits, within `_RESTART_EXIT_DEADLINE` (30 s, a timer thread) whatever
+   the CLIs do.
+5. The replacement starts no CLI, and restores nothing the old hub kept
+   for its next start -- scheduled loops, usage-limit resumes, a moved
+   session's deletion cut short, the text store's cleaning -- until the old
+   hub has exited (`_previous_hub_gone`, an event its lifespan makes on its
+   own loop and a thread sets once `_await_old_hub` sees the old hub gone:
+   on POSIX until this process's parent is no longer it, whatever the
+   clock; on Windows by `psutil`, a pid whose start time is another's
+   having gone; or after `_OLD_HUB_EXIT_WAIT` all the same). Every bridge
+   waits in `connect` (`SDKBridge.before_connect`, `_the_old_hub_gone`),
+   the restores in `_after_the_old_hub`: the old hub's CLIs may be on the
+   same sessions until it has stopped them, and a tab that reaches the
+   replacement meanwhile sees "connecting".
+
+*Called off.* The replacement exits, says it cannot (`failed`: whatever
+stops its start goes through `_stop_launch`, which tells the old hub --
+sockets handed that are not the port's among them; a port it cannot bind
+is said with what holds it, a completion port it cannot free as it
+failed), or neither says it is
+ready nor proves it serves in time: the old hub stops it by its pid
+(`Popen.kill`, and waits for it to be gone, so that it neither holds the
+port nor accepts on it), accepts again if it had stopped (`_accept_again`:
+the copies it kept, freed of whatever completion port the replacement
+tied them to; or the port bound again), and answers the tab that asked
+with why (`_restart_called_off`: "Restart called off: <why>. This server
+goes on serving port N.", with where the new server's own record is),
+which the lobby shows in its notice bar, as the hub's other notices; the
+log has it too. What a replacement says is read before its exit is
+looked at, so one that says why and stops is reported saying it. A
+second restart asked while one is under way is refused (`_restart_lock`).
+
+*The windows left.* Handed the sockets, none: from the old hub's stop to
+the replacement's first accept nobody accepts, but nothing is refused --
+what arrives waits in the backlog, and the replacement has done all its
+startup before the stop, so the wait is the hand-off itself. On Windows a
+connection whose accept completed in the very turn of the old hub's loop
+that stopped accepting is dropped with the cancel (asyncio closes the
+socket it accepted into): at most one per socket, a moment wide, and a
+tab's reconnect tries again. **The no-sockets fallback** (the old hub
+has none, or the spawn refused them in its handle list; sockets handed
+that the replacement cannot take call the restart off instead, above)
+keeps the control channel, so the old hub lets the port go only once the
+replacement is ready, and the replacement binds it at once: between the
+two another program could take the port, a moment wide. If one does --
+or the replacement does not serve -- the old hub binds the port again
+(waiting up to 5 s) and serves on; if another program holds it by then,
+the old hub keeps its open connections, tabs and sessions, but nothing
+new reaches it, and its answer says so, with what holds the port. A spawn
+that refuses even the control channel alone is reported as it failed, the
+old hub serving on. Nothing ever moves to another port: `_bind_port` binds
+the port asked or raises (§4, "A busy port").
+
+*A replacement of a hub of before.* A hub started by code of before
+2026-12-18 hands the sockets with no control channel, waits ~3 s and
+exits, whatever the replacement does. The replacement (`--wait-port`
+without `control`, `_TakeOver` not made) takes them as before: waits up to
+20 s for the old hub to exit (`_take_handed_sockets(now=True)`), frees
+them of its completion port, and serves them, the splash first; failing
+that, binds the port, waiting 20 s, and if it is still held stops, saying
+what holds it -- never another port. So the first restart onto this code
+works as the last one of the old code did.
+
+The replacement holds the same secrets as before: it reads the token and
+the sign-in key from their files, and is handed the access settings and
+the sessions' API keys in its environment (`_hand_access_over`,
+`HANDOVER_KEYS_ENV`), which it empties, and the password off its command
+line (§9, "The password: best in a file"); what is new is the control
+channel and the launch key, which it takes out of its environment first
+thing, so nothing it starts inherits it, and the control socket is made
+not inheritable as it is taken. (Until 2026-12-18 the old hub exited ~3 s
+after starting the replacement, whatever became of it: a replacement that
+failed after that left no hub, and one that could not take the sockets
+bound the port again and, held, took a port the system picked, which
+nobody knew; before that day the port was free between the two --
+known-issues.md.) Tests: `tests/test_restart_handover.py` (two real
+processes running the hand-over's own code: a restart that works, a
+probe binding the port throughout; one whose replacement never serves,
+one that cannot start, and the no-sockets fallback serving or not; and
+the protocol's steps and their order with the replacement made up),
+`tests/lobby_restart.test.js`; mutation targets `restart-handover`,
+`restart-handover-bridge`, `restart-lobby`.
 
 What remains: a listener that takes the port before a hub's very first
 start gets nothing from a launch, but a browser sent to that port talks
@@ -8306,7 +8410,8 @@ port the system picks, said on the console and in the `--log-file`
 (`launch: port P is busy (held by X), so the hub serves on port N instead`)
 -- and `[::1]`'s beside it, both listening from their bind (§9), and hands
 them to the child it starts (`_inherit_sockets`, as ⟳ Restart hands its replacement its
-sockets, §9, but with no "wait for me to exit": the launch waits for the
+sockets, §9, but with no control channel and no "wait until I stop
+accepting": the launch accepts nothing on them, and waits for the
 child). The child, taking them (`_take_handed_sockets`; only a restart's
 replacement or a child holding a launch key does, never a launch a stray
 variable names sockets for), asks no hub on the port -- what answers there

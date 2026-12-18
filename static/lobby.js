@@ -462,7 +462,9 @@ const Lobby = (() => {
 
   /** Restart the whole server: spawns a fresh process (picking up code
    *  changes), resumes the primary session, and reloads this tab once the
-   *  new server is serving. */
+   *  new server is serving.  This server serves until the new one is ready
+   *  -- which can take a while -- and the hub answers only then: restarting,
+   *  or called off, saying why, this server going on. */
   async function _restartServer() {
     const n = (elRunning && elRunning.children.length) || 0;
     const extra = n > 1
@@ -472,6 +474,10 @@ const Lobby = (() => {
         + 'a fresh one (loading any code changes). Any in-flight turn is lost.' + extra)) return;
     if (elRestart) { elRestart.disabled = true; elRestart.textContent = 'Restarting\u2026'; }
     if (elShutdown) elShutdown.disabled = true;
+    if (elNoticeText) {
+      elNoticeText.textContent = 'Starting the new server\u2026 this one serves until it is ready.';
+    }
+    if (elNotice) elNotice.classList.remove('hidden');
     let resp;
     try {
       resp = await fetch('/api/restart', { method: 'POST' });
@@ -486,13 +492,16 @@ const Lobby = (() => {
     // request never reached the restart (it answered 422 for three weeks),
     // and a hub that stayed up answers the poll at once, which reads as done.
     if (!resp.ok || !data || data.ok !== true) {
-      // Replacement failed to start, or the restart never ran; the server
-      // stayed alive.
+      // Called off -- the new server never proved it serves this port --
+      // refused, or never reached; this server goes on.  Said where the
+      // hub's other notices go.  The hub's own error is a sentence that
+      // says so; anything else did not get that far.
       const detail = data && data.detail
-        ? '\n\n' + (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail))
+        ? ' ' + (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail))
         : '';
-      const why = (data && data.error) || (resp.ok ? 'unknown error' : 'HTTP ' + resp.status);
-      window.alert('Restart failed: ' + why + detail);
+      const why = (data && typeof data.error === 'string' && data.error)
+        || ('Restart failed: ' + (resp.ok ? 'unknown error' : 'HTTP ' + resp.status) + '.');
+      showNotice(why + detail);
       if (elRestart) { elRestart.disabled = false; elRestart.textContent = '\u21bb Restart server'; }
       if (elShutdown) elShutdown.disabled = false;
       return;
