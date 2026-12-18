@@ -12,9 +12,11 @@ sharing.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -266,8 +268,13 @@ def _title_index(tmp_path, monkeypatch):
     path = tmp_path / "titles.json"
     monkeypatch.setattr(session, "_TITLE_INDEX_PATH", path)
     monkeypatch.setattr(session, "_title_index", {"k": {"title": "t"}})
+
+    def flush():
+        session._title_index_dirty = True      # changed since the last flush
+        session.flush_title_index()
+
     monkeypatch.setattr(session, "_title_index_dirty", True)
-    return session.flush_title_index, lambda: _read_json(path) == {"k": {"title": "t"}}
+    return flush, lambda: _read_json(path) == {"k": {"title": "t"}}
 
 
 def _rename_pins(tmp_path, monkeypatch):
@@ -326,6 +333,44 @@ def test_every_file_the_hub_keeps_whole_waits_a_refusal_out(tmp_path, monkeypatc
     refused, _slept = refuse_replace(monkeypatch, 2)
     save()
     assert len(refused) == 2 and saved(), keeper
+
+
+@pytest.mark.parametrize("keeper", list(_KEEPERS))
+def test_two_writes_at_once_each_put_their_own_file_in_place(tmp_path, monkeypatch,
+                                                             keeper):
+    """Another writer -- another hub, another thread -- writing the same
+    file between this write's writing and its rename: each writes a
+    temporary file of its own (file_replace.temp_beside), so neither renames
+    the other's, which could be half-written, nor finds its own gone."""
+    save, saved = _KEEPERS[keeper](tmp_path, monkeypatch)
+    real, failed, between = os.replace, [], []
+
+    def replace(src, dst):
+        if not between:
+            between.append(dst)
+            save()                      # the other writer, start to finish
+        try:
+            real(src, dst)
+        except OSError as exc:
+            failed.append(exc)
+            raise
+
+    monkeypatch.setattr(os, "replace", replace)
+    save()
+    assert between and failed == [] and saved(), keeper
+    assert not list(Path(between[0]).parent.glob("*.tmp")), keeper
+
+
+@pytest.mark.parametrize("keeper", list(_KEEPERS))
+def test_a_write_given_up_on_leaves_nothing_beside_the_file(tmp_path, monkeypatch,
+                                                            keeper):
+    """Its temporary file's name is its own, so nothing else would remove it."""
+    save, _saved = _KEEPERS[keeper](tmp_path, monkeypatch)
+    refused, _slept = refuse_replace(monkeypatch, 10 ** 6,
+                                     lambda: OSError(None, "Incorrect function", None, 1))
+    with contextlib.suppress(OSError):          # the copy says so; the rest swallow it
+        save()
+    assert refused and not list(Path(refused[0]).parent.glob("*.tmp")), keeper
 
 
 @WINDOWS_ONLY

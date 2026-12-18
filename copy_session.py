@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from account import hub_account
-from file_replace import replace_retrying
+from file_replace import replace_retrying, temp_beside
 
 # Title prefix that tells tray_minimizer to leave this window visible (never
 # minimize it to the tray).  Must match tray_minimizer.NO_HIDE_TITLE_PREFIX.
@@ -343,7 +343,7 @@ def copy_session_file(src_jsonl: Path, dest_jsonl: Path, new_id: str, *,
         shutil.copy2(src_jsonl, dest_jsonl)
         return
 
-    tmp = dest_jsonl.with_name(dest_jsonl.name + ".tmp")
+    tmp = temp_beside(dest_jsonl)
     try:
         # newline="": the CLI writes and appends LF, and a text-mode write on
         # Windows would make every copied record CRLF.

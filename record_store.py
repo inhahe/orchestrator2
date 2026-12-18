@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from file_replace import open_retrying, replace_retrying
+from file_replace import discard, open_retrying, replace_retrying, temp_beside
 
 
 def _sanitize(s: str) -> str:
@@ -66,15 +66,15 @@ class RecordStore:
         any.  ``cwd``, ``session_id`` and ``saved_at`` are added.  Failures
         are swallowed: keeping a record must never break what it records."""
         path = self.path_for(cwd, session_id)
+        tmp = temp_beside(path)
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_name(path.name + ".tmp")
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({**fields, "cwd": cwd, "session_id": session_id,
                            "saved_at": time.time()}, f)
             replace_retrying(tmp, path)
         except OSError:
-            pass
+            discard(tmp)
 
     def load(self, cwd: str, session_id: str | None) -> dict | None:
         """The record for *session_id* in *cwd*, if there is a valid one.

@@ -20,20 +20,25 @@ from the table as it first read it, so another hub's pin reaches it at its
 own next rename or start. design.md §8a; `tests/test_session_titles.py`;
 mutation target `pins`.
 
-## Files every hub shares are written through one fixed temporary name — OPEN (2026-12-18)
+## Files every hub shares were written through one fixed temporary name — FIXED (2026-12-18)
 
 Found with the entry above. The rename pins, the title index and the
 integrity index (`~/.orchestrator2_*.json`, one file for every hub of the
-user's) are each written to `<name>.tmp` beside the file and renamed over
-it (`_save_rename_pins`, `flush_title_index`, `_save_integrity_index`), and
-so are a record store's records (`RecordStore.save`: two hubs on one
-account). Two writers at once write into the one temporary file, and one
-can rename the other's half-written file into place -- a pin table cut off
-mid-JSON is read as empty (`ValueError`), and the next pin saves over the
-rest. `session._save_session_record` met the same race and writes a
-temporary file of its own per write. **Fix:** the same there -- a name of
-the writer's own (`f"{path.name}.{uuid4().hex}.tmp"`), removed if the write
-fails -- with a test of two writers at once.
+user's) were each written to `<name>.tmp` beside the file and renamed over
+it, and so were a record store's records (two hubs on one account), the
+queue, background tasks and a session's copy. Two writers at once wrote
+into the one temporary file: one renamed the other's into place, perhaps
+half-written -- a pin table cut off mid-JSON is read as empty, and the next
+pin saves over the rest -- and the other's rename found nothing, so its
+write was lost. `session._save_session_record` had met the same race and
+wrote a file of its own per write.
+
+Now every one of them writes a temporary file of that write's own
+(`file_replace.temp_beside`) and removes it if the write fails
+(`discard`), which a fixed name had made unnecessary. design.md §3
+`file_replace.py`; `tests/test_file_replace.py` (each keeper, with another
+writer between its write and its rename, and given up on); mutation
+targets `file-replace`, `-session`, `-store`, `-copy`, `cost-session`.
 
 ## A file kept whole that another process held for a moment was read as none -- a wakeup, a usage-limit resume, a key, an index — FIXED (2026-12-18)
 

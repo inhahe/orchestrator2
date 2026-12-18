@@ -9398,7 +9398,9 @@ COST_SESSION_MUTATIONS = [
      '    if not isinstance(data, dict) or data.get("session_id") != session_id:\n'),
 
     ("two writes at once share one temporary file",
-     '    tmp = path.with_name(f"{path.name}.{uuid_mod.uuid4().hex}.tmp")\n',
+     "    path = _session_record_file(kind, session_id, config_dir)\n"
+     "    tmp = temp_beside(path)\n",
+     "    path = _session_record_file(kind, session_id, config_dir)\n"
      '    tmp = path.with_name(path.name + ".tmp")\n'),
 
     ("another session's saved total is taken for this one's",
@@ -14440,6 +14442,12 @@ FILE_REPLACE_MUTATIONS = [
     ("a refused read is not tried again",
      "    return _retrying(open, file, mode, **kwargs)\n",
      "    return open(file, mode, **kwargs)\n"),
+    ("two writes at once share one temporary file",
+     '    return path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")\n',
+     '    return path.with_name(path.name + ".tmp")\n'),
+    ("a failed write's temporary file is left beside the file",
+     "        tmp.unlink(missing_ok=True)\n",
+     "        pass\n"),
 ]
 
 FILE_REPLACE_SESSION_MUTATIONS = [
@@ -14462,6 +14470,27 @@ FILE_REPLACE_SESSION_MUTATIONS = [
     ("the integrity index's rename is not tried again",
      "        replace_retrying(tmp, _INTEGRITY_INDEX_PATH)\n",
      "        os.replace(tmp, _INTEGRITY_INDEX_PATH)\n"),
+    ("the queue's writes at once share one temporary file",
+     "    lst = [str(x) for x in items]\n    tmp = temp_beside(path)\n",
+     '    lst = [str(x) for x in items]\n    tmp = path.with_name(path.name + ".tmp")\n'),
+    ("the background tasks' writes at once share one temporary file",
+     "    items = bg_task_items(tasks)\n    tmp = temp_beside(path)\n",
+     '    items = bg_task_items(tasks)\n    tmp = path.with_name(path.name + ".tmp")\n'),
+    ("the title index's writes at once share one temporary file",
+     "    tmp = temp_beside(_TITLE_INDEX_PATH)\n",
+     '    tmp = _TITLE_INDEX_PATH.with_suffix(".tmp")\n'),
+    ("the title index's failed write is left beside it",
+     "        discard(tmp)\n        # Couldn't persist",
+     "        # Couldn't persist"),
+    ("the rename pins' writes at once share one temporary file",
+     "    tmp = temp_beside(_RENAME_PIN_PATH)\n",
+     '    tmp = _RENAME_PIN_PATH.with_suffix(".tmp")\n'),
+    ("the integrity index's writes at once share one temporary file",
+     "    tmp = temp_beside(_INTEGRITY_INDEX_PATH)\n",
+     '    tmp = _INTEGRITY_INDEX_PATH.with_suffix(".tmp")\n'),
+    ("the integrity index's failed write is left beside it",
+     "    except Exception:\n        discard(tmp)\n",
+     "    except Exception:\n        pass\n"),
     ("the queue's read is not tried again",
      "    path = queue_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
      '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
@@ -14487,6 +14516,12 @@ FILE_REPLACE_STORE_MUTATIONS = [
     ("a record store's rename is not tried again",
      "            replace_retrying(tmp, path)\n",
      "            __import__(\"os\").replace(tmp, path)\n"),
+    ("a record store's writes at once share one temporary file",
+     "        tmp = temp_beside(path)\n",
+     '        tmp = path.with_name(path.name + ".tmp")\n'),
+    ("a record store's failed write is left beside the record",
+     "        except OSError:\n            discard(tmp)\n",
+     "        except OSError:\n            pass\n"),
     ("a record store's read is not tried again, and a wakeup or a resume is "
      "dropped",
      '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
@@ -14494,6 +14529,9 @@ FILE_REPLACE_STORE_MUTATIONS = [
 ]
 
 FILE_REPLACE_COPY_MUTATIONS = [
+    ("a session copy's writes at once share one temporary file",
+     "    tmp = temp_beside(dest_jsonl)\n",
+     '    tmp = dest_jsonl.with_name(dest_jsonl.name + ".tmp")\n'),
     ("a session copy's rename is not tried again",
      "        replace_retrying(tmp, dest_jsonl)\n",
      "        os.replace(tmp, dest_jsonl)\n"),

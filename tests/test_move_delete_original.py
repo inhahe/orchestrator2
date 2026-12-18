@@ -216,7 +216,7 @@ def test_a_failed_copy_leaves_nothing_behind(sess, monkeypatch):
 
     assert not sess["dest"].exists()
     assert not sess["new_folder"].exists()
-    assert not sess["dest"].with_name(sess["dest"].name + ".tmp").exists()
+    assert not list(sess["dest"].parent.glob(sess["dest"].name + "*.tmp"))
     assert not (sess["dst_cfg"] / "file-history" / NEW).exists()
 
 

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import open_retrying, replace_retrying
+from file_replace import discard, open_retrying, replace_retrying, temp_beside
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -206,6 +206,7 @@ def save_persisted_queue(cwd: str, items: Any,
         return
     path = queue_file_for_cwd(cwd, session_id, config_dir)
     lst = [str(x) for x in items]
+    tmp = temp_beside(path)
     try:
         if not lst:
             try:
@@ -214,13 +215,12 @@ def save_persisted_queue(cwd: str, items: Any,
                 pass
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"cwd": cwd, "session_id": session_id,
                        "queue": lst, "saved_at": time.time()}, f)
         replace_retrying(tmp, path)
     except OSError:
-        pass
+        discard(tmp)
 
 
 # ---------------------------------------------------------------------------
@@ -318,6 +318,7 @@ def save_persisted_bg_tasks(cwd: str, tasks: Any,
         return
     path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)
     items = bg_task_items(tasks)
+    tmp = temp_beside(path)
     try:
         if not items:
             try:
@@ -326,13 +327,12 @@ def save_persisted_bg_tasks(cwd: str, tasks: Any,
                 pass
             return
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_name(path.name + ".tmp")
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"cwd": cwd, "session_id": session_id,
                        "tasks": items, "saved_at": time.time()}, f)
         replace_retrying(tmp, path)
     except OSError:
-        pass
+        discard(tmp)
 
 
 def load_persisted_bg_tasks(cwd: str, session_id: str | None = None, *,
@@ -1046,12 +1046,13 @@ def flush_title_index() -> None:
             return
         snapshot = dict(_title_index)
         _title_index_dirty = False
+    tmp = temp_beside(_TITLE_INDEX_PATH)
     try:
-        tmp = _TITLE_INDEX_PATH.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as f:
             json.dump(snapshot, f)
         replace_retrying(tmp, _TITLE_INDEX_PATH)
     except OSError:
+        discard(tmp)
         # Couldn't persist — keep the in-memory index; retry on next flush.
         with _title_index_lock:
             _title_index_dirty = True
@@ -1171,13 +1172,13 @@ def _save_rename_pins(pins: dict[str, dict[str, Any]]) -> None:
     — this file is the only record of a user's rename, so it is written through
     immediately rather than batched behind a dirty flag.
     """
+    tmp = temp_beside(_RENAME_PIN_PATH)
     try:
-        tmp = _RENAME_PIN_PATH.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as f:
             json.dump(pins, f, indent=1)
         replace_retrying(tmp, _RENAME_PIN_PATH)
     except OSError:
-        pass
+        discard(tmp)
 
 
 def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
@@ -1576,14 +1577,13 @@ def _save_session_record(kind: str, session_id: str, record: dict[str, Any],
     """Keep *record* as the hub's *kind* record of *session_id*.
 
     Written whole and replaced atomically, through a temporary file of the
-    writer's own: two writes at once (threads, or two hubs on one session)
-    must not write into one file, or one can rename the other's half-written
-    one into place.  A rename refused while a reader has the file open
+    writer's own (file_replace.temp_beside): two writes at once (threads, or
+    two hubs on one session) must not write into one file.  A rename refused while a reader has the file open
     (Windows) is tried again, as a refused read is (``_load_session_record``).
     Failures are swallowed: keeping a record must never break a turn.
     """
     path = _session_record_file(kind, session_id, config_dir)
-    tmp = path.with_name(f"{path.name}.{uuid_mod.uuid4().hex}.tmp")
+    tmp = temp_beside(path)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(tmp, "w", encoding="utf-8") as f:
@@ -1591,10 +1591,7 @@ def _save_session_record(kind: str, session_id: str, record: dict[str, Any],
                        "saved_at": time.time()}, f)
         replace_retrying(tmp, path)
     except OSError:
-        try:
-            tmp.unlink(missing_ok=True)
-        except OSError:
-            pass
+        discard(tmp)
 
 
 # --- A session /move copied elsewhere and left in place ---------------------
@@ -2220,13 +2217,13 @@ def _load_integrity_index() -> dict[str, Any]:
 
 
 def _save_integrity_index(index: dict[str, Any]) -> None:
+    tmp = temp_beside(_INTEGRITY_INDEX_PATH)
     try:
-        tmp = _INTEGRITY_INDEX_PATH.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as f:
             json.dump(index, f)
         replace_retrying(tmp, _INTEGRITY_INDEX_PATH)
     except Exception:
-        pass
+        discard(tmp)
 
 
 def find_nul_hole(path: Path, start: int = 0) -> int | None:

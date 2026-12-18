@@ -2,9 +2,9 @@
 as Windows allows.
 
 Every file the hub keeps whole -- a secret, a record, the queue, an index, a
-copied transcript -- is written to a temporary file beside it and renamed
-over it, so that a reader finds the old file or the new one, never half of
-one.  Windows refuses that rename while another process holds either file
+copied transcript -- is written to a temporary file beside it, of that
+write's own (``temp_beside``), and renamed over it, so that a reader finds
+the old file or the new one, never half of one.  Windows refuses that rename while another process holds either file
 open without sharing its deletion: a virus scanner reading the file just
 written, another hub reading the record, a CLI reading a transcript.  The
 refusal passes once that process lets go, a moment later; ``os.replace``
@@ -21,11 +21,14 @@ hub knows.  ``open_retrying`` waits that out.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import errno
 import os
 import stat
 import sys
 import time
+import uuid
+from pathlib import Path
 from typing import IO, Any, Callable, TypeVar
 
 #: How often, and how far apart, a refused rename or read is tried while
@@ -92,6 +95,21 @@ def _retrying(op: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
                 raise
             time.sleep(_WAIT_S)
     return op(*args, **kwargs)          # the last try: what it raises is raised
+
+
+def temp_beside(path: Path) -> Path:
+    """Where to write the file that is to replace *path*: beside it, under a
+    name of this write's own.  Two writers at once -- two hubs of the user's,
+    two threads -- must not write into one temporary file, or one renames the
+    other's into place half-written, and the other's rename finds nothing."""
+    return path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+
+
+def discard(tmp: Path) -> None:
+    """Remove *tmp*, a temporary file a failed write left (``temp_beside``),
+    if it can: its name is that write's alone, so nothing else would."""
+    with contextlib.suppress(OSError):
+        tmp.unlink(missing_ok=True)
 
 
 def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
