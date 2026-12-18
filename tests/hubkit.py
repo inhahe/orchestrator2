@@ -78,16 +78,64 @@ def one_session_hub(bridge=None):
 STAND_IN_TOKEN = b"\x05" * 32
 
 
+class StandInConnection:
+    """A connection to a stood-in hub, as ``server._local_connection`` makes
+    one: each request sent on it is answered by *answer(req, timeout)*, and
+    put in *sent* with this connection's *number*.  With *kept* answers
+    given, the hub closes it, as one that does not keep connections alive
+    does: a request after that is sent nowhere (``ConnectionNotKept``)."""
+
+    def __init__(self, port, timeout, answer, sent, number, kept=None):
+        self.port, self.timeout, self.number = port, timeout, number
+        self._answer, self._sent, self._kept = answer, sent, kept
+        self._answered = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        self.close()
+
+    def close(self):
+        pass
+
+    def open(self, req):
+        import server
+        if self._kept is not None and self._answered >= self._kept:
+            raise server.ConnectionNotKept(self.port)
+        self._sent.append((self.number, req))
+        self._answered += 1
+        return self._answer(req, self.timeout)
+
+
+def answer_on_connections(monkeypatch, answer, *, kept=None):
+    """Answer every request the hub sends a hub with *answer(req, timeout)*,
+    which returns the response or raises urllib's HTTPError, on connections
+    that each close after *kept* answers (None: never).  What was sent, as
+    (the connection's number, counting from 1, the request)."""
+    import server
+
+    sent, made = [], []
+
+    def connection(port, timeout=None):
+        made.append(port)
+        return StandInConnection(port, timeout, answer, sent, len(made), kept)
+
+    monkeypatch.setattr(server, "_local_connection", connection)
+    return sent
+
+
 def stand_in_hub(monkeypatch, answer, *, token=STAND_IN_TOKEN):
     """Stand *answer* in for the hub on this machine's port: what the hub's
-    own requests to a hub get (``server._local_urlopen``).  Like a hub, it
+    own requests to a hub get (answer_on_connections).  Like a hub, it
     answers each challenge with proof that it holds the local token
     (``server._local_proof``), which is kept where this user's is
     (``session.local_token_path``) for the launch to check it against: a
     launch sends nothing to a listener that proves nothing.
 
     *answer(req, timeout)* returns the response, or raises urllib's
-    HTTPError, as ``urlopen`` does."""
+    HTTPError, as ``urlopen`` does.  What was sent, as answer_on_connections
+    gives it."""
     import urllib.error
     from urllib.parse import urlsplit
 
@@ -96,7 +144,7 @@ def stand_in_hub(monkeypatch, answer, *, token=STAND_IN_TOKEN):
 
     server._write_secret(session.local_token_path(), token, replace=True)
 
-    def urlopen(req, timeout=None):
+    def proved(req, timeout=None):
         nonce = {k.lower(): v for k, v in req.header_items()}.get(
             server.LOCAL_CHALLENGE_HEADER.lower())
         proof = ({server.LOCAL_PROOF_HEADER: server._local_proof(
@@ -109,4 +157,4 @@ def stand_in_hub(monkeypatch, answer, *, token=STAND_IN_TOKEN):
         resp.headers = {**dict(getattr(resp, "headers", None) or {}), **proof}
         return resp
 
-    monkeypatch.setattr(server, "_local_urlopen", urlopen)
+    return answer_on_connections(monkeypatch, proved)

@@ -42,7 +42,7 @@ it. design.md §9, "Every hub holds the local token" and "A launch sends
 nothing to a hub that has not proved it holds the token";
 `tests/test_proxy_trust.py`; mutation target `proxy-server`.
 
-## The local token is a bearer secret, sent on a connection the proof does not cover — OPEN, needs the user's decision (2026-12-17)
+## The local token is a bearer secret, sent on a connection the proof does not cover — FIXED: one connection for the proof and the request, the user's choice (2026-12-17, 2026-12-18)
 
 Found by the Opus review of the batch that made every hub prove itself.
 `_hub_urlopen` checks the hub's proof on the challenge's connection, then
@@ -63,6 +63,19 @@ proof-of-possession -- the hub's refusal carries a nonce of its own, and the
 launch answers with an HMAC of it rather than the token -- which changes
 what an older launch can show a newer hub under `off`. Either is a change to
 the hub-to-launch protocol the user would choose.
+
+The user chose the first (2026-12-18). Every request of the hub's to a hub
+-- a launch's probe and session, a peer's question, a `--detach` launch's
+of its child -- goes on one `_LocalConnection` (`http.client`, HTTP/1.1),
+and what follows the challenge goes on the challenge's own connection or
+nowhere: one the listener closed after its answer is not opened again
+(`ConnectionNotKept`), and the launch stops, saying so. Nothing else in the
+protocol changed: the headers, the proof and the token are as they were,
+and a hub of the last version already kept the connection. design.md §9,
+"What follows the proof goes on the proof's own connection";
+`tests/test_proxy_trust.py` (stand-ins that number their connections, a
+real HTTP/1.1 listener that keeps or closes it, and uvicorn with the
+middleware under `off` and `on`); mutation target `proxy-server`.
 
 ## A program that takes the hub's port while no hub holds it is talked to by the browser — OPEN, needs the user's decision (2026-12-17)
 

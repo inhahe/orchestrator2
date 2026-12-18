@@ -41,7 +41,8 @@ Targets:
    config/   says which addresses pass at all, and under off the hub's
    commands/ own launches show the local token; every hub proves it holds
    session   that token before its launches and peers send it anything,
-             and its port is its alone
+             and that only on the connection it proved itself on; and
+             its port is its alone
   crosssite- server.py x test_cross_site.py
    server    another site's page is refused, from any address, with any
              credential; a link from it opens the page, not a session
@@ -2071,8 +2072,8 @@ FOREIGN_MUTATIONS = [
      '        with _hub_urlopen(port, "/api/running", timeout=None) as resp:'),
 
     ("the probe leaves the machine",
-     '    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",\n',
-     '    req = urllib.request.Request(f"http://0.0.0.0:{port}{path}",\n'),
+     '    req = urllib.request.Request(f"http://127.0.0.1:{conn.port}{path}",\n',
+     '    req = urllib.request.Request(f"http://0.0.0.0:{conn.port}{path}",\n'),
     ("a promoted session is not flagged, so it looks locally attachable",
      '        "foreign": True,',
      '        "foreign": False,'),
@@ -13385,15 +13386,12 @@ PROXY_SERVER_MUTATIONS = [
      '            proof, _local_proof(token, nonce, "127.0.0.1", port).encode("ascii")):\n',
      "    if token:\n"),
     ("a listener that proves nothing is taken at its word, as under on before",
-     "    if token is None:\n"
-     "        whoami = _what_answered(answer, failed)\n"
-     "        with contextlib.suppress(Exception):\n"
-     "            answer.close()\n"
-     "        raise HubNotProved(port, whoami)\n",
-     "    if token is None:\n"
-     "        if failed:\n"
-     "            raise answer\n"
-     '        token = b""\n'),
+     "        if token is None:\n"
+     "            raise HubNotProved(port, _what_answered(answer, failed))\n",
+     "        if token is None:\n"
+     "            if failed:\n"
+     "                raise answer\n"
+     '            token = b""\n'),
     ("a hub proves itself only on its refusals, as before",
      "            for header in proof:\n"
      "                send = _with_header(send, *header)\n",
@@ -13444,13 +13442,16 @@ PROXY_SERVER_MUTATIONS = [
      '    return data if isinstance(data, dict) and data.get("app") == "orchestrator2" else None\n',
      "    return data if isinstance(data, dict) else None\n"),
     ("the token goes to a hub that lets this machine in, with every POST",
-     "                 **({LOCAL_TOKEN_HEADER: token.hex()} if refused else {})}),\n",
-     "                 **{LOCAL_TOKEN_HEADER: token.hex()}}),\n"),
+     "                     **({LOCAL_TOKEN_HEADER: token.hex()} if refused else {})}))\n",
+     "                     **{LOCAL_TOKEN_HEADER: token.hex()}}))\n"),
     ("a proved hub that fails otherwise is asked again, with the token",
-     "    refused = failed and _a_hub_refused(answer)\n"
-     "    if failed and not refused:\n"
-     "        raise answer\n",
-     "    refused = failed\n"),
+     "        refused = failed and _a_hub_refused(answer)\n"
+     "        if failed and not refused:\n"
+     "            raise answer\n",
+     "        refused = failed\n"),
+    ("the hub's requests leave the machine",
+     '        self._http = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)\n',
+     '        self._http = http.client.HTTPConnection("0.0.0.0", port, timeout=timeout)\n'),
     ("a program may bind the hub's port beside it (Windows)",
      '        if sys.platform == "win32":\n'
      "            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)"
@@ -13491,32 +13492,63 @@ PROXY_SERVER_MUTATIONS = [
      "                    self._refusals.note(scope, client_ip,\n"
      "                                        self._disabled_reason + why_too)\n"),
     ("the body goes with the challenge, before any proof",
-     "    answer, failed, nonce = _challenge(\n"
-     '        port, path if data is None else "/api/whoami", timeout=timeout, headers=headers)\n',
-     "    answer, failed, nonce = _challenge(port, path, timeout=timeout, headers=headers)\n"
-     "    if data is not None:\n"
-     "        _local_urlopen(__import__('urllib.request').request.Request(\n"
-     '            f"http://127.0.0.1:{port}{path}", data=data, method="POST"), timeout=timeout)\n'),
+     "        answer, failed, nonce = _challenge(\n"
+     '            conn, path if data is None else "/api/whoami", headers=headers)\n',
+     "        if data is not None:\n"
+     "            conn.open(urllib.request.Request(\n"
+     '                f"http://127.0.0.1:{port}{path}", data=data, method="POST"))\n'
+     "        answer, failed, nonce = _challenge(conn, path, headers=headers)\n"),
     ("a launch's probe asks for no proof and shows no token",
      '            with _hub_urlopen(port, "/api/whoami", timeout=2.0) as resp:\n',
-     '            with _local_urlopen(__import__("urllib.request").request.Request(\n'
-     '                    f"http://127.0.0.1:{port}/api/whoami"), timeout=2.0) as resp:\n'),
+     '            with _local_connection(port, 2.0).open(__import__("urllib.request").request.Request(\n'
+     '                    f"http://127.0.0.1:{port}/api/whoami")) as resp:\n'),
     ("a peer's question asks for no proof and shows no token",
      '        with _hub_urlopen(port, "/api/running", timeout=_HUB_PROBE_TIMEOUT) as resp:\n',
-     '        with _local_urlopen(__import__("urllib.request").request.Request(\n'
-     '                f"http://127.0.0.1:{port}/api/running"), timeout=_HUB_PROBE_TIMEOUT) as resp:\n'),
+     '        with _local_connection(port, _HUB_PROBE_TIMEOUT).open(__import__("urllib.request").request.Request(\n'
+     '                f"http://127.0.0.1:{port}/api/running")) as resp:\n'),
     ("a launch's session asks for no proof and shows no token",
      '        with _hub_urlopen(port, "/api/session/launch", data=payload, timeout=60,\n'
      '                          headers={"Content-Type": "application/json"}) as resp:\n',
-     '        with _local_urlopen(__import__("urllib.request").request.Request(\n'
+     '        with _local_connection(port, 60).open(__import__("urllib.request").request.Request(\n'
      '                f"http://127.0.0.1:{port}/api/session/launch", data=payload,\n'
-     '                headers={"Content-Type": "application/json"}), timeout=60) as resp:\n'),
+     '                headers={"Content-Type": "application/json"})) as resp:\n'),
     ("the hub's requests go through the proxy the system names",
-     "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)\n",
-     "    opener = urllib.request.build_opener(_NoRedirect)\n"),
+     "            self._http.request(req.get_method(), req.selector, body=req.data,\n"
+     "                               headers=dict(req.header_items()))\n"
+     "            resp = self._http.getresponse()\n",
+     '            resp = __import__("urllib.request").request.urlopen(req, timeout=5)\n'),
     ("the hub's requests follow a redirect",
-     "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)\n",
-     "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"),
+     "            self._http.request(req.get_method(), req.selector, body=req.data,\n"
+     "                               headers=dict(req.header_items()))\n"
+     "            resp = self._http.getresponse()\n",
+     '            _u = __import__("urllib.request").request\n'
+     "            resp = _u.build_opener(_u.ProxyHandler({})).open(req, timeout=5)\n"),
+    ("the request after the proof goes on a new connection (the gap of 2026-12-17)",
+     "        return conn.open(urllib.request.Request(\n",
+     "        return _local_connection(port, timeout).open(urllib.request.Request(\n"),
+    ("a connection the hub let go of is opened again for what follows",
+     "        elif self._http.sock is not self._sock:\n"
+     "            # http.client let it go (the answer said Connection: close), and\n"
+     "            # would open another for this request.\n"
+     "            raise ConnectionNotKept(self.port)\n",
+     ""),
+    ("a connection that broke is taken for no answer, not for one not kept",
+     "            if first:\n                raise\n            raise ConnectionNotKept(self.port) from exc\n",
+     "            raise\n"),
+    ("a launch whose hub did not keep the connection starts a hub of its own",
+     "    except ConnectionNotKept as exc:\n"
+     "        raise LaunchRefused(_not_kept_message(port)) from exc\n"
+     "    except Exception as exc:\n"
+     '        log.warning("hub session launch failed: %s", exc)\n',
+     "    except Exception as exc:\n"
+     '        log.warning("hub session launch failed: %s", exc)\n'),
+    ("a launch whose hub did not keep the connection takes it for no hub",
+     "        except ConnectionNotKept as exc:\n"
+     "            raise LaunchRefused(_not_kept_message(port)) from exc\n",
+     ""),
+    ("a peer that did not keep the connection is not said",
+     '        log.warning("hub probe on port %s: %s", port, exc)\n',
+     '        log.debug("hub probe on port %s: %s", port, exc)\n'),
     ("a hub that refuses the launch leaves it to start one of its own",
      "            if _a_hub_refused(exc):\n",
      "            if False:\n"),

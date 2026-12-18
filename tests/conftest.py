@@ -97,18 +97,19 @@ def _no_hub_built_before(monkeypatch):
 def _no_real_hub(monkeypatch):
     """No test reaches a hub on this machine -- the developer's own, on
     8420, among them -- unless it stands one in: the hub's requests to a
-    hub (_probe_hub, _launch_into_hub, _probe_hub_running) all go through
-    server._local_urlopen, which here refuses.  Test modules are imported at
-    collection, so server is loaded by now if any test uses it."""
+    hub (_probe_hub, _launch_into_hub, _probe_hub_running,
+    _detached_child_serving) all go on a server._local_connection, which
+    here refuses.  Test modules are imported at collection, so server is
+    loaded by now if any test uses it."""
     server = sys.modules.get("server")
     if server is None:
         return
     import urllib.error
 
-    def no_hub(req, timeout=None):
+    def no_hub(port, timeout=None):
         raise urllib.error.URLError("the suite reaches no hub on this machine")
 
-    monkeypatch.setattr(server, "_local_urlopen", no_hub)
+    monkeypatch.setattr(server, "_local_connection", no_hub)
 
 
 _SUITE_ACCOUNT = os.environ.get("CLAUDE_CONFIG_DIR")

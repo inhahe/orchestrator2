@@ -415,7 +415,9 @@ a token in `~/.claude/orchestrator2/local-token`, readable by your user alone
 launch that joins a hub, and a hub asking another which sessions it runs,
 first asks the hub to prove it holds the same token, and sends it nothing
 until it does -- not the launch's `ANTHROPIC_API_KEY`, nor its
-`--initial-prompt`. So on a machine other people use, a program of theirs
+`--initial-prompt` -- and then only on the connection the hub proved itself
+on, so a hub that exits in between, its port taken by another program,
+leaves that program nothing. So on a machine other people use, a program of theirs
 that took port 8420 gets nothing from your launches: if it answers like a
 hub, the launch stops and says so; if it doesn't, the launch starts a hub of
 its own on a free port. A hub started by an older orchestrator2 can't prove

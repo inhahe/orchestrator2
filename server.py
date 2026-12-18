@@ -1089,8 +1089,9 @@ def _probe_hub_running(port: int) -> dict[str, Any] | None:
     Loopback only, and only of a hub that proves it is this user's
     (_hub_urlopen): another user's program on the port could say anything
     of the sessions it runs, and the lobby would offer to send a tab there.
-    ``urllib`` rather than a new dependency: one tiny GET against 127.0.0.1
-    does not justify pulling in an HTTP client.
+    The standard library's ``http.client`` (_LocalConnection) rather than a
+    new dependency: one tiny GET against 127.0.0.1 does not justify pulling
+    in an HTTP client.
     """
     now = time.monotonic()
     hit = _hub_probe_cache.get(port)
@@ -1105,6 +1106,10 @@ def _probe_hub_running(port: int) -> dict[str, Any] | None:
             body = json.loads(resp.read().decode("utf-8", "replace"))
         result = {m["session_id"]: m for m in body.get("running", [])
                   if isinstance(m, dict) and m.get("session_id")}
+    except ConnectionNotKept as exc:
+        # A peer that proved itself and dropped the connection: not the
+        # usual noise of a peer coming or going, and its question unasked.
+        log.warning("hub probe on port %s: %s", port, exc)
     except Exception as exc:
         # Expected whenever a peer is starting, stopping, wedged, or simply is
         # not one of ours — debug, not warning, or the log fills with noise
@@ -5053,21 +5058,117 @@ def _launch_headers(nonce: bytes, host: Any, port: int) -> list[tuple[bytes, byt
                     _browser_host.encode("ascii"))]
 
 
-def _local_urlopen(req: Any, timeout: float) -> Any:
-    """urllib's ``urlopen`` for a request to a hub on this machine, past any
-    proxy the environment or the system names (urllib would send
-    ``127.0.0.1`` to a system proxy, and the request's API key and local
-    token with it), and following no redirect: a hub sends none, and
-    whatever holds the port must not send the request elsewhere.  Raises
-    what ``urlopen`` raises (a redirect is an HTTPError)."""
-    import urllib.request
+class ConnectionNotKept(ConnectionError):
+    """What answered a request's challenge on this machine's *port* did not
+    keep the connection open for the request to follow on it
+    (_LocalConnection), so that request was sent nowhere."""
 
-    class _NoRedirect(urllib.request.HTTPRedirectHandler):
-        def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-            return None
+    def __init__(self, port: int) -> None:
+        super().__init__(
+            f"what answered on port {port} closed the connection before the "
+            "request that was to follow on it could go, so that request was "
+            "sent nowhere: it goes only on the connection the hub proved "
+            "itself on, never on another")
+        self.port = port
 
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
-    return opener.open(req, timeout=timeout)
+
+#: The most of an answer a hub's request reads (_LocalConnection): its
+#: largest, /api/running, is some kilobytes.
+_MAX_ANSWER = 8 << 20
+
+
+class _Answer:
+    """An answer a _LocalConnection read whole, as urllib's ``urlopen``
+    gives one, for what the hub's requests use of it: ``status``,
+    ``headers``, ``read()``, ``close()``, and a context manager."""
+
+    def __init__(self, status: int, headers: Any, body: bytes) -> None:
+        self.status = status
+        self.headers = headers
+        self._body = io.BytesIO(body)
+
+    def read(self, amount: int = -1) -> bytes:
+        return self._body.read(amount)
+
+    def close(self) -> None:
+        pass
+
+    def __enter__(self) -> "_Answer":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        pass
+
+
+class _LocalConnection:
+    """One HTTP/1.1 connection to the hub on this machine's *port*, at
+    ``127.0.0.1``, for requests sent on it one after another -- and never
+    another connection: once the first has gone (the listener closed it, or
+    exited), a request after the first is sent nowhere (ConnectionNotKept).
+    So a request that follows a challenge (_hub_urlopen) reaches only the
+    process that proved itself in answering it, not one that took the port
+    from it in between.  Past any proxy the environment or the system names
+    (``http.client`` asks none; urllib would send ``127.0.0.1`` to a system
+    proxy, and a request's API key and local token with it), following no
+    redirect: a hub sends none, and whatever holds the port must not send a
+    request elsewhere."""
+
+    def __init__(self, port: int, timeout: float) -> None:
+        import http.client
+        self.port = port
+        self._http = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+        self._sock: Any = None          # the first connection's, once made
+
+    def __enter__(self) -> "_LocalConnection":
+        return self
+
+    def __exit__(self, *_exc: Any) -> None:
+        self.close()
+
+    def close(self) -> None:
+        self._http.close()
+
+    def open(self, req: Any) -> _Answer:
+        """Send *req*, a ``urllib.request.Request`` for this port, on the
+        connection, and read its answer whole: an _Answer, or, for a status
+        other than 2xx -- a redirect among them, which is not followed --
+        raised as the HTTPError ``urlopen`` raises.  Raises
+        ConnectionNotKept for a request after the first that cannot go on
+        the first's connection, and what the connection raises otherwise."""
+        import http.client
+        import urllib.error
+        first = self._sock is None
+        if first:
+            self._http.connect()
+            self._sock = self._http.sock
+        elif self._http.sock is not self._sock:
+            # http.client let it go (the answer said Connection: close), and
+            # would open another for this request.
+            raise ConnectionNotKept(self.port)
+        try:
+            self._http.request(req.get_method(), req.selector, body=req.data,
+                               headers=dict(req.header_items()))
+            resp = self._http.getresponse()
+            body = resp.read(_MAX_ANSWER + 1)
+        except (OSError, http.client.HTTPException) as exc:
+            if first:
+                raise
+            raise ConnectionNotKept(self.port) from exc
+        if len(body) > _MAX_ANSWER:
+            self.close()
+            raise OSError(f"what answered on port {self.port} sent more than "
+                          f"{_MAX_ANSWER} bytes")
+        if not 200 <= resp.status < 300:
+            raise urllib.error.HTTPError(req.full_url, resp.status, resp.reason,
+                                         resp.headers, io.BytesIO(body))
+        return _Answer(resp.status, resp.headers, body)
+
+
+def _local_connection(port: int, timeout: float) -> _LocalConnection:
+    """A connection to the hub on this machine's *port* (_LocalConnection),
+    which every request of the hub's to a hub goes on -- the suite's
+    stand-ins replace this."""
+    return _LocalConnection(port, timeout)
 
 
 class HubNotProved(Exception):
@@ -5090,21 +5191,21 @@ class HubNotProved(Exception):
         return self.whoami is not None
 
 
-def _challenge(port: int, path: str, *, timeout: float,
+def _challenge(conn: Any, path: str, *,
                headers: dict[str, str] | None = None) -> tuple[Any, bool, str]:
-    """GET *path* of this machine's *port* at ``127.0.0.1`` (_local_urlopen)
-    with a fresh challenge (LOCAL_CHALLENGE_HEADER) and *headers*, and
-    nothing more: ``(answer, failed, nonce)`` -- the response, or the
-    HTTPError when *failed*, and the challenge's nonce, which the answer's
-    proof is to be of (_proved_token, _detached_child_serving).  Raises what
-    ``urlopen`` raises but an HTTPError."""
+    """GET *path* on the connection *conn* (_local_connection) with a fresh
+    challenge (LOCAL_CHALLENGE_HEADER) and *headers*, and nothing more:
+    ``(answer, failed, nonce)`` -- the response, or the HTTPError when
+    *failed*, and the challenge's nonce, which the answer's proof is to be
+    of (_proved_token, _detached_child_serving).  Raises what the connection
+    raises but an HTTPError."""
     import urllib.error
     import urllib.request
     nonce = secrets.token_hex(16)
-    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
+    req = urllib.request.Request(f"http://127.0.0.1:{conn.port}{path}",
                                  headers={**(headers or {}), LOCAL_CHALLENGE_HEADER: nonce})
     try:
-        answer, failed = _local_urlopen(req, timeout=timeout), False
+        answer, failed = conn.open(req), False
     except urllib.error.HTTPError as exc:
         answer, failed = exc, True
     return answer, failed, nonce
@@ -5112,42 +5213,52 @@ def _challenge(port: int, path: str, *, timeout: float,
 
 def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = None,
                  headers: dict[str, str] | None = None) -> Any:
-    """Open *path* of the hub on this machine's *port* (_local_urlopen) --
-    POSTing *data*, if given -- once it has proved that it holds the local
-    token (_local_proof), as every hub does: what holds the port may be
-    another user's program, which would take a launch's API key and prompt,
-    and a peer's question is no better answered by it.  The challenge goes
-    first, alone, on a GET (of ``/api/whoami`` for a POST), and the body
-    only after it; a hub answers it on whatever it answers, let in or
-    refused (_challenge).  The token itself goes only to a hub that proved
-    it and refused the challenge (_a_hub_refused): one started with
-    ``--lan-trust off``, which lets this machine's launches in by it.  The
-    token is read afresh: a hub may have made it since.
+    """Open *path* of the hub on this machine's *port* -- POSTing *data*, if
+    given -- once it has proved that it holds the local token
+    (_local_proof), as every hub does: what holds the port may be another
+    user's program, which would take a launch's API key and prompt, and a
+    peer's question is no better answered by it.  The challenge goes first,
+    alone, on a GET (of ``/api/whoami`` for a POST), and the body only
+    after it, on the same connection (_LocalConnection), so that what
+    proved itself is what gets it: a hub that exits in between, its port
+    taken by another program, takes the connection with it.  A hub answers
+    the challenge on whatever it answers, let in or refused (_challenge).
+    The token itself goes only to a hub that proved it and refused the
+    challenge (_a_hub_refused): one started with ``--lan-trust off``, which
+    lets this machine's launches in by it.  The token is read afresh: a hub
+    may have made it since.
 
     Raises HubNotProved when the answer proves nothing (a starting hub's
-    splash among them), what a proved hub failed with otherwise (an error of
-    its own), and what ``urlopen`` raises."""
+    splash among them), ConnectionNotKept when the hub that proved itself
+    did not keep the connection for what follows, what a proved hub failed
+    with otherwise (an error of its own), and what the connection raises."""
     import urllib.request
-    answer, failed, nonce = _challenge(
-        port, path if data is None else "/api/whoami", timeout=timeout, headers=headers)
-    token = _proved_token(answer, nonce, port)
-    if token is None:
-        whoami = _what_answered(answer, failed)
-        with contextlib.suppress(Exception):
-            answer.close()
-        raise HubNotProved(port, whoami)
-    refused = failed and _a_hub_refused(answer)
-    if failed and not refused:
-        raise answer
-    if not refused and data is None:
-        return answer
-    with contextlib.suppress(Exception):    # the challenge's answer: done with
-        answer.close()
-    return _local_urlopen(urllib.request.Request(
-        f"http://127.0.0.1:{port}{path}", data=data, method="POST" if data else "GET",
-        headers={**(headers or {}),
-                 **({LOCAL_TOKEN_HEADER: token.hex()} if refused else {})}),
-        timeout=timeout)
+    with _local_connection(port, timeout) as conn:
+        answer, failed, nonce = _challenge(
+            conn, path if data is None else "/api/whoami", headers=headers)
+        token = _proved_token(answer, nonce, port)
+        if token is None:
+            raise HubNotProved(port, _what_answered(answer, failed))
+        refused = failed and _a_hub_refused(answer)
+        if failed and not refused:
+            raise answer
+        if not refused and data is None:
+            return answer
+        return conn.open(urllib.request.Request(
+            f"http://127.0.0.1:{port}{path}", data=data, method="POST" if data else "GET",
+            headers={**(headers or {}),
+                     **({LOCAL_TOKEN_HEADER: token.hex()} if refused else {})}))
+
+
+def _not_kept_message(port: int) -> str:
+    """What a launch says when the hub on *port* proved itself and then did
+    not keep the connection for its request (ConnectionNotKept)."""
+    return (f"The orchestrator2 hub on port {port} proved it is yours, then closed "
+            "the connection before this launch's request could follow on it, so "
+            "the request was sent nowhere: a launch sends a hub nothing but on the "
+            "connection the hub proved itself on, never on a new one, which "
+            "whatever took the port in between could hold. The hub may have just "
+            "exited, or restarted: run the launch again.")
 
 
 def _proved_token(answer: Any, nonce: str, port: int) -> bytes | None:
@@ -10013,6 +10124,8 @@ def _probe_hub(port: int) -> "dict | _HubOfAnotherNamespace | None":
             if exc.claims_hub:
                 raise LaunchRefused(_unproved_hub_message(port)) from exc
             last_exc = exc              # a hub's splash, or no hub at all
+        except ConnectionNotKept as exc:
+            raise LaunchRefused(_not_kept_message(port)) from exc
         except urllib.error.HTTPError as exc:
             if _a_hub_refused(exc):
                 raise LaunchRefused(
@@ -10517,6 +10630,8 @@ def _launch_into_hub(
             raise LaunchRefused(_unproved_hub_message(port)) from exc
         log.warning("hub session launch failed: %s", exc)
         return None
+    except ConnectionNotKept as exc:
+        raise LaunchRefused(_not_kept_message(port)) from exc
     except Exception as exc:
         log.warning("hub session launch failed: %s", exc)
         return None
@@ -10733,7 +10848,8 @@ def _detached_child_serving(port: int, key: bytes) -> str | None:
     Asked with a 2 s timeout, longer than the splash gives a slow connection
     ahead of it."""
     try:
-        answer, _failed, nonce = _challenge(port, "/api/whoami", timeout=2.0)
+        with _local_connection(port, 2.0) as conn:
+            answer, _failed, nonce = _challenge(conn, "/api/whoami")
     except Exception:               # nothing there, not HTTP, or no answer in time
         return None
     try:

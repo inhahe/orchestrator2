@@ -6989,10 +6989,24 @@ after it with no token; only a request the hub refused (`_a_hub_refused`:
 `off`) goes again with the token in `X-Orch2-Local-Token` (Opus review: it
 went with every POST, and to a hub that failed otherwise -- an error of
 its own, which is now raised as it came). Not proved, nothing more is
-sent: `HubNotProved`. The address is in the proof so that whoever holds the one a
+sent: `HubNotProved`. **What follows the proof goes on the proof's own
+connection** (`_LocalConnection`: `http.client`, HTTP/1.1 kept alive):
+the POST's body, and under `off` the request with the token, so that it
+reaches only the process that proved itself in answering the challenge. A
+hub that exits between the two, its port taken at once by another
+program, takes the connection with it, and nothing follows (until
+2026-12-18 each went on a connection of its own, which that program would
+have got -- known-issues.md, "The local token is a bearer secret"). A
+connection the listener closed after its answer (`Connection: close`, or
+dropped) is not opened again: the request is sent nowhere
+(`ConnectionNotKept`), and a launch stops saying so (`_not_kept_message`),
+a peer's question is logged unasked. The hub keeps it: uvicorn keeps an
+HTTP/1.1 connection, a refusal of the middleware's included, and the
+middleware asks for no close. The address is in the proof so that whoever holds the one a
 launch asked cannot pass on the proof of a hub elsewhere: another port, or
 the real hub at its LAN address (second review). For the same reason
-`_local_urlopen` follows no redirect. A challenge that is not of that form
+`_LocalConnection` follows no redirect: one is answered as urllib answers
+any status but 2xx, with an `HTTPError`. A challenge that is not of that form
 gets no proof, and no error. The middleware does not log a refusal that
 carried a challenge it answered: launches and peers send one every time.
 
@@ -7055,20 +7069,18 @@ challenger is on this machine, and to an outside one a proof would only
 make its refusal one the log keeps quiet about. What remains: a listener that takes the port
 while no hub holds it (before the first start, or between a hub's exit and
 its replacement's bind) gets nothing from a launch, but a browser sent to
-that port talks to it -- known-issues.md. And two requests make a launch's
-exchange, the challenge and then the body, each on a connection of its own:
-a hub that exits between them, its port taken at once by another program,
-would hand that program the body, and under `off` the token, with which it
-could prove itself to later launches -- known-issues.md, "The local token
-is a bearer secret".
+that port talks to it -- known-issues.md.
 
-**The hub's own requests go past any proxy** (`_local_urlopen`, an opener with
-no `ProxyHandler` proxies; review): urllib sends even `127.0.0.1` to a proxy
+**The hub's own requests go past any proxy** (`_LocalConnection`:
+`http.client` asks none; review): urllib sends even `127.0.0.1` to a proxy
 the environment (`HTTP_PROXY`) or the Windows settings name (it bypasses only
 `<local>` names without a dot), and with it the launch's API key and the
 token -- and a local proxy that adds `Via` would make the launch an outside
-one. The suite stands in a refusing `_local_urlopen` for every test
-(conftest `_no_real_hub`), so no test can reach the developer's own hub.
+one. Every request of the hub's to a hub -- a launch's, a peer's question,
+a `--detach` launch's of its child -- goes on a `_local_connection`, which
+the suite stands in with a refusing one for every test (conftest
+`_no_real_hub`), so no test can reach the developer's own hub; `hubkit`'s
+stand-ins number their connections, so a test can see what went on which.
 
 A launch that a hub refuses -- one that proves nothing, above, or one that
 proved itself and refused all the same -- is stopped, saying why

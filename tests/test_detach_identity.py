@@ -28,8 +28,6 @@ import sys
 import threading
 import time
 import types
-import urllib.error
-import urllib.request
 
 import pytest
 
@@ -42,7 +40,7 @@ from tests.test_external_auth import _inner_app      # noqa: E402
 
 #: The function itself, which the suite's guard (conftest._no_real_hub)
 #: stands in for in every test.
-_REAL_LOCAL_URLOPEN = server._local_urlopen
+_REAL_LOCAL_CONNECTION = server._local_connection
 KEY = b"\x09" * 32
 NONCE = "0123456789abcdef0123456789abcdef"
 
@@ -53,7 +51,7 @@ def child(monkeypatch):
     be opened at localhost."""
     monkeypatch.setattr(server, "_launch_key", KEY)
     monkeypatch.setattr(server, "_browser_host", "localhost")
-    monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
 
 
 def _splash(more=()):
@@ -86,12 +84,14 @@ def splash(child):
 
 def _get(port, path, headers=None, host="127.0.0.1"):
     """(status, headers, body) of a GET of *path* on this machine's *port*."""
-    req = urllib.request.Request(f"http://{host}:{port}{path}", headers=headers or {})
+    import http.client
+    conn = http.client.HTTPConnection(host.strip("[]"), port, timeout=5)
     try:
-        with _REAL_LOCAL_URLOPEN(req, timeout=5) as resp:
-            return resp.status, resp.headers, resp.read()
-    except urllib.error.HTTPError as exc:
-        return exc.code, exc.headers, exc.read()
+        conn.request("GET", path, headers=headers or {})
+        resp = conn.getresponse()
+        return resp.status, resp.headers, resp.read()
+    finally:
+        conn.close()
 
 
 def test_the_splash_proves_it_is_the_launchs_child(splash):
@@ -322,7 +322,7 @@ def test_nor_a_program_that_took_the_port(monkeypatch):
 
     squatter = http.server.HTTPServer(("127.0.0.1", 0), Squatter)
     threading.Thread(target=squatter.serve_forever, daemon=True).start()
-    monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
     try:
         assert not server._detached_child_serving(squatter.server_address[1], KEY)
     finally:
@@ -331,7 +331,7 @@ def test_nor_a_program_that_took_the_port(monkeypatch):
 
 
 def test_nor_a_port_nothing_listens_on(monkeypatch):
-    monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     port = sock.getsockname()[1]
@@ -340,7 +340,7 @@ def test_nor_a_port_nothing_listens_on(monkeypatch):
 
 
 def test_nor_a_program_that_accepts_and_says_nothing(monkeypatch):
-    monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     sock.listen(4)

@@ -47,6 +47,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import account                                       # noqa: E402
+import hubkit                                        # noqa: E402
 import commands                                      # noqa: E402
 import server                                        # noqa: E402
 import session                                       # noqa: E402
@@ -55,9 +56,9 @@ from server import _ExternalAuthMiddleware           # noqa: E402
 from tests.test_external_auth import _inner_app      # noqa: E402
 
 PW = "made-up-pw-3"
-#: The function itself, which the suite's guard (conftest._no_real_hub)
+#: The connection itself, which the suite's guard (conftest._no_real_hub)
 #: stands in for in every test.
-_REAL_LOCAL_URLOPEN = server._local_urlopen
+_REAL_LOCAL_CONNECTION = server._LocalConnection
 LAN, LOOPBACK, PUBLIC = "192.168.1.5", "127.0.0.1", "203.0.113.9"
 PHONE, PC = "100.101.102.103", "100.64.12.34"      # a tailnet peer, this PC
 
@@ -465,7 +466,7 @@ def _off_hub(monkeypatch, token=TOKEN, port=8420, *, prove=True, host="127.0.0.1
             {"WWW-Authenticate": 'Basic realm="orchestrator2", charset="UTF-8"',
              "X-Orch2-Refused": "1", **proof}, None)
 
-    monkeypatch.setattr(server, "_local_urlopen", hub)
+    hubkit.answer_on_connections(monkeypatch, hub)
     monkeypatch.setattr(server, "_hub_probe_cache", {})
     monkeypatch.setattr(server._socket.socket, "connect", lambda self, addr: None)
     return seen
@@ -540,7 +541,7 @@ def _open_hub(monkeypatch, *, prove=True, answer=ANSWER, status=200):
         resp.headers = proof
         return resp
 
-    monkeypatch.setattr(server, "_local_urlopen", hub)
+    hubkit.answer_on_connections(monkeypatch, hub)
     monkeypatch.setattr(server, "_hub_probe_cache", {})
     monkeypatch.setattr(server._socket.socket, "connect", lambda self, addr: None)
     return seen
@@ -688,7 +689,7 @@ def test_a_hub_that_proved_itself_and_refuses_the_launch_stops_it(monkeypatch, a
             {"X-Orch2-Refused": "1", **({"X-Orch2-Local-Proof": server._local_proof(
                 TOKEN, nonce, "127.0.0.1", 8420)} if nonce else {})}, io.BytesIO(b""))
 
-    monkeypatch.setattr(server, "_local_urlopen", hub)
+    hubkit.answer_on_connections(monkeypatch, hub)
     monkeypatch.setattr(server._socket.socket, "connect", lambda self, addr: None)
     with pytest.raises(server.LaunchRefused, match="proved it is yours, but refused"):
         server._probe_hub(8420)
@@ -879,7 +880,7 @@ def test_a_hub_that_refuses_without_a_challenge_stops_it_too(
                                      {"X-Orch2-Refused": "1"} if marked else {},
                                      io.BytesIO(b""))
 
-    monkeypatch.setattr(server, "_local_urlopen", hub)
+    hubkit.answer_on_connections(monkeypatch, hub)
     monkeypatch.setattr(server._socket.socket, "connect", lambda self, addr: None)
     if refused:
         with pytest.raises(server.LaunchRefused):
@@ -928,7 +929,8 @@ def test_the_hubs_own_requests_follow_no_redirect(monkeypatch):
     try:
         url = f"http://127.0.0.1:{squatter.server_address[1]}/api/whoami"
         with pytest.raises(urllib.error.HTTPError) as caught:
-            _REAL_LOCAL_URLOPEN(urllib.request.Request(url), timeout=5)
+            with _REAL_LOCAL_CONNECTION(squatter.server_address[1], 5) as conn:
+                conn.open(urllib.request.Request(url))
         assert caught.value.code == 302
     finally:
         squatter.shutdown()
@@ -960,11 +962,211 @@ def test_the_hubs_own_requests_go_past_any_proxy(monkeypatch):
         monkeypatch.delenv("no_proxy", raising=False)
         with pytest.raises(OSError):                # urllib's own goes to it
             urllib.request.urlopen(url, timeout=5)
-        with _REAL_LOCAL_URLOPEN(urllib.request.Request(url), timeout=5) as resp:
-            assert resp.read() == b"hub"
+        with _REAL_LOCAL_CONNECTION(hub.server_address[1], 5) as conn:
+            assert conn.open(urllib.request.Request(url)).read() == b"hub"
     finally:
         hub.shutdown()
         hub.server_close()
+
+
+# ---------------------------------------------------------------------------
+# One connection: what follows the proof goes only where it was proved
+# ---------------------------------------------------------------------------
+
+def _connections_made(monkeypatch):
+    """The connections the hub's requests open from now on, by port."""
+    made, inner = [], server._local_connection
+
+    def connection(port, timeout=None):
+        made.append(port)
+        return inner(port, timeout)
+
+    monkeypatch.setattr(server, "_local_connection", connection)
+    return made
+
+
+CLIENTS = {
+    "a launch's probe": lambda acct: server._probe_hub(8420),
+    "a launch's session": lambda acct: server._launch_into_hub(
+        8420, cwd=str(acct), resume=None, no_continue=False, api_key="made-up-key"),
+    "a peer's question": lambda acct: server._probe_hub_running(8420),
+}
+
+
+@pytest.mark.parametrize("client", list(CLIENTS))
+@pytest.mark.parametrize("trust", ["off", "on"])
+def test_what_follows_the_proof_goes_on_the_connection_proved(monkeypatch, acct,
+                                                               client, trust):
+    """A hub that exits between the challenge and the request, its port
+    taken at once by another user's program, would have handed it the
+    launch's body -- and, under off, the token.  Every request after the
+    challenge goes on the challenge's own connection."""
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    seen = _off_hub(monkeypatch) if trust == "off" else _open_hub(monkeypatch)
+    made = _connections_made(monkeypatch)
+    assert CLIENTS[client](acct) not in (None, False)
+    assert made == [8420], f"{len(made)} connections for one exchange"
+    assert len(seen) == (2 if trust == "off" or client == "a launch's session" else 1)
+
+
+@pytest.mark.parametrize("client", list(CLIENTS))
+@pytest.mark.parametrize("trust", ["off", "on"])
+def test_a_hub_that_does_not_keep_the_connection_is_sent_nothing_more(
+        monkeypatch, acct, caplog, client, trust):
+    """It proved itself and closed the connection: what was to follow is
+    sent nowhere -- not on a new connection, which whatever holds the port
+    by then would get -- and the launch says why."""
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    seen = _off_hub(monkeypatch) if trust == "off" else _open_hub(monkeypatch)
+    inner = server._local_connection
+
+    def closes_after_one(port, timeout=None):
+        conn = inner(port, timeout)
+        conn._kept = 1
+        return conn
+
+    monkeypatch.setattr(server, "_local_connection", closes_after_one)
+    made = _connections_made(monkeypatch)
+    follows = trust == "off" or client == "a launch's session"
+    if client == "a peer's question":
+        assert (server._probe_hub_running(8420) is None) == follows
+        assert ("closed the connection" in caplog.text) == follows
+    elif follows:
+        with pytest.raises(server.LaunchRefused, match="closed the connection"):
+            CLIENTS[client](acct)
+    else:
+        assert CLIENTS[client](acct)            # nothing was to follow
+    assert len(made) == 1 and len(seen) == 1, "something went after the proof"
+    assert all(body is None for *_, body in seen)
+
+
+class _KeepsOrCloses:
+    """A hub on a real socket, HTTP/1.1, holding TOKEN: it proves itself to
+    a challenge, takes a launch, and counts its connections; with *closes*,
+    it closes each after its first answer -- "saying so" in that answer
+    (Connection: close), or "silently"."""
+
+    def __init__(self, closes=False):
+        import http.server
+        import threading
+        owner = self
+        self.connections, self.requests = 0, []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def setup(self):
+                super().setup()
+                owner.connections += 1
+
+            def _answer(self, body):
+                nonce = self.headers.get("X-Orch2-Local-Challenge")
+                self.send_response(200)
+                if nonce:
+                    port = self.server.server_address[1]
+                    self.send_header("X-Orch2-Local-Proof", server._local_proof(
+                        TOKEN, nonce, "127.0.0.1", port))
+                self.send_header("Content-Length", str(len(body)))
+                if closes == "saying so":
+                    self.send_header("Connection", "close")
+                self.close_connection = bool(closes)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                owner.requests.append(("GET", self.path))
+                self._answer(json.dumps(ANSWER).encode())
+
+            def do_POST(self):
+                length = int(self.headers.get("Content-Length") or 0)
+                owner.requests.append(("POST", self.path, self.rfile.read(length)))
+                self._answer(json.dumps({"ok": True, "rid": "s1"}).encode())
+
+            def log_message(self, *a):
+                pass
+
+        self.http = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.http.server_address[1]
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+    def stop(self):
+        self.http.shutdown()
+        self.http.server_close()
+
+
+@pytest.mark.parametrize("closes", [False, "saying so", "silently"])
+def test_a_launch_sends_its_session_on_the_proved_connection_for_real(
+        monkeypatch, acct, closes):
+    """On real sockets: the challenge and the session on one connection; a
+    hub that closes it after the proof gets no session at all."""
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
+    hub = _KeepsOrCloses(closes)
+    try:
+        launch = lambda: server._launch_into_hub(       # noqa: E731
+            hub.port, cwd=str(acct), resume=None, no_continue=False, api_key="made-up-key")
+        if closes:
+            with pytest.raises(server.LaunchRefused, match="closed the connection"):
+                launch()
+            assert hub.requests == [("GET", "/api/whoami")], "the session went"
+        else:
+            assert launch() == "s1"
+            assert [r[:2] for r in hub.requests] == [("GET", "/api/whoami"),
+                                                    ("POST", "/api/session/launch")]
+            assert b'"made-up-key"' in hub.requests[1][2]
+        assert hub.connections == 1
+    finally:
+        hub.stop()
+
+
+@pytest.mark.parametrize("trust", ["off", "on"])
+def test_the_hub_keeps_the_connection_for_what_follows(monkeypatch, trust):
+    """uvicorn and the middleware, for real: under off the challenge is
+    refused, and the request with the token follows on the same connection;
+    under on the launch's body does.  A hub that closed it would refuse its
+    own launches."""
+    import socket
+    import threading
+    import uvicorn
+
+    async def app(scope, receive, send):
+        if scope["type"] != "http":
+            return
+        body = b""
+        while True:
+            message = await receive()
+            body += message.get("body", b"")
+            if not message.get("more_body"):
+                break
+        await send({"type": "http.response.start", "status": 200,
+                    "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body",
+                    "body": json.dumps({"ok": True, "rid": "s1", "got": len(body)}).encode()})
+
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
+    mw = _ExternalAuthMiddleware(app, password=None, lan_trust=trust,
+                                 local_token=TOKEN, signin_key=b"\5" * 32)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    hub = uvicorn.Server(uvicorn.Config(mw, log_level="warning", lifespan="off"))
+    thread = threading.Thread(target=lambda: asyncio.run(hub.serve(sockets=[sock])),
+                              daemon=True)
+    thread.start()
+    try:
+        for _ in range(200):
+            if hub.started:
+                break
+            time.sleep(0.02)
+        with server._hub_urlopen(port, "/api/session/launch", data=b'{"cwd": "x"}',
+                                 timeout=5,
+                                 headers={"Content-Type": "application/json"}) as resp:
+            assert json.loads(resp.read())["got"] == len(b'{"cwd": "x"}')
+    finally:
+        hub.should_exit = True
+        thread.join(10)
+        sock.close()
 
 
 # ---------------------------------------------------------------------------
