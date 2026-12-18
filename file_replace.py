@@ -190,7 +190,7 @@ if sys.platform == "win32":
     def _rename(src: str | os.PathLike, dst: str | os.PathLike) -> None:
         """Rename the file *src* over *dst*, as ``os.replace`` does, but with
         POSIX semantics: a handle on *dst* that shares deletion -- every
-        reader of the hub's (``_open_shared``) -- does not refuse it, and
+        reader of the hub's (``open_shared``) -- does not refuse it, and
         reads on in the file it had."""
         src_s, dst_s = os.fsdecode(src), os.fsdecode(dst)
         handle = _create(src_s, _DELETE | _SYNCHRONIZE, _OPEN_REPARSE_POINT, dst_s)
@@ -213,11 +213,14 @@ if sys.platform == "win32":
             raise OSError(None, ctypes.FormatError(code), src_s, code, dst_s)
         os.replace(src, dst)
 
-    def _open_shared(file: str | os.PathLike, mode: str = "r", **kwargs: Any) -> IO[Any]:
+    def open_shared(file: str | os.PathLike, mode: str = "r", **kwargs: Any) -> IO[Any]:
         """``open(file, mode, **kwargs)`` for reading, but sharing deletion as
         well as reading and writing, which ``open()`` never does: this
         handle does not refuse another's rename over the file, or its
-        removal."""
+        removal -- for every read of a file the hub, or another process,
+        may replace or remove meanwhile: a file kept whole
+        (``open_retrying``), a transcript (sent to the Recycle Bin by a
+        move, replaced by the repair tool).  Not tried again."""
         handle = _create(os.fsdecode(file), _winapi.GENERIC_READ, 0)
         try:
             fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
@@ -231,7 +234,7 @@ if sys.platform == "win32":
             raise
 else:
     _rename = os.replace
-    _open_shared = open
+    open_shared = open
 
 
 def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
@@ -264,17 +267,17 @@ def _replace_under_way(path: str | os.PathLike) -> bool:
 
 
 def _open_whole(file: str | os.PathLike, mode: str, **kwargs: Any) -> IO[Any]:
-    """Open *file* to read (``_open_shared``); raises BeingReplaced if it is
+    """Open *file* to read (``open_shared``); raises BeingReplaced if it is
     missing while a rename over it is under way."""
     try:
-        return _open_shared(file, mode, **kwargs)
+        return open_shared(file, mode, **kwargs)
     except FileNotFoundError:
         if _replace_under_way(file):
             raise BeingReplaced(errno.EBUSY, "missing while a rename over it is under way",
                                 os.fsdecode(file)) from None
     # A rename under way when the open missed may have ended before the look
     # beside it: once more, which raises FileNotFoundError if there is none.
-    return _open_shared(file, mode, **kwargs)
+    return open_shared(file, mode, **kwargs)
 
 
 def open_retrying(file: str | os.PathLike, mode: str = "r", **kwargs: Any) -> IO[Any]:

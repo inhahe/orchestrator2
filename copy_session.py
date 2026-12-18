@@ -39,7 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from account import hub_account
-from file_replace import replace_retrying, temp_beside
+from file_replace import open_shared, replace_retrying, temp_beside
 
 # Title prefix that tells tray_minimizer to leave this window visible (never
 # minimize it to the tray).  Must match tray_minimizer.NO_HIDE_TITLE_PREFIX.
@@ -193,7 +193,7 @@ def _read_session_meta(jsonl: Path) -> dict[str, Any]:
     first_user: str | None = None
     cwd: str | None = None
     try:
-        with jsonl.open(encoding="utf-8", errors="replace") as f:
+        with open_shared(jsonl, "r", encoding="utf-8", errors="replace") as f:
             for line in f:
                 line = line.strip()
                 if not line:
@@ -347,7 +347,7 @@ def copy_session_file(src_jsonl: Path, dest_jsonl: Path, new_id: str, *,
     try:
         # newline="": the CLI writes and appends LF, and a text-mode write on
         # Windows would make every copied record CRLF.
-        with src_jsonl.open(encoding="utf-8", errors="replace") as fin, \
+        with open_shared(src_jsonl, "r", encoding="utf-8", errors="replace") as fin, \
                 tmp.open("w", encoding="utf-8", newline="") as fout:
             for line in fin:
                 stripped = line.strip()
@@ -462,7 +462,7 @@ def copy_whole_session(src_jsonl: Path, dest_jsonl: Path, new_id: str, *,
 
 def count_records(jsonl: Path) -> int:
     """How many records transcript *jsonl* holds: its non-blank lines."""
-    with jsonl.open("rb") as f:
+    with open_shared(jsonl, "rb") as f:
         return sum(1 for line in f if line.strip())
 
 

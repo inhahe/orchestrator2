@@ -124,7 +124,7 @@ def test_our_reads_say_what_windows_says_of_a_file_held_open(tmp_path):
     _new, kept = _files(tmp_path)
     with held(kept, share=0):
         with pytest.raises(PermissionError) as raised:
-            file_replace._open_shared(kept, "rb")
+            file_replace.open_shared(kept, "rb")
     assert raised.value.winerror == 32 and raised.value.filename == str(kept)
     assert file_replace.held_open(raised.value)
 
@@ -527,7 +527,7 @@ def test_a_folder_where_a_record_should_be_is_not_waited_for(tmp_path, monkeypat
 
 
 # ---------------------------------------------------------------------------
-# The hub's reads refuse nobody: file_replace._open_shared and _rename
+# The hub's reads refuse nobody: file_replace.open_shared and _rename
 # ---------------------------------------------------------------------------
 
 def _no_waits(monkeypatch):
@@ -726,7 +726,7 @@ def test_a_rename_that_ends_before_its_temporary_file_is_looked_for_is_read(tmp_
     done: read then, rather than taken for no file."""
     kept = tmp_path / "kept.json"
     kept.write_text("old", encoding="utf-8")
-    real, missed = file_replace._open_shared, []
+    real, missed = file_replace.open_shared, []
 
     def open_during_the_rename(file, *a, **k):
         if not missed:
@@ -734,7 +734,7 @@ def test_a_rename_that_ends_before_its_temporary_file_is_looked_for_is_read(tmp_
             raise FileNotFoundError(errno.ENOENT, "missing", str(file))
         return real(file, *a, **k)
 
-    monkeypatch.setattr(file_replace, "_open_shared", open_during_the_rename)
+    monkeypatch.setattr(file_replace, "open_shared", open_during_the_rename)
     slept = _no_waits(monkeypatch)
     assert _read(kept) == "old" and missed and slept == []
 
@@ -1023,3 +1023,76 @@ def test_a_write_that_fails_is_raised_off_the_loop_and_logged_on_it(tmp_path, mo
     assert [r.levelname for r in caplog.records
             if "could not write" in r.getMessage()] == ["WARNING"]
     assert not path.exists() and not list(tmp_path.glob("*.tmp"))
+
+
+# ---------------------------------------------------------------------------
+# A transcript the hub reads can be moved away meanwhile
+# ---------------------------------------------------------------------------
+
+def _transcript(tmp_path):
+    jsonl = tmp_path / f"{SID}.jsonl"
+    jsonl.write_text("".join(json.dumps(rec) + "\n" for rec in (
+        {"type": "user", "sessionId": SID, "cwd": str(tmp_path),
+         "message": {"role": "user", "content": "hello"}},
+        {"type": "custom-title", "customTitle": "kept", "sessionId": SID},
+    )), encoding="utf-8")
+    return jsonl
+
+
+#: Readers of a transcript, each by the module it opens through and a call.
+_TRANSCRIPT_READERS = {
+    "its title": (session, lambda j: session._scan_titles(j, 0)),
+    "its records": (session, lambda j: session._records_from(j, 0)),
+    "its tail": (session, lambda j: session.read_tail(j)),
+    "its directory": (session, lambda j: session.sniff_session_cwd(j)),
+    "a copy of it": (copy_session, lambda j: copy_session.copy_session_file(
+        j, j.with_name("copy.jsonl"), "copy")),
+}
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("reader", list(_TRANSCRIPT_READERS))
+def test_a_transcript_the_hub_reads_can_be_moved_away_meanwhile(tmp_path, monkeypatch,
+                                                               reader):
+    """For real: the hub reads transcripts at length -- for the session
+    list, a title, a copy -- while a move sends the original to the Recycle
+    Bin, or the repair tool renames a rewrite over it.  Its reads share
+    deletion (file_replace.open_shared), so neither is refused, and the read
+    goes on in the file it had."""
+    module, read = _TRANSCRIPT_READERS[reader]
+    jsonl = _transcript(tmp_path)
+    moved_away = jsonl.with_name("in-the-recycle-bin.jsonl")
+    real, opened = file_replace.open_shared, []
+
+    def open_then_move_away(file, *a, **k):
+        f = real(file, *a, **k)
+        if Path(file) == jsonl and not opened:
+            opened.append(file)
+            os.rename(jsonl, moved_away)        # refused by a handle not sharing deletion
+        return f
+
+    monkeypatch.setattr(module, "open_shared", open_then_move_away)
+    read(jsonl)
+    assert opened and moved_away.exists() and not jsonl.exists(), reader
+
+
+def test_a_lane_makes_every_write_asked_of_it_in_order(tmp_path, monkeypatch):
+    """Each one, not only the last: what a caller waits for is its own
+    write, and a removal says whether the file it found was there."""
+    path = tmp_path / "f.json"
+    real, let_go, made = file_replace._rename, threading.Event(), []
+
+    def rename(src, dst):
+        assert let_go.wait(10)
+        made.append(Path(src).read_bytes())
+        real(src, dst)
+
+    monkeypatch.setattr(file_replace, "_rename", rename)
+
+    async def on_the_loop():
+        for data in (b"1", b"2", b"3"):
+            file_replace.write_whole(path, data)
+
+    asyncio.run(on_the_loop())
+    let_go.set()
+    assert file_replace.drain(10) and made == [b"1", b"2", b"3"]

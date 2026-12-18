@@ -23,8 +23,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import (discard, open_retrying, remove, replace_retrying, temp_beside,
-                          write_whole)
+from file_replace import (discard, open_retrying, open_shared, remove, replace_retrying,
+                          temp_beside, write_whole)
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -472,7 +472,7 @@ def read_tail(jsonl: Path, tail_bytes: int = CUT_OFF_TAIL_BYTES
     """
     try:
         size = jsonl.stat().st_size
-        with open(jsonl, "rb") as f:
+        with open_shared(jsonl, "rb") as f:
             start = max(0, size - tail_bytes)
             f.seek(start)
             raw = f.read()
@@ -876,7 +876,7 @@ def _turn_start_before(jsonl: Path, end: int, *,
     """
     begin = max(0, end - limit)
     try:
-        with open(jsonl, "rb") as f:
+        with open_shared(jsonl, "rb") as f:
             f.seek(begin)
             raw = f.read(end - begin)
     except OSError:
@@ -960,7 +960,7 @@ def find_session_dir(session_id: str, config_dir: str | None = None) -> Path | N
 def sniff_session_cwd(jsonl: Path) -> str | None:
     """Read the first few records and return the first ``cwd`` field."""
     try:
-        with jsonl.open(encoding="utf-8", errors="replace") as f:
+        with open_shared(jsonl, "r", encoding="utf-8", errors="replace") as f:
             for _ in range(20):
                 line = f.readline()
                 if not line:
@@ -1060,7 +1060,7 @@ def _scan_titles(jsonl: Path, start: int) -> tuple[str | None, str | None]:
     custom: str | None = None
     ai: str | None = None
     try:
-        with jsonl.open("rb") as fb:
+        with open_shared(jsonl, "rb") as fb:
             if start > 0:
                 fb.seek(start)
             for raw in fb:
@@ -1345,7 +1345,7 @@ def saved_cost(jsonl: Path, session_id: str, start: int = 0, end: int | None = N
     *chunk* at a time from *end*, where a clean exit leaves the record.
     OSError when the file cannot be read.
     """
-    with jsonl.open("rb") as f:
+    with open_shared(jsonl, "rb") as f:
         pos = f.seek(0, os.SEEK_END) if end is None else end
         head = b""          # the start of a line cut by the last read
         while pos > start:
@@ -1919,7 +1919,7 @@ def heal_tail_before_append(jsonl: Path) -> dict[str, int]:
     # large (the worst one seen was 124 KB) but is not bounded in principle.
     chunk = 1 << 16
     end = size
-    with jsonl.open("rb") as f:
+    with open_shared(jsonl, "rb") as f:
         while end > 0:
             start = max(0, end - chunk)
             f.seek(start)
@@ -1936,7 +1936,7 @@ def heal_tail_before_append(jsonl: Path) -> dict[str, int]:
 
     # Now make sure what's left ends on a record boundary.
     if end > 0:
-        with jsonl.open("rb") as f:
+        with open_shared(jsonl, "rb") as f:
             back = min(end, 1 << 20)
             f.seek(end - back)
             tail = f.read(back)
@@ -1967,7 +1967,7 @@ def heal_tail_before_append(jsonl: Path) -> dict[str, int]:
             jsonl.stem, removed["nuls"], removed["partial"])
 
     # Guarantee the appended record starts on its own line.
-    with jsonl.open("rb") as f:
+    with open_shared(jsonl, "rb") as f:
         f.seek(max(0, end - 1))
         last = f.read(1)
     if last and last != b"\n":
@@ -2167,7 +2167,7 @@ def find_nul_hole(path: Path, start: int = 0) -> int | None:
     enough to trip it, so no match can straddle a chunk boundary.
     """
     try:
-        with path.open("rb") as f:
+        with open_shared(path, "rb") as f:
             f.seek(start)
             pos = start
             while True:
@@ -2194,7 +2194,7 @@ def find_nul_holes(path: Path, start: int = 0) -> list[int]:
     """
     holes: list[int] = []
     try:
-        with path.open("rb") as f:
+        with open_shared(path, "rb") as f:
             f.seek(start)
             pos = start
             in_run = False
@@ -2255,7 +2255,7 @@ def analyze_session_chain(path: Path) -> dict[str, Any]:
     order: list[bytes] = []
     leaf: bytes | None = None
     corrupt = 0
-    with path.open("rb") as f:
+    with open_shared(path, "rb") as f:
         for line in f:
             if b"\x00" in line:
                 corrupt += 1
@@ -2697,7 +2697,7 @@ def _parse_session_info(jsonl: Path, project_slug: str) -> dict[str, Any] | None
     head_bytes = 0
     head_count = 0
     try:
-        with jsonl.open("rb") as fb:
+        with open_shared(jsonl, "rb") as fb:
             for raw in fb:
                 head_bytes += len(raw)
                 s = raw.strip()
@@ -2720,7 +2720,7 @@ def _parse_session_info(jsonl: Path, project_slug: str) -> dict[str, Any] | None
     if not fully_read:
         tail_recs: list[dict[str, Any]] = []
         try:
-            with jsonl.open("rb") as fb:
+            with open_shared(jsonl, "rb") as fb:
                 start = max(head_bytes, size - _TAIL_SCAN_BYTES)
                 if start > 0:
                     fb.seek(start)
@@ -2761,7 +2761,7 @@ def _parse_session_info(jsonl: Path, project_slug: str) -> dict[str, Any] | None
 def _is_trim_session_file(jsonl_path: Path) -> dict[str, Any] | None:
     """If this ``.jsonl`` starts with our trim marker, return the marker dict."""
     try:
-        with open(jsonl_path, "r", encoding="utf-8") as f:
+        with open_shared(jsonl_path, "r", encoding="utf-8") as f:
             first = f.readline().strip()
     except OSError:
         return None
@@ -2929,7 +2929,7 @@ def _records_from(jsonl: Path, start: int) -> list[tuple[int, dict[str, Any]]]:
     A line that is no JSON object is passed over; bytes that are not UTF-8
     are read as U+FFFD.  Blocking; raises OSError."""
     records: list[tuple[int, dict[str, Any]]] = []
-    with jsonl.open("rb") as fb:
+    with open_shared(jsonl, "rb") as fb:
         at = start
         if start:
             fb.seek(start)
@@ -2972,7 +2972,7 @@ def _block_at(jsonl: Path, offset: int, kind: str, id_field: str,
     rest of it is no JSON object).  One line is read, never the file.
     Blocking."""
     try:
-        with jsonl.open("rb") as fb:
+        with open_shared(jsonl, "rb") as fb:
             fb.seek(offset)
             rec = _parsed_record(fb.readline())
     except (OSError, ValueError):
@@ -3355,7 +3355,7 @@ def render_session_markdown(jsonl: Path) -> str:
             return f" — _{ts}_"
         return ""
 
-    with jsonl.open("rb") as f:
+    with open_shared(jsonl, "rb") as f:
         for raw in f:
             rec = _parsed_record(raw)
             if rec is None:
@@ -3491,7 +3491,7 @@ def trim_session(
 
     records: list[dict[str, Any]] = []
     try:
-        with open(src_path, "r", encoding="utf-8") as f:
+        with open_shared(src_path, "r", encoding="utf-8") as f:
             for line in f:
                 line = line.strip()
                 if not line:

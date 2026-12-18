@@ -773,12 +773,15 @@ def test_a_failed_look_does_not_stop_a_session_opening(tmp_path, monkeypatch):
 
 def test_a_record_that_cannot_be_removed_does_not_break_the_copy(tmp_path,
                                                                 monkeypatch):
-    a, b = _acct(tmp_path, "a"), _acct(tmp_path, "b")
+    """Neither removed nor emptied in place (file_replace.remove raises, a
+    reader holding it sharing nothing): logged, and the copy goes on."""
+    _acct(tmp_path, "a")
+    b = _acct(tmp_path, "b")
 
-    def refused(self, missing_ok=False):
-        raise PermissionError("held open by a reader")
+    def refused(path):
+        raise PermissionError("held open by a reader sharing nothing")
 
-    monkeypatch.setattr(Path, "unlink", refused)
+    monkeypatch.setattr(session, "remove", refused)
     session.note_copy(SID, SRC, b, b)               # no raise
 
 

@@ -52,7 +52,7 @@ def refuse_open(monkeypatch, refusals: int, error=refused_open, *, suffix: str =
     with *error(file)* the first *refusals* times, then done; and
     file_replace's waits between tries, recorded and made instant.  (the
     files refused, the waits)."""
-    real, refused, slept = file_replace._open_shared, [], []
+    real, refused, slept = file_replace.open_shared, [], []
 
     def flaky_open(file, *args, **kwargs):
         if str(file).endswith(suffix) and len(refused) < refusals:
@@ -60,7 +60,7 @@ def refuse_open(monkeypatch, refusals: int, error=refused_open, *, suffix: str =
             raise error(file)
         return real(file, *args, **kwargs)
 
-    monkeypatch.setattr(file_replace, "_open_shared", flaky_open)
+    monkeypatch.setattr(file_replace, "open_shared", flaky_open)
     monkeypatch.setattr(file_replace.time, "sleep", slept.append)
     return refused, slept
 

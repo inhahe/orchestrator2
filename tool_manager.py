@@ -16,6 +16,7 @@ from typing import Any
 import result_images
 import text_store
 from bg_stall import stated_output_path
+from file_replace import open_shared
 from state import State, agent_unseen, humanize_size
 
 # How the Agent tool's result begins when it launched the agent into the
@@ -694,7 +695,7 @@ def read_task_output(path: str | os.PathLike[str] | None, *,
     if not path:
         return None, None
     try:
-        with open(path, "rb") as f:
+        with open_shared(path, "rb") as f:
             if transcript is None:
                 transcript = _is_transcript(f.read(4096))
             size = f.seek(0, os.SEEK_END)

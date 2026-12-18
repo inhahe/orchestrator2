@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, NamedTuple
 
 from account import account_dir
+from file_replace import open_shared
 from record_store import RecordStore
 from session import (
     _USER_RECORD,
@@ -422,7 +423,7 @@ def last_prompt_in(jsonl: Path, *,
     """
     try:
         end = jsonl.stat().st_size
-        f = open(jsonl, "rb")
+        f = open_shared(jsonl, "rb")
     except OSError:
         return None
     with f:

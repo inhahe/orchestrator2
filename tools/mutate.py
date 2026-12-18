@@ -14386,7 +14386,7 @@ FILE_REPLACE_MUTATIONS = [
      "    for _ in range(_TRIES if not _on_event_loop() else 0):\n"),
     ("any refusal is taken for a file held open",
      "            if not held_open(exc):\n                raise\n",
-     ""),
+     "            pass\n"),
     ("a refusal is waited out on every platform",
      '    if sys.platform != "win32":\n        return False\n',
      ""),
@@ -14464,7 +14464,7 @@ FILE_REPLACE_MUTATIONS = [
      '                if not other.endswith(".tmp"):\n'),
     ("a rename that ended before the look beside it is taken for no file",
      "    # beside it: once more, which raises FileNotFoundError if there is none.\n"
-     "    return _open_shared(file, mode, **kwargs)\n",
+     "    return open_shared(file, mode, **kwargs)\n",
      "    # beside it: once more, which raises FileNotFoundError if there is none.\n"
      '    raise FileNotFoundError(errno.ENOENT, "missing", os.fsdecode(file))\n'),
     # Lanes.
@@ -14514,6 +14514,18 @@ FILE_REPLACE_MUTATIONS = [
 ]
 
 FILE_REPLACE_SESSION_MUTATIONS = [
+    ("a transcript's title is read with open(), refusing a move's Recycle Bin",
+     '        with open_shared(jsonl, "rb") as fb:\n            if start > 0:\n',
+     '        with jsonl.open("rb") as fb:\n            if start > 0:\n'),
+    ("a transcript's records are read with open(), refusing a move's Recycle Bin",
+     '    with open_shared(jsonl, "rb") as fb:\n        at = start\n',
+     '    with jsonl.open("rb") as fb:\n        at = start\n'),
+    ("a transcript's tail is read with open(), refusing a move's Recycle Bin",
+     '        with open_shared(jsonl, "rb") as f:\n            start = max(0, size - tail_bytes)\n',
+     '        with open(jsonl, "rb") as f:\n            start = max(0, size - tail_bytes)\n'),
+    ("a transcript's directory is read with open(), refusing a move's Recycle Bin",
+     '        with open_shared(jsonl, "r", encoding="utf-8", errors="replace") as f:\n',
+     '        with jsonl.open(encoding="utf-8", errors="replace") as f:\n'),
     ("an emptied queue is removed there and then, out of order with its writes",
      "        if not lst:\n            remove(path)\n",
      "        if not lst:\n            path.unlink(missing_ok=True)\n"),
@@ -14615,6 +14627,9 @@ FILE_REPLACE_WAKEUP_MUTATIONS = [
 ]
 
 FILE_REPLACE_COPY_MUTATIONS = [
+    ("a copy's source is read with open(), refusing a move's Recycle Bin",
+     '        with open_shared(src_jsonl, "r", encoding="utf-8", errors="replace") as fin, \\\n',
+     '        with src_jsonl.open(encoding="utf-8", errors="replace") as fin, \\\n'),
     ("a session copy's writes at once share one temporary file",
      "    tmp = temp_beside(dest_jsonl)\n",
      '    tmp = dest_jsonl.with_name(dest_jsonl.name + ".tmp")\n'),

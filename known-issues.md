@@ -33,6 +33,9 @@ alone would have left every write refused by every read. So:
   file system does not know it). A reader and a writer renaming without
   pause, 320,000 reads: with `open()` and `os.replace`, a quarter of the
   reads and two thirds of the renames refused; with both changed, none.
+  Every read of a transcript shares deletion too (`file_replace.open_shared`),
+  so a move's Recycle Bin, or the repair tool's rename, is not refused by a
+  title or history scan under way.
 - **A clear is made through the record's lane** (`file_replace.remove`; the
   writes through `write_whole`): off the event loop, one at a time in the
   order asked, so a clear is never overtaken by an earlier write nor
