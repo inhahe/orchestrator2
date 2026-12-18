@@ -520,7 +520,7 @@ def test_a_launch_whose_spawn_refuses_the_hand_over_starts_its_child_without_it(
 
 def test_a_launch_that_cannot_hand_its_sockets_over_starts_its_child_without_them(
         monkeypatch, tmp_path, caplog):
-    def cannot(env, socks, *, exiting):
+    def cannot(env, socks, *, exiting, control=None):
         raise OSError("made up: not inheritable")
 
     monkeypatch.setattr(server, "_inherit_sockets", cannot)
@@ -560,6 +560,7 @@ def test_a_launch_whose_child_cannot_be_started_at_all_says_so_and_leaves_nothin
     try:
         with pytest.raises(SystemExit) as ei:
             server.main()
+        kept = sock.fileno() != -1
     finally:
         sock.close()
     err = capsys.readouterr().err
@@ -567,7 +568,7 @@ def test_a_launch_whose_child_cannot_be_started_at_all_says_so_and_leaves_nothin
     assert "the headless server could not be started (made up: no such interpreter)" in err
     assert len(files) == 2, "tried with the sockets, then without"
     assert not any(os.path.exists(name) for name in files), "its output file was left"
-    assert sock.fileno() == -1, "the launch kept the port it would have handed over"
+    assert not kept, "the launch kept the port it would have handed over"
 
 
 @pytest.mark.parametrize("rc", [0, 1])

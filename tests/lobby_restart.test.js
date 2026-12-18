@@ -48,7 +48,9 @@ const IDS = [
  * alerts, whether the restarting page, the notice bar's text while the
  * answer was awaited and after it. */
 async function restartAnswered(status, body) {
-  const html = IDS.map((id) => `<div id="${id}"></div>`).join('');
+  // The notice bar starts hidden, as on the page (index.html).
+  const html = IDS.map((id) => (id === 'lobby-notice'
+    ? `<div id="${id}" class="lobby-notice hidden"></div>` : `<div id="${id}"></div>`)).join('');
   const dom = new JSDOM(`<!doctype html><html><body>${html}</body></html>`,
                         { url: 'http://localhost:8240/', runScripts: 'outside-only' });
   const win = dom.window;

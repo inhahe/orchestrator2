@@ -311,7 +311,11 @@ def test_every_call_site_seeds_the_session_first():
     assert len(calls) == 4, f"call sites moved; found {len(calls)}"
     lines = src.splitlines()
     for i in calls:
-        window = "\n".join(lines[max(0, i - 40):i])
+        # From the enclosing function's start to the call: a window of so
+        # many lines broke when the function grew between the two.
+        start = next(j for j in range(i, -1, -1)
+                     if lines[j].lstrip().startswith(("def ", "async def ")))
+        window = "\n".join(lines[start:i])
         assert "session_id" in window or "seed_id" in window, (
             f"_attach_queue_persistence at line {i + 1} is not preceded by "
             f"session seeding -- it would restore the id-less queue")

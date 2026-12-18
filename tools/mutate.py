@@ -14614,7 +14614,7 @@ RESTART_HANDOVER_MUTATIONS = [
      "    sock6 = (None if handed and handed[1] is not None else\n"),
     ("the hub does not record what it serves, and its restart hands nothing over",
      "        _listening = tuple(serving)\n",
-     ""),
+     "        pass\n"),
     # The old hub's side: _restart_in_place, _Replacement.
     ("the old hub leaves once the replacement says it is ready, unproved",
      "        await rep.serves(port, key, _RESTART_SERVE_WAIT)\n",
@@ -14707,7 +14707,8 @@ RESTART_HANDOVER_MUTATIONS = [
     ("a port let go is not bound again",
      "            four, _port = await asyncio.to_thread(_bind_port, \"0.0.0.0\", port, 5.0)\n"
      "            six = await asyncio.to_thread(_bind_loopback_v6, port, 5.0)\n"
-     "            socks = [four] + ([six] if six is not None else [])\n",
+     "            socks = [four] + ([six] if six is not None else [])\n"
+     "            _browser_host = \"localhost\" if six is not None else \"127.0.0.1\"\n",
      "            socks = []\n"),
     ("a port taken while it was let go is not said with what holds it",
      "        return f\"port {port} is held by {_port_holder(port)} now\"\n",
