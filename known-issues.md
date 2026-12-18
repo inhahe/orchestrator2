@@ -212,6 +212,20 @@ Opus review of that fix, every launch's: one whose stdout is redirected to
 a file or a pipe died the same way. design.md §10a;
 `tests/test_detach_identity.py`; mutation target `detach-identity`.
 
+## `--port 0` is taken for a busy port, and waits half a minute to join a hub on port 0 — OPEN (2026-12-18)
+
+Found by the Fable review of the `--detach` hand-over. `main` takes a port
+`_bind_port` returns that differs from `config.port` for a busy one: with
+`--port 0` (the system's pick) every launch does, polls `_hub_on(0)` for
+`_JOIN_WAIT` (30 s), says "Port 0 in use but couldn't join the hub", and
+binds another port the system picks. A plain launch always did; a
+`--detach` one does since it binds the port itself (before, it printed one
+line and went on). The fix: `--port 0` is no busy port -- take the port the
+system gave, and set `config.port` to it, without the join loop. Left to
+the task that makes a launch with an explicit `--port` refuse a busy port
+instead of moving (2026-12-18), which rewrites that block and must say what
+`--port 0` means there.
+
 ## On Linux a program could bind beside a hub's port until the hub listened — FIXED (2026-12-18)
 
 Found by the Fable review of the `--detach` hand-over. Linux lets a second
