@@ -504,8 +504,9 @@ def _not_handed(child):
 
 def test_a_launch_whose_spawn_refuses_the_hand_over_starts_its_child_without_it(
         monkeypatch, tmp_path, caplog):
-    """As a restart does: the child binds the port itself (it never moves
-    off it, below), and the log says the port is unguarded until then."""
+    """The child binds the port itself (it never moves off it, below), and
+    the log says the port is unguarded until then.  (A restart's
+    replacement is never started so: tests/test_restart_handover.py.)"""
     started = []
     caplog.set_level(logging.WARNING, logger="orchestrator2")
     code, opened = _detach(monkeypatch, tmp_path, serves="127.0.0.1", started=started,
@@ -520,7 +521,7 @@ def test_a_launch_whose_spawn_refuses_the_hand_over_starts_its_child_without_it(
 
 def test_a_launch_that_cannot_hand_its_sockets_over_starts_its_child_without_them(
         monkeypatch, tmp_path, caplog):
-    def cannot(env, socks, *, exiting, control=None):
+    def cannot(env, socks, *, exiting):
         raise OSError("made up: not inheritable")
 
     monkeypatch.setattr(server, "_inherit_sockets", cannot)
@@ -529,16 +530,19 @@ def test_a_launch_that_cannot_hand_its_sockets_over_starts_its_child_without_the
     code, opened = _detach(monkeypatch, tmp_path, serves="127.0.0.1", started=started)
     (child,) = started
     assert code == 0 and len(opened) == 1 and _not_handed(child)
-    assert "cannot be handed the port's sockets (made up: not inheritable)" in caplog.text
+    assert ("could not be started with the port's sockets (made up: not inheritable)"
+            in caplog.text)
     assert "the port is unguarded" in caplog.text
 
 
 def test_a_launch_whose_child_cannot_be_started_at_all_says_so_and_leaves_nothing(
-        monkeypatch, tmp_path, capsys):
+        monkeypatch, tmp_path, capsys, caplog):
     """A spawn that fails without the sockets too -- no such interpreter, say
     -- is a failed start like any other: said, with no traceback, and the
-    file the child's output was to go in is not left behind."""
+    file the child's output was to go in is not left behind; nor is a port
+    said unguarded for a child that never started."""
     files = []
+    caplog.set_level(logging.WARNING, logger="orchestrator2")
 
     def popen(argv, **kw):
         files.append(kw["stdout"].name)
@@ -569,6 +573,7 @@ def test_a_launch_whose_child_cannot_be_started_at_all_says_so_and_leaves_nothin
     assert len(files) == 2, "tried with the sockets, then without"
     assert not any(os.path.exists(name) for name in files), "its output file was left"
     assert not kept, "the launch kept the port it would have handed over"
+    assert "unguarded" not in caplog.text
 
 
 @pytest.mark.parametrize("rc", [0, 1])

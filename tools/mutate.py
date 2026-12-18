@@ -67,8 +67,8 @@ Targets:
    handover- a restart hands its port to the replacement or is called
    bridge/   off: the old hub serves until the replacement is ready,
    lobby     stops accepting, and leaves once it proves it serves the
-             same port; the port is never free (but in the no-sockets
-             fallback), never another; called off too if the hub changed
+             same port; the port is never free, never another: sockets
+             that cannot be handed over call it off; called off too if the hub changed
              while the replacement started, or failed in any way; a hub
              shut down meanwhile takes the replacement with it; the
              replacement starts no CLI, and restores no queue, before
@@ -14259,11 +14259,24 @@ DETACH_IDENTITY_MUTATIONS = [
     # The launch binds the port, riding out one held as any launch does, and
     # hands it to its child, which serves it: never let go, and never another.
     ("the launch lets the port go for its child to bind",
-     "            child_argv, child_env_vars, socks, exiting=False,\n",
-     "            child_argv, child_env_vars, (), exiting=False,\n"),
+     "            child_argv, child_env_vars, socks,\n",
+     "            child_argv, child_env_vars, (),\n"),
     ("the child waits for its launch to exit before it serves",
-     "            child_argv, child_env_vars, socks, exiting=False,\n",
-     "            child_argv, child_env_vars, socks, exiting=True,\n"),
+     "                                **_inherit_sockets(env, socks, exiting=False))\n",
+     "                                **_inherit_sockets(env, socks, exiting=True))\n"),
+    ("a child whose sockets could not be handed over is not said to be",
+     '        log.warning("%s could not be started with the port\'s sockets (%s); "\n',
+     '        log.info("%s could not be started with the port\'s sockets (%s); "\n'),
+    ("a child started without the port's sockets is not said to leave it unguarded",
+     '    log.warning("%s binds the port again itself, and until it has, the port is "\n',
+     '    log.info("%s binds the port again itself, and until it has, the port is "\n'),
+    ("a child that never started is said to leave the port unguarded",
+     "    proc = subprocess.Popen(args, env=env, **popen)\n"
+     '    log.warning("%s binds the port again itself, and until it has, the port is "\n'
+     '                "unguarded", what)\n',
+     '    log.warning("%s binds the port again itself, and until it has, the port is "\n'
+     '                "unguarded", what)\n'
+     "    proc = subprocess.Popen(args, env=env, **popen)\n"),
     ("the launch hands its child the port's socket, and not [::1]'s",
      "        socks = (sock, sock6) if sock6 is not None else (sock,)\n",
      "        socks = (sock,)\n"),
@@ -14541,9 +14554,22 @@ BUSY_PORT_CONFIG_MUTATIONS = [
 # once it proves it serves the same port; a replacement handed no sockets
 # binds the port once the old hub lets it go.  tests/test_restart_handover.py.
 RESTART_HANDOVER_MUTATIONS = [
-    ("the restart hands nothing over, and the port is free a moment (the gap)",
-     "        proc = _start_handing_over(args, env, [s for s in _listening if s.fileno() != -1],\n",
-     "        proc = _start_handing_over(args, env, [],\n"),
+    ("the restart hands nothing over, and starts no replacement",
+     "        handover = _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],\n",
+     "        handover = _inherit_sockets(env, [],\n"),
+    ("a restart whose sockets cannot be handed over starts the replacement without them",
+     "        handover = _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],\n"
+     "                                    exiting=True, control=theirs)\n"
+     "        proc = subprocess.Popen(args, env=env, **popen, **handover)\n",
+     "        try:\n"
+     "            handover = _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],\n"
+     "                                        exiting=True, control=theirs)\n"
+     "            proc = subprocess.Popen(args, env=env, **popen, **handover)\n"
+     "        except Exception:\n"
+     "            proc = subprocess.Popen(args, env=env, **popen)\n"),
+    ("a hub with no sockets starts a replacement handed none",
+     "    if not socks:\n        raise OSError(\"no listening socket to hand over\")\n",
+     ""),
     ("the hand-over names no sockets",
      '    handed: dict[str, Any] = {"sockets": [s.fileno() for s in socks]}\n',
      '    handed: dict[str, Any] = {"sockets": []}\n'),
@@ -14556,35 +14582,18 @@ RESTART_HANDOVER_MUTATIONS = [
     ("the control channel is not inherited",
      "    every = [*socks, *([control] if control is not None else [])]\n",
      "    every = [*socks]\n"),
-    ("sockets that cannot be handed over are not said to be",
-     '        log.warning("%s cannot be handed the port\'s sockets (%s)", what, exc)\n',
-     '        log.info("%s cannot be handed the port\'s sockets (%s)", what, exc)\n'),
-    ("a hub started without the port's sockets is not said to leave it unguarded",
-     '    log.warning("%s binds the port again itself, and until it has, the port is "\n',
-     '    log.info("%s binds the port again itself, and until it has, the port is "\n'),
-    ("a hand-over the spawn refused leaves no replacement",
-     "        except Exception as exc:\n            # Perhaps for the hand-over, perhaps not",
-     "        except ZeroDivisionError as exc:\n            # Perhaps for the hand-over, perhaps not"),
+    ("a --detach child whose spawn refused the hand-over is not started",
+     "    except Exception as exc:\n        # Perhaps for the hand-over, perhaps not",
+     "    except ZeroDivisionError as exc:\n        # Perhaps for the hand-over, perhaps not"),
     ("the spawn without the hand-over still names the sockets",
-     "            env.pop(HANDED_SOCKETS_ENV, None)\n",
+     "        env.pop(HANDED_SOCKETS_ENV, None)\n",
      ""),
-    ("a replacement whose sockets were refused is started with no control channel",
-     "    handover = ({} if control is None else\n"
-     "                _inherit_sockets(env, (), exiting=exiting, control=control))\n",
-     "    handover = {}\n"),
-    ("a spawn that fails either way is said to leave the port unguarded",
-     "    proc = subprocess.Popen(args, env=env, **popen, **handover)\n"
-     '    log.warning("%s binds the port again itself, and until it has, the port is "\n'
-     '                "unguarded", what)\n',
-     '    log.warning("%s binds the port again itself, and until it has, the port is "\n'
-     '                "unguarded", what)\n'
-     "    proc = subprocess.Popen(args, env=env, **popen, **handover)\n"),
     ("the hand-over is left in the environment, for all the replacement starts",
      "    raw = os.environ.pop(HANDED_SOCKETS_ENV, None)\n",
      "    raw = os.environ.get(HANDED_SOCKETS_ENV)\n"),
     ("a restart's hand-over does not say the old hub is exiting",
-     '                                   exiting=True, what="restart: the replacement",\n',
-     '                                   exiting=False, what="restart: the replacement",\n'),
+     "                                    exiting=True, control=theirs)\n",
+     "                                    exiting=False, control=theirs)\n"),
     ("a replacement of a hub of before serves while that hub still does",
      '        if now and "from" in handed:\n',
      "        if False:\n"),
@@ -14627,10 +14636,6 @@ RESTART_HANDOVER_MUTATIONS = [
      "        deadline = time.monotonic() + wait_secs\n",
      "    if False:\n"
      "        deadline = time.monotonic() + wait_secs\n"),
-    ("a replacement that never started is said to leave the port unguarded",
-     '            log.warning("%s could not be started with the port\'s sockets (%s); "\n'
-     '                        "starting it without them", what, exc)\n',
-     '            log.warning("%s: the port is unguarded (%s)", what, exc)\n'),
     ("what could not be taken over is kept, and the port's own bind fails",
      "        for sock in socks:\n"
      "            with contextlib.suppress(OSError):\n"
@@ -14679,18 +14684,12 @@ RESTART_HANDOVER_MUTATIONS = [
      "        await rep.serves(port, key, _RESTART_SERVE_WAIT)\n",
      ""),
     ("the old hub stops accepting before the replacement is ready",
-     "        how = await rep.ready(_RESTART_READY_WAIT)\n",
-     "        stopped = _stop_accepting(let_go=False)\n"
-     "        how = await rep.ready(_RESTART_READY_WAIT)\n"),
+     "        await rep.ready(_RESTART_READY_WAIT)\n",
+     "        stopped = _stop_accepting()\n"
+     "        await rep.ready(_RESTART_READY_WAIT)\n"),
     ("the old hub says go before it has stopped accepting, both accepting",
-     "        stopped = _stop_accepting(let_go=how == \"bind\")\n        rep.go()\n",
-     "        rep.go()\n        stopped = _stop_accepting(let_go=how == \"bind\")\n"),
-    ("the old hub lets go of the port its replacement was handed",
-     "        stopped = _stop_accepting(let_go=how == \"bind\")\n",
-     "        stopped = _stop_accepting(let_go=True)\n"),
-    ("the old hub keeps the port a replacement is to bind itself",
-     "        stopped = _stop_accepting(let_go=how == \"bind\")\n",
-     "        stopped = _stop_accepting(let_go=False)\n"),
+     "        stopped = _stop_accepting()\n        rep.go()\n",
+     "        rep.go()\n        stopped = _stop_accepting()\n"),
     ("a replacement that never proves itself is left running",
      "        await rep.stop()\n        rep.control.close()\n",
      "        rep.control.close()\n"),
@@ -14789,7 +14788,7 @@ RESTART_HANDOVER_MUTATIONS = [
      ""),
     # _stop_accepting, _accept_again.
     ("the old hub keeps no copy of its sockets to accept on again",
-     "    kept = [] if let_go else [s.dup() for s in _listening if s.fileno() != -1]\n",
+     "    kept = [s.dup() for s in _listening if s.fileno() != -1]\n",
      "    kept = []\n"),
     ("the old hub goes on accepting beside its replacement",
      "    for server in servers:\n        server.close()              # and the sockets it serves",
@@ -14801,14 +14800,12 @@ RESTART_HANDOVER_MUTATIONS = [
      '        if type(conn).__module__.startswith("uvicorn.protocols.http."):\n',
      "        if True:\n"),
     ("a socket kept is not freed of the completion port it was served with",
-     "            await asyncio.to_thread(_free_of_completion_ports, socks, 3.0)\n",
-     "            pass\n"),
-    ("a port let go is not bound again",
-     "            socks = await asyncio.to_thread(_the_ports_sockets, port, 5.0)\n",
-     "            socks = []\n"),
-    ("a port taken while it was let go is not said with what holds it",
-     "        return f\"port {port} is held by {_port_holder(port)} now\"\n",
-     "        return \"made up\"\n"),
+     "        await asyncio.to_thread(_free_of_completion_ports, stopped.kept, 3.0)\n",
+     "        pass\n"),
+    ("a called-off restart that cannot accept again says it does",
+     "        log.exception(\"restart called off: port %d could not be served again\", port)\n"
+     "        return str(exc)\n",
+     "        log.exception(\"restart called off: port %d could not be served again\", port)\n"),
     # The replacement's side: _TakeOver, the lifespan, the bridge's gate.
     ("the replacement serves before the old hub says go",
      "            said = self.control.receive(_TAKEOVER_GO_WAIT)\n",
@@ -14818,14 +14815,18 @@ RESTART_HANDOVER_MUTATIONS = [
      "            raise\n",
      "            said = {\"go\": True}\n"),
     ("the replacement does not free the old hub's completion port",
-     "                _free_of_completion_ports(self.sockets, wait_secs=3.0)\n",
-     "                pass\n"),
-    ("a replacement that binds the port waits nothing for the old hub to let it go",
-     "                self.sockets[:] = _the_ports_sockets(self.port, 5.0)\n",
-     "                self.sockets[:] = _the_ports_sockets(self.port, 0.0)\n"),
-    ("a replacement that cannot bind tells the old hub nothing",
-     "            self.failed(f\"port {self.port} is held by {_port_holder(self.port)}\")\n",
-     ""),
+     "            _free_of_completion_ports(self.sockets, wait_secs=3.0)\n",
+     "            pass\n"),
+    ("a replacement that cannot free its sockets tells the old hub nothing",
+     "            _free_of_completion_ports(self.sockets, wait_secs=3.0)\n"
+     "        except Exception as exc:\n            self.failed(str(exc))\n",
+     "            _free_of_completion_ports(self.sockets, wait_secs=3.0)\n"
+     "        except Exception as exc:\n"),
+    ("a replacement handed no sockets binds the port itself",
+     "        four, six = _take_handed_sockets(self.handed, self.port, now=False)\n",
+     "        if not self.handed.get(\"sockets\"):\n"
+     "            self.sockets = []\n            return self.sockets\n"
+     "        four, six = _take_handed_sockets(self.handed, self.port, now=False)\n"),
     ("a replacement whose old hub went before go stops",
      "            _await_old_hub(*self.old, wait_secs=5.0)\n"
      "            log.warning(\"the old hub went before it said go; taking port %d\", self.port)\n",

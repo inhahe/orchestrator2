@@ -498,9 +498,8 @@ its port (*When the port is busy*). ⟳ Restart hands the port to the new hub wi
 it go, so no program can take it in between, and leaves only once the new
 hub has proved it is the one serving there; the one moment another program
 can be on the port first is before a hub's very first start. (Should the
-sockets ever fail to be handed over, the old hub lets the port go only once
-the new one is ready, which binds it at once: a moment in which another
-program could take it, and if one does the restart is called off.) (The hub's own requests
+sockets ever fail to be handed over, the restart is called off and the old
+hub serves on.) (The hub's own requests
 to a hub on this machine never go through a proxy your system or
 environment names.)
 

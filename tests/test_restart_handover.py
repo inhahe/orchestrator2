@@ -8,9 +8,9 @@ the old hub exited whatever became of the replacement, which, failing,
 took a port nobody knew.  Now (2026-12-18) the old hub serves until the
 replacement says it is ready, stops accepting, and leaves only once the
 replacement proves it serves the same port; anything else calls the
-restart off, the old hub stopping the replacement and serving on.  A
-replacement handed no sockets binds the port itself once the old hub has
-let it go, and the old hub binds it again if it does not serve.
+restart off, the old hub stopping the replacement and serving on.
+Sockets that cannot be handed over call the restart off too: the port is
+never let go.
 
 The processes of the tests marked "for real" are real: two Pythons, as the
 old hub and its replacement, running the hand-over's own code; everything
@@ -63,8 +63,9 @@ OLD = textwrap.dedent("""
         args = [sys.executable, sys.argv[1], str(port), sys.argv[2]]
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
         if sys.argv[3] == "hand over":
-            child = server._start_handing_over(args, dict(os.environ), socks, exiting=True,
-                                               what="the replacement", creationflags=flags)
+            env = dict(os.environ)
+            child = subprocess.Popen(args, env=env, creationflags=flags,
+                                     **server._inherit_sockets(env, socks, exiting=True))
         else:
             child = subprocess.Popen(args, creationflags=flags)
         print(json.dumps({{"port": port, "child": child.pid, "six": six is not None}}),
@@ -214,28 +215,28 @@ def test_a_restart_hands_its_sockets_and_a_control_channel_to_the_replacement(
         "Restart called off: the new server stopped (exit 1) before it was ready to serve.")
 
 
-def test_a_hand_over_that_fails_falls_back_to_binding_again(monkeypatch, listening, caplog):
-    """The replacement is started with its control channel alone, to bind
-    the port once this hub lets it go."""
+@pytest.mark.parametrize("why", ["made up: the handle list refused",
+                                 "made up: no such interpreter"])
+def test_a_replacement_that_cannot_be_started_with_the_sockets_is_not_started(
+        monkeypatch, listening, caplog, why):
+    """Whether for the hand-over or not, it is not started without them --
+    to bind the port itself, which would leave it unguarded between this
+    hub's letting go and its bind: the restart is called off, saying why,
+    and the hub serves on, its port as it was."""
     started = []
 
     def popen(args, **kw):
-        handed = json.loads(kw["env"][server.HANDED_SOCKETS_ENV])
-        started.append((kw, handed))
-        if handed["sockets"]:
-            raise OSError("made up: the handle list refused")
-        return types.SimpleNamespace(pid=1, poll=lambda: 1)
+        started.append(json.loads(kw["env"][server.HANDED_SOCKETS_ENV]))
+        raise OSError(why)
 
     caplog.set_level(logging.WARNING, logger="orchestrator2")
     answer = _restart_hub(monkeypatch, popen)
-    assert len(started) == 2 and "stopped (exit 1)" in answer["error"]
-    (kw, handed) = started[1]
-    assert handed["sockets"] == [] and "control" in handed
-    if sys.platform == "win32":
-        assert kw["startupinfo"].lpAttributeList["handle_list"] == [handed["control"]]
-    else:
-        assert kw["pass_fds"] == (handed["control"],)
-    assert "the port is unguarded" in caplog.text
+    assert [handed["sockets"] for handed in started] == [[listening.fileno()]]
+    assert answer == {"ok": False, "error": (
+        f"Restart called off: the new server could not be started ({why}). This server "
+        "goes on serving port 8420.")}
+    assert "unguarded" not in caplog.text
+    assert listening.fileno() != -1 and server._listening == (listening,)
 
 
 def test_a_child_whose_sockets_were_refused_is_not_told_it_has_them(monkeypatch, listening):
@@ -251,47 +252,17 @@ def test_a_child_whose_sockets_were_refused_is_not_told_it_has_them(monkeypatch,
         return types.SimpleNamespace(pid=1)
 
     monkeypatch.setattr(subprocess, "Popen", popen)
-    server._start_handing_over(["child"], {}, [listening], exiting=False, what="the child")
+    server._start_handing_over(["child"], {}, [listening], what="the child")
     assert len(started) == 2 and server.HANDED_SOCKETS_ENV in started[0]
     assert server.HANDED_SOCKETS_ENV not in started[1]
 
 
-def test_a_spawn_that_fails_either_way_is_reported_as_it_failed(monkeypatch, listening,
-                                                                caplog):
-    """It may not be the hand-over's doing: the spawn without it says, and
-    no port is said unguarded for a replacement that never started.  The
-    hub serves on, its port as it was."""
-    started = []
-
-    def popen(args, **kw):
-        started.append(kw)
-        raise OSError("made up: no such interpreter")
-
-    caplog.set_level(logging.WARNING, logger="orchestrator2")
-    answer = _restart_hub(monkeypatch, popen)
-    assert len(started) == 2
-    assert answer == {"ok": False, "error": (
-        "Restart called off: the new server could not be started (made up: no such "
-        "interpreter). This server goes on serving port 8420.")}
-    assert "could not be started with the port's sockets" in caplog.text
-    assert "unguarded" not in caplog.text
-    assert listening.fileno() != -1 and server._listening == (listening,)
-
-
-def test_a_hub_with_no_sockets_says_the_port_is_unguarded(monkeypatch, caplog):
+def test_a_hub_with_no_sockets_to_hand_over_starts_no_replacement(monkeypatch):
     monkeypatch.setattr(server, "_listening", ())
-    started = []
-
-    def popen(args, **kw):
-        started.append(kw)
-        return types.SimpleNamespace(pid=1, poll=lambda: 1)
-
-    caplog.set_level(logging.WARNING, logger="orchestrator2")
-    _restart_hub(monkeypatch, popen)
-    (kw,) = started
-    assert json.loads(kw["env"][server.HANDED_SOCKETS_ENV])["sockets"] == []
-    assert "cannot be handed the port's sockets" in caplog.text
-    assert "the port is unguarded" in caplog.text
+    answer = _restart_hub(monkeypatch, lambda args, **kw: pytest.fail("started"))
+    assert answer == {"ok": False, "error": (
+        "Restart called off: the new server could not be started (no listening socket "
+        "to hand over). This server goes on serving port 8420.")}
 
 
 def test_a_second_restart_asked_while_one_is_under_way_is_refused(monkeypatch, listening):
@@ -350,8 +321,8 @@ def test_the_old_hub_waits_for_ready_and_passes_on_a_failure():
     proc = _Proc()
     try:
         rep = server._Replacement(proc, mine)
-        theirs.send(ready="bind")
-        assert asyncio.run(rep.ready(5.0)) == "bind"
+        theirs.send(ready="handed")
+        asyncio.run(rep.ready(5.0))
         theirs.send(failed="made up: no fastapi")
         with pytest.raises(server._CalledOff, match="could not start: made up: no fastapi"):
             asyncio.run(rep.ready(5.0))
@@ -435,7 +406,7 @@ def test_stopping_accepting_keeps_a_copy_of_each_socket_and_lets_http_connection
             servers=[srv], server_state=types.SimpleNamespace(connections={Http(), Ws()}),
             config=types.SimpleNamespace(backlog=64)))
         monkeypatch.setattr(server, "_listening", (sock,))
-        stopped = server._stop_accepting(let_go=False)
+        stopped = server._stop_accepting()
         assert not srv.is_serving() and sock.fileno() == -1
         return stopped
 
@@ -451,36 +422,21 @@ def test_stopping_accepting_keeps_a_copy_of_each_socket_and_lets_http_connection
             s.close()
 
 
-def test_stopping_accepting_to_let_the_port_go_keeps_nothing(monkeypatch):
-    sock, port = server._bind_port("127.0.0.1", 0)
+def test_a_called_off_restart_that_cannot_accept_again_says_so(monkeypatch):
+    """Its copies of the sockets still bound to the replacement's
+    completion port, say: the answer says nothing new reaches this hub, and
+    what to do."""
+    def stuck(socks, wait_secs=0.0):
+        raise OSError("made up: still bound to another process's completion port")
 
-    async def go():
-        srv = await asyncio.start_server(lambda r, w: None, sock=sock)
-        monkeypatch.setattr(server, "_uvicorn_server", types.SimpleNamespace(
-            servers=[srv], server_state=types.SimpleNamespace(connections=set()),
-            config=types.SimpleNamespace(backlog=64)))
-        monkeypatch.setattr(server, "_listening", (sock,))
-        return server._stop_accepting(let_go=True)
-
-    stopped = asyncio.run(go())
-    assert stopped.kept == [] and server._listening == ()
-    assert _another_program_binds(port), "the port was kept"
-
-
-def test_a_called_off_restart_whose_port_was_taken_says_so(monkeypatch):
-    """The fallback's window: let go, and taken by another program before
-    the old hub could bind it again.  It says what holds it."""
-    def held(host, port, wait_secs=0.0):
-        raise server.PortUnavailable(port, OSError(10048, "made up: held"))
-
-    monkeypatch.setattr(server, "_bind_port", held)
-    monkeypatch.setattr(server, "_port_holder", lambda port: "squatter.exe (pid 7)")
+    monkeypatch.setattr(server, "_free_of_completion_ports", stuck)
     trouble = asyncio.run(server._accept_again(server._Stopped([], None, 64), 8431))
-    assert trouble == "port 8431 is held by squatter.exe (pid 7) now"
+    assert trouble == "made up: still bound to another process's completion port"
     answer = server._restart_called_off(8431, "made up", trouble=trouble)
-    assert answer["error"].startswith(
+    assert answer["error"] == (
         "Restart called off: made up. And this server could not accept on port 8431 "
-        "again: port 8431 is held by squatter.exe (pid 7) now.")
+        f"again: {trouble}. It goes on running, its open tabs keep their connections, "
+        "but nothing new reaches it there: stop it (Shut down server) and start it again.")
 
 
 def test_two_restarts_called_off_in_a_row_each_accept_again(monkeypatch):
@@ -500,7 +456,7 @@ def test_two_restarts_called_off_in_a_row_each_accept_again(monkeypatch):
             config=types.SimpleNamespace(backlog=64)))
         monkeypatch.setattr(server, "_listening", (sock,))
         for _ in range(2):
-            stopped = server._stop_accepting(let_go=False)
+            stopped = server._stop_accepting()
             await asyncio.sleep(0.05)
             assert await server._accept_again(stopped, port) is None
         # Answered: on Windows a socket still bound to the completion port of
@@ -524,23 +480,29 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None
     answers, if given -- and *during*(), if given, awaited a moment after
     the restart starts; what the hub would start the replacement with now
     is *again*() (None: what it did).  What the hub did goes in
-    events, in order -- "stopped (let go)" or "stopped (kept)", "go" as it
-    says it, "accepting again", "killed", "leaving" -- and what the
-    replacement records.  (The answer, the events.)"""
+    events, in order -- "stopped" accepting, "go" as it says it,
+    "accepting again", "killed", "leaving" -- and what the replacement
+    records.  (The answer, the events.)"""
     import threading
     events = []
     monkeypatch.setattr(server, "_exiting", False)
     monkeypatch.setattr(server, "_handing_over_to", None)
+    listening, _port = server._bind_port("127.0.0.1", 0)
+    monkeypatch.setattr(server, "_listening", (listening,))
     proc = _Proc()
     proc.kill = lambda: (events.append("killed"), setattr(proc, "rc", -9))
 
-    def start(args, env, socks, *, exiting, what, control, **popen):
-        handed = server._Control(control.dup())     # its own: the hub closes its copy
-        threading.Thread(target=replacement, args=(handed, events, proc), daemon=True).start()
+    def start(args, **kw):
+        handed = json.loads(kw["env"][server.HANDED_SOCKETS_ENV])
+        assert handed["sockets"] == [listening.fileno()]
+        inherited = socket.socket(fileno=handed["control"])
+        control = server._Control(inherited.dup())  # its own: the hub closes its copy
+        inherited.detach()
+        threading.Thread(target=replacement, args=(control, events, proc), daemon=True).start()
         return proc
 
-    def stop_accepting(*, let_go):
-        events.append("stopped (let go)" if let_go else "stopped (kept)")
+    def stop_accepting():
+        events.append("stopped")
         return server._Stopped([], None, 64)
 
     async def accept_again(stopped, port):
@@ -556,7 +518,7 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None
         real_go(self)
 
     monkeypatch.setattr(server._Replacement, "go", go_sent)
-    monkeypatch.setattr(server, "_start_handing_over", start)
+    monkeypatch.setattr(subprocess, "Popen", start)
     monkeypatch.setattr(server, "_stop_accepting", stop_accepting)
     monkeypatch.setattr(server, "_accept_again", accept_again)
     monkeypatch.setattr(server, "_leave_for_the_replacement", leave)
@@ -575,7 +537,10 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None
         await asyncio.sleep(0.05)               # the leaving, started
         return answer
 
-    return asyncio.run(go()), events
+    try:
+        return asyncio.run(go()), events
+    finally:
+        listening.close()
 
 
 def _says_then_waits(*said):
@@ -590,14 +555,11 @@ def _says_then_waits(*said):
     return speak
 
 
-@pytest.mark.parametrize("how,stop", [("handed", "stopped (kept)"), ("bind", "stopped (let go)")])
-def test_the_old_hub_stops_accepting_only_once_the_replacement_is_ready(monkeypatch, how,
-                                                                        stop):
-    """...then says go, and leaves once it proves it serves.  A replacement
-    that binds the port itself is let have it."""
-    answer, events = _in_place(monkeypatch, _says_then_waits({"ready": how}))
+def test_the_old_hub_stops_accepting_only_once_the_replacement_is_ready(monkeypatch):
+    """...then says go, and leaves once it proves it serves."""
+    answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}))
     assert answer == {"ok": True, "message": "restarting", "port": 8431}
-    assert events == [stop, "go", "leaving"], events
+    assert events == ["stopped", "go", "leaving"], events
 
 
 def test_a_replacement_that_fails_before_it_is_ready_is_never_handed_the_port(monkeypatch):
@@ -614,25 +576,25 @@ def test_a_replacement_that_never_proves_itself_is_stopped_and_the_hub_accepts_a
     answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}), proves=False)
     assert answer["error"] == ("Restart called off: the new server did not prove it serves "
                                "port 8431 within 1 s. This server goes on serving port 8431.")
-    assert events[:2] == ["stopped (kept)", "go"]
+    assert events[:2] == ["stopped", "go"]
     assert events[2:] == ["killed", "accepting again"], events
 
 
 def test_a_replacement_that_cannot_take_the_port_says_why_and_the_hub_accepts_again(
         monkeypatch):
     def speak(control, events, proc):
-        control.send(ready="bind")
+        control.send(ready="handed")
         assert control.receive(None) == {"go": True}
-        control.send(failed="port 8431 is held by squatter.exe (pid 7)")
+        control.send(failed="made up: the completion port stayed")
         control.close()
         proc.rc = 3                 # and it exits, perhaps before the hub has read it
 
     answer, events = _in_place(monkeypatch, speak, proves=False)
     assert answer["error"] == ("Restart called off: the new server could not take port 8431: "
-                               "port 8431 is held by squatter.exe (pid 7). This server goes "
-                               "on serving port 8431.")
-    assert [e for e in events if e != "killed"] == [
-        "stopped (let go)", "go", "accepting again"], events
+                               "made up: the completion port stayed. This server goes on "
+                               "serving port 8431.")
+    assert [e for e in events if e != "killed"] == ["stopped", "go", "accepting again"], \
+        events
 
 
 def test_a_hand_over_that_fails_unforeseen_is_called_off_like_any_other(monkeypatch, caplog):
@@ -648,7 +610,7 @@ def test_a_hand_over_that_fails_unforeseen_is_called_off_like_any_other(monkeypa
     assert answer["error"] == (
         "Restart called off: the hand-over failed (RuntimeError('made up: nobody foresaw "
         "this')). This server goes on serving port 8431."), answer
-    assert events == ["stopped (kept)", "go", "killed", "accepting again"], events
+    assert events == ["stopped", "go", "killed", "accepting again"], events
     assert "restart: the hand-over failed" in caplog.text
 
 
@@ -739,8 +701,7 @@ def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypa
     answer, events = _in_place(monkeypatch, _says_then_waits(*said), proves=False,
                                during=during)
     assert answer == {"ok": False, "error": "Restart called off: this server is shutting down."}
-    assert events == ([] if when == "starting" else ["stopped (kept)", "go"]) + ["killed"], \
-        events
+    assert events == ([] if when == "starting" else ["stopped", "go"]) + ["killed"], events
     assert handled == ([2] if how == "Ctrl+C" else []), "uvicorn was not told"
     assert server._handing_over_to is None
 
@@ -748,7 +709,7 @@ def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypa
 def test_a_restart_asked_of_a_hub_shutting_down_is_refused(monkeypatch):
     """Its replacement would outlive it, and take the port as from a crash."""
     monkeypatch.setattr(server, "_exiting", True)
-    monkeypatch.setattr(server, "_start_handing_over", lambda *a, **k: pytest.fail("started"))
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("started"))
     assert asyncio.run(server._restart_in_place(["new"], {}, 8431, {},
                                                 again=lambda: (["new"], {}))) == {
         "ok": False, "error": "Not restarted: this server is shutting down."}
@@ -831,8 +792,8 @@ def test_no_hub_but_a_replacement_waits_for_one_before_it(monkeypatch):
 
 def _takeover(monkeypatch, *, sockets=(), go=True):
     """A _TakeOver handed *sockets*, its old hub's end of the channel told
-    go if *go*, else closed (the old hub gone): (the takeover, the old
-    hub's _Control)."""
+    go if *go*, closed (the old hub gone) if False, and silent if None:
+    (the takeover, the old hub's _Control, the waits for the old hub)."""
     import psutil
     mine, theirs = socket.socketpair()
     theirs.set_inheritable(True)            # as the old hub hands it (_inherit_sockets)
@@ -847,7 +808,7 @@ def _takeover(monkeypatch, *, sockets=(), go=True):
     monkeypatch.setattr(server, "_browser_host", "unset")
     if go:
         old.send(go=True)
-    else:
+    elif go is False:
         old.close()
     return takeover, old, waited
 
@@ -858,7 +819,7 @@ def test_a_replacement_says_ready_takes_go_and_serves_what_it_was_handed(monkeyp
     takeover, old, _waited = _takeover(monkeypatch, sockets=[sock])
     try:
         serving = takeover.prepare()
-        assert [s.getsockname()[1] for s in serving] == [port] and not takeover.bind
+        assert [s.getsockname()[1] for s in serving] == [port]
         assert not takeover.control.sock.get_inheritable()
         takeover.take()
         assert old.receive(1.0) == {"ready": "handed"}
@@ -871,59 +832,39 @@ def test_a_replacement_says_ready_takes_go_and_serves_what_it_was_handed(monkeyp
         takeover.control.close()
 
 
-def test_a_replacement_handed_no_sockets_binds_the_port_once_told_go(monkeypatch):
-    bound = []
+def test_a_replacement_handed_no_sockets_stops_rather_than_bind(monkeypatch):
+    """An old hub hands the port's sockets or starts no replacement: one
+    handed none would have to bind the port itself, in a gap of its own."""
+    takeover, old, _waited = _takeover(monkeypatch)
+    takeover.port = 8431
+    try:
+        with pytest.raises(OSError, match="not the port's sockets"):
+            takeover.prepare()
+    finally:
+        old.close()
+        takeover.control.close()
 
-    def bind(host, port, wait_secs=0.0):
-        bound.append((port, wait_secs))
-        return types.SimpleNamespace(close=lambda: None), port
 
-    monkeypatch.setattr(server, "_bind_port", bind)
+def _handed_a_socket(monkeypatch, *, go):
+    """_takeover, handed a listening socket of a port the system picked."""
+    sock, _port = server._bind_port("127.0.0.1", 0)
     monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
-    takeover, old, _waited = _takeover(monkeypatch)
-    takeover.port = 8431
-    try:
-        assert takeover.prepare() == [] and takeover.bind
-        takeover.take()
-        assert old.receive(1.0) == {"ready": "bind"}
-        assert bound == [(8431, 5.0)] and len(takeover.sockets) == 1
-    finally:
-        old.close()
-        takeover.control.close()
-
-
-def test_a_replacement_that_cannot_bind_says_what_holds_the_port(monkeypatch):
-    def held(host, port, wait_secs=0.0):
-        raise server.PortUnavailable(port, OSError(10048, "made up: held"))
-
-    monkeypatch.setattr(server, "_bind_port", held)
-    monkeypatch.setattr(server, "_port_holder", lambda port: "squatter.exe (pid 7)")
-    takeover, old, _waited = _takeover(monkeypatch)
-    takeover.port = 8431
-    try:
-        takeover.prepare()
-        with pytest.raises(server.PortUnavailable):
-            takeover.take()
-        assert old.receive(1.0) == {"ready": "bind"}
-        assert old.receive(1.0) == {"failed": "port 8431 is held by squatter.exe (pid 7)"}
-    finally:
-        old.close()
-        takeover.control.close()
+    takeover, old, waited = _takeover(monkeypatch, sockets=[sock], go=go)
+    sock.detach()                   # the takeover's, as a replacement's
+    return takeover, old, waited
 
 
 def test_a_replacement_whose_old_hub_went_before_go_takes_the_port(monkeypatch):
     """It crashed, or was killed: nobody serves the port, and this hub may,
     once it has seen that hub gone."""
-    monkeypatch.setattr(server, "_bind_port",
-                        lambda host, port, wait_secs=0.0: (types.SimpleNamespace(), port))
-    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
-    takeover, old, waited = _takeover(monkeypatch, go=False)
-    takeover.port = 8431
+    takeover, old, waited = _handed_a_socket(monkeypatch, go=False)
     try:
         takeover.prepare()
         takeover.take()
-        assert waited == [5.0] and len(takeover.sockets) == 1
+        assert waited == [5.0] and server._listening == tuple(takeover.sockets)
     finally:
+        for s in takeover.sockets:
+            s.close()
         takeover.control.close()
 
 
@@ -932,11 +873,7 @@ def test_a_replacement_whose_old_hub_went_before_it_was_ready_takes_the_port(mon
     the channel then refuses the send (EPIPE) -- the old hub crashed as
     surely as one that goes before go: taken over, not ended in a
     traceback that leaves no hub."""
-    monkeypatch.setattr(server, "_bind_port",
-                        lambda host, port, wait_secs=0.0: (types.SimpleNamespace(), port))
-    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
-    takeover, old, waited = _takeover(monkeypatch, go=False)
-    takeover.port = 8431
+    takeover, old, waited = _handed_a_socket(monkeypatch, go=False)
 
     def refused(**message):
         raise BrokenPipeError(32, "made up: the other end has gone")
@@ -945,26 +882,48 @@ def test_a_replacement_whose_old_hub_went_before_it_was_ready_takes_the_port(mon
     try:
         takeover.prepare()
         takeover.take()
-        assert waited == [5.0] and len(takeover.sockets) == 1
+        assert waited == [5.0] and server._listening == tuple(takeover.sockets)
     finally:
+        for s in takeover.sockets:
+            s.close()
         takeover.control.close()
 
 
 def test_a_replacement_told_nothing_says_so_and_stops(monkeypatch):
     monkeypatch.setattr(server, "_TAKEOVER_GO_WAIT", 0.2)
-    import psutil
-    mine, theirs = socket.socketpair()
-    takeover = server._TakeOver({"sockets": [], "control": theirs.detach(),
-                                 "from": os.getpid(),
-                                 "started": psutil.Process().create_time()}, 8431)
-    old = server._Control(mine)
+    takeover, old, _waited = _handed_a_socket(monkeypatch, go=None)
     try:
         takeover.prepare()
         with pytest.raises(TimeoutError):
             takeover.take()
-        assert old.receive(1.0) == {"ready": "bind"}
+        assert old.receive(1.0) == {"ready": "handed"}
         assert old.receive(1.0) == {"failed": "the old hub did not say go within 0 s"}
     finally:
+        for s in takeover.sockets:
+            s.close()
+        old.close()
+        takeover.control.close()
+
+
+def test_a_replacement_that_cannot_free_its_sockets_says_why(monkeypatch):
+    """Still bound to the old hub's completion port once the wait is over:
+    told why, the old hub calls the restart off and accepts again."""
+    why = "made up: still bound to another process's completion port"
+
+    def stuck(socks, wait_secs=0.0):
+        raise OSError(why)
+
+    takeover, old, _waited = _handed_a_socket(monkeypatch, go=True)
+    monkeypatch.setattr(server, "_free_of_completion_ports", stuck)
+    try:
+        takeover.prepare()
+        with pytest.raises(OSError, match="still bound"):
+            takeover.take()
+        assert old.receive(1.0) == {"ready": "handed"}
+        assert old.receive(1.0) == {"failed": why}
+    finally:
+        for s in takeover.sockets:
+            s.close()
         old.close()
         takeover.control.close()
 
@@ -979,7 +938,7 @@ def test_a_replacement_handed_sockets_it_cannot_take_stops_rather_than_bind(monk
     try:
         with pytest.raises(OSError, match="is no socket listening on port"):
             takeover.prepare()
-        assert takeover.sockets == [] and takeover.bind
+        assert takeover.sockets == []
         stranger.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE)     # still open
     finally:
         stranger.close()
@@ -1051,13 +1010,15 @@ def test_only_a_replacement_holding_the_key_is_no_detach_child(monkeypatch):
     monkeypatch.setattr(server, "_prepare_agent_comms_env", lambda: None)
     monkeypatch.setattr(server, "_take_handed_sockets", lambda *a, **k: pytest.fail("taken"))
     monkeypatch.setattr(server, "_bind_port", lambda *a, **k: pytest.fail("bound"))
+    serving = [types.SimpleNamespace(name="handed")]
+    monkeypatch.setattr(server._TakeOver, "prepare", lambda self: serving)
     served = []
     monkeypatch.setattr(server, "_serve_with_uvicorn",
                         lambda serving, port, splash: served.append((serving, port, splash)))
     try:
         server.main()
         assert isinstance(server._takeover, server._TakeOver)
-        assert served == [(server._takeover.sockets, 8431, None)]
+        assert served == [(serving, 8431, None)]
         assert server._launch_key == bytes.fromhex("ab" * 32)
     finally:
         if server._takeover is not None:
@@ -1517,13 +1478,10 @@ ANSWER = textwrap.dedent("""
 #: The old hub: binds a port as the hub does, and [::1] beside it, serves
 #: both with asyncio (on Windows tying them to its completion port, as
 #: uvicorn does), stands in uvicorn's server for what a restart stops and
-#: starts accepting on, and restarts by the hub's own _restart_in_place --
-#: handing its sockets over, or with "no sockets" none.  Throughout, it
-#: holds a connection it accepted, as a hub holds the restart's own request
-#: and its tabs' WebSockets: with SO_EXCLUSIVEADDRUSE, Microsoft documents
-#: such a connection as refusing any new bind of the port, which would end
-#: the no-sockets fallback (Windows 11 allows the bind; checked 2026-12-18).
-#: It prints its port, then the restart's answer, and serves on for a few
+#: starts accepting on, and restarts by the hub's own _restart_in_place,
+#: handing its sockets over.  Throughout, it holds a connection it
+#: accepted, as a hub holds the restart's own request and its tabs'
+#: WebSockets.  It prints its port, then the restart's answer, and serves on for a few
 #: seconds (if it is still there: a restart that worked leaves at once).
 HUB = textwrap.dedent("""
     import asyncio, json, os, socket, subprocess, sys, types
@@ -1540,14 +1498,14 @@ HUB = textwrap.dedent("""
         server._uvicorn_server = types.SimpleNamespace(
             servers=servers, server_state=types.SimpleNamespace(connections=set()),
             config=types.SimpleNamespace(backlog=128))
-        server._listening = () if how.startswith("no sockets") else tuple(socks)
+        server._listening = tuple(socks)
         server._RESTART_SERVE_WAIT = 3.0
         held = socket.create_connection(("127.0.0.1", port))    # it says nothing: held open
         await asyncio.sleep(0.2)
         print(json.dumps({{"port": port}}), flush=True)
         popen = ({{"creationflags": subprocess.CREATE_NO_WINDOW}}
                  if sys.platform == "win32" else {{}})
-        args = [sys.executable, new_py, str(port), how.replace("no sockets, ", ""), said]
+        args = [sys.executable, new_py, str(port), how, said]
         env = dict(os.environ)
         answer = await server._restart_in_place(list(args), dict(env), port, popen,
                                                 again=lambda: (args, env))
@@ -1561,7 +1519,7 @@ HUB = textwrap.dedent("""
 #: The replacement: takes the port as a replacement's main and lifespan do
 #: (_TakeOver), and serves it -- or, as *how* says, fails before it is ready
 #: or never serves once told to.  It writes its pid in the file it is given,
-#: then what it took ("taken" or "bound", and how many sockets).
+#: then "taken" and how many sockets it serves.
 NEW_HUB = textwrap.dedent("""
     import asyncio, os, sys
     sys.path.insert(0, {root!r})
@@ -1584,7 +1542,7 @@ NEW_HUB = textwrap.dedent("""
         for s in serving:
             await asyncio.start_server(answering(b"new", server), sock=s)
         with open(said, "a", encoding="utf-8") as f:
-            f.write(("bound " if takeover.bind else "taken ") + str(len(serving)))
+            f.write("taken " + str(len(serving)))
         await asyncio.sleep(30)
 
     asyncio.run(run())
@@ -1721,27 +1679,3 @@ def test_a_replacement_that_cannot_start_leaves_the_old_hub_as_it_was(tmp_path):
         "Restart called off: the new server could not start: made up: it could not "
         f"start. This server goes on serving port {got.port}."), got.answer
     assert set(got.before + _while_it_served(got.after)) == {"old"}, got.before + got.after
-
-
-def test_a_replacement_handed_no_sockets_binds_the_same_port(tmp_path):
-    """For real, the fallback: the old hub could hand no sockets over, so it
-    lets the port go once the replacement is ready, and leaves once the
-    replacement proves it serves the same port.  (Between the two the port
-    is free a moment, the one window left: not asserted either way.)"""
-    got = _hand_over(tmp_path, "no sockets, serves")
-    assert got.answer == {"ok": True, "message": "restarting", "port": got.port}, got.answer
-    assert got.gone == ["new"] * 3 and "bound" in got.said, (got.gone, got.said)
-
-
-def test_a_replacement_handed_no_sockets_that_never_serves_leaves_the_old_hub_on_the_port(
-        tmp_path):
-    """For real, the fallback failing: the old hub let the port go, the
-    replacement bound it and never served; the old hub stops it, binds the
-    port again, and serves on there."""
-    got = _hand_over(tmp_path, "no sockets, never serves")
-    assert got.answer["ok"] is False
-    assert got.answer["error"] == (
-        f"Restart called off: the new server did not prove it serves port {got.port} "
-        f"within 3 s. This server goes on serving port {got.port}."), got.answer
-    served = _while_it_served(got.after)
-    assert served and served[-1] == "old", got.after
