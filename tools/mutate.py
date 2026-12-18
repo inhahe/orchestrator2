@@ -74,8 +74,10 @@ Targets:
   busy-port/ server.py, config.py x tests/test_busy_port.py    (pytest)
    busy-     a launch whose port is busy joins the user's hub there,
    port-     refuses to start (external access, --trust-tailscale,
-   config    --port given) naming what holds it, or moves; --port 0 is
-             a port the system picks
+   config    --port given) naming what holds it, or moves -- binding it
+             if it is let go meanwhile, and asking a hub that could not
+             open the session no more; --port 0 is a port the system
+             picks
   file-      file_replace.py, session.py, record_store.py,
    replace/  copy_session.py, copy_session_tui.py x test_file_replace.py;
    session/  the repair tool x test_repair_session_jsonl.py
@@ -14448,6 +14450,25 @@ BUSY_PORT_MUTATIONS = [
      "    looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL\n",
      "    looked = (not cfg.standalone and cfg.resume != _PICKER_SENTINEL\n"
      "              and not _launch_keeps_its_port(cfg))\n"),
+    ("a port let go while the launch waits is not bound, but refused or moved off",
+     "            with contextlib.suppress(PortUnavailable):\n"
+     "                sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
+     "                return sock, cfg\n"
+     "            if hub is not OTHER_NAMESPACE:\n",
+     "            if hub is not OTHER_NAMESPACE:\n"),
+    ("a hub that could not open the session is asked again as the launch waits",
+     "    if looked and not hub:\n",
+     "    if looked:\n"),
+    ("a hub found as the launch waits is asked again once it could not open the session",
+     "                    sys.exit(0)\n                break\n",
+     "                    sys.exit(0)\n"),
+    ("a launch whose hub could not open the session says it starts a server of its own",
+     "        _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
+     "                  \"the session\", config.port)\n",
+     "        print(\"Hub was running but couldn't open the session -- starting a \"\n"
+     "              \"separate server.\")\n"
+     "        _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
+     "                  \"the session\", config.port)\n"),
     ("the refusal does not say what holds the port",
      "        _stop_launch(f\"Port {cfg.port} is busy -- held by {holder}{unjoined} -- so \"\n",
      "        _stop_launch(f\"Port {cfg.port} is busy{unjoined} -- so \"\n"),

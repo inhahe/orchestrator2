@@ -52,13 +52,15 @@ def _held(*ports):
 
 
 def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
-            looks=True):
+            looks=True, first_look=False, opens="s7", asked=None):
     """Run main() on *argv*, its binds by *bind* (None: the real one), what
     holds a port named *holder* (None: the real lookup), and a hub of the
-    user's that answers on its port from the second look on if *hub* --
-    looking for one failing the test unless *looks*.  Time is made up: each
-    of the launch's waits is as long as it asks.  (How it ended: the
-    SystemExit, or _Served.)"""
+    user's that answers on its port from the second look on if *hub* (from
+    the first with *first_look*) -- looking for one failing the test unless
+    *looks* -- and opens the session as *opens* (None: it cannot), each
+    launch into it put in the list *asked*.  Time is made up: each of the
+    launch's waits is as long as it asks.  (How it ended: the SystemExit, or
+    _Served.)"""
     monkeypatch.setattr(server, "config", None)
     cfg = parse_args(["--cwd", str(tmp_path), "--no-continue", "--skip-auto-login", *argv])
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
@@ -68,10 +70,15 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
         if not looks:
             pytest.fail(f"looked for a hub on port {port}")
         seen.append(port)
-        return hub if len(seen) > 1 else None
+        return hub if first_look or len(seen) > 1 else None
+
+    def launch(port, **kw):
+        if asked is not None:
+            asked.append(port)
+        return opens
 
     monkeypatch.setattr(server, "_probe_hub", look)
-    monkeypatch.setattr(server, "_launch_into_hub", lambda port, **kw: "s7")
+    monkeypatch.setattr(server, "_launch_into_hub", launch)
     monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
     monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
     if bind is not None:
@@ -109,7 +116,7 @@ def test_a_busy_port_refuses_a_launch_reached_from_elsewhere(monkeypatch, tmp_pa
     ended = _launch(monkeypatch, tmp_path, flags, bind=bind)
     err = capsys.readouterr().err
     assert isinstance(ended, SystemExit) and ended.code == 1
-    assert asked == [DEFAULT_PORT], "it moved"
+    assert set(asked) == {DEFAULT_PORT}, "it moved"
     said = (f"Port 8420 is busy -- held by {HOLDER}, and no hub of yours there could be "
             f"joined -- so orchestrator2 does not start: {why}")
     assert said in err
@@ -151,7 +158,8 @@ def test_a_plain_launch_moves_and_says_what_held_its_port(monkeypatch, tmp_path,
     ended = _launch(monkeypatch, tmp_path, ["--standalone"] if standalone else [],
                     bind=bind)
     assert isinstance(ended, _Served)
-    assert asked == [DEFAULT_PORT, 0] and server.config.port == 8555
+    assert set(asked[:-1]) == {DEFAULT_PORT} and asked[-1] == 0
+    assert server.config.port == 8555
     assert (f"Port 8420 is busy (held by {HOLDER})"
             + ("" if standalone else ", and no hub of yours there could be joined")
             + ", so orchestrator2 starts on port 8555 instead.\n") in capsys.readouterr().out
@@ -169,6 +177,56 @@ def test_a_launch_that_keeps_its_port_still_joins_your_hub_there(monkeypatch, tm
     port = server.config.port
     assert isinstance(ended, SystemExit) and ended.code == 0
     assert f"session s7 at http://127.0.0.1:{port}/?rid=s7" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [[], ["--port", "8431"]], ids=["plain", "--port"])
+def test_a_port_let_go_while_the_launch_waits_is_bound(monkeypatch, tmp_path, capsys,
+                                                       flags):
+    """A hub just stopped, still exiting, holds the port at the first bind
+    and lets it go while the launch waits for a hub there: the launch binds
+    it then, rather than wait out the half-minute and refuse it (or move)
+    as held by nothing."""
+    port = 8431 if flags else DEFAULT_PORT
+    tries = []
+
+    def bind(host, wanted, wait_secs=0.0):
+        tries.append(wanted)
+        if len(tries) <= 3:
+            raise server.PortUnavailable(wanted, OSError(10048, "made up: still exiting"))
+        return types.SimpleNamespace(close=lambda: None), wanted
+
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind)
+    assert isinstance(ended, _Served), ended
+    assert tries == [port] * 4 and server.config.port == port
+    assert "busy" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("first_look", [True, False], ids=["at the first look", "waited for"])
+@pytest.mark.parametrize("flags", [[], ["--port", "8431"]], ids=["plain", "--port"])
+def test_a_hub_that_cannot_open_the_session_is_asked_once(monkeypatch, tmp_path, capsys,
+                                                          flags, first_look):
+    """It answered, and said why it could not: asking it again for half a
+    minute gets the same answer.  A launch that must keep its port then
+    refuses it, naming the hub's process -- never saying it starts a server
+    of its own, which it cannot -- and a plain one moves.  So too for a hub
+    still in its splash at the first look, which answers as it waits."""
+    port = 8431 if flags else DEFAULT_PORT
+    bind, _tries = _held(port)
+    asked = []
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind, first_look=first_look,
+                    opens=None, asked=asked,
+                    hub={"app": "orchestrator2", "browser_host": "127.0.0.1"})
+    out, err = capsys.readouterr()
+    assert asked == [port], "asked the hub again"
+    assert "separate server" not in out + err
+    if flags:
+        assert isinstance(ended, SystemExit) and ended.code == 1
+        assert (f"Port 8431 is busy -- held by {HOLDER}, and no hub of yours there could "
+                "be joined -- so orchestrator2 does not start") in err
+    else:
+        assert isinstance(ended, _Served) and server.config.port == 8555
+        assert (f"Port 8420 is busy (held by {HOLDER}), and no hub of yours there could be "
+                "joined, so orchestrator2 starts on port 8555 instead.") in out
 
 
 @pytest.mark.parametrize("flags", [[], ["--external-access", "on"]],

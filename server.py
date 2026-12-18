@@ -10783,16 +10783,21 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
     """The listening socket a launch that starts a hub serves -- not a
     restart's replacement nor a ``--detach`` launch's child, which serve the
     port they were started for (main) -- and its Config, on the port that
-    is.  *hub*: what the look before the bind found on the port (_hub_on);
-    *join_account*: the account a launch that joins a hub sends.
+    is.  *hub*: what the look before the bind found on the port (_hub_on)
+    -- a hub of the user's there only if it could not open the session, as
+    main exits once one has; *join_account*: the account a launch that
+    joins a hub sends.
 
     ``--port 0`` is a port the system picks: no port is busy, and no hub is
     looked for.  A busy port is held by something: a hub of the user's
     still in its startup splash, which the look before the bind could not
     join yet, is waited for, up to _JOIN_WAIT, and joined -- the launch
-    exits then.  Otherwise a launch that must keep its port
-    (_launch_keeps_its_port) refuses to start, naming what holds it
-    (_port_holder), and any other starts on a port the system picks,
+    exits then -- and a holder that lets the port go meanwhile (a hub
+    still exiting) leaves it to this launch, which binds it again as it
+    waits.  A hub of the user's that answers and cannot open the session
+    is asked no more: it has said why.  Otherwise a launch that must keep
+    its port (_launch_keeps_its_port) refuses to start, naming what holds
+    it (_port_holder), and any other starts on a port the system picks,
     saying so (README).  ``--standalone`` and the browser picker join no
     hub."""
     if cfg.port == 0:
@@ -10804,7 +10809,7 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
     except PortUnavailable:
         pass
     looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL
-    if looked:
+    if looked and not hub:
         deadline = time.monotonic() + _JOIN_WAIT
         # Not for a hub of another path namespace, which comes to no hub to
         # join however long it is waited on, and has been said.
@@ -10818,6 +10823,10 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
                 if rid:
                     _announce_joined(cfg.port, rid, cfg.open_browser, hub)
                     sys.exit(0)
+                break
+            with contextlib.suppress(PortUnavailable):
+                sock, _bound = _bind_port("0.0.0.0", cfg.port)
+                return sock, cfg
             if hub is not OTHER_NAMESPACE:
                 time.sleep(0.5)
     holder = _port_holder(cfg.port)
@@ -12491,12 +12500,10 @@ def main() -> None:
         if rid:
             _announce_joined(config.port, rid, config.open_browser, hub)
             sys.exit(0)
-        # Hub was up but couldn't open the session — fall through and start
-        # our own server on a free port.
-        print("Hub was running but couldn't open the session — starting a "
-              "separate server.")
+        # The hub could not open the session, and has said why: its port is
+        # busy, for _port_for_launch to refuse or move off, asking it no more.
         _file_log(logging.WARNING, "launch: the hub on port %d could not open "
-                  "the session; starting a separate server", config.port)
+                  "the session", config.port)
 
     # A server of this launch's own opens the session the hub would have, and
     # under this launch's name, so the hub's refusal to rename a session the
