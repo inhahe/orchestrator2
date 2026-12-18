@@ -20,6 +20,7 @@ failed or wrote to the wrong place, and the lobby showed stale AI summaries.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -29,6 +30,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import session as session_mod  # noqa: E402
+from refusals import refuse_open  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -340,6 +342,85 @@ def test_the_pin_survives_a_restart(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(session_mod, "_rename_pins", None, raising=False)
     monkeypatch.setattr(session_mod, "_title_index", {}, raising=False)
     assert session_mod.title_from_jsonl(jsonl) == "OSc"
+
+
+# ---------------------------------------------------------------------------
+# A pin table this hub cannot read, or another hub has changed since
+# ---------------------------------------------------------------------------
+
+def _pins_on_disk(tmp_path: Path) -> dict:
+    """The pin file as it is, read past any made-up refusal (Path.read_bytes
+    opens through io.open, which refusals.refuse_open leaves alone)."""
+    return json.loads((tmp_path / "_renames.json").read_bytes())
+
+
+def _another_hubs_pin(cfg: Path, tmp_path: Path) -> str:
+    """A pin of another session's, written to the pin file as another hub of
+    the user's would: its key."""
+    jsonl = _write_session(cfg, "slug", "99999999-9999-9999-9999-999999999999",
+                           [{"type": "custom-title", "customTitle": "X"}])
+    path = tmp_path / "_renames.json"
+    pins = json.loads(path.read_bytes()) if path.exists() else {}
+    pins[str(jsonl)] = {"title": "Kept", "stale": ["X"], "at": 1.0}
+    path.write_text(json.dumps(pins), encoding="utf-8")
+    return str(jsonl)
+
+
+def test_a_pin_table_that_cannot_be_read_is_not_saved_over(tmp_path: Path,
+                                                           monkeypatch) -> None:
+    """Taken for an empty table -- Windows refusing it on the event loop,
+    where a moment's refusal is not waited out -- the next rename saved
+    over every pin."""
+    cfg = _acct(tmp_path, monkeypatch)
+    other = _another_hubs_pin(cfg, tmp_path)
+    sid = "12121212-1212-1212-1212-121212121212"
+    _write_session(cfg, "slug", sid, [{"type": "custom-title", "customTitle": "OS"}])
+    monkeypatch.setattr(session_mod, "_rename_pins", None, raising=False)
+    refuse_open(monkeypatch, 10 ** 6, suffix="_renames.json")
+    session_mod.write_session_title(sid, "OSc", str(cfg))
+    assert _pins_on_disk(tmp_path)[other]["title"] == "Kept"
+
+
+def test_a_pin_table_refused_on_the_event_loop_is_read_again(tmp_path: Path,
+                                                             monkeypatch) -> None:
+    """Not kept as an empty table for the rest of the run, every pin
+    ignored: read again at the next title resolved."""
+    other = _another_hubs_pin(_acct(tmp_path, monkeypatch), tmp_path)
+    monkeypatch.setattr(session_mod, "_rename_pins", None, raising=False)
+    refused, _slept = refuse_open(monkeypatch, 1, suffix="_renames.json")
+
+    async def on_the_loop():
+        return session_mod._load_rename_pins()
+
+    assert asyncio.run(on_the_loop()) == {} and len(refused) == 1
+    assert session_mod._load_rename_pins()[other]["title"] == "Kept"
+
+
+def test_a_rename_keeps_the_pins_another_hub_made_since(tmp_path: Path,
+                                                        monkeypatch) -> None:
+    """Every hub of the user's keeps its pins in the one file: a rename is
+    pinned in the table as the file has it, not as this hub read it."""
+    cfg = _acct(tmp_path, monkeypatch)
+    sid = "13131313-1313-1313-1313-131313131313"
+    jsonl = _write_session(cfg, "slug", sid, [{"type": "custom-title", "customTitle": "OS"}])
+    assert session_mod._load_rename_pins() == {}      # read by this hub before
+    other = _another_hubs_pin(cfg, tmp_path)
+    session_mod.write_session_title(sid, "OSc", str(cfg))
+    pins = _pins_on_disk(tmp_path)
+    assert pins[other]["title"] == "Kept" and pins[str(jsonl)]["title"] == "OSc"
+
+
+def test_a_pin_dropped_keeps_the_pins_another_hub_made_since(tmp_path: Path,
+                                                             monkeypatch) -> None:
+    cfg = _acct(tmp_path, monkeypatch)
+    sid = "14141414-1414-1414-1414-141414141414"
+    jsonl = _write_session(cfg, "slug", sid, [{"type": "custom-title", "customTitle": "OS"}])
+    session_mod.write_session_title(sid, "OSc", str(cfg))
+    other = _another_hubs_pin(cfg, tmp_path)
+    _cli_restamp(jsonl, "renamed in the CLI")
+    assert session_mod.title_from_jsonl(jsonl) == "renamed in the CLI"
+    pins = _pins_on_disk(tmp_path)
+    assert str(jsonl) not in pins and pins[other]["title"] == "Kept"
 
 
 def test_the_manual_append_is_compact_like_the_cli(tmp_path: Path, monkeypatch) -> None:

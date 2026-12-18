@@ -1,5 +1,40 @@
 # Known issues / tech debt — orchestrator2
 
+## The rename pins were saved over by a hub that could not read them, or had read them before another hub pinned — FIXED (2026-12-18)
+
+Found with the entry below. `~/.orchestrator2_renames.json` -- the only
+record of the user's renames, which keeps the CLI from putting old titles
+back -- was read once per hub and kept, and an unreadable file was kept as
+an empty table. Its first read is usually on the event loop (the primary
+session's title, in `lifespan`), where a moment's refusal is not waited
+out: refused, the hub ignored every pin for the run, and its next rename
+saved over the file with that one pin. And every hub of the user's keeps
+its pins in that one file, so a hub's rename also dropped every pin another
+hub had made since it read the table.
+
+Now a pin is made, or dropped, in the table as the file has it then
+(`_read_rename_pins`); a file there that cannot be read is never taken for
+an empty table -- the rename is not pinned, with a warning, and title
+resolution reads it again at its next call. A hub still resolves titles
+from the table as it first read it, so another hub's pin reaches it at its
+own next rename or start. design.md §8a; `tests/test_session_titles.py`;
+mutation target `pins`.
+
+## Files every hub shares are written through one fixed temporary name — OPEN (2026-12-18)
+
+Found with the entry above. The rename pins, the title index and the
+integrity index (`~/.orchestrator2_*.json`, one file for every hub of the
+user's) are each written to `<name>.tmp` beside the file and renamed over
+it (`_save_rename_pins`, `flush_title_index`, `_save_integrity_index`), and
+so are a record store's records (`RecordStore.save`: two hubs on one
+account). Two writers at once write into the one temporary file, and one
+can rename the other's half-written file into place -- a pin table cut off
+mid-JSON is read as empty (`ValueError`), and the next pin saves over the
+rest. `session._save_session_record` met the same race and writes a
+temporary file of its own per write. **Fix:** the same there -- a name of
+the writer's own (`f"{path.name}.{uuid4().hex}.tmp"`), removed if the write
+fails -- with a test of two writers at once.
+
 ## A file kept whole that another process held for a moment was read as none -- a wakeup, a usage-limit resume, a key, an index — FIXED (2026-12-18)
 
 `RecordStore.load` and `.records` read with a bare `open()`, and Windows

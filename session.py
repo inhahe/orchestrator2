@@ -1130,20 +1130,37 @@ _rename_pins: dict[str, dict[str, Any]] | None = None
 _rename_pin_lock = threading.Lock()
 
 
-def _load_rename_pins() -> dict[str, dict[str, Any]]:
-    """Lazily load the pin table (jsonl path → {title, stale, at})."""
-    global _rename_pins
-    if _rename_pins is not None:
-        return _rename_pins
+def _read_rename_pins() -> dict[str, dict[str, Any]] | None:
+    """The pin table (jsonl path → {title, stale, at}) as its file has it
+    now: empty if there is none, or it holds no table.  None if it is there
+    but cannot be read -- Windows refusing it for a moment on the event
+    loop, where that is not waited out (open_retrying) -- which must not be
+    taken for an empty table: saved over, it would lose every pin."""
     try:
         with open_retrying(_RENAME_PIN_PATH, encoding="utf-8") as f:
             data = json.load(f)
-        _rename_pins = {
-            k: v for k, v in data.items()
-            if isinstance(v, dict) and isinstance(v.get("title"), str)
-        } if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        _rename_pins = {}
+    except FileNotFoundError:
+        return {}
+    except OSError:
+        return None
+    except ValueError:
+        return {}
+    return {
+        k: v for k, v in data.items()
+        if isinstance(v, dict) and isinstance(v.get("title"), str)
+    } if isinstance(data, dict) else {}
+
+
+def _load_rename_pins() -> dict[str, dict[str, Any]]:
+    """The pin table, read once and kept (``_read_rename_pins``), for
+    resolving titles.  One that cannot be read is empty for now, and read
+    again at the next call."""
+    global _rename_pins
+    if _rename_pins is None:
+        pins = _read_rename_pins()
+        if pins is None:
+            return {}
+        _rename_pins = pins
     return _rename_pins
 
 
@@ -1170,10 +1187,20 @@ def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
     the CLI has cached and will keep re-stamping.  It joins the pin's ``stale``
     set along with any title an earlier pin had set, so a chain of renames
     (A → B → C) still recognises a stamp of A or B as obsolete.
+
+    Made on the table as its file has it now, not as this hub first read it:
+    another hub of this user's may have pinned a rename since.  Not made if
+    the file cannot be read (``_read_rename_pins``).
     """
+    global _rename_pins
     key = str(jsonl)
     with _rename_pin_lock:
-        pins = _load_rename_pins()
+        pins = _read_rename_pins()
+        if pins is None:
+            log.warning("could not read the rename pins in %s, so the rename of "
+                        "%s is not pinned: the CLI may put its old title back",
+                        _RENAME_PIN_PATH, jsonl.name)
+            return
         old = pins.get(key) or {}
         stale = {s for s in old.get("stale", []) if isinstance(s, str)}
         if isinstance(old.get("title"), str):
@@ -1186,10 +1213,12 @@ def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
         for dead in [k for k in pins if not os.path.exists(k)]:
             pins.pop(dead, None)
         _save_rename_pins(pins)
+        _rename_pins = pins
 
 
 def _apply_rename_pin(key: str, custom: str | None) -> str | None:
     """Overlay the rename pin for *key* on the raw ``custom-title`` value."""
+    global _rename_pins
     pins = _load_rename_pins()
     pin = pins.get(key)
     if pin is None:
@@ -1201,10 +1230,16 @@ def _apply_rename_pin(key: str, custom: str | None) -> str | None:
         return title
     # A title we have neither written nor seen — someone renamed the session
     # for real (``/rename`` inside the CLI, another tool).  Yield to it and
-    # forget the pin, so we don't keep overriding a fresher intent.
+    # forget the pin, so we don't keep overriding a fresher intent.  Dropped
+    # from the file as it has it now (_pin_rename); a file that cannot be
+    # read keeps it, to be dropped the same way when it is next found.
     with _rename_pin_lock:
         pins.pop(key, None)
-        _save_rename_pins(pins)
+        kept = _read_rename_pins()
+        if kept is not None:
+            kept.pop(key, None)
+            _save_rename_pins(kept)
+            _rename_pins = kept
     return custom
 
 

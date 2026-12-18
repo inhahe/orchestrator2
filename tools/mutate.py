@@ -97,6 +97,10 @@ Targets:
    copy/     while Windows refuses for a moment (another process holds
    picker/   it open): tried again off the event loop, once on it,
    repair    given up on, and a folder or read-only file raised at once
+  pins       session.py x tests/test_session_titles.py         (pytest)
+             a rename is pinned in the pin file as it is, keeping the
+             pins another hub made since; one that cannot be read is
+             neither saved over nor kept as an empty table
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -14515,6 +14519,26 @@ FILE_REPLACE_REPAIR_MUTATIONS = [
 
 # The session picker's copy, made on its screens' event loop, waits a
 # refusal out all the same.  tests/test_file_replace.py.
+# The rename pins are one file for every hub of the user's: a rename is pinned
+# in it as it is, and one this hub cannot read is neither saved over nor kept
+# as an empty table.  tests/test_session_titles.py.
+PINS_MUTATIONS = [
+    ("a pin file that cannot be read is taken for an empty table, and saved over",
+     "    except OSError:\n        return None\n    except ValueError:\n        return {}\n",
+     "    except (OSError, ValueError):\n        return {}\n"),
+    ("a pin file refused once is kept as an empty table for the rest of the run",
+     "        if pins is None:\n            return {}\n        _rename_pins = pins\n",
+     "        if pins is None:\n            pins = {}\n        _rename_pins = pins\n"),
+    ("a rename is pinned in this hub's copy of the table, losing the pins "
+     "another hub made since",
+     "        pins = _read_rename_pins()\n        if pins is None:\n            log.warning(",
+     "        pins = _load_rename_pins()\n        if pins is None:\n            log.warning("),
+    ("a pin is dropped from this hub's copy of the table, losing the pins "
+     "another hub made since",
+     "        kept = _read_rename_pins()\n",
+     "        kept = _load_rename_pins()\n"),
+]
+
 FILE_REPLACE_PICKER_MUTATIONS = [
     ("the picker's copy is made on its event loop, where nothing is waited out",
      "    await asyncio.to_thread(copy)\n",
@@ -17008,6 +17032,7 @@ TARGETS = {
     "file-replace-repair": ("tools/repair_session_jsonl.py",
                             "tests/test_repair_session_jsonl.py",
                             FILE_REPLACE_REPAIR_MUTATIONS, "pytest"),
+    "pins": ("session.py", "tests/test_session_titles.py", PINS_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",
