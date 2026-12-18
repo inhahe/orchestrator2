@@ -1611,6 +1611,22 @@ def test_the_record_keeps_the_sessions_own_options(tmp_path, monkeypatch):
                                       "verbatim_agent_reports": True}
 
 
+def test_the_record_keeps_the_claude_code_the_session_runs_on(tmp_path, monkeypatch):
+    """Reopened when its limit resets, the session runs on the binary it had
+    (limit_resume.SETTINGS), not the hub's."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit",
+                        "--cli-path", str(tmp_path / "claude.exe"))
+
+    async def go():
+        br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
+        await br._arm_limit_resume(br._stopped_by_limit())
+        _stop_timers(br)
+
+    asyncio.run(go())
+    assert br.config.cli_path
+    assert limit_resume.load(str(tmp_path), SID)["cli_path"] == br.config.cli_path
+
+
 def test_a_reconnect_does_not_put_back_a_limit_a_login_cleared(tmp_path, monkeypatch):
     """Review: after /login to another account, /connect read the old
     transcript and the session was 'rate limited' again."""
