@@ -515,7 +515,7 @@ def test_a_detach_launch_whose_port_is_held_joins_the_hub_that_comes_up_there(
     the port but serves only its splash yet, which is no hub to join.  The
     second launch rides that out, as any launch that finds its port held
     does, and joins the hub once it is up -- rather than start a second hub
-    on another port, which no later launch would find (Opus review)."""
+    on another port, which no later launch would find."""
     monkeypatch.setattr(server, "config", None)
     cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue",
                       "--port", "8421"])
@@ -685,7 +685,7 @@ def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
 def test_the_child_prints_what_its_code_page_lacks_escaped(monkeypatch, tmp_path):
     """Its stdout is a file, in the code page's encoding (cp1252 here): a
     session's title it prints in another script is escaped, as stderr
-    escapes it, rather than end the child before it serves (Opus review)."""
+    escapes it, rather than end the child before it serves."""
     import io
     out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
     monkeypatch.setattr(sys, "stdout", out)

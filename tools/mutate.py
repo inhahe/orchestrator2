@@ -6132,10 +6132,8 @@ LAUNCHRESUME_SERVER_MUTATIONS = [
      ""),
 
     ("a joined launch prints no address",
-     "    _show_joined(f\"Joined running orchestrator2 hub on port {port}: session {rid} \"\n"
-     "                 f\"at {url}\", url, open_browser)\n",
-     "    _show_joined(f\"Joined running orchestrator2 hub on port {port}: session {rid}\",\n"
-     "                 url, open_browser)\n"),
+     "    print(f\"Joined running orchestrator2 hub on port {port}: session {rid} at {url}\")\n",
+     "    print(f\"Joined running orchestrator2 hub on port {port}: session {rid}\")\n"),
 
     ("a joined launch opens a tab without --open",
      "    if open_browser:\n        webbrowser.open(f\"{url}&t={int(time.time())}\")\n",
@@ -14231,7 +14229,7 @@ DETACH_IDENTITY_MUTATIONS = [
      "        url = f\"http://{open_at or 'localhost'}:{actual_port}\"\n"),
     # The launch binds the port, riding out one held as any launch does, and
     # hands it to its child, which serves it: never let go, and never another.
-    ("the launch lets the port go for its child to bind (as before)",
+    ("the launch lets the port go for its child to bind",
      "        kwargs.update(_inherit_sockets(child_env_vars, socks, exiting=False))\n",
      "        for s in socks:\n            s.close()\n"),
     ("the child waits for its launch to exit before it serves",
@@ -14246,7 +14244,7 @@ DETACH_IDENTITY_MUTATIONS = [
     ("the launch keeps its own copy of the port",
      "        for s in socks:\n            s.close()       # the child's now\n",
      ""),
-    ("a --detach launch whose port is held does not wait for the hub there (the review's)",
+    ("a --detach launch whose port is held does not wait for the hub there",
      "        if not config.standalone and not config.wait_port \\\n",
      "        if not config.standalone and not config.wait_port and not config.detach \\\n"),
     ("a --detach launch's child asks for a hub on the port it was handed",
