@@ -276,6 +276,30 @@ def test_a_restart_replacement_whose_port_is_held_stops_and_never_moves(monkeypa
 # What holds a port
 # ---------------------------------------------------------------------------
 
+def test_a_port_whose_listen_is_refused_is_a_port_held(monkeypatch):
+    """Linux lets two SO_REUSEADDR sockets bind one port before either
+    listens, and refuses the second's listen: the port is held, said as a
+    refused bind is (PortUnavailable), for each caller to join the hub
+    there, refuse or move -- not a traceback past all of them -- and the
+    socket is not left open."""
+    import errno
+    made = []
+
+    class Refused(socket.socket):
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            made.append(self)
+
+        def listen(self, *a):
+            raise OSError(errno.EADDRINUSE, "made up: another listened first")
+
+    monkeypatch.setattr(server._socket, "socket", Refused)
+    with pytest.raises(server.PortUnavailable) as ei:
+        server._bind_port("127.0.0.1", 0)
+    assert ei.value.reason.errno == errno.EADDRINUSE
+    assert made and all(s.fileno() == -1 for s in made)
+
+
 def test_what_holds_a_port_is_named_by_name_and_pid():
     import psutil
     held, port = server._bind_port("127.0.0.1", 0)

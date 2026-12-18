@@ -13507,8 +13507,8 @@ PROXY_SERVER_MUTATIONS = [
      '            sock.bind(("::1", port))\n            sock.listen(128)\n',
      '            sock.bind(("::1", port))\n'),
     ("the hub's port listens only once it serves, and may be bound beside till then (Linux)",
-     "        sock.listen(128)\n        actual = sock.getsockname()[1]\n",
-     "        actual = sock.getsockname()[1]\n"),
+     "            sock.listen(128)\n        except OSError as exc:\n",
+     "        except OSError as exc:\n"),
     ("a program on [::1] before the hub is not said",
      '            log.warning("SECURITY: another program listens on [::1]:%d, where a "\n',
      '            log.info("SECURITY: another program listens on [::1]:%d, where a "\n'),
@@ -14455,6 +14455,14 @@ FILE_REPLACE_PICKER_MUTATIONS = [
 # what holds the port; --port 0 is a port the system picks.
 # tests/test_busy_port.py.
 BUSY_PORT_MUTATIONS = [
+    ("a refused listen escapes every caller as a plain OSError",
+     "            sock.listen(128)\n        except OSError as exc:\n            sock.close()\n"
+     "            if _t.monotonic() < deadline:\n                _t.sleep(0.2)\n"
+     "                continue\n            raise PortUnavailable(port, exc) from exc\n",
+     "        except OSError as exc:\n            sock.close()\n"
+     "            if _t.monotonic() < deadline:\n                _t.sleep(0.2)\n"
+     "                continue\n            raise PortUnavailable(port, exc) from exc\n"
+     "        sock.listen(128)\n"),
     ("a busy port is moved off by _bind_port itself (the old fallback)",
      "            raise PortUnavailable(port, exc) from exc\n",
      "            sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)\n"

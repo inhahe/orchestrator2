@@ -10770,13 +10770,15 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
             sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
         try:
             sock.bind((host, port))
+            # Here too: Linux lets two such sockets bind before either
+            # listens, and the second's listen is the one refused.
+            sock.listen(128)
         except OSError as exc:
             sock.close()
             if _t.monotonic() < deadline:
                 _t.sleep(0.2)
                 continue
             raise PortUnavailable(port, exc) from exc
-        sock.listen(128)
         actual = sock.getsockname()[1]
         sock.set_inheritable(True)
         return sock, actual
