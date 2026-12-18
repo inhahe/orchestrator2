@@ -14455,6 +14455,9 @@ FILE_REPLACE_PICKER_MUTATIONS = [
 # what holds the port; --port 0 is a port the system picks.
 # tests/test_busy_port.py.
 BUSY_PORT_MUTATIONS = [
+    ("a hub of the user's that could not open the session is said as no hub, its port to be freed",
+     "    if hub:\n        # A hub of the user's that could not open the session, and said why:\n",
+     "    if False:\n        # A hub of the user's that could not open the session, and said why:\n"),
     ("a refused listen escapes every caller as a plain OSError",
      "            sock.listen(128)\n        except OSError as exc:\n            sock.close()\n"
      "            if _t.monotonic() < deadline:\n                _t.sleep(0.2)\n"

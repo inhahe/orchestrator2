@@ -10894,12 +10894,19 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
                 return sock, cfg
             time.sleep(0.5)
     holder = _port_holder(cfg.port)
-    unjoined = ", and no hub of yours there could be joined" if looked else ""
+    if hub:
+        # A hub of the user's that could not open the session, and said why:
+        # freeing its port would be stopping it, every session in it.
+        unjoined, then = (", your hub there, which could not open the session",
+                          "Launch again once it can")
+    else:
+        unjoined, then = (", and no hub of yours there could be joined" if looked else "",
+                          "Free the port and launch again")
     why = _launch_keeps_its_port(cfg)
     if why:
         _stop_launch(f"Port {cfg.port} is busy -- held by {holder}{unjoined} -- so "
-                     f"orchestrator2 does not start: {why}. Free the port and launch "
-                     "again, or give another with --port"
+                     f"orchestrator2 does not start: {why}. {then}, or give another "
+                     "with --port"
                      + (" (and move the port forward and the firewall's exception to "
                         "it)" if cfg.external_access else "") + ".",
                      dialog=cfg.open_browser, code=1)

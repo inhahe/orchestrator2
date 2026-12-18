@@ -210,7 +210,9 @@ say, and taking it) either moves to a free port or refuses to start:
   ```
 
   Where the system won't say which process it is (another user's, on Linux),
-  it says "another user's program". A `--detach` launch refuses the same way,
+  it says "another user's program". Where it is a hub of yours that could
+  not open the session (it says why first), it says so, and to launch again
+  once it can. A `--detach` launch refuses the same way,
   in its own terminal, before starting anything.
 - **It moves** otherwise -- a plain launch on this machine, which opens the
   browser wherever its hub is -- to a port the system picks, and says so,

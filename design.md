@@ -220,7 +220,12 @@ or `--port` given (`Config.port_given`: argparse's default is None, so
 `psutil.net_connections`, by pid alone when its name is not the user's to
 read, "another user's program" where the system names none -- Linux to a
 user not root -- or "a program this launch cannot see" where psutil may not
-look, macOS). `--trust-tailscale` is not in the brief of 2026-12-18
+look, macOS). Held by a hub of the user's that could not open the
+session, the refusal names it as "your hub there, which could not open
+the session" and says to launch again once it can -- not, as it did, that
+no hub of the user's could be joined and to free the port, which would be
+stopping that hub and every session in it (Opus review); a plain launch
+says the same as it moves. `--trust-tailscale` is not in the brief of 2026-12-18
 (external access or `--port`), but its devices come by the port just the
 same. Any other launch -- on this machine, opening the browser wherever it
 serves -- starts on a port the system picks and says so, on the console and
@@ -397,7 +402,9 @@ the next call.
 **The hub can refuse a launch** (`"refused": true` in its answer, raised as
 `LaunchRefused` by `_launch_into_hub`), and that stops the launch with an
 error (`_stop_launch`). This is unlike a hub that could not open the session,
-after which the launch falls back to a server of its own. A refused launch
+after which the launch goes on as with any busy port (§4, "A busy port"):
+a plain one starts a server of its own on another port, one that must keep
+its port refuses. A refused launch
 must not fall back, because its own server would do what was refused. The one
 refusal so far is renaming a session the launch did not choose (§9a).
 

@@ -207,9 +207,11 @@ def test_a_hub_that_cannot_open_the_session_is_asked_once(monkeypatch, tmp_path,
                                                           flags, first_look):
     """It answered, and said why it could not: asking it again for half a
     minute gets the same answer.  A launch that must keep its port then
-    refuses it, naming the hub's process -- never saying it starts a server
-    of its own, which it cannot -- and a plain one moves.  So too for a hub
-    still in its splash at the first look, which answers as it waits."""
+    refuses it, naming the hub's process as the user's hub -- never saying
+    it starts a server of its own, which it cannot, nor to free the port,
+    which would be stopping that hub and every session in it -- and a
+    plain one moves.  So too for a hub still in its splash at the first
+    look, which answers as it waits."""
     port = 8431 if flags else DEFAULT_PORT
     bind, _tries = _held(port)
     asked = []
@@ -221,12 +223,14 @@ def test_a_hub_that_cannot_open_the_session_is_asked_once(monkeypatch, tmp_path,
     assert "separate server" not in out + err
     if flags:
         assert isinstance(ended, SystemExit) and ended.code == 1
-        assert (f"Port 8431 is busy -- held by {HOLDER}, and no hub of yours there could "
-                "be joined -- so orchestrator2 does not start") in err
+        assert (f"Port 8431 is busy -- held by {HOLDER}, your hub there, which could not "
+                "open the session -- so orchestrator2 does not start") in err
+        assert "Launch again once it can, or give another with --port." in err
+        assert "Free the port" not in err
     else:
         assert isinstance(ended, _Served) and server.config.port == 8555
-        assert (f"Port 8420 is busy (held by {HOLDER}), and no hub of yours there could be "
-                "joined, so orchestrator2 starts on port 8555 instead.") in out
+        assert (f"Port 8420 is busy (held by {HOLDER}), your hub there, which could not "
+                "open the session, so orchestrator2 starts on port 8555 instead.") in out
 
 
 @pytest.mark.parametrize("flags", [[], ["--external-access", "on"]],
