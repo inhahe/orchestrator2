@@ -33,6 +33,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server  # noqa: E402
+import hubkit                                        # noqa: E402
 
 #: The real probe, captured before the autouse fixture stubs it out.
 #: Tests of the probe itself call this; everything else gets the stub.
@@ -314,7 +315,7 @@ def _fake_urlopen(monkeypatch, answer, *, fail=False):
             raise OSError("connection refused")
         return _FakeResp(answer)
 
-    monkeypatch.setattr(server, "_local_urlopen", fake)
+    hubkit.stand_in_hub(monkeypatch, fake)
     return calls
 
 

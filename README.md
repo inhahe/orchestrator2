@@ -134,6 +134,10 @@ the same port. Notes:
   the hub (it binds 8420, or auto-picks a free port if that's taken).
 - If port 8420 is occupied by something that *isn't* an orchestrator2 hub for
   this account, the launch starts its own server on an auto-selected free port.
+  A hub must prove it is yours before a launch sends it anything; one that
+  answers like a hub but can't -- a hub started by an older orchestrator2, or
+  another user's program -- stops the launch with a message saying so (see
+  *The local token*, below).
 - A session with zero viewers is torn down after `--session-idle-timeout`
   seconds (default 300; `0` disables); the hub itself keeps running. Two things
   it will **not** do:
@@ -371,14 +375,26 @@ machine's too (once, as it stays signed in), so external access must be on
 with a password; the hub warns at startup if it isn't, as it would then let
 no browser in. The hub's own launches on this machine (a `python server.py`
 that joins the running hub, another hub asking which sessions it runs) prove
-they are yours with a token the hub keeps in
-`~/.claude/orchestrator2/local-token`, readable by your user alone. They show
-it only to a hub that first proves it holds the same token, so another
-program holding the port can't take it. A script of your own that calls the
-hub's HTTP API gives the password (`curl -u :<password> ...`). Delete the file
-and restart the hub to make a new one. `--detach` and ⟳ Restart keep the
-setting. (The hub's own requests to a hub on this machine never go through a
-proxy your system or environment names.)
+they are yours with the local token (below). A script of your own that calls
+the hub's HTTP API gives the password (`curl -u :<password> ...`).
+`--detach` and ⟳ Restart keep the setting.
+
+**The local token, and another user's program on the port.** Every hub keeps
+a token in `~/.claude/orchestrator2/local-token`, readable by your user alone
+(on Windows it is in your profile folder, which other users can't read). A
+launch that joins a hub, and a hub asking another which sessions it runs,
+first asks the hub to prove it holds the same token, and sends it nothing
+until it does -- not the launch's `ANTHROPIC_API_KEY`, nor its
+`--initial-prompt`. So on a machine other people use, a program of theirs
+that took port 8420 gets nothing from your launches: if it answers like a
+hub, the launch stops and says so; if it doesn't, the launch starts a hub of
+its own on a free port. A hub started by an older orchestrator2 can't prove
+anything either: **restart it** (⟳ Restart server, in its lobby) before
+launching into it with this version. Delete the file and restart the hub to
+make a new one. The hub also binds its port for its own use alone on
+Windows, so no other program can listen on `127.0.0.1:8420` beside it. (The
+hub's own requests to a hub on this machine never go through a proxy your
+system or environment names.)
 
 `--trust-tailscale` applies whatever `--lan-trust` says: a connection over
 your tailnet is no proxied one. uvicorn, which serves the hub, takes the

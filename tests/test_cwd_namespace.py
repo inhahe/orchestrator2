@@ -36,6 +36,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import sdk_bridge                                   # noqa: E402
 import server                                       # noqa: E402
+import hubkit                                        # noqa: E402
 from sdk_bridge import SDKBridge, UnusableCwd       # noqa: E402
 from config import parse_args                       # noqa: E402
 from state import init_state_from_config            # noqa: E402
@@ -128,7 +129,7 @@ def _fake_probe(monkeypatch, whoami: dict):
         def __enter__(self): return self
         def __exit__(self, *a): return False
 
-    monkeypatch.setattr(server, "_local_urlopen", lambda *a, **k: _Resp())
+    hubkit.stand_in_hub(monkeypatch, lambda *a, **k: _Resp())
 
 
 def test_a_foreign_namespace_hub_is_not_joined(monkeypatch, capsys):

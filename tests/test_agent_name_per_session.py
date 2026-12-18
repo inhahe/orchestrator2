@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agent_comms                                       # noqa: E402
 import commands                                          # noqa: E402
 import server                                            # noqa: E402
+import hubkit                                        # noqa: E402
 from config import parse_args                            # noqa: E402
 from sdk_bridge import SDKBridge                          # noqa: E402
 from state import State, init_state_from_config           # noqa: E402
@@ -168,7 +169,7 @@ def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
             seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
+    hubkit.stand_in_hub(monkeypatch, fake_urlopen)
 
     server._launch_into_hub(8787, cwd="C:\\w", resume=None, no_continue=False,
                             agent_name="Lane-D")
@@ -936,7 +937,7 @@ def test_labels_are_handed_over(monkeypatch):
         def read(self):
             return b'{"ok": true, "rid": "R9"}'
 
-    monkeypatch.setattr(server, "_local_urlopen", lambda req, timeout=None: (
+    hubkit.stand_in_hub(monkeypatch, lambda req, timeout=None: (
         req.data and seen.update(json.loads(req.data.decode("utf-8"))), _Resp())[1])
     cfg = parse_args(["--agent-label", "lane=d", "--agent-label", "role=reviewer"])
 

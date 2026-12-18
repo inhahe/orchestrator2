@@ -196,8 +196,11 @@ def _no_hub_state_in_a_real_account(monkeypatch, tmp_path_factory):
 @pytest.fixture
 def hub_answers(monkeypatch):
     """Make a launch's POST to a running hub get *answer*: call the fixture
-    with the JSON object the hub would send back."""
+    with the JSON object the hub would send back.  The hub proves it holds
+    the local token, as one does (hubkit.stand_in_hub)."""
     import json
+
+    import hubkit
 
     def answer_with(answer: dict) -> None:
         class _Resp:
@@ -207,12 +210,13 @@ def hub_answers(monkeypatch):
             def __exit__(self, *a):
                 return False
 
-            def read(self):
+            def read(self, *_):
                 return json.dumps(answer).encode("utf-8")
 
-        import server
-        monkeypatch.setattr(server, "_local_urlopen",
-                            lambda req, timeout=None: _Resp())
+            def close(self):
+                pass
+
+        hubkit.stand_in_hub(monkeypatch, lambda req, timeout=None: _Resp())
 
     return answer_with
 

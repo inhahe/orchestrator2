@@ -101,9 +101,10 @@ def test_a_suppressed_bell_is_logged_too(caplog):
 # --bell survives a launch into an already-running hub
 # --------------------------------------------------------------------------
 
-def test_the_hub_launch_payload_carries_the_bell_spec():
+def test_the_hub_launch_payload_carries_the_bell_spec(monkeypatch):
     """The payload is the whole contract — a field missing here is a flag
     silently dropped, with no error anywhere to notice it by."""
+    import hubkit
     import server
 
     captured: dict = {}
@@ -118,23 +119,17 @@ def test_the_hub_launch_payload_carries_the_bell_spec():
         def read(self):
             return json.dumps({"ok": True, "rid": "rid-1"}).encode()
 
-    class _FakeReq:
-        def __init__(self, url, data=None, method=None, headers=None):
-            if data:                        # not the challenge before it
-                captured.update(json.loads(data.decode()))
+    def fake_urlopen(req, timeout=None):
+        if req.data:                        # not the challenge before it
+            captured.update(json.loads(req.data.decode()))
+        return _FakeResp()
 
-    import urllib.request
-    orig_req, orig_open = urllib.request.Request, server._local_urlopen
-    urllib.request.Request = _FakeReq
-    server._local_urlopen = lambda req, timeout=None: _FakeResp()
-    try:
-        rid = server._launch_into_hub(
-            8420, cwd="D:/x", resume=None, no_continue=False,
-            model=None, effort=None, config_dir=None,
-            bell_on="turn-done bg-done rate-hit",
-        )
-    finally:
-        urllib.request.Request, server._local_urlopen = orig_req, orig_open
+    hubkit.stand_in_hub(monkeypatch, fake_urlopen)
+    rid = server._launch_into_hub(
+        8420, cwd="D:/x", resume=None, no_continue=False,
+        model=None, effort=None, config_dir=None,
+        bell_on="turn-done bg-done rate-hit",
+    )
 
     assert rid == "rid-1"
     assert captured.get("bell_on") == "turn-done bg-done rate-hit", \

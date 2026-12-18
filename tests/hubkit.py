@@ -71,3 +71,42 @@ def one_session_hub(bridge=None):
         server.bridge = saved[4]
         server._ws_runtime.clear()
         server._ws_runtime.update(saved[5])
+
+
+#: The local token a stood-in hub holds: made up, and kept in the test's own
+#: folder (conftest keeps every account's state out of the real ones).
+STAND_IN_TOKEN = b"\x05" * 32
+
+
+def stand_in_hub(monkeypatch, answer, *, token=STAND_IN_TOKEN):
+    """Stand *answer* in for the hub on this machine's port: what the hub's
+    own requests to a hub get (``server._local_urlopen``).  Like a hub, it
+    answers each challenge with proof that it holds the local token
+    (``server._local_proof``), which is kept where this user's is
+    (``session.local_token_path``) for the launch to check it against: a
+    launch sends nothing to a listener that proves nothing.
+
+    *answer(req, timeout)* returns the response, or raises urllib's
+    HTTPError, as ``urlopen`` does."""
+    import urllib.error
+    from urllib.parse import urlsplit
+
+    import server
+    import session
+
+    server._write_secret(session.local_token_path(), token, replace=True)
+
+    def urlopen(req, timeout=None):
+        nonce = {k.lower(): v for k, v in req.header_items()}.get(
+            server.LOCAL_CHALLENGE_HEADER.lower())
+        proof = ({server.LOCAL_PROOF_HEADER: server._local_proof(
+            token, nonce, "127.0.0.1", urlsplit(req.full_url).port)} if nonce else {})
+        try:
+            resp = answer(req, timeout)
+        except urllib.error.HTTPError as exc:
+            exc.headers = {**dict(exc.headers or {}), **proof}
+            raise
+        resp.headers = {**dict(getattr(resp, "headers", None) or {}), **proof}
+        return resp
+
+    monkeypatch.setattr(server, "_local_urlopen", urlopen)

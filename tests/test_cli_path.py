@@ -169,7 +169,8 @@ def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
             seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
+    import hubkit
+    hubkit.stand_in_hub(monkeypatch, fake_urlopen)
 
     rid = server._launch_into_hub(8787, cwd="C:\\w", resume=None,
                                   no_continue=False, cli_path="C:\\x\\claude.exe")

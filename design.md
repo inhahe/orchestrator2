@@ -183,7 +183,10 @@ A launch probes `/api/whoami`. If a hub for the **same account
 instead of starting a second server. It prints the session's address,
 `/?rid=<rid>`, and opens it in the browser if `--open` was given.
 `--standalone` opts out. If 8420 is held by something that isn't such a hub, it
-binds an auto-picked free port.
+binds an auto-picked free port. The hub must first prove it is the user's own,
+holding the user's local token, or it is sent nothing; one that answers as a
+hub and proves nothing stops the launch (§9, "A launch sends nothing to a hub
+that has not proved it holds the token").
 
 **The port is the hub's identity, which is how you get a second one.** Since
 the probe targets `config.port`, `--standalone --port N` starts an independent
@@ -6926,46 +6929,86 @@ why it trusts nothing rather than "off" as though it were chosen.
 `--trust-tailscale` applies whatever the level: a tailnet connection is no
 proxied one.
 
+**Every hub holds the local token.** 32 random bytes, kept like the sign-in
+key (`_secret_in`) in `local-token` in the *default* account's
+`orchestrator2` folder (`session.local_token_path`), not the hub's: a
+launch joining a hub knows its port, not its account, and several accounts'
+hubs serve one user. Every hub makes or reads it at `build_app`
+(`_local_token`), whatever `--lan-trust` says (until 2026-12-17 only a hub
+started with `off` did). On POSIX the file is 0600, made so again if others
+can read it; on Windows it lives in the user's profile, whose inherited ACL
+admits the user, SYSTEM and Administrators alone, and its own ACL is not
+checked. It has two uses: a hub proves it holds it, below, and under `off`
+it lets the hub's own launches in. A file that cannot be written leaves the
+hub a token of its own for the run, and the log says the user's launches
+cannot join it.
+
 **Under `off` the hub itself still needs a way in.** The local browser signs
 in with the password like any other (once), so `off` needs external access on
 with a password; without one every browser is refused, and the startup says
 so as a `SECURITY:` warning. A hub's own launches -- a launch joining it
 (`_probe_hub`'s `/api/whoami`, `_launch_into_hub`'s `/api/session/launch`)
 and a peer hub asking which sessions it runs (`_probe_hub_running`) -- show
-the **local token**: 32 random bytes, kept like the sign-in key
-(`_secret_in`, 0600) in `local-token` in the *default* account's
-`orchestrator2` folder (`session.local_token_path`), not the hub's: a
-launch joining a hub knows its port, not its account, and several accounts'
-hubs serve one user. A hub started with `off` makes it at `build_app`
-(`_local_token`). It is taken only from loopback and with no forwarding
+the local token. It is taken only from loopback and with no forwarding
 header: it never leaves the machine, so one that came from elsewhere is no
 credential (`_local_token_ok`). A wrong one is not a failed password: it
 cannot be guessed, and is no guess at the password. What it proves is that
 the caller can read a file of this user's -- what a proxy's visitor cannot.
 
-**It is shown only to a hub that proves it holds it** (`_hub_urlopen`; review,
-2026-12-17: a launch sent it to whatever held the port, and another user of
-the machine who took the port before the hub could have kept it and come in
-with it). Each request first goes as a GET carrying `X-Orch2-Local-Challenge`,
-a fresh hex nonce, and no token -- and no body: a POST's challenge is a GET
-of `/api/whoami`, and its body (a launch's API key and prompt) goes only
-after (second review). A hub that asks no token (`on`, `loopback`) answers
-it, and that is all. One started with `off` refuses it, and its refusal
-carries `X-Orch2-Local-Proof`, an HMAC under the token of the nonce and the
-address the request reached, host and port (`_local_proof`, `_proof_for`);
-the launch, reading the token afresh (a hub may have made it since), checks
-the proof against `127.0.0.1` and the port it asked (`_proved_token`), and
-only then sends the request again with the token in `X-Orch2-Local-Token`.
-The address is in the proof so that whoever holds the one a launch asked
-cannot pass on the proof of a hub elsewhere: another port, or -- Windows
-lets a program bind `127.0.0.1:8420` beside the hub's `0.0.0.0:8420` -- the
-real hub at its LAN address (second review). For the same reason
+**A launch sends nothing to a hub that has not proved it holds the token**
+(`_hub_urlopen`). What holds the port may be another user's program: one
+that took it before the hub did, or -- where a system allows it -- bound
+`127.0.0.1:8420` beside the hub's `0.0.0.0:8420`. A launch used to send it
+the session (directory, `--initial-prompt`, `ANTHROPIC_API_KEY`) under `on`
+and `loopback`, and under `off` the token (reviews of 2026-12-17). Each
+request first goes as a GET carrying `X-Orch2-Local-Challenge`, a fresh hex
+nonce, and no token -- and no body: a POST's challenge is a GET of
+`/api/whoami`, and its body goes only after. A hub answers it on whatever it
+answers, let in or refused, with `X-Orch2-Local-Proof`, an HMAC under the
+token of the nonce and the address the request reached, host and port
+(`_local_proof`, `_proof_for`). The launch, reading the token afresh (a hub
+may have made it since), checks the proof against `127.0.0.1` and the port
+it asked (`_proved_token`). Proved, a GET's answer is the answer; a POST
+goes after it, and a request the hub refused (`off`) goes again with the
+token in `X-Orch2-Local-Token`. Not proved, nothing more is sent:
+`HubNotProved`. The address is in the proof so that whoever holds the one a
+launch asked cannot pass on the proof of a hub elsewhere: another port, or
+the real hub at its LAN address (second review). For the same reason
 `_local_urlopen` follows no redirect. A challenge that is not of that form
 gets no proof, and no error. The middleware does not log a refusal that
 carried a challenge it answered: launches and peers send one every time.
-What a hub that asks no token cannot do is prove anything, so under `on` or
-`loopback` a launch takes whatever answers on the port for its hub, and
-sends it its body: known-issues.md.
+
+What answers but proves nothing is told apart by what it answers
+(`_claims_a_hub`): a refusal of the middleware's (`_a_hub_refused`), or a
+`/api/whoami` naming orchestrator2, answers as a hub does -- a hub of the
+user's started by older code or before the token file was last replaced, or
+another user's hub or program -- and the launch stops, saying so and how to
+run beside it (`LaunchRefused`, `_unproved_hub_message`): falling back to a
+hub of its own would leave the user two, one of them undiscoverable
+(known-issues.md, "A server that falls back to a random port"). Anything
+else -- a starting hub's splash (503), another web server -- is no hub, and
+the launch serves the session from a hub of its own on another port, as the
+README has said of a busy port since 2026-04-28 (when the old
+`_try_shutdown_old_server` stopped being called). A peer that proves
+nothing is one the lobby could not ask: its sessions' cards show the hollow
+"unknown" ring.
+
+**The port is the hub's alone.** `_bind_port` sets `SO_EXCLUSIVEADDRUSE` on
+Windows (since 2026-07-19), which refuses a bind of `127.0.0.1:<port>` beside
+the hub's `0.0.0.0:<port>`, by any user: without it Windows allows one
+(checked 2026-12-17, with and without `SO_REUSEADDR` on either socket), and
+connections to `127.0.0.1` go to the more specific socket. Linux refuses one
+beside a listening wildcard socket to another user; where a system allows it
+(BSD's `SO_REUSEADDR`), the proof above is what keeps a launch's secrets
+from it. A known-issues entry of 2026-12-17 said `_bind_port` set no
+`SO_EXCLUSIVEADDRUSE`; it did. What remains: a listener that takes the port
+while no hub holds it (before the first start, or between a hub's exit and
+its replacement's bind) gets nothing from a launch, but a browser sent to
+that port talks to it -- known-issues.md. And two requests make a launch's
+exchange, the challenge and then the body, each on a connection of its own:
+a hub that exits between them, its port taken at once by another program,
+would hand that program the body. Nothing a third party can bring about
+starts that window.
 
 **The hub's own requests go past any proxy** (`_local_urlopen`, an opener with
 no `ProxyHandler` proxies; review): urllib sends even `127.0.0.1` to a proxy
@@ -6975,14 +7018,15 @@ token -- and a local proxy that adds `Via` would make the launch an outside
 one. The suite stands in a refusing `_local_urlopen` for every test
 (conftest `_no_real_hub`), so no test can reach the developer's own hub.
 
-A launch that a hub under `off` refuses (no token, or one made after the hub
-started) is stopped, saying why (`_probe_hub` raises `LaunchRefused`;
-`_hub_on`), rather than left to retry for half a minute and then serve the
-session from a hub of its own on another port. A refusal is the hub's when
-it says so: every refusal of the middleware's carries `X-Orch2-Refused`
-(`_reject`; `_a_hub_refused`), with no password in force or in a lockout as
-much as with the Basic challenge, whatever its words (second review: it went
-by the words). A script calling the HTTP API gives the password.
+A launch that a hub refuses -- one that proves nothing, above, or one that
+proved itself and refused all the same -- is stopped, saying why
+(`_probe_hub` raises `LaunchRefused`; `_hub_on`), rather than left to retry
+for half a minute and then serve the session from a hub of its own on
+another port. A refusal is the hub's when it says so: every refusal of the
+middleware's carries `X-Orch2-Refused` (`_reject`; `_a_hub_refused`), with
+no password in force or in a lockout as much as with the Basic challenge,
+whatever its words (second review: it went by the words). A script calling
+the HTTP API gives the password.
 
 **Said where it is refused.** When a connection is an outside one though its
 address is not (`_outside_because`), the page refused for want of a password

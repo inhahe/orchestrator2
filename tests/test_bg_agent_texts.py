@@ -41,6 +41,7 @@ from claude_agent_sdk import (  # noqa: E402
 from claude_agent_sdk.types import TaskStartedMessage  # noqa: E402
 
 import server                                          # noqa: E402
+import hubkit                                        # noqa: E402
 import tool_manager                                    # noqa: E402
 from cli_stream import send as _send, updated as _updated  # noqa: E402
 from commands import classify, try_immediate_command   # noqa: E402
@@ -581,7 +582,7 @@ def test_it_goes_on_the_wire(monkeypatch):
             seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
+    hubkit.stand_in_hub(monkeypatch, fake_urlopen)
     server._launch_into_hub(8787, cwd="C:/w", resume=None, no_continue=False,
                             session_options={"bg_agent_messages": False})
 

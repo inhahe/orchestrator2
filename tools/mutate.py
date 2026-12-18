@@ -39,8 +39,9 @@ Targets:
   proxy-     server.py, config.py, commands.py, session.py x test_proxy_trust.py
    server/   a request a proxy passed on is an outside one; --lan-trust
    config/   says which addresses pass at all, and under off the hub's
-   commands/ own launches show the local token
-   session
+   commands/ own launches show the local token; every hub proves it holds
+   session   that token before its launches and peers send it anything,
+             and its port is its alone
   crosssite- server.py x test_cross_site.py
    server    another site's page is refused, from any address, with any
              credential; a link from it opens the page, not a session
@@ -13208,7 +13209,9 @@ SIGNIN_SERVER_MUTATIONS = [
      '                           + hashlib.sha256(self._password_bytes).digest(),\n',
      '            mac = hmac.new(key, b"orch2 sign-in v1\\0",\n'),
     ("every start makes a key of its own: a restart signs everyone out",
-     '    return _secret_in(signin_key_path(), "the sign-in key")\n',
+     '    return _secret_in(signin_key_path(), "the sign-in key",\n'
+     '                      replaced="every browser signed in signs in again",\n'
+     '                      unkept="whoever signs in signs in again after a restart")\n',
      '    return secrets.token_bytes(_SECRET_BYTES)\n'),
     ("the hub signs in under a key of its own, not its account's",
      "        signin_key=_signin_key() if _ext.password is not None else None,\n",
@@ -13360,16 +13363,53 @@ PROXY_SERVER_MUTATIONS = [
      '                and hmac.compare_digest(headers.get(_LOCAL_TOKEN_KEY, b""),\n'
      "                                        self._local_token_hex))\n",
      "                and True)\n"),
-    ("a hub that trusts no address asks no token of its launches",
-     '        local_token=_local_token() if _ext.lan_trust == "off" else None,\n',
+    ("no hub holds the token",
+     "        local_token=_local_token(),\n",
      "        local_token=None,\n"),
-    ("every hub makes a token",
-     '        local_token=_local_token() if _ext.lan_trust == "off" else None,\n',
-     "        local_token=_local_token(),\n"),
+    ("only a hub that trusts no address holds the token (the gap of 2026-12-17)",
+     "        local_token=_local_token(),\n",
+     '        local_token=_local_token() if _ext.lan_trust == "off" else None,\n'),
     ("the token is shown to a listener that proved nothing",
      "    if token and hmac.compare_digest(\n"
      '            proof, _local_proof(token, nonce, "127.0.0.1", port).encode("ascii")):\n',
      "    if token:\n"),
+    ("a listener that proves nothing is taken at its word, as under on before",
+     "    if token is None:\n"
+     "        claims = _claims_a_hub(answer, refused)\n"
+     "        with contextlib.suppress(Exception):\n"
+     "            answer.close()\n"
+     "        raise HubNotProved(port, claims)\n",
+     "    if token is None:\n"
+     "        if refused:\n"
+     "            raise answer\n"
+     '        token = b""\n'),
+    ("a hub proves itself only on its refusals, as before",
+     "            if proof:\n"
+     "                send = _with_header(send, *proof)\n",
+     ""),
+    ("a listener that answers as a hub and proves nothing is no hub, and the launch starts one beside it",
+     "            if exc.claims_hub:\n"
+     "                raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
+     "            last_exc = exc              # a hub's splash, or no hub at all\n",
+     "            last_exc = exc\n"),
+    ("the session's request to a listener that proves nothing falls back to a hub beside it",
+     "        if exc.claims_hub:\n"
+     "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
+     '        log.warning("hub session launch failed: %s", exc)\n',
+     '        log.warning("hub session launch failed: %s", exc)\n'),
+    ("nothing is taken for a hub's answer",
+     "    if refused:\n        return _a_hub_refused(answer)\n",
+     "    return False\n"),
+    ("anything on the port is taken for a hub's answer",
+     "    if refused:\n        return _a_hub_refused(answer)\n",
+     "    return True\n"),
+    ("whoami naming another app is taken for a hub's answer",
+     '    return isinstance(data, dict) and data.get("app") == "orchestrator2"\n',
+     "    return isinstance(data, dict)\n"),
+    ("a program may bind the hub's port beside it (Windows)",
+     "            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)"
+     "  # type: ignore[attr-defined]\n",
+     "            pass\n"),
     ("the proof does not say for which port",
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}".encode("ascii"),\n'),
@@ -13377,12 +13417,13 @@ PROXY_SERVER_MUTATIONS = [
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{port}".encode("ascii"),\n'),
     ("the hub proves nothing",
-     "        if self._local_token is None or not server or not _NONCE_RE.fullmatch(nonce):\n"
-     "            return []\n",
-     "        return []\n"),
+     '        if (scope["type"] != "http" or self._local_token is None or not server\n'
+     "                or not _NONCE_RE.fullmatch(nonce)):\n"
+     "            return None\n",
+     "        return None\n"),
     ("any challenge is answered, and one not ASCII fails the request",
-     "        if self._local_token is None or not server or not _NONCE_RE.fullmatch(nonce):\n",
-     "        if self._local_token is None or not server or not nonce:\n"),
+     "                or not _NONCE_RE.fullmatch(nonce)):\n",
+     "                or not nonce):\n"),
     ("a launch's challenge is logged as a refusal",
      "                    if not proof:\n"
      "                        self._refusals.note(scope, client_ip,\n"
@@ -13390,10 +13431,10 @@ PROXY_SERVER_MUTATIONS = [
      "                    self._refusals.note(scope, client_ip,\n"
      "                                        self._disabled_reason + why_too)\n"),
     ("the body goes with the challenge, before any proof",
-     '        resp = _local_urlopen(request(path if data is None else "/api/whoami",\n'
-     "                                      {LOCAL_CHALLENGE_HEADER: nonce}), timeout=timeout)\n",
-     "        resp = _local_urlopen(request(path, {LOCAL_CHALLENGE_HEADER: nonce}, data),\n"
-     "                              timeout=timeout)\n"),
+     '        answer = _local_urlopen(request(path if data is None else "/api/whoami",\n'
+     "                                        {LOCAL_CHALLENGE_HEADER: nonce}), timeout=timeout)\n",
+     "        answer = _local_urlopen(request(path, {LOCAL_CHALLENGE_HEADER: nonce}, data),\n"
+     "                                timeout=timeout)\n"),
     ("a launch's probe asks for no proof and shows no token",
      '            with _hub_urlopen(port, "/api/whoami", timeout=2.0) as resp:\n',
      '            with _local_urlopen(__import__("urllib.request").request.Request(\n'

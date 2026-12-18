@@ -30,6 +30,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import commands                                       # noqa: E402
 import server                                         # noqa: E402
+import hubkit                                        # noqa: E402
 import session                                        # noqa: E402
 from config import parse_args                         # noqa: E402
 from session import load_session_settings, save_session_settings  # noqa: E402
@@ -291,7 +292,7 @@ def test_it_goes_on_the_wire(monkeypatch):
             seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
+    hubkit.stand_in_hub(monkeypatch, fake_urlopen)
 
     server._launch_into_hub(8787, cwd="C:/w", resume=None, no_continue=False,
                             thinking="off")

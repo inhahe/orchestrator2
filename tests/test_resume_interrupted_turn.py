@@ -42,6 +42,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                         # noqa: E402
+import hubkit                                        # noqa: E402
 from config import parse_args                        # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config              # noqa: E402
@@ -349,7 +350,7 @@ def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
             seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
+    hubkit.stand_in_hub(monkeypatch, fake_urlopen)
 
     server._launch_into_hub(8787, **server._hub_launch_kwargs(
         parse_args(["--cwd", "C:\\w", "--resume-interrupted-turn"]), None))

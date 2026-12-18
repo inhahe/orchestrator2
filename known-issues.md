@@ -15,26 +15,65 @@ Now `main` gives that logger a filter (`_hide_passwords`) that writes a
 `tests/test_external_auth.py`; mutation target `extauth`. The filter's
 attachment, in `main` after uvicorn configures its logging, has no test.
 
-## A launch takes whatever answers on the hub's port for its hub — OPEN, needs a design (2026-12-17)
+## A launch takes whatever answers on the hub's port for its hub — FIXED: every hub proves it holds the local token, the user's choice (2026-12-17)
 
-A launch that joins a hub (`_probe_hub`, `_launch_into_hub`) asks
-`127.0.0.1:<port>` whether a hub is there and, if what answers says so,
-sends it the session: its directory, its `--initial-prompt`, and its
-`ANTHROPIC_API_KEY`. Under `--lan-trust off` the hub must first prove it
-holds the local token (`_hub_urlopen`), and the body waits for that. Under
-`on` and `loopback` a hub holds no secret to prove itself with, so another
-user of the machine whose program holds the port -- before the hub binds it,
-or beside it: Windows lets a program bind `127.0.0.1:8420` beside a
-`0.0.0.0:8420` that did not ask for exclusive use (`_bind_port` sets no
-`SO_EXCLUSIVEADDRUSE`) -- gets the launch's key and prompt. Pre-existing;
-found by the second review of 2026-12-17. On a machine with one user it is
+A launch that joins a hub (`_probe_hub`, `_launch_into_hub`) asked
+`127.0.0.1:<port>` whether a hub was there and, if what answered said so,
+sent it the session: its directory, its `--initial-prompt`, and its
+`ANTHROPIC_API_KEY`. Under `--lan-trust off` the hub had to prove it held the
+local token first (`_hub_urlopen`); under `on` and `loopback` a hub held no
+secret to prove itself with, so another user of the machine whose program
+held the port got the launch's key and prompt. Found by the second review of
+2026-12-17. On a machine with one user it was nothing.
+
+Now every hub holds the token (made at its first start, whatever
+`--lan-trust`), and answers a challenge on whatever it answers; a launch and
+a peer hub send nothing to a listener that does not prove it holds it. One
+that answers as a hub and proves nothing -- a hub started by older code, or
+another user's -- stops the launch, saying so; anything else on the port is
+no hub, and the launch starts its own on a free port, as the README has said
+since 2026-04-28. **A hub started before this change proves nothing**, so a
+launch of the new code refuses to join it until it is restarted.
+
+The entry's third part was mistaken: `_bind_port` has set
+`SO_EXCLUSIVEADDRUSE` on Windows since 2026-07-19, which refuses a bind
+beside the hub's (checked: without it, Windows allows one). A test now pins
+it. design.md §9, "Every hub holds the local token" and "A launch sends
+nothing to a hub that has not proved it holds the token";
+`tests/test_proxy_trust.py`; mutation target `proxy-server`.
+
+## A program that takes the hub's port while no hub holds it is talked to by the browser — OPEN, needs the user's decision (2026-12-17)
+
+Left over from the entry above. A launch now sends nothing to a listener on
+the port that cannot prove it holds the user's local token, but the user's
+*browser* cannot ask for such proof. Another user's program that holds 8420
+-- taken before the hub's first start, or in the moment between a hub's exit
+and its replacement's bind (⟳ Restart, whose replacement waits up to 20 s
+for the port and then takes a random one) -- is what the browser talks to
+when the user opens `localhost:8420` or a tab reloads after a restart. It can
+show a page that looks like the hub's and read what is typed into it, and it
+is sent every cookie the browser keeps for `localhost`, which a browser does
+not keep apart by port: the sign-in cookie among them, which then signs it
+in to the real hub wherever that listens. On a machine with one user it is
 nothing.
 
-Fix: every hub holds the local token (made at first start, whatever
-`--lan-trust`), and answers every challenge; a launch sends a body only to a
-hub that proved it; and the hub binds its port for exclusive use on Windows.
-The first two change what a hub writes to the user's folder at every start,
-and what an older hub, which proves nothing, is to a newer launch.
+Options: TLS with a certificate the user's browser trusts (a local CA, as
+`mkcert` makes), which a squatter cannot present; or a restart that keeps the
+socket rather than closing and binding again (the replacement inherits the
+listening socket), which closes the restart's window only. Each is a design
+the user would choose.
+
+## A --detach launch can open the browser at another program's port — OPEN (found 2026-12-17)
+
+`main`'s `--detach` path binds the port to see that it is free, closes it,
+and starts the headless child, which binds it again; the parent then waits
+until something accepts a TCP connection on the port and opens the browser
+there. If another program takes the port in between, the child falls back to
+a random port (`_bind_port`), and the parent, seeing the port answer, opens
+the browser at the other program. Fix: have the child report the port it
+bound (it already writes to the file the parent reads, `ORCH2_DETACH_OUTPUT`),
+or have the parent ask `/api/whoami` and check the pid is its child's before
+opening the browser.
 
 ## DNS rebinding can make another site's page the hub's own — OPEN, needs the user's decision (2026-12-17)
 

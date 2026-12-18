@@ -26,6 +26,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                        # noqa: E402
+import hubkit                                        # noqa: E402
 from config import default_compact_at, parse_args    # noqa: E402
 
 MODEL = "claude-opus-5-5"
@@ -87,7 +88,7 @@ def test_both_go_on_the_wire(monkeypatch):
             seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
+    hubkit.stand_in_hub(monkeypatch, fake_urlopen)
 
     server._launch_into_hub(8787, cwd="C:/w", resume=None, no_continue=False,
                             compact_at=300000, auto_compact=True)
