@@ -238,6 +238,24 @@ def test_a_hand_over_that_fails_falls_back_to_binding_again(monkeypatch, listeni
     assert "the port is unguarded" in caplog.text
 
 
+def test_a_child_whose_sockets_were_refused_is_not_told_it_has_them(monkeypatch, listening):
+    """A --detach launch's child, handed no control channel: started again
+    without the sockets, its environment names none -- it would take
+    handles it was never handed -- and it binds the port itself."""
+    started = []
+
+    def popen(args, **kw):
+        started.append(dict(kw["env"]))
+        if len(started) == 1:
+            raise OSError("made up: the handle list refused")
+        return types.SimpleNamespace(pid=1)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    server._start_handing_over(["child"], {}, [listening], exiting=False, what="the child")
+    assert len(started) == 2 and server.HANDED_SOCKETS_ENV in started[0]
+    assert server.HANDED_SOCKETS_ENV not in started[1]
+
+
 def test_a_spawn_that_fails_either_way_is_reported_as_it_failed(monkeypatch, listening,
                                                                 caplog):
     """It may not be the hand-over's doing: the spawn without it says, and
