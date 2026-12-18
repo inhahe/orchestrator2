@@ -474,16 +474,20 @@ const Lobby = (() => {
         + 'a fresh one (loading any code changes). Any in-flight turn is lost.' + extra)) return;
     if (elRestart) { elRestart.disabled = true; elRestart.textContent = 'Restarting\u2026'; }
     if (elShutdown) elShutdown.disabled = true;
-    if (elNoticeText) {
-      elNoticeText.textContent = 'Starting the new server\u2026 this one serves until it is ready.';
-    }
-    if (elNotice) elNotice.classList.remove('hidden');
+    _say('Starting the new server\u2026 this one serves until it is ready.');
     let resp;
     try {
       resp = await fetch('/api/restart', { method: 'POST' });
     } catch (e) {
-      // The process may exit before the response arrives — that's success.
-      _showReloadingAndPoll();
+      // Lost before the hub answered -- a connection dropped, a phone that
+      // suspended the tab -- while it serves on: neither done nor called off.
+      _restartNotKnown();
+      return;
+    }
+    // A proxy between this tab and the hub that stopped waiting for the
+    // answer, which comes only once the new server serves.
+    if (GATEWAY_GAVE_UP.includes(resp.status)) {
+      _restartNotKnown();
       return;
     }
     let data = null;
@@ -501,12 +505,40 @@ const Lobby = (() => {
         : '';
       const why = (data && typeof data.error === 'string' && data.error)
         || ('Restart failed: ' + (resp.ok ? 'unknown error' : 'HTTP ' + resp.status) + '.');
-      showNotice(why + detail);
-      if (elRestart) { elRestart.disabled = false; elRestart.textContent = '\u21bb Restart server'; }
-      if (elShutdown) elShutdown.disabled = false;
+      _say(why + detail);
+      _restartButtonsBack();
       return;
     }
     _showReloadingAndPoll();
+  }
+
+  /** What a proxy answers for a request it gave up waiting on, or whose
+   *  connection to the hub broke: the hub may still be at it. */
+  const GATEWAY_GAVE_UP = [502, 504, 524];
+
+  /** The restart's answer never came: say so, rather than take it for one
+   *  that went through (the old hub, serving on, would answer the reload
+   *  poll at once) or failed.  One that goes through tells every tab, this
+   *  one too (server_restart), which then reloads onto the new server. */
+  function _restartNotKnown() {
+    _say('No answer came from the restart, so this tab cannot tell how it went. '
+         + 'If the new server takes over, this tab reloads onto it; if not, this '
+         + 'server goes on, and its log says why.');
+    _restartButtonsBack();
+  }
+
+  function _restartButtonsBack() {
+    if (elRestart) { elRestart.disabled = false; elRestart.textContent = '\u21bb Restart server'; }
+    if (elShutdown) elShutdown.disabled = false;
+  }
+
+  /** Put *text* in the notice bar, for what this tab itself is doing: unlike
+   *  showNotice, it leaves the tab's session and window name alone, and
+   *  brings nothing in front. */
+  function _say(text) {
+    _clearBusyNotice();
+    if (elNoticeText) elNoticeText.textContent = text || '';
+    if (elNotice) elNotice.classList.toggle('hidden', !text);
   }
 
   /** Full-page "restarting…" splash that polls /api/ready and reloads once
@@ -926,9 +958,7 @@ const Lobby = (() => {
     _pendingAttach = false;
     // A real notice supersedes any in-flight "Opening session…" watchdog;
     // otherwise the watchdog would clobber this message 12s later.
-    _clearBusyNotice();
-    if (elNoticeText) elNoticeText.textContent = text || '';
-    if (elNotice) elNotice.classList.toggle('hidden', !text);
+    _say(text);
     // The tab never attached (or its session vanished), so it's a landing tab.
     if (!_hasSession) _setLanding(true);
     // A notice forces the lobby in front, so whatever this tab was showing, it

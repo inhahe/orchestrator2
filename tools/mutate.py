@@ -14896,14 +14896,28 @@ RESTART_HANDOVER_BRIDGE_MUTATIONS = [
 # tests/lobby_restart.test.js.
 RESTART_LOBBY_MUTATIONS = [
     ("a restart called off is alerted, not said in the notice bar",
-     "      showNotice(why + detail);\n",
+     "      _say(why + detail);\n",
      "      window.alert(why + detail);\n"),
+    ("a restart called off is said as a lost session's notice, renaming the tab",
+     "      _say(why + detail);\n",
+     "      showNotice(why + detail);\n"),
     ("the hub's own reason is not said",
      "      const why = (data && typeof data.error === 'string' && data.error)\n",
      "      const why = (false)\n"),
     ("nothing is said while the new server starts",
-     "    if (elNotice) elNotice.classList.remove('hidden');\n    let resp;\n",
-     "    let resp;\n"),
+     "    _say('Starting the new server\\u2026 this one serves until it is ready.');\n",
+     ""),
+    ("a restart request lost reads as done (the old hub answers the reload poll)",
+     "      // suspended the tab -- while it serves on: neither done nor called off.\n"
+     "      _restartNotKnown();\n",
+     "      // suspended the tab -- while it serves on: neither done nor called off.\n"
+     "      _showReloadingAndPoll();\n"),
+    ("a proxy that gave up waiting reads as the restart failing",
+     "    if (GATEWAY_GAVE_UP.includes(resp.status)) {\n",
+     "    if (false) {\n"),
+    ("a restart whose answer never came leaves its buttons disabled",
+     "         + 'server goes on, and its log says why.');\n    _restartButtonsBack();\n",
+     "         + 'server goes on, and its log says why.');\n"),
 ]
 
 HOSTNAMES_APP_MUTATIONS = [

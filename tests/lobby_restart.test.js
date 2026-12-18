@@ -44,10 +44,12 @@ const IDS = [
 ];
 
 /* A lobby whose POST /api/restart answers *status* with *body* (an object,
- * or a string that is not JSON); returns what the user was shown: the
- * alerts, whether the restarting page, the notice bar's text while the
- * answer was awaited and after it. */
-async function restartAnswered(status, body) {
+ * or a string that is not JSON) -- or, *status* 'lost', never answers, the
+ * request failing; with *attached*, in a tab viewing a session.  Returns
+ * what the user was shown: the alerts, whether the restarting page, the
+ * notice bar's text while the answer was awaited and after it, whether the
+ * Restart button is back, and the tab's window name after it. */
+async function restartAnswered(status, body, { attached = false } = {}) {
   // The notice bar starts hidden, as on the page (index.html).
   const html = IDS.map((id) => (id === 'lobby-notice'
     ? `<div id="${id}" class="lobby-notice hidden"></div>` : `<div id="${id}"></div>`)).join('');
@@ -65,6 +67,7 @@ async function restartAnswered(status, body) {
       const bar = win.document.getElementById('lobby-notice');
       waiting = bar.classList.contains('hidden') ? ''
         : win.document.getElementById('lobby-notice-text').textContent;
+      if (status === 'lost') throw new TypeError('Failed to fetch');
       return {
         ok: status >= 200 && status < 300,
         status,
@@ -80,14 +83,18 @@ async function restartAnswered(status, body) {
   win.setTimeout = () => 0;            // the poll is not followed
   win.eval(LOBBY_JS + '\n;globalThis.__Lobby = Lobby;');
   win.__Lobby.init();
+  if (attached) win.__Lobby.onAttached({ rid: 's1', session_id: 'abc' });
   win.document.getElementById('lobby-restart').click();
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   const splash = /restarting orchestrator2/.test(win.document.body.textContent);
   const bar = win.document.getElementById('lobby-notice');
   const notice = !bar || bar.classList.contains('hidden') ? ''
     : win.document.getElementById('lobby-notice-text').textContent;
+  const button = win.document.getElementById('lobby-restart');
+  const back = !!button && !button.disabled;
+  const name = win.name;
   dom.window.close();
-  return { alerts, splash, waiting, notice };
+  return { alerts, splash, waiting, notice, back, name };
 }
 
 (async () => {
@@ -125,6 +132,37 @@ async function restartAnswered(status, body) {
     const got = await restartAnswered(500, 'Internal Server Error');
     assert(!got.splash, 'a 500 was taken for a restart');
     assert(got.notice === 'Restart failed: HTTP 500.', JSON.stringify(got.notice));
+  });
+
+  const NOT_KNOWN = 'No answer came from the restart, so this tab cannot tell how it went. '
+    + 'If the new server takes over, this tab reloads onto it; if not, this server goes '
+    + 'on, and its log says why.';
+
+  await test('a restart request lost before the answer is not taken for one done', async () => {
+    // The old hub serves on until the new server is ready, and would answer
+    // the reload poll at once: the tab reloaded onto it mid-restart, and a
+    // restart then called off said why to nobody.
+    const got = await restartAnswered('lost');
+    assert(!got.splash, 'showed the restarting page');
+    assert(got.notice === NOT_KNOWN, JSON.stringify(got.notice));
+    assert(got.back, 'the Restart button stayed disabled');
+  });
+
+  await test('a proxy that stopped waiting for the answer is not taken for a failure', async () => {
+    for (const status of [502, 504, 524]) {
+      const got = await restartAnswered(status, '<html>Gateway Timeout</html>');
+      assert(!got.splash, status + ': showed the restarting page');
+      assert(got.notice === NOT_KNOWN, status + ': ' + JSON.stringify(got.notice));
+    }
+  });
+
+  await test('a restart called off in a tab viewing a session leaves its name alone', async () => {
+    // The tab's name is how another lobby's "open this session" finds it.
+    const got = await restartAnswered(200, { ok: false, error: 'Restart called off: x.' },
+                                      { attached: true });
+    assert(got.notice === 'Restart called off: x.', JSON.stringify(got.notice));
+    assert(got.name === 'orch2-sess-abc', 'the tab was renamed ' + JSON.stringify(got.name));
+    assert(got.back, 'the Restart button stayed disabled');
   });
 
   console.log(`\n${ran - failures}/${ran} passed`);
