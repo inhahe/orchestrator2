@@ -48,6 +48,18 @@ const Lobby = (() => {
   // DOM continuously (flicker on hover, clicks lost between mousedown/mouseup).
   let _watching = false;
 
+  // What the hub gives this page (session_list's `link`) to put in the links
+  // it builds that open or start a session, so that the page they open is
+  // let do it at once: from any other link the hub asks first, as a link on
+  // any web page could ask (server._ask_first).  None from a hub that
+  // predates it, which acts on any link.
+  let _linkToken = '';
+
+  // *url*, one of the links above, with the token the hub gave.
+  function _withLink(url) {
+    return _linkToken ? url + '&link=' + encodeURIComponent(_linkToken) : url;
+  }
+
   // Subscribe/unsubscribe from live lobby pushes, but only on an actual state
   // transition so repeated calls (e.g. once per received session_list) are
   // no-ops rather than a feedback loop.
@@ -116,7 +128,7 @@ const Lobby = (() => {
           App.send(cwd ? { type: 'new', cwd: cwd } : { type: 'new' });
           return;
         }
-        const url = cwd ? '/?new=1&cwd=' + encodeURIComponent(cwd) : '/?new=1';
+        const url = _withLink(cwd ? '/?new=1&cwd=' + encodeURIComponent(cwd) : '/?new=1');
         // A brand-new session has no stable identity yet, so always open a
         // fresh tab (unique name) rather than reusing any existing one.
         _openInTab(url, 'orch2-new-' + Date.now());
@@ -596,6 +608,7 @@ const Lobby = (() => {
   // --- Rendering -------------------------------------------------------
 
   function render(msg) {
+    if (typeof msg.link === 'string') _linkToken = msg.link;
     // Two-phase landing: the server sends the running list immediately with
     // ``recent_pending`` set, then the full list (with recent) once its disk
     // scan finishes.  While pending, render the running sessions but keep the
@@ -1199,18 +1212,15 @@ const Lobby = (() => {
     let url = '/?open=' + encodeURIComponent(sid);
     if (cwd) url += '&cwd=' + encodeURIComponent(cwd);
     if (account) url += '&account=' + encodeURIComponent(account);
-    return url;
+    return _withLink(url);
   }
 
   function _openSessionById(sid, cwd, account) {
     // Mobile: resume it into this tab rather than a tab we can't focus.
     if (_isMobile()) { _openInPlace(sid, cwd || '', account || ''); return; }
-    let url = '/?open=' + encodeURIComponent(sid);
-    if (cwd) url += '&cwd=' + encodeURIComponent(cwd);
-    if (account) url += '&account=' + encodeURIComponent(account);
     // If this session is already open in a tab, focus it without a reload;
     // otherwise open it fresh via ?open.
-    _focusOrOpen(url, 'orch2-sess-' + sid);
+    _focusOrOpen(_sessionHref(sid, cwd, account), 'orch2-sess-' + sid);
   }
 
   // Is a sibling hub on *port* actually reachable from this device?

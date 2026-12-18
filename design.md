@@ -507,11 +507,12 @@ whose socket a picking hub attaches to its own session rather than the lobby.
 A joined session's tab is not sent: only the hub's own session is still to be
 picked. Serving the picker to every page request
 had a joined session open another picker instead of itself. Once a session is
-picked (`/api/resume`), or switched to by `?resume=` / `?cwd=`, the tab goes
-to `/?rid=default` (`_THE_HUBS_SESSION`), not to `/`, because a tab at `/`
+picked (`/api/resume`), or switched to by an address's `?resume=` / `?cwd=`
+(once its page has asked: `/api/switch`, §9), the tab goes to
+`/?rid=default` (`_THE_HUBS_SESSION`), not to `/`, because a tab at `/`
 lands in the lobby, a list of sessions that reads as another picker.
 `/api/resume` answers with that address, and resumes outside picker mode too,
-as `/?resume=<id>` does, which is what `/resume` opens. A session open in
+as `/api/switch` does for `?resume=<id>`. A session open in
 another of the hub's sessions is gone to (`/?rid=sN`), as `/resume <id>` goes
 to it. Picks are serialised (`_PICK_LOCK`): two tabs picking while the bridge
 is still being built would both pass the picker-mode check and start it twice.
@@ -522,8 +523,9 @@ files in a thread, since a hub waiting in its picker may be running other
 sessions meanwhile.
 
 **Every way of switching the hub's own session makes the same checks.**
-`/resume <id>`, `/?resume=`, `/?cwd=` and the picker all switch it through
-`_reconfigure`, so the checks are there, before anything is torn down. The
+`/resume <id>`, `/api/switch` (an address's `?resume=` and `?cwd=`) and the
+picker all switch it through `_reconfigure`, so the checks are there, before
+anything is torn down. The
 session already shown is left running (`(True, None)`), not stopped
 mid-turn and started again. A session open in another of this hub's
 sessions, held by another process, or being deleted by a move
@@ -4322,10 +4324,10 @@ The page that renders all this, `index.html`, is served under a
 Content-Security-Policy, `CHAT_PAGE_CSP`: `script-src 'self'`, so only its own
 script files run. That closes the whole class (inline script, `javascript:`
 URLs, event handlers written into the page) rather than each way in. The page
-needs none of those itself, which a test pins. Other pages (`resume.html`,
-`settings.html`) have inline script and no policy. The error pages that
-`?resume=` and `?cwd=` produce escape the error they show, because it repeats
-the URL's own text.
+needs none of those itself, which a test pins. So is `switch.html`, the page
+`?resume=<id>` and `?cwd=` open (§9), which shows what the address asks as
+text alone. Other pages (`resume.html`, `settings.html`) have inline script
+and no policy.
 
 Tests: `markdown_lists.test.js`, `markdown_code.test.js`,
 `markdown_links.test.js` and `markdown_text.test.js` (jsdom, through
@@ -5655,14 +5657,22 @@ loop, a resume after a usage limit. Pinned by
 targets `lobbydot`, `lobbydot-util`, `lobbydot-runtime` and `lobbydot-server`.
 
 **Wire protocol** — client → server: `list`, `lobby_watch {on}`, `detach`,
-`attach {rid}`, `open {session_id, cwd, account}`, `new {cwd}`, `close {rid}`,
+`attach {rid}`, `open {session_id, cwd, account, link?, confirmed?}`,
+`new {cwd, link?, confirmed?}`, `close {rid}`,
 `move_list`, `move_do {config_dir, new_name, cwd, delete_original}`,
-`lift_halt {id}` (§9a).
+`lift_halt {id}` (§9a). An `open` or `new` with `link` is one the tab's
+address asked for, done at once only with the hub's link token or once
+`confirmed` (§9, "Nothing an address asks is done by a GET").
 Server → client:
-`session_list {running, recent, recent_pending, stale, halts}`,
+`session_list {running, recent, recent_pending, stale, halts, link}`,
 `attached {session}`,
 `session_closed {rid, message}`, `lobby_notice {message}`,
-`session_elsewhere {session_id, holder_pid, started, port, cwd, account}`.
+`session_elsewhere {session_id, holder_pid, started, port, cwd, account}`,
+`link_confirm {request, message}`.
+
+The lobby's links that open or start a session carry the hub's link token
+(`session_list`'s `link`; `lobby.js` `_withLink`), so the tab they open does
+it without asking.
 
 While the overlay is open the socket joins `_lobby_watchers` and gets live
 `session_list` pushes.
@@ -5675,7 +5685,9 @@ and park unable to run (§ the connect-blocked path), so the server sends
 `session_elsewhere` instead of creating the doomed runtime. When the holder's
 parent is one of our servers, the payload carries that hub's listening `port`;
 `lobby.js` offers to go there (a same-tab nav to `http://host:<port>/?open=<sid>`,
-which attaches to that hub's existing runtime). When the holder isn't a
+which attaches to that hub's existing runtime, without the question a link
+not built by that hub's own page gets, as it only shows a running session).
+When the holder isn't a
 focusable hub (a `claude --resume` in a terminal, an orphan), `port` is `None`
 and the UI explains rather than offering a dead link. `--allow-duplicate-session`
 bypasses the check. Note this guards the **lobby** `open` path; a duplicate
@@ -7216,9 +7228,10 @@ the picker and the settings were framable), and the chat page's policy
 **A link may open a page, not have it act** (`_link_actions_dropped`). A GET
 another site's page sent the browser to (`Sec-Fetch-Site: cross-site`), or a
 `same-site` one that is not a top-level navigation (an image, a script), whose
-address asks for an action -- `new`, `open`, `cwd`, `account`, `resume`,
-`continue` (`_LINK_ACTIONS`) -- is redirected (303) to the same path without
-them, on any path (review: the chat page was also served as
+address asks for an action -- `new`, `open`, `cwd`, `account`, `resume`
+(`_LINK_ACTIONS`) -- is
+redirected (303) to the same path without them, on any path (review: the
+chat page was also served as
 `/static/index.html`, which now redirects to `/` with its query, where the
 page has its policy and `index` sees its address; compared as resolved, so
 `INDEX.HTML` on Windows too, and a missing index.html breaks no other file).
@@ -7231,20 +7244,83 @@ the session a hub on another port of the host has open (`lobby.js`
 switch the hub's session or start one where it likes (second review). The
 browser's own links (`none`) keep them all, as the launcher and the lobby
 use them. The redirect is logged as "redirected", without its address,
-which can carry `?password=` (review).
+which can carry `?password=` (review). Where the browser does not say, the
+next section's rule does the work; this one spares a page another site's
+link opens the question.
 
-**Still open, for the user's decision** (known-issues.md): where the browser
-sends no `Sec-Fetch-Site` -- plain HTTP to a LAN or tailnet address, the
-phone's usual way in -- a GET from another site's page is not told from the
-hub's own, so its actions run: an `<img>` of `/?cwd=` still switches the
-hub's session there, and a link to `/?new=1&cwd=<dir>` still opens one. Both
-reviewers named the root: an action carried by a GET. The fix is to stop
-that -- `?cwd=` and `?resume=<id>` done by a POST, and `?new` and `?open`
-acted on only when the hub's own page sent the browser there -- which changes
-how such links behave. DNS rebinding, which makes another site's page the
-hub's own to the browser, is the next section's.
+DNS rebinding, which makes another site's page the hub's own to the browser,
+is two sections on.
 
 Tests: `tests/test_cross_site.py`; mutation target `crosssite-server`.
+
+### Nothing an address asks is done by a GET, nor before the user says so
+
+Where the browser sends no `Sec-Fetch-Site` -- plain HTTP to a LAN or tailnet
+address, the phone's usual way in -- a GET another site's page sent it to
+cannot be told from the hub's own, and a GET carries no `Origin`. Until
+2026-12-17 the actions in such an address ran: an `<img>` of `/?cwd=<dir>`
+on any web page a LAN device visited switched the hub's own session there,
+and a link to `/?new=1&cwd=<dir>` started a session in a directory of the
+link's choosing, its CLI running that directory's settings and hooks. Both
+reviews named the root, an action carried by a GET, and the user chose the
+fix that day. What the hub's address may ask for (`index`'s docstring lists
+it): `?resume=` bare (the picker, a page), `?resume=<id|title>` and `?cwd=`
+(switch the hub's own session), `?open=` and `?new=` with `cwd` and
+`account` (open or start a session the tab shows), `?rid=` and `?lobby=1`
+(show a running session, or the lobby: nothing set going), and `?password=`
+(sign in). The socket's own query (`rid`, `lobby`, `resume=<epoch.seq>`,
+`why`, `bye`...) is a socket's, which another site's page cannot open; no
+other GET route acts.
+
+**`?resume=<id>` and `?cwd=` open a page that asks** (`switch.html`,
+`switch.js`, under the chat page's policy): it says what the address asks --
+the session and the directory, as text -- and switches only on its button,
+by a POST of `/api/switch` (`api_switch`: `_reconfigure` as the GET did,
+under `_PICK_LOCK`), which another site's page cannot make (`_cross_site`,
+and a JSON body), and then goes where the answer says (`/?rid=default`).
+Cancel goes to `/`. An error is shown on the page. A typed address with
+`?cwd=` therefore asks once; nothing the hub or the lobby builds uses these
+addresses any more (`/resume` runs `_handle_resume`; the picker POSTs
+`/api/resume`).
+
+**`?open=` and `?new=` are asked about, unless the hub's own page built the
+link.** The page does them over its socket (`app.js` `_connect`, once the hub
+has answered), with the link's `link` parameter, or an empty one. The hub
+gives its own page a token, `_LINK_TOKEN` (random, one per hub process), in
+every `session_list`; the lobby puts it in each link it builds to open or
+start a session (`lobby.js` `_withLink`: a recent session's and a foreign
+card's links and hrefs, `+ New session`). An `open` or a `new` that carries
+`link` is done at once only when it is that token (`_from_the_hubs_page`,
+compared in constant time); one with no `link` at all is a click in the
+page itself (the lobby's in-place open on a phone), and one the user said yes
+to carries `confirmed: true`. Otherwise the hub sends `link_confirm`
+(`_ask_first`): what it would do -- "open the session "<title>" (<id>) in
+<dir>, of the account <dir>", or "start a new session in <dir>", each part
+the link gave quoted with control and format characters (a line break, a
+direction override) as `?` and cut short (`_said`) -- and the request to
+send again. The page asks with `confirm()`; yes sends it `confirmed`, no
+drops it from the address and shows the lobby with a notice. An `open` of a
+session already running is done at once: showing it sets nothing going, and
+a hub's lobby sends a tab so to the session another hub on the machine runs
+(`onSessionElsewhere`), knowing no token of that hub's. The token cannot be
+read by another site's page: it goes only over the socket, which refuses
+another site's page and one at a name the hub does not answer to (next
+section). It rides in the address of the tab it opens until that tab
+attaches, when `app.js` takes it out (`_dropLaunchParams`), with `open`,
+`new`, `cwd` and `account`. A link from a lobby served by an older hub
+carries none, and the page from an older hub sends none: an older hub acts
+on any link, as before.
+
+Every way the hub and its page open a tab still works without a question:
+the lobby's links carry the token; a launch that joins the hub, `--open`,
+`--detach` and the restart's reload open `/?rid=<rid>` or `/?rid=default`,
+which only show a session; `/move`, `/resume` and the lobby's cards switch
+over the socket or open `?rid=`.
+
+Tests: `tests/test_link_actions.py`, `reconnect_on_show.test.js` (the page
+and the lobby), `switch_page.test.js`, `test_chat_page_policy.py`; mutation
+targets `linkactions-server`, `linkactions-app`, `linkactions-lobby`,
+`switchpage`, `pagepolicy`.
 
 ### A request sent to a name the hub does not answer to is refused
 
@@ -7814,7 +7890,10 @@ cookie is and where its key is kept (`test_signin_cookie.py`, section 9), that
 a request a proxy passed on is an outside one and what `--lan-trust` lets in
 (`test_proxy_trust.py`, section 9), that another site's page cannot drive
 the hub (`test_cross_site.py`, section 9), that a request sent to a name the
-hub does not answer to is refused (`test_host_names.py`, section 9), that the
+hub does not answer to is refused (`test_host_names.py`, section 9), that
+nothing an address asks is done by a GET, nor before the user says so
+unless the hub's own page built the link (`test_link_actions.py` +
+`switch_page.test.js`, section 9), that the
 self-paced wakeup loop can be stopped from either side
 (`test_loop_control.py`, section 6), that it survives the hub restarting but
 not the session being closed (`test_loops_survive_restart.py`, section 4), what

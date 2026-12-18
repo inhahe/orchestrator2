@@ -46,7 +46,6 @@ import stat
 import sys
 import time
 from collections import OrderedDict, deque
-from html import escape as html_escape
 from pathlib import Path
 from typing import Any, Callable, NamedTuple, NoReturn
 
@@ -1177,8 +1176,20 @@ def _foreign_running_entry(sess: dict[str, Any], holder: Any,
     }
 
 
+#: What the hub's own page puts in a link it builds to open or start a
+#: session (``lobby.js``, from ``session_list``'s ``link``), and sends back
+#: with the open or new the link's address asks for (``app.js``): proof that
+#: the hub's page built the link, which another site's page cannot read --
+#: it goes only over the hub's socket, which refuses another site's page
+#: (_cross_site) and one at a name the hub does not answer to (_HostNames).
+#: Without it the page asks before it acts (_from_the_hubs_page).  One per
+#: hub process: a restart reloads the lobby, which gets the new one.
+_LINK_TOKEN = secrets.token_urlsafe(24)
+
+
 async def _session_list_payload(include_recent: bool = True) -> dict[str, Any]:
-    """The ``session_list`` message: running runtimes + recent disk sessions.
+    """The ``session_list`` message: running runtimes + recent disk sessions,
+    and the link token (_LINK_TOKEN).
 
     The recent-disk scan now walks every Claude account on the machine, which
     can touch many JSONL files, so it's run in a thread to avoid blocking the
@@ -1207,6 +1218,7 @@ async def _session_list_payload(include_recent: bool = True) -> dict[str, Any]:
             "recent_pending": True,
             "stale": stale,
             "halts": halts,
+            "link": _LINK_TOKEN,
         }
     loop = asyncio.get_running_loop()
     recent = await loop.run_in_executor(None, _recent_disk_sessions)
@@ -1247,6 +1259,7 @@ async def _session_list_payload(include_recent: bool = True) -> dict[str, Any]:
         "recent": recent,
         "stale": stale,
         "halts": halts,
+        "link": _LINK_TOKEN,
     }
 
 
@@ -3918,7 +3931,7 @@ def _came_over_https(scope: dict, headers: dict) -> bool:
 
 #: What a page on another site may not have the page it links to do: open,
 #: start or switch a session (``index``; ``app.js``'s ``_connect``).
-_LINK_ACTIONS = frozenset({"new", "open", "cwd", "account", "resume", "continue"})
+_LINK_ACTIONS = frozenset({"new", "open", "cwd", "account", "resume"})
 
 #: Where a page of the hub's would be shown inside another page, which a page
 #: on another site may not do: clickjacking (``Sec-Fetch-Dest``).
@@ -4016,6 +4029,9 @@ def _link_actions_dropped(scope: dict, headers: dict) -> str | None:
     (``Sec-Fetch-Site`` ``none``, ``same-origin``), or does not say, or it
     asks for nothing.  A link to the page is how another app opens the hub;
     what the page does on its own once loaded is not for that app to say.
+    Where no browser says, nothing in an address is done before the page
+    has asked, unless the hub's own page built the link (index, _ask_first):
+    this only spares a page another site's link opens the question.
 
     ``same-site`` is another program on the same host (on an IP address or
     ``localhost`` the port is not part of the site), and a page of a hub on
@@ -5310,62 +5326,64 @@ STATIC_DIR = Path(__file__).parent / "static"
 async def index(request: Request):
     """Serve the frontend entry point, with theme CSS injected.
 
-    Supports URL query parameters for session control:
+    What the address asks for, none of which a GET does itself -- a link or
+    an image on any web page can send a browser here, and over plain HTTP
+    to a LAN address no browser says which (known-issues.md):
 
-    - ``/?resume``           — open the session picker
-    - ``/?resume=<id>``      — resume a specific session (by id or title)
-    - ``/?cwd=<path>``       — set the working directory
-    - ``/?continue``         — continue most recent session in cwd (default)
+    - ``/?resume``             -- the session picker (resume.html).
+    - ``/?resume=<id|title>``, ``/?cwd=<dir>`` (or both) -- switch the hub's
+      own session: the page that asks first (switch.html), which POSTs
+      ``/api/switch``.
+    - ``/?open=<id>``, ``/?new=1`` (with ``cwd``, ``account``) -- the chat
+      page, which asks the hub over its socket, and the hub asks it to
+      confirm unless the link was the hub's own page's (_ask_first).
+    - ``/?rid=<rid>``, ``/?lobby=1`` -- the chat page, attaching to a running
+      session or the lobby, which sets nothing going.
 
-    After handling a reconfiguration param the client is redirected to the
-    hub's own session (``_THE_HUBS_SESSION``) so the URL stays clean and
-    refreshing won't re-trigger.  A hub waiting in its picker serves the chat
-    page here like any other; a tab that attaches to the session still to be
-    picked is sent to the picker over its socket (``_send_initial_state``).
+    A hub waiting in its picker serves the chat page here like any other; a
+    tab that attaches to the session still to be picked is sent to the
+    picker over its socket (``_send_initial_state``).
     """
-    # --- URL query-param driven reconfiguration ---
     resume_param = request.query_params.get("resume")
     cwd_param = request.query_params.get("cwd")
 
-    # ?open / ?new / ?rid are *client-driven* session launches: the frontend
-    # reads them (plus cwd/account as context) and sends an open/new WS message
-    # that spins up a SEPARATE runtime.  In that case cwd is not a standalone
-    # "reconfigure the default session in place" command, so we must NOT run the
-    # legacy resume/cwd reconfigure below — doing so hijacks the default runtime
-    # (repointing this tab's session at the opened session's cwd) instead of
-    # creating an isolated one.  Fall through to serve the page untouched.
+    # ?open / ?new / ?rid are the page's: it opens, starts or attaches to a
+    # runtime of its own, cwd and account being the session's.  Not the hub's
+    # own session switched (the hub's default runtime repointed).
     _client_launch = (
         request.query_params.get("open") is not None
         or request.query_params.get("new") is not None
         or request.query_params.get("rid") is not None
     )
 
-    if not _client_launch and resume_param is not None:
-        if resume_param == "":
-            # Bare ?resume → show the picker.
-            return _serve_page("resume.html", fallback="<h1>Session Picker</h1>")
-        # ?resume=<id> → reconfigure and redirect.
-        ok, err = await _reconfigure(resume=resume_param, cwd=cwd_param)
-        if not ok:
-            # Escaped: the error repeats the URL's own text ("session not
-            # found: <id>"), so a crafted link would otherwise run script
-            # here, in the page that drives the sessions.
-            return HTMLResponse(
-                f"<h1>Resume failed</h1><p>{html_escape(err)}</p>"
-                f"<p><a href='{_THE_PICKER}'>Pick another</a></p>",
-                status_code=400,
-            )
-        return RedirectResponse(_THE_HUBS_SESSION, status_code=303)
-
-    if not _client_launch and cwd_param is not None:
-        ok, err = await _reconfigure(cwd=cwd_param)
-        if not ok:
-            return HTMLResponse(f"<h1>Error</h1><p>{html_escape(err)}</p>",
-                                status_code=400)
-        return RedirectResponse(_THE_HUBS_SESSION, status_code=303)
+    if not _client_launch and resume_param == "":
+        return _serve_page("resume.html", fallback="<h1>Session Picker</h1>")
+    if not _client_launch and (resume_param or cwd_param):
+        return _serve_page("switch.html", fallback="<h1>Switch the hub's session</h1>"
+                           "<p>No switch.html here.</p>", csp=CHAT_PAGE_CSP)
 
     return _serve_page("index.html", fallback="<h1>orchestrator2</h1><p>No index.html yet.</p>",
                        csp=CHAT_PAGE_CSP)
+
+
+@_route("post", "/api/switch")
+async def api_switch(body: dict[str, Any]) -> dict[str, Any]:
+    """Switch the hub's own session to another session (*resume*, an id or
+    a title), another directory (*cwd*), or both, as an address's
+    ``?resume=`` and ``?cwd=`` ask once the page they open has asked the
+    user (switch.html).  A POST, which another site's page cannot make
+    (_cross_site), with a JSON body.  Answers ``url``, where the tab is to
+    go, or ``error``."""
+    resume = str(body.get("resume") or "").strip() or None
+    cwd = str(body.get("cwd") or "").strip() or None
+    if not resume and not cwd:
+        return {"ok": False, "error": "Nothing to switch to: no session and no directory."}
+    # As the picker's: a switch while another is under way would build two.
+    async with _PICK_LOCK:
+        ok, err = await _reconfigure(resume=resume, cwd=cwd)
+    if not ok:
+        return {"ok": False, "error": err}
+    return {"ok": True, "url": _THE_HUBS_SESSION}
 
 
 #: Where a tab is sent to see the hub's own session -- the one ``?resume=``,
@@ -8543,6 +8561,9 @@ async def _handle_lobby_message(ws: WebSocket, msg: dict[str, Any]) -> bool:
         default_cwd = cur.config.cwd if cur and cur.config else (
             config.cwd if config else None)
         cwd = msg.get("cwd") or default_cwd
+        if not _from_the_hubs_page(msg):
+            await _ask_first(ws, msg, f"start a new session in {_said(cwd or '?')}")
+            return True
         try:
             rt = await _create_runtime(cwd=cwd, no_continue=True)
         except Exception as exc:
@@ -8558,6 +8579,17 @@ async def _handle_lobby_message(ws: WebSocket, msg: dict[str, Any]) -> bool:
             await _lobby_error(ws, "No session_id provided.")
             return True
         account = (msg.get("account") or "").strip() or None
+        if not _from_the_hubs_page(msg):
+            live = _live_runtime_for(sid)
+            if live is not None:
+                # Showing a session already running sets nothing going: a
+                # hub's lobby sends a tab so to one another hub runs
+                # (lobby.js onSessionElsewhere), knowing no token of ours.
+                await _attach_ws(ws, live)
+            else:
+                await _ask_first(ws, msg, await _what_opening_does(
+                    sid, account, msg.get("cwd") or None))
+            return True
         try:
             rt, gone, held = await _open_session(
                 ws, sid, account=account, cwd=msg.get("cwd") or None)
@@ -8576,6 +8608,66 @@ async def _handle_lobby_message(ws: WebSocket, msg: dict[str, Any]) -> bool:
         return True
 
     return False
+
+
+def _from_the_hubs_page(msg: dict[str, Any]) -> bool:
+    """Whether the lobby message *msg*, an ``open`` or a ``new``, is one the
+    page may act on at once: a click in the page itself (no ``link``), one
+    a link the hub's own page built asked for (its ``link`` is
+    _LINK_TOKEN), or one the user said yes to (``confirmed``).  Else it is
+    what an address asked for that any site's page can send a browser to,
+    which the hub asks the page to confirm first (_ask_first)."""
+    if "link" not in msg or msg.get("confirmed") is True:
+        return True
+    given = msg.get("link")
+    return isinstance(given, str) and _secret_matches(given, _LINK_TOKEN.encode("ascii"))
+
+
+def _said(text: str, limit: int = 300) -> str:
+    """*text*, which a link's address gave, as a question to the user may
+    quote it: what is no visible character -- a line break, a control
+    character, a direction override that would turn a path around -- as
+    ``?``, cut at *limit* characters."""
+    import unicodedata
+    shown = "".join(c if c == " " or unicodedata.category(c)[0] not in "CZ" else "?"
+                    for c in str(text))
+    return shown if len(shown) <= limit else shown[:limit] + "..."
+
+
+async def _what_opening_does(sid: str, account: str | None, cwd: str | None) -> str:
+    """What opening session *sid* of *account* in *cwd* does, as
+    _ask_first says it: the session by its title, where it is had, and
+    whose."""
+    try:
+        title = await asyncio.to_thread(read_session_title, sid, account)
+    except Exception:
+        title = None
+    what = (f"open the session \"{_said(title, 120)}\" ({_said(sid, 60)})" if title
+            else f"open the session {_said(sid, 60)}")
+    if cwd:
+        what += f" in {_said(cwd)}"
+    if account:
+        what += f", of the account {_said(account)}"
+    return what
+
+
+async def _ask_first(ws: WebSocket, msg: dict[str, Any], what: str) -> None:
+    """Ask the page *ws* whether to do what its address asked: *msg*, an
+    ``open`` or a ``new`` a link the hub's own page did not build asked
+    for (_from_the_hubs_page), which does *what*.  Over plain HTTP to a LAN
+    address no browser says which page sent it there, so a link on any
+    page could otherwise start a session where it likes -- its CLI then
+    running that directory's hooks and settings.  The page asks the user
+    (``link_confirm`` in app.js) and sends it again ``confirmed``."""
+    request = {k: msg[k] for k in ("type", "session_id", "cwd", "account")
+               if isinstance(msg.get(k), str) and msg[k]}
+    await send_to(ws, {
+        "type": "link_confirm",
+        "request": request,
+        "message": (f"This page's address asks the hub to {what}.\n\n"
+                    "A link on any web page can ask that, so the hub asks you "
+                    "first. Do it?"),
+    })
 
 
 async def _held_elsewhere(ws: WebSocket, sid: str, *, account: str | None,

@@ -271,11 +271,20 @@ browser's `Sec-Fetch-Site` header, or an `Origin` that isn't the hub's own
 address), and won't be shown inside another site's page. A link from another
 site — a chat message, another app — still opens the hub's page, but if its
 address asks the page to open or switch a session (`?new=`, `?open=`, `?cwd=`,
-`?resume=`), the hub drops that and opens the session list instead. One gap
-remains, listed in `known-issues.md`: browsers say where a page came from
-only to `localhost` and HTTPS addresses, so over plain HTTP to a LAN or
-tailnet address such a link (or an image on a web page) can still open or
-switch a session.
+`?resume=`), the hub drops that and opens the session list instead, where the
+browser says the link came from another site. Where it doesn't -- over plain
+HTTP to a LAN or tailnet address, the phone's usual way in -- **nothing an
+address asks is done before you say so**:
+
+- `?cwd=<dir>` and `?resume=<session>` open a page saying that the hub's own
+  session would be switched, and to what, with a **Switch** button.
+- `?open=` and `?new=` first ask *"This page's address asks the hub to open
+  the session ... Do it?"*, unless the link was the lobby's own (its links
+  carry a token the hub gives it) or the session is already running, which
+  only shows it.
+
+Nothing the hub opens by itself asks: the lobby's links, a launch joining the
+hub, `--open`, `--detach`, ⟳ Restart.
 
 **Names the hub answers to.** A web site can make a name of its own point at
 your machine (*DNS rebinding*), and its page then talks to the hub as though

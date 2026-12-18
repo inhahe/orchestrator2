@@ -203,6 +203,12 @@ const App = (() => {
     Chat.endCatchUp();
   }
 
+  // Take what asked this tab to open or start a session out of the address
+  // *u* (a URL): once done -- or declined -- a reload must not ask again.
+  function _dropLaunchParams(u) {
+    for (const name of ['open', 'new', 'cwd', 'account', 'link']) u.searchParams.delete(name);
+  }
+
   function _connect() {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     const params = new URLSearchParams(location.search);
@@ -215,6 +221,10 @@ const App = (() => {
     const newFlag = params.get('new');
     const cwd = params.get('cwd');
     const account = params.get('account');
+    // The token the hub's own page put in the link, if it built it
+    // (lobby.js): sent back with the request, which the hub acts on at once
+    // only with it -- a link on any web page could have asked.
+    const linkToken = params.get('link') || '';
     const lobbyFlag = params.get('lobby');
     wsUrl = `${protocol}//${location.host}/ws`;
     const q = [];
@@ -312,12 +322,13 @@ const App = (() => {
       if (!rid && !_didLaunchRequest) {
         _didLaunchRequest = true;
         if (openSid) {
-          const openMsg = { type: 'open', session_id: openSid };
+          const openMsg = { type: 'open', session_id: openSid, link: linkToken };
           if (cwd) openMsg.cwd = cwd;
           if (account) openMsg.account = account;
           send(openMsg);
         } else if (newFlag) {
-          send(cwd ? { type: 'new', cwd } : { type: 'new' });
+          send(cwd ? { type: 'new', cwd, link: linkToken }
+                   : { type: 'new', link: linkToken });
         }
       }
     };
@@ -853,10 +864,7 @@ const App = (() => {
       if (s.rid) {
         try {
           const u = new URL(location.href);
-          u.searchParams.delete('open');
-          u.searchParams.delete('new');
-          u.searchParams.delete('cwd');
-          u.searchParams.delete('account');
+          _dropLaunchParams(u);
           u.searchParams.set('rid', s.rid);
           history.replaceState(null, '', u.toString());
         } catch (_) {}
@@ -964,6 +972,28 @@ const App = (() => {
     // Permission request — show a dialog.
     if (type === 'permission_request') {
       _showPermissionDialog(msg);
+      return;
+    }
+
+    // The hub asks before doing what this page's address asked -- open or
+    // start a session -- when the link was not built by its own page: a
+    // link on any web page could have asked (server._ask_first).  Yes sends
+    // it again, confirmed; no leaves the address without it.
+    if (type === 'link_confirm') {
+      const request = Object.assign({}, msg.request || {});
+      if (window.confirm(msg.message || 'This page’s address asks the hub to '
+                         + 'open a session. Do it?')) {
+        request.confirmed = true;
+        send(request);
+        return;
+      }
+      try {
+        const u = new URL(location.href);
+        _dropLaunchParams(u);
+        history.replaceState(null, '', u.toString());
+      } catch (_) {}
+      Lobby.showNotice('Nothing was opened: you said no to what this page’s '
+                       + 'address asked.');
       return;
     }
 

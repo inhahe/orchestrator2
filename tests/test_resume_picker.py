@@ -293,18 +293,17 @@ def test_a_tab_reaching_the_session_to_pick_is_sent_to_the_picker(picking, monke
     assert _initial(monkeypatch, picking) == [{"type": "navigate", "url": "/?resume"}]
 
 
-@pytest.mark.parametrize("query", ["resume=abc", "cwd=."])
-def test_switching_the_hubs_session_shows_it_not_the_lobby(picking, monkeypatch, query):
+@pytest.mark.parametrize("body", [{"resume": "abc"}, {"cwd": "."}])
+def test_switching_the_hubs_session_shows_it_not_the_lobby(picking, monkeypatch, body):
+    """What an address's ?resume= or ?cwd= asks, once its page has asked
+    the user (switch.html, which goes where it is told)."""
     async def reconfigure(**_k):
         return True, None
 
     monkeypatch.setattr(server, "_picker_mode", False)
     monkeypatch.setattr(server, "_reconfigure", reconfigure)
-    req = Request({"type": "http", "method": "GET", "path": "/",
-                   "query_string": query.encode(), "headers": []})
-    resp = asyncio.run(server.index(req))
-    assert resp.status_code == 303
-    assert resp.headers["location"] == "/?rid=default"
+    got = asyncio.run(server.api_switch(body))
+    assert got == {"ok": True, "url": "/?rid=default"}
 
 
 def test_the_browser_picker_resumes_in_a_running_hub_too(picking, monkeypatch):

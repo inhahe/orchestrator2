@@ -97,14 +97,16 @@ def test_its_scripts_and_stylesheet_say_they_are_utf_8(monkeypatch, name):
 
 
 @pytest.mark.parametrize("param", ["resume", "cwd"])
-def test_an_error_page_does_not_run_the_urls_markup(monkeypatch, param):
+def test_the_page_that_asks_before_switching_writes_none_of_the_urls_text(param):
+    """It used to be an error page repeating the URL's text, escaped; now
+    the page that asks first (switch.html) is the same whatever the address
+    says, under the same policy, and shows what it says as text."""
     evil = '<img src=x onerror=alert(1)>'
-
-    async def refuse(**kw):
-        return False, f"session not found: {kw.get(param)}"
-    monkeypatch.setattr(server, "_reconfigure", refuse)
-
-    body = _get(f"{param}={evil}").body.decode("utf-8")
-
-    assert "<img" not in body, body
-    assert "&lt;img src=x onerror=alert(1)&gt;" in body, body
+    resp = _get(f"{param}={evil}")
+    body = resp.body.decode("utf-8")
+    assert "img" not in body and "onerror" not in body, body
+    assert "script-src 'self'" in resp.headers.get("content-security-policy", "")
+    tags = re.findall(r"<script\b[^>]*>", body, re.I)
+    assert tags and all("src=" in t for t in tags), tags
+    script = (STATIC / "switch.js").read_text(encoding="utf-8")
+    assert "innerHTML" not in script and ".textContent = value" in script

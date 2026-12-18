@@ -49,6 +49,12 @@ Targets:
    server/   test_external_auth.py
    config/   a request sent to a name the hub does not answer to is
    app       refused (DNS rebinding); --allowed-host adds a name
+  linkactions- server.py x test_link_actions.py; app.js, lobby.js x
+   server/   reconnect_on_show.test.js
+   app/      nothing an address asks is done by a GET, nor before the
+   lobby     user says so unless the hub's own page built the link
+  switchpage static/switch.js x tests/switch_page.test.js     (node)
+             the page ?cwd= and ?resume= open asks, then POSTs
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -1051,8 +1057,8 @@ NEWTAB_MUTATIONS = [
      "wrong account",
      "    if (cwd) url += '&cwd=' + encodeURIComponent(cwd);\n"
      "    if (account) url += '&account=' + encodeURIComponent(account);\n"
-     "    return url;",
-     "    return url;"),
+     "    return _withLink(url);",
+     "    return _withLink(url);"),
 
     ("a plain click follows the link as well as switching in place, so the "
      "tab navigates out from under the switch",
@@ -1652,8 +1658,8 @@ IDLE_MUTATIONS = [
 # in the lobby (design.md section 9a, "A halt nobody is left to lift").
 HALTSERVER_MUTATIONS = [
     ("the full session list drops the halts",
-     '        "stale": stale,\n        "halts": halts,\n    }',
-     '        "stale": stale,\n    }'),
+     '        "stale": stale,\n        "halts": halts,\n        "link": _LINK_TOKEN,\n    }',
+     '        "stale": stale,\n        "link": _LINK_TOKEN,\n    }'),
 
     ("the fast landing payload drops the halts",
      '            "stale": stale,\n            "halts": halts,',
@@ -8278,13 +8284,9 @@ PAGEPOLICY_MUTATIONS = [
      "CHAT_PAGE_CSP = (\"script-src 'self'; object-src 'none'; base-uri 'self'; \"",
      "CHAT_PAGE_CSP = (\"script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; \""),
 
-    ("the resume error page runs the URL's markup -- the hole",
-     "                f\"<h1>Resume failed</h1><p>{html_escape(err)}</p>\"",
-     "                f\"<h1>Resume failed</h1><p>{err}</p>\""),
-
-    ("so does the directory error page",
-     "            return HTMLResponse(f\"<h1>Error</h1><p>{html_escape(err)}</p>\",",
-     "            return HTMLResponse(f\"<h1>Error</h1><p>{err}</p>\","),
+    ("the page that asks before switching is served without the policy",
+     "\"<p>No switch.html here.</p>\", csp=CHAT_PAGE_CSP)",
+     "\"<p>No switch.html here.</p>\", csp=None)"),
 
     ("a script does not say it is UTF-8",
      "    \".js\": \"text/javascript; charset=utf-8\",\n",
@@ -13777,6 +13779,140 @@ HOSTNAMES_CONFIG_MUTATIONS = [
      ""),
 ]
 
+# Nothing an address asks is done by a GET, nor by the page it opens before
+# the user says so, unless the hub's own page built the link.
+# tests/test_link_actions.py, reconnect_on_show.test.js, switch_page.test.js.
+LINKACTIONS_SERVER_MUTATIONS = [
+    ("a GET of ?cwd= or ?resume= switches the hub's session (the hole)",
+     "    if not _client_launch and (resume_param or cwd_param):\n",
+     "    if not _client_launch and (resume_param or cwd_param):\n"
+     "        await _reconfigure(resume=resume_param or None, cwd=cwd_param)\n"),
+    ("the switch is a GET",
+     '@_route("post", "/api/switch")\n',
+     '@_route("get", "/api/switch")\n'),
+    ("a switch with nothing to switch to switches the hub's session afresh",
+     "    if not resume and not cwd:\n"
+     '        return {"ok": False, "error": "Nothing to switch to: no session and no directory."}\n',
+     ""),
+    ("a link not the hub's starts a session at once",
+     "        if not _from_the_hubs_page(msg):\n"
+     "            await _ask_first(ws, msg, f\"start a new session in {_said(cwd or '?')}\")\n"
+     "            return True\n",
+     ""),
+    ("a link not the hub's opens a session at once",
+     "        if not _from_the_hubs_page(msg):\n"
+     "            live = _live_runtime_for(sid)\n",
+     "        if False:\n"
+     "            live = _live_runtime_for(sid)\n"),
+    ("a session running already is asked about too",
+     "            if live is not None:\n"
+     "                # Showing a session already running sets nothing going: a\n",
+     "            if False:\n"
+     "                # Showing a session already running sets nothing going: a\n"),
+    ("any link is taken for the hub's own",
+     '    if "link" not in msg or msg.get("confirmed") is True:\n'
+     "        return True\n"
+     '    given = msg.get("link")\n'
+     '    return isinstance(given, str) and _secret_matches(given, _LINK_TOKEN.encode("ascii"))\n',
+     "    return True\n"),
+    ("a click in the page is asked about",
+     '    if "link" not in msg or msg.get("confirmed") is True:\n',
+     '    if msg.get("confirmed") is True:\n'),
+    ("the user's yes is not taken",
+     '    if "link" not in msg or msg.get("confirmed") is True:\n',
+     '    if "link" not in msg:\n'),
+    ("anything called confirmed is a yes",
+     '    if "link" not in msg or msg.get("confirmed") is True:\n',
+     '    if "link" not in msg or msg.get("confirmed"):\n'),
+    ("any token is the hub's",
+     '    return isinstance(given, str) and _secret_matches(given, _LINK_TOKEN.encode("ascii"))\n',
+     "    return isinstance(given, str)\n"),
+    ("the lobby is given no token",
+     '        "halts": halts,\n        "link": _LINK_TOKEN,\n    }\n',
+     '        "halts": halts,\n    }\n'),
+    ("the lobby's first, fast list carries no token",
+     '            "halts": halts,\n            "link": _LINK_TOKEN,\n',
+     '            "halts": halts,\n'),
+    ("what a link gave is quoted as it came",
+     '    shown = "".join(c if c == " " or unicodedata.category(c)[0] not in "CZ" else "?"\n'
+     "                    for c in str(text))\n",
+     "    shown = str(text)\n"),
+    ("what a link gave is quoted at any length",
+     '    return shown if len(shown) <= limit else shown[:limit] + "..."\n',
+     "    return shown\n"),
+    ("the question does not say where the session would run",
+     '    if cwd:\n        what += f" in {_said(cwd)}"\n',
+     ""),
+    ("the question does not say whose account",
+     '    if account:\n        what += f", of the account {_said(account)}"\n',
+     ""),
+    ("the question comes with nothing to send again",
+     '        "request": request,\n',
+     '        "request": {},\n'),
+]
+
+LINKACTIONS_APP_MUTATIONS = [
+    ("the token an open's link carried is not sent back",
+     "          const openMsg = { type: 'open', session_id: openSid, link: linkToken };\n",
+     "          const openMsg = { type: 'open', session_id: openSid };\n"),
+    ("a new's link is sent as a click in the page (the hole)",
+     "          send(cwd ? { type: 'new', cwd, link: linkToken }\n"
+     "                   : { type: 'new', link: linkToken });\n",
+     "          send(cwd ? { type: 'new', cwd } : { type: 'new' });\n"),
+    ("the hub's question is not asked: yes, at once",
+     "      if (window.confirm(msg.message || 'This page’s address asks the hub to '\n",
+     "      if (true || window.confirm(msg.message || 'This page’s address asks the hub to '\n"),
+    ("a yes is sent again unconfirmed",
+     "        request.confirmed = true;\n",
+     ""),
+    ("a no leaves the address to ask again on a reload",
+     "        _dropLaunchParams(u);\n"
+     "        history.replaceState(null, '', u.toString());\n"
+     "      } catch (_) {}\n"
+     "      Lobby.showNotice(",
+     "        history.replaceState(null, '', u.toString());\n"
+     "      } catch (_) {}\n"
+     "      Lobby.showNotice("),
+    ("the token stays in the address",
+     "    for (const name of ['open', 'new', 'cwd', 'account', 'link']) u.searchParams.delete(name);\n",
+     "    for (const name of ['open', 'new', 'cwd', 'account']) u.searchParams.delete(name);\n"),
+]
+
+LINKACTIONS_LOBBY_MUTATIONS = [
+    ("the lobby's session links carry no token",
+     "    if (account) url += '&account=' + encodeURIComponent(account);\n"
+     "    return _withLink(url);\n",
+     "    if (account) url += '&account=' + encodeURIComponent(account);\n"
+     "    return url;\n"),
+    ("the new session's link carries no token",
+     "        const url = _withLink(cwd ? '/?new=1&cwd=' + encodeURIComponent(cwd) : '/?new=1');\n",
+     "        const url = (cwd ? '/?new=1&cwd=' + encodeURIComponent(cwd) : '/?new=1');\n"),
+    ("the token the hub gives is not kept",
+     "    if (typeof msg.link === 'string') _linkToken = msg.link;\n",
+     ""),
+    ("an older hub's lobby links carry an empty token",
+     "    return _linkToken ? url + '&link=' + encodeURIComponent(_linkToken) : url;\n",
+     "    return url + '&link=' + encodeURIComponent(_linkToken);\n"),
+]
+
+SWITCHPAGE_MUTATIONS = [
+    ("what the address asks is written as markup",
+     "      el.querySelector('code').textContent = value;\n",
+     "      el.querySelector('code').innerHTML = value;\n"),
+    ("the switch is a GET",
+     "          method: 'POST',\n",
+     "          method: 'GET',\n"),
+    ("the switch is sent as the page loads",
+     "    go.addEventListener('click', async () => {\n",
+     "    setTimeout(async () => {\n"),
+    ("a refusal is not said",
+     "      else fail('Not switched: ' + ((result && result.error) || 'the hub said no.'));\n",
+     "      else {}\n"),
+    ("a failed switch cannot be tried again",
+     "      go.disabled = false;\n",
+     ""),
+]
+
 HOSTNAMES_APP_MUTATIONS = [
     ("the page does not know the refusal of a misaddressed socket",
      "    4421: { label: 'not a name of the hub',\n",
@@ -15533,6 +15669,14 @@ TARGETS = {
                          HOSTNAMES_CONFIG_MUTATIONS, "pytest"),
     "hostnames-app": ("static/app.js", "tests/test_external_auth.py",
                       HOSTNAMES_APP_MUTATIONS, "pytest"),
+    "linkactions-server": ("server.py", "tests/test_link_actions.py",
+                           LINKACTIONS_SERVER_MUTATIONS, "pytest"),
+    "linkactions-app": ("static/app.js", "tests/reconnect_on_show.test.js",
+                        LINKACTIONS_APP_MUTATIONS, "node"),
+    "linkactions-lobby": ("static/lobby.js", "tests/reconnect_on_show.test.js",
+                          LINKACTIONS_LOBBY_MUTATIONS, "node"),
+    "switchpage": ("static/switch.js", "tests/switch_page.test.js",
+                   SWITCHPAGE_MUTATIONS, "node"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

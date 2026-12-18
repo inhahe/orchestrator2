@@ -100,33 +100,34 @@ request sent to a name the hub does not answer to is refused";
 `tests/test_host_names.py`; mutation targets `hostnames-server`,
 `hostnames-config`, `hostnames-app`.
 
-## Over plain HTTP to a LAN address, a GET from another site's page still acts — OPEN, needs the user's decision (2026-12-17)
+## Over plain HTTP to a LAN address, a GET from another site's page still acts — FIXED: nothing an address asks is done before the user says so, the user's choice (2026-12-17)
 
-What a request carries in its address the hub, or its page, acts on: `index`
-stops the hub's session and starts it elsewhere for `/?cwd=<dir>` and
-`/?resume=<id>`, and the page opens or starts a session for `?open=` and
-`?new=&cwd=` (`app.js` `_connect`). A browser says whether another site's
-page sent it there (`Sec-Fetch-Site`) only to an address it trusts -- HTTPS,
-`localhost` -- and there the hub drops those actions (next entry). To a hub
-at a LAN or tailnet address over plain HTTP, the phone's usual way in, it
-says nothing, and a GET carries no `Origin`, so the hub cannot tell another
-site's page from its own: an `<img>` on any page a LAN device visits can
-switch the hub's session to another directory, and a link can open a session
-in one. (Sockets and POSTs are refused all the same: every browser sends
-`Origin` with them.) Found by both reviews of 2026-12-17.
+What a request carried in its address the hub, or its page, acted on:
+`index` stopped the hub's session and started it elsewhere for `/?cwd=<dir>`
+and `/?resume=<id>`, and the page opened or started a session for `?open=`
+and `?new=&cwd=` (`app.js` `_connect`). A browser says whether another
+site's page sent it there (`Sec-Fetch-Site`) only to an address it trusts,
+and to a hub at a LAN or tailnet address over plain HTTP, the phone's usual
+way in, it says nothing; a GET carries no `Origin`. So an `<img>` on any
+page a LAN device visited could switch the hub's session to another
+directory, and a link could start a session in one. Found by both reviews
+of 2026-12-17.
 
-Fix, which both reviewers named: no action carried by a GET. `?cwd=` and
-`?resume=<id>` done by a POST (the picker already POSTs `/api/resume`) or
-over the page's socket, and `?new` and `?open` acted on only when the hub's
-own page sent the browser there -- by `document.referrer` from the hub's own
-host, or a one-time token the lobby's links carry -- and otherwise after the
-page asks ("This link asks to open a session in C:\x. Open it?"). That
-changes what a link to the hub does, and what a typed address with `?cwd=`
-does, so it is the user's decision. Until then the middleware's list of
-actions (`_LINK_ACTIONS`) must follow every action the page's address can
-carry.
+Now no GET acts. `?cwd=` and `?resume=<id>` open a page that says what they
+ask and switches on its button, by a POST (`/api/switch`). `?open=` and
+`?new=` are done by the page over its socket, at once only when the link
+carries the token the hub gives its own page (`session_list`'s `link`, which
+the lobby puts in its links), else after the page asks (`link_confirm`) --
+but for opening a session already running, which only shows it. A
+`document.referrer` check, the other option, was not taken: a link in the
+chat itself, which a model can be led to write, would pass it. The launch,
+`--open`, `--detach` and ⟳ Restart open `?rid=`, which acts on nothing.
+design.md §9, "Nothing an address asks is done by a GET, nor before the user
+says so"; `tests/test_link_actions.py`, `reconnect_on_show.test.js`,
+`switch_page.test.js`; mutation targets `linkactions-server`,
+`linkactions-app`, `linkactions-lobby`, `switchpage`, `pagepolicy`.
 
-## Another site's page could drive the hub — FIXED, but for the GET entry above (2026-12-17)
+## Another site's page could drive the hub — FIXED (2026-12-17)
 
 Nothing checked where a request came from (`Origin`, `Sec-Fetch-Site`):
 
@@ -155,7 +156,8 @@ another site's page sent the browser to, whose address asks the page to open
 or switch a session, is redirected to the page without that, on any path;
 the chat page is served at `/` only. design.md §9, "Another site's page is
 refused"; `tests/test_cross_site.py`; mutation target `crosssite-server`.
-What is left is the GET entry above. DNS rebinding is fixed (two entries up).
+What was left, a GET's actions where the browser does not say and DNS
+rebinding, is fixed too (the two entries above).
 
 ## A proxy that does not say who its visitor is lets everyone in as local — FIXED: a forwarding header makes a request an outside one, and --lan-trust, the user's choice (2026-12-17)
 

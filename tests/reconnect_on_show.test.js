@@ -2486,5 +2486,92 @@ test('a prompt the session never starts is still called wedged', (h) => {
   assert(shownTimes(h, WEDGED) === 1, 'the wedge this exists for went unreported');
 });
 
+/* ---- what an address asks for is asked about, unless the hub's page built it */
+
+// A link on any web page can send a browser to ?open= or ?new=; the hub does
+// what it asks at once only with the token its own page put in the link
+// (server._from_the_hubs_page), and otherwise asks the page to confirm.
+
+test('a tab sent to ?open= sends back the token its link carried', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  const [open] = sentOfType(h.live, 'open');
+  assert(open && open.session_id === 'abc' && open.cwd === 'C:\\x'
+         && open.link === 'tok-1', JSON.stringify(open));
+}, { url: 'http://localhost:8240/?open=abc&cwd=C%3A%5Cx&link=tok-1' });
+
+test('and one whose link carried none sends it empty, which the hub asks about', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  const [made] = sentOfType(h.live, 'new');
+  assert(made && made.cwd === 'C:\\x' && made.link === '', JSON.stringify(made));
+}, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
+
+test('the hub asking first: yes sends the request again, confirmed', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  const asked = [];
+  h.win.confirm = (text) => { asked.push(text); return true; };
+  const before = h.live.sent.length;
+  h.live.deliver({ type: 'link_confirm', message: 'This page’s address asks the hub '
+                  + 'to start a new session in C:\\x. Do it?',
+                  request: { type: 'new', cwd: 'C:\\x' } });
+  assert(asked.length === 1 && /start a new session in C:\\x/.test(asked[0]), asked.join());
+  const again = h.live.sent.slice(before).map((d) => JSON.parse(d));
+  assert(again.length === 1 && again[0].type === 'new' && again[0].cwd === 'C:\\x'
+         && again[0].confirmed === true, JSON.stringify(again));
+}, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
+
+test('and no sends nothing, leaves the address without it and shows the lobby', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  h.win.confirm = () => false;
+  const before = h.live.sent.length;
+  h.live.deliver({ type: 'link_confirm', message: 'Do it?',
+                  request: { type: 'open', session_id: 'abc' } });
+  const after = h.live.sent.slice(before).map((d) => JSON.parse(d));
+  assert(!after.some((m) => m.type === 'open' || m.type === 'new'),
+         'sent: ' + JSON.stringify(after));
+  const q = new h.win.URL(h.win.location.href).searchParams;
+  assert(!q.has('open') && !q.has('cwd') && !q.has('link'), h.win.location.href);
+  const notice = h.win.document.getElementById('lobby-notice-text').textContent;
+  assert(/Nothing was opened/.test(notice), notice);
+}, { url: 'http://localhost:8240/?open=abc&cwd=C%3A%5Cx&link=old' });
+
+test('a tab that attached drops the token from its address', (h) => {
+  h.live.accept();
+  h.live.deliver({ type: 'attached', session: { rid: 's7', cwd: 'C:\\x' } });
+  const q = new h.win.URL(h.win.location.href).searchParams;
+  assert(q.get('rid') === 's7' && !q.has('link') && !q.has('open'), h.win.location.href);
+}, { url: 'http://localhost:8240/?open=abc&link=tok-1' });
+
+// The lobby's links: the token the hub gave its session_list.
+function lobbyLinks(h, link) {
+  h.live.accept();
+  const list = { type: 'session_list', running: [],
+                 recent: [{ session_id: 'abc', cwd: 'C:\\x', title: 'T', age: '1m' }] };
+  if (link !== undefined) list.link = link;
+  h.live.deliver(list);
+  return h.win.document.querySelector('#lobby-recent a.lobby-item-title').getAttribute('href');
+}
+
+test("the lobby's links carry the token the hub gave it", (h) => {
+  const href = lobbyLinks(h, 'tok-2');
+  assert(href === '/?open=abc&cwd=C%3A%5Cx&link=tok-2', href);
+  const opened = [];
+  h.win.open = (url, name) => { opened.push(url); return null; };   // a blocked popup
+  try {
+    h.win.document.getElementById('lobby-new-cwd').value = 'C:\\y';
+    h.win.document.getElementById('lobby-new-btn').click();
+  } catch (e) { /* jsdom: the fallback navigation */ }
+  assert(opened.length === 1 && opened[0] === '/?new=1&cwd=C%3A%5Cy&link=tok-2',
+         opened.join());
+});
+
+test('and none from a hub that gives none: an older one acts on any link', (h) => {
+  const href = lobbyLinks(h, undefined);
+  assert(href === '/?open=abc&cwd=C%3A%5Cx', href);
+});
+
 console.log(`\n${passes}/${passes + failures} passed`);
 process.exit(failures ? 1 : 0);

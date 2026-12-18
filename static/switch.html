@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Switch the hub's session? - orchestrator2</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <style>
+    body {
+      overflow: auto; margin: 0; min-height: 100vh;
+      background: var(--bg); color: var(--text);
+      font-family: var(--font-sans);
+      display: flex; align-items: flex-start; justify-content: center;
+    }
+    main {
+      max-width: 640px; margin: 48px 20px; padding: 24px 28px;
+      background: var(--bg-panel); border: 1px solid var(--border);
+      border-radius: var(--radius);
+    }
+    h1 { margin: 0 0 16px; font-size: 20px; color: var(--text-bright); }
+    p { line-height: 1.5; }
+    .what { margin: 0 0 4px; }
+    .what code {
+      color: var(--accent); word-break: break-all; font-size: 13px;
+    }
+    .note { color: var(--text-dim); font-size: 13px; }
+    .buttons { display: flex; gap: 12px; margin-top: 20px; }
+    button {
+      padding: 8px 18px; border-radius: var(--radius); cursor: pointer;
+      border: 1px solid var(--border); background: var(--bg-input);
+      color: var(--text); font-size: 14px; font-family: var(--font-sans);
+    }
+    button.primary { border-color: var(--accent); color: var(--text-bright); }
+    button:disabled { opacity: 0.5; cursor: default; }
+    .error { color: var(--red); white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Switch the hub's own session?</h1>
+    <p>This page's address asks the hub to switch the session it runs itself
+       (the one it was launched with):</p>
+    <p class="what" id="switch-session" hidden>to the session <code></code></p>
+    <p class="what" id="switch-cwd" hidden>in the directory <code></code></p>
+    <p class="note">The session it shows now stops; its history is kept. A link
+       on any web page can ask this, so the hub asks you first.</p>
+    <div class="buttons">
+      <button type="button" class="primary" id="switch-go">Switch</button>
+      <button type="button" id="switch-cancel">Cancel</button>
+    </div>
+    <p class="error" id="switch-error" hidden></p>
+  </main>
+  <script src="/static/switch.js"></script>
+</body>
+</html>

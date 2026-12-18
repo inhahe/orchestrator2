@@ -301,7 +301,6 @@ def test_a_link_from_elsewhere_opens_the_page(site):
     (b"cwd=C%3A%5Cx", b"/"),
     (b"resume=abc", b"/"),
     (b"resume", b"/"),
-    (b"continue", b"/"),
     (b"rid=s3&new=1&t=5", b"/?rid=s3&t=5"),
 ])
 def test_but_not_ask_it_to_open_a_session(query, goes_to):
