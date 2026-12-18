@@ -63,17 +63,18 @@ socket rather than closing and binding again (the replacement inherits the
 listening socket), which closes the restart's window only. Each is a design
 the user would choose.
 
-## A --detach launch can open the browser at another program's port — OPEN (found 2026-12-17)
+## A --detach launch can open the browser at another program's port — FIXED (2026-12-17)
 
 `main`'s `--detach` path binds the port to see that it is free, closes it,
-and starts the headless child, which binds it again; the parent then waits
-until something accepts a TCP connection on the port and opens the browser
-there. If another program takes the port in between, the child falls back to
-a random port (`_bind_port`), and the parent, seeing the port answer, opens
-the browser at the other program. Fix: have the child report the port it
-bound (it already writes to the file the parent reads, `ORCH2_DETACH_OUTPUT`),
-or have the parent ask `/api/whoami` and check the pid is its child's before
-opening the browser.
+and starts the headless child, which binds it again; the parent then waited
+until something accepted a TCP connection on the port and opened the browser
+there. If another program took the port in between, the child fell back to a
+random port (`_bind_port`), and the parent, seeing the port answer, opened
+the browser at the other program. Now the parent waits until what answers
+proves it holds the user's local token (`_detached_child_serving`), which
+the child's startup splash does as the hub does (`_splash_proof`), and
+otherwise prints the address without opening it. design.md §10a;
+`tests/test_detach_identity.py`; mutation target `detach-identity`.
 
 ## DNS rebinding can make another site's page the hub's own — FIXED: a request sent to a name the hub does not answer to is refused, the user's choice (2026-12-17)
 

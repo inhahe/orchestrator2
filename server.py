@@ -10305,6 +10305,10 @@ def _serve_splash_until(sock: _socket.socket, stop_event: "_threading.Event",
     sock.listen(128)
     sock.settimeout(0.25)
     ready_event.set()  # socket is now listening; safe to open the browser
+    # Its --detach launch opens the browser only at a server that proves it
+    # holds the user's local token (_detached_child_serving), as a hub
+    # does: another program may have taken the port in between.
+    token = _local_token()
     while not stop_event.is_set():
         try:
             conn, _ = sock.accept()
@@ -10314,15 +10318,15 @@ def _serve_splash_until(sock: _socket.socket, stop_event: "_threading.Event",
             conn.settimeout(1.0)
             data = b""
             try:
-                while b"\r\n" not in data and len(data) < 4096:
+                while b"\r\n\r\n" not in data and len(data) < 4096:
                     chunk = conn.recv(1024)
                     if not chunk:
                         break
                     data += chunk
             except OSError:
                 pass
-            first = data.split(b"\r\n", 1)[0].decode("latin-1", "replace")
-            parts = first.split(" ")
+            head = data.split(b"\r\n\r\n", 1)[0].split(b"\r\n")
+            parts = head[0].decode("latin-1", "replace").split(" ")
             path = parts[1] if len(parts) >= 2 else "/"
             if path.startswith("/api/"):
                 # The real HTTP API isn't up yet.  Answer every /api/* path
@@ -10334,6 +10338,7 @@ def _serve_splash_until(sock: _socket.socket, stop_event: "_threading.Event",
                 body = b'{"ready": false}'
                 resp = (b"HTTP/1.1 503 Service Unavailable\r\n"
                         b"Content-Type: application/json\r\n"
+                        + _splash_proof(head[1:], token, conn) +
                         b"Content-Length: " + str(len(body)).encode() +
                         b"\r\nConnection: close\r\n\r\n" + body)
             else:
@@ -10357,6 +10362,51 @@ def _serve_splash_until(sock: _socket.socket, stop_event: "_threading.Event",
         sock.settimeout(None)
     except OSError:
         pass
+
+
+def _splash_proof(lines: list[bytes], token: bytes, conn: Any) -> bytes:
+    """The header line, CRLF-ended, with which the splash answers a launch's
+    challenge among the request's header *lines*, as the hub's middleware
+    does (_proof_for): proof that it holds the local *token*, for the
+    address *conn* reached.  Nothing for a request with no challenge of the
+    form a launch sends."""
+    for line in lines:
+        name, _, value = line.partition(b":")
+        if name.strip().lower() == _LOCAL_CHALLENGE_KEY:
+            nonce = value.strip()
+            if not _NONCE_RE.fullmatch(nonce):
+                return b""
+            with contextlib.suppress(OSError):
+                host, port = conn.getsockname()[:2]
+                proof = _local_proof(token, nonce.decode("ascii"), str(host), port)
+                return f"{LOCAL_PROOF_HEADER}: {proof}\r\n".encode("ascii")
+            return b""
+    return b""
+
+
+def _detached_child_serving(port: int) -> bool:
+    """Whether the headless child of a ``--detach`` launch serves this
+    machine's *port* -- its startup splash or the hub -- as far as can be
+    told: what answers there proves it holds the user's local token
+    (_local_proof).  The launch let the port go for the child to bind, and
+    another program that took it meanwhile, taken for the child because it
+    accepted a connection, was where the browser was opened."""
+    import urllib.error
+    import urllib.request
+    nonce = secrets.token_hex(16)
+    req = urllib.request.Request(f"http://127.0.0.1:{port}/api/whoami",
+                                 headers={LOCAL_CHALLENGE_HEADER: nonce})
+    try:
+        answer = _local_urlopen(req, timeout=0.5)
+    except urllib.error.HTTPError as exc:
+        answer = exc
+    except Exception:               # nothing listening yet, or no HTTP
+        return False
+    try:
+        return _proved_token(answer, nonce, port) is not None
+    finally:
+        with contextlib.suppress(Exception):
+            answer.close()
 
 
 # Every record in the --log-file carries its PID: several orchestrator2
@@ -11126,28 +11176,26 @@ def main() -> None:
                 except OSError:
                     pass
                 sys.exit(rc or 1)
-            probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
-            probe.settimeout(0.25)
-            try:
-                probe.connect(("127.0.0.1", actual_port))
-                serving = True
-            except OSError:
-                serving = False
-            finally:
-                probe.close()
+            serving = _detached_child_serving(actual_port)
             if serving:
                 break
             _time.sleep(0.1)
 
-        # Serving (or timed out but process still alive) → open the browser from
-        # the parent (which has a visible console).  The child's CREATE_NO_WINDOW
-        # environment makes webbrowser.open() unreliable on Windows.
+        # Serving → open the browser from the parent (which has a visible
+        # console).  The child's CREATE_NO_WINDOW environment makes
+        # webbrowser.open() unreliable on Windows.  Not serving after 20 s,
+        # with the child alive -- slow, or another program on the port, the
+        # child then on one of its own -- the address is said, not opened.
         print(f"orchestrator2 launched on {url}")
         _file_log(logging.INFO if serving else logging.WARNING,
                   "launch: started a headless server, pid %d, on port %d%s",
                   proc.pid, actual_port,
                   "" if serving else ", which was not serving after 20 s")
-        if config.open_browser:
+        if not serving:
+            print(f"Not opened in the browser: nothing on port {actual_port} has "
+                  "answered as this launch's server yet. If another program took "
+                  "the port, the server is on another one: its --log-file says.")
+        elif config.open_browser:
             # Attach straight to the just-launched primary session (bare URLs
             # now land in the lobby).  ``default`` resolves to the hub primary.
             webbrowser.open(f"{url}/?rid=default&t={int(time.time())}")

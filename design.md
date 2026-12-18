@@ -8056,9 +8056,16 @@ dialog.
 A `--detach` launch hands off to a `CREATE_NO_WINDOW` child, whose console no
 one sees. The parent captures the child's stdout **and** stderr in one temp
 file and, if the child dies before its port answers, prints the last 20 lines
-and logs them (`launch: the headless server ... exited`). Once the port
-answers, which the splash pre-server makes happen right after the pre-flight,
-the parent has gone and nothing reads the file. So the child, told the file's
+and logs them (`launch: the headless server ... exited`). The port answers
+when what listens there proves it holds the user's local token
+(`_detached_child_serving`, §9): the parent let the port go for the child to
+bind, and until 2026-12-17 took anything that accepted a connection for the
+child, so another program that took the port meanwhile -- the child then on
+a random one -- was where the browser was opened. The child's splash
+answers a launch's challenge as the hub does (`_splash_proof`). Not
+answering so within 20 s, the address is printed and not opened. Once the
+port answers, which the splash pre-server makes happen right after the
+pre-flight, the parent has gone and nothing reads the file. So the child, told the file's
 path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the
 splash listens: fds 1 and 2 go to the null device (the CRT's `dup2` repoints
 the std handles too, so the Claude CLI inherits valid ones) and the file is

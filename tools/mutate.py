@@ -55,6 +55,9 @@ Targets:
    lobby     user says so unless the hub's own page built the link
   switchpage static/switch.js x tests/switch_page.test.js     (node)
              the page ?cwd= and ?resume= open asks, then POSTs
+  detach-    server.py x tests/test_detach_identity.py        (pytest)
+   identity  a --detach launch opens the browser only at a server that
+             proves it holds the user's local token
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -13913,6 +13916,26 @@ SWITCHPAGE_MUTATIONS = [
      ""),
 ]
 
+# A --detach launch opens the browser only at a server that proves it holds
+# the user's local token.  tests/test_detach_identity.py.
+DETACH_IDENTITY_MUTATIONS = [
+    ("anything that answers on the port is taken for the child (the bug)",
+     "    try:\n        return _proved_token(answer, nonce, port) is not None\n",
+     "    try:\n        return True\n"),
+    ("the splash proves nothing",
+     "                        + _splash_proof(head[1:], token, conn) +\n",
+     "                        + b\"\" +\n"),
+    ("the splash answers a challenge of any form",
+     "            if not _NONCE_RE.fullmatch(nonce):\n                return b\"\"\n",
+     ""),
+    ("the splash proves it for another address",
+     "                host, port = conn.getsockname()[:2]\n",
+     "                host, port = \"0.0.0.0\", 0\n"),
+    ("the splash holds a token of its own",
+     "    token = _local_token()\n",
+     "    token = secrets.token_bytes(_SECRET_BYTES)\n"),
+]
+
 HOSTNAMES_APP_MUTATIONS = [
     ("the page does not know the refusal of a misaddressed socket",
      "    4421: { label: 'not a name of the hub',\n",
@@ -15677,6 +15700,8 @@ TARGETS = {
                           LINKACTIONS_LOBBY_MUTATIONS, "node"),
     "switchpage": ("static/switch.js", "tests/switch_page.test.js",
                    SWITCHPAGE_MUTATIONS, "node"),
+    "detach-identity": ("server.py", "tests/test_detach_identity.py",
+                        DETACH_IDENTITY_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",
