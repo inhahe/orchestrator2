@@ -179,6 +179,16 @@ def test_a_cookie_is_its_hubs_alone():
     assert not _lets_in(mw, cookie, port=8421)
 
 
+def test_a_cookie_is_named_for_the_port_a_proxy_says_the_browser_asked_for():
+    """Apache's ProxyPass rewrites Host to the backend's and puts the
+    browser's in X-Forwarded-Host."""
+    mw = _ExternalAuthMiddleware(_inner_app, password=PW, signin_key=b"\3" * 32)
+    status, headers, _ = _request(mw, headers=_basic(PW) + [
+        (b"host", b"10.0.0.2:8420"), (b"x-forwarded-host", b"home.example:9002")])
+    (cookie,) = _set_cookies(headers)
+    assert cookie.startswith("orch2_signin_9002="), cookie
+
+
 def test_a_cookie_is_named_for_the_port_the_browser_asked_for():
     """Two hubs on two machines, both listening on 8420, reached at one host
     through forwarded ports or tunnels (ssh -L 9001, 9002): the port that
@@ -439,14 +449,22 @@ def _socket_scope(mw, headers=(), ip="8.8.8.8", query=b""):
 
 
 class _Socket:
-    """A socket of the hub's, as _ws_clients holds one."""
+    """A socket of the hub's, as _ws_clients holds one: what was sent on it,
+    and its closing, in order."""
 
     def __init__(self, scope):
         self.scope = scope
         self.closed = None
+        self.events = []
+
+    async def send_text(self, text):
+        if self.closed:
+            raise RuntimeError("sent after the close")
+        self.events.append("text")
 
     async def close(self, code=1000, reason=""):
         self.closed = (code, reason)
+        self.events.append("close")
 
 
 def test_sign_out_all_closes_the_sockets_signed_in_browsers_hold(acct, monkeypatch):
@@ -459,10 +477,20 @@ def test_sign_out_all_closes_the_sockets_signed_in_browsers_hold(acct, monkeypat
     lan = _Socket(_socket_scope(app, ip="192.168.1.5"))
     assert by_cookie.scope and by_password.scope and lan.scope
     monkeypatch.setattr(server, "_ws_clients", {by_cookie, by_password, lan})
+    monkeypatch.setattr(server, "_leaving_ws", set())
+    import ws_channel
 
     async def run():
+        for ws in (by_cookie, by_password, lan):
+            ws_channel.register(ws)
         said = _sign_out_all()
-        await asyncio.sleep(0)              # the closes it scheduled
+        await asyncio.sleep(0)
+        # Its answer, which goes out after the command returns: the tab that
+        # ran it is signed out too, and must see it first.
+        ws_channel.send(by_cookie, {"type": "system_msg", "data": {"message": said}})
+        await asyncio.sleep(0.6)            # the closes it scheduled
+        for ws in (by_cookie, by_password, lan):
+            ws_channel.unregister(ws)
         return said
 
     said = asyncio.run(run())
@@ -470,7 +498,23 @@ def test_sign_out_all_closes_the_sockets_signed_in_browsers_hold(acct, monkeypat
         assert signed_in.closed == (server.WS_CLOSE_SIGN_IN,
                                     "Signed out: sign in again with the password.")
     assert lan.closed is None
+    assert by_cookie.events == ["text", "close"], "closed before its answer went"
     assert "closed the 2 connection(s)" in said, said
+    # As tabs that left, not tabs asleep: their sessions' idle timers run.
+    assert server._leaving_ws == {by_cookie, by_password}
+
+
+def test_a_socket_let_in_under_the_old_key_is_signed_out_however_late(acct, monkeypatch):
+    """One the middleware let in just before /sign-out-all, still on its way
+    to the hub's list of sockets when the command looked: marked with the
+    key it came in under, it is known for signed out when it arrives."""
+    app = _hub(monkeypatch)
+    late = _Socket(_socket_scope(app, _with(_signed_in(app))))
+    assert not server._signed_out(late)
+    _sign_out_all()
+    assert server._signed_out(late)
+    assert not server._signed_out(_Socket(_socket_scope(app, _with(_signed_in(app)))))
+    assert not server._signed_out(_Socket(_socket_scope(app, ip="192.168.1.5")))
 
 
 def test_sign_out_all_says_when_there_is_nothing_to_sign_out(acct, monkeypatch):

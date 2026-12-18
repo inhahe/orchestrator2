@@ -164,7 +164,8 @@ def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
             return b'{"ok": true, "rid": "R9"}'
 
     def fake_urlopen(req, timeout=None):
-        seen.update(json.loads(req.data.decode("utf-8")))
+        if req.data:                        # not the challenge before it
+            seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
     monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
@@ -936,7 +937,7 @@ def test_labels_are_handed_over(monkeypatch):
             return b'{"ok": true, "rid": "R9"}'
 
     monkeypatch.setattr(server, "_local_urlopen", lambda req, timeout=None: (
-        seen.update(json.loads(req.data.decode("utf-8"))), _Resp())[1])
+        req.data and seen.update(json.loads(req.data.decode("utf-8"))), _Resp())[1])
     cfg = parse_args(["--agent-label", "lane=d", "--agent-label", "role=reviewer"])
 
     server._launch_into_hub(8787, **server._hub_launch_kwargs(cfg, None))

@@ -6946,16 +6946,26 @@ the caller can read a file of this user's -- what a proxy's visitor cannot.
 **It is shown only to a hub that proves it holds it** (`_hub_urlopen`; review,
 2026-12-17: a launch sent it to whatever held the port, and another user of
 the machine who took the port before the hub could have kept it and come in
-with it). Each request first carries `X-Orch2-Local-Challenge`, a fresh
-nonce, and no token. A hub that asks no token (`on`, `loopback`) answers it,
-and that is all. One started with `off` refuses it, and its refusal carries
-`X-Orch2-Local-Proof`, an HMAC under the token of the nonce and the port the
-hub listens on (`_local_proof`, `_proof_for`); the launch, reading the token
-afresh (a hub may have made it since), checks the proof against the port it
-asked and only then sends the request again with the token in
-`X-Orch2-Local-Token`. The port is in the proof so that whoever holds the
-port a launch asked cannot pass on the proof of a hub elsewhere. A request
-refused before its body is read costs nothing to send twice.
+with it). Each request first goes as a GET carrying `X-Orch2-Local-Challenge`,
+a fresh hex nonce, and no token -- and no body: a POST's challenge is a GET
+of `/api/whoami`, and its body (a launch's API key and prompt) goes only
+after (second review). A hub that asks no token (`on`, `loopback`) answers
+it, and that is all. One started with `off` refuses it, and its refusal
+carries `X-Orch2-Local-Proof`, an HMAC under the token of the nonce and the
+address the request reached, host and port (`_local_proof`, `_proof_for`);
+the launch, reading the token afresh (a hub may have made it since), checks
+the proof against `127.0.0.1` and the port it asked (`_proved_token`), and
+only then sends the request again with the token in `X-Orch2-Local-Token`.
+The address is in the proof so that whoever holds the one a launch asked
+cannot pass on the proof of a hub elsewhere: another port, or -- Windows
+lets a program bind `127.0.0.1:8420` beside the hub's `0.0.0.0:8420` -- the
+real hub at its LAN address (second review). For the same reason
+`_local_urlopen` follows no redirect. A challenge that is not of that form
+gets no proof, and no error. The middleware does not log a refusal that
+carried a challenge it answered: launches and peers send one every time.
+What a hub that asks no token cannot do is prove anything, so under `on` or
+`loopback` a launch takes whatever answers on the port for its hub, and
+sends it its body: known-issues.md.
 
 **The hub's own requests go past any proxy** (`_local_urlopen`, an opener with
 no `ProxyHandler` proxies; review): urllib sends even `127.0.0.1` to a proxy
@@ -6969,9 +6979,10 @@ A launch that a hub under `off` refuses (no token, or one made after the hub
 started) is stopped, saying why (`_probe_hub` raises `LaunchRefused`;
 `_hub_on`), rather than left to retry for half a minute and then serve the
 session from a hub of its own on another port. A refusal is the hub's when
-it carries the hub's Basic challenge, or, with no password in force or in a
-lockout, says so in the hub's words (`_a_hub_refused`). A script calling the
-HTTP API gives the password.
+it says so: every refusal of the middleware's carries `X-Orch2-Refused`
+(`_reject`; `_a_hub_refused`), with no password in force or in a lockout as
+much as with the Basic challenge, whatever its words (second review: it went
+by the words). A script calling the HTTP API gives the password.
 
 **Said where it is refused.** When a connection is an outside one though its
 address is not (`_outside_because`), the page refused for want of a password
@@ -7026,11 +7037,13 @@ constant time (`_secret_matches`). It carries no time and no device: the
 server keeps no list of sign-ins, and every browser gets the same value. Its
 name is `orch2_signin_<port>`, because browsers keep cookies by host: two
 hubs reached at one host would overwrite each other's under one name. The
-port is the one the browser asked for, its `Host`'s, which a forwarded port
-or a tunnel keeps (two machines' hubs, both on 8420, reached as
-`home:8420` and `home:8421`, or through `ssh -L 9001` and `9002`; review),
-else, for a `Host` with none (a proxy's default port), the one the hub
-listens on (`scope["server"]`; `cookie_name`). Attributes:
+port is the one the browser asked for: `X-Forwarded-Host`'s, where a proxy
+that rewrote `Host` puts the browser's (Apache's `ProxyPass`; second
+review), else `Host`'s, which a forwarded port or a tunnel keeps (two
+machines' hubs, both on 8420, reached as `home:8420` and `home:8421`, or
+through `ssh -L 9001` and `9002`; review), else, with no port there (a
+proxy's default port), the one the hub listens on (`scope["server"]`;
+`cookie_name`). Attributes:
 
 - `Max-Age` of 400 days, the most Chrome keeps one, and **renewed** on every
   HTTP request it signs in, so a browser in use never reaches the end of it.
@@ -7064,10 +7077,18 @@ puts it in the running middleware (`replace_signin_key`) and in the file, and
 closes the sockets browsers signed in to open (review: a lost phone's open
 tab kept its socket, admitted before, for as long as it stayed open). The
 middleware marks such a socket in its ASGI scope (`SIGNED_IN_SCOPE_KEY`), when
-a cookie or the password let it in; `_close_signed_in_sockets` closes those of
-`_ws_clients` with `WS_CLOSE_SIGN_IN`, so the page says to sign in again, and
-the socket's handler tears it down as any other. A LAN socket, which signed in
-to nothing, stays. What the hub cannot reach is a browser that remembers the
+a cookie or the password let it in, with the generation of the key it came in
+under (`signin_generation`, counted by `replace_signin_key`); a socket under
+an older one is signed out (`_signed_out`). `_close_signed_in_sockets` closes
+those of `_ws_clients`, and `websocket_endpoint` one that registers after
+the command looked (second review: admitted just before, it was still on its
+way). Each is closed with `WS_CLOSE_SIGN_IN`, so the page says to sign in
+again, and its handler tears it down as any other -- but as a tab that left,
+not one asleep (`_leaving_ws`), so its session's idle timer runs (second
+review) -- and only once what is queued for it has gone (`_close_signed_out`:
+a quarter of a second, then its channel drained): the tab that ran the
+command is signed out too, and must see what it said first. A LAN socket,
+which signed in to nothing, stays. What the hub cannot reach is a browser that remembers the
 password itself -- Basic credentials, kept until the browser closes, or a
 saved password -- which signs straight back in on its next page load; the
 command says so, and that only a new password locks such a device out. If
@@ -7114,27 +7135,39 @@ a socket or a request other than GET or HEAD that another site's page made:
   `Origin` with a socket and a POST. It must name the host the request was
   sent to: `Host`, or the first `X-Forwarded-Host` of a proxy that rewrote
   it; a port left out is the scheme's (`_origin_is_host`). `Origin: null`
-  names none. **Unless the request carries a valid sign-in cookie** (review):
-  `SameSite=Lax` keeps it from another site's socket or POST, so a request
-  with it is the hub's own page's, and a proxy that rewrote `Host` (nginx's
-  default `proxy_pass`) does not lock that page out. A request with neither
-  header is no page's (a launch, curl), and passes.
+  names none. **Unless the request came through a proxy and carries a valid
+  sign-in cookie** (review): a proxy that rewrote `Host` (nginx's default
+  `proxy_pass`) would otherwise lock the hub's own page out, and
+  `SameSite=Lax` keeps the cookie from another site's socket or POST. Only
+  through a proxy (second review): straight to the hub, `Host` is what the
+  browser asked for, and `SameSite` lets the cookie go with a socket from
+  another port of the same host, which is the same site. A header-less proxy
+  that rewrites `Host` therefore leaves the hub's page refused, as it cannot
+  be told from another site's: the refusal says to make the proxy pass on
+  `Host`. A request with neither header is no page's (a launch, curl), and
+  passes.
 
-A refused request gets a 403 saying why; a refused socket is closed before it
-is accepted (an HTTP 403 on the upgrade): it is no page of the hub's, which
-would want the reason. The refusal log writes "refused a cross-site socket
-from <ip>: another site's page made it (Sec-Fetch-Site: cross-site)", quoting
-the header safely (`_shown`), under the same caps, and keyed by kind as well
-as address (`_RefusalLog.note`), so one kind's line does not hide another's
-from the same address for ten minutes (review).
+A refused request gets a 403 saying why, and what a proxy must pass on. A
+refused socket is accepted and closed with `WS_CLOSE_CROSS_SITE` (4400) and
+the reason (second review: it was closed unaccepted, and the hub's own page
+behind such a proxy sat on "reconnecting" with no word of why); `app.js` maps
+it in `HUB_REFUSALS` ("refused as another site", and the nginx line), and
+stops retrying. The refusal log writes "refused a cross-site socket from
+<ip>: another site's page made it (Sec-Fetch-Site: cross-site)", quoting the
+header safely (`_shown`), under the same caps, and keyed by what was done,
+its kind and the address (`_RefusalLog.note`'s `verb` and `kind`), so one
+line does not hide another of a different kind from the same address for
+ten minutes (review).
 
 **Reads pass** (review: refusing every cross-site GET also refused a sibling
 hub's reachability probe, and logged it each time). A GET's answer is no
 other site's to read. What a GET could set going is an action in the page's
 address, which is dropped instead (below). A page of the hub's in another
 site's frame is refused (`Sec-Fetch-Dest` `iframe`, `frame`, `embed`,
-`object`, `fencedframe`: clickjacking); where no browser says, the chat page's
-policy forbids it (`frame-ancestors 'self'` in `CHAT_PAGE_CSP`).
+`object`, `fencedframe`: clickjacking); where no browser says, every answer
+the middleware passes carries `X-Frame-Options: SAMEORIGIN` (second review:
+the picker and the settings were framable), and the chat page's policy
+`frame-ancestors 'self'` besides.
 
 **A link may open a page, not have it act** (`_link_actions_dropped`). A GET
 another site's page sent the browser to (`Sec-Fetch-Site: cross-site`), or a
@@ -7143,12 +7176,18 @@ address asks for an action -- `new`, `open`, `cwd`, `account`, `resume`,
 `continue` (`_LINK_ACTIONS`) -- is redirected (303) to the same path without
 them, on any path (review: the chat page was also served as
 `/static/index.html`, which now redirects to `/` with its query, where the
-page has its policy and `index` sees its address). `?rid=` stays, and a bare
-`/` is the lobby. A `same-site` top-level navigation keeps them: a hub's lobby
-sends a tab to the session a hub on another port of the host has open
-(`lobby.js` `onSessionElsewhere`). The browser's own links (`none`) keep them,
-as the launcher and the lobby use them. The redirect is logged without its
-address, which can carry `?password=` (review).
+page has its policy and `index` sees its address; compared as resolved, so
+`INDEX.HTML` on Windows too, and a missing index.html breaks no other file).
+`?rid=` stays, and a bare `/` is the lobby. The path is made one that cannot
+leave the hub (second review: `//evil.example/x` was a Location of another
+site's address). A `same-site` top-level navigation keeps an `open`, with
+its `cwd` and `account`, and no other action: a hub's lobby sends a tab to
+the session a hub on another port of the host has open (`lobby.js`
+`onSessionElsewhere`), and a dev server's page on another port must not
+switch the hub's session or start one where it likes (second review). The
+browser's own links (`none`) keep them all, as the launcher and the lobby
+use them. The redirect is logged as "redirected", without its address,
+which can carry `?password=` (review).
 
 **Still open, for the user's decision** (known-issues.md): where the browser
 sends no `Sec-Fetch-Site` -- plain HTTP to a LAN or tailnet address, the

@@ -354,9 +354,11 @@ A proxy that adds **none** of those headers can't be told from a browser:
 every visitor it passes on looks like the proxy itself, at `127.0.0.1` or a
 LAN address, and is let in **without the password**. The best fix is to make
 it say whom it passes on; for nginx, add
-`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Where you
-can't, tell the hub which addresses to trust with `--lan-trust` (or
-`ORCH2_LAN_TRUST`):
+`proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;`. Make it pass on
+the address the browser asked for, too (nginx:
+`proxy_set_header Host $host;`): without it, the page's connections look like
+another site's and are refused (the page says so). Where you can't, tell the
+hub which addresses to trust with `--lan-trust` (or `ORCH2_LAN_TRUST`):
 
 | Your setup | Use |
 |---|---|

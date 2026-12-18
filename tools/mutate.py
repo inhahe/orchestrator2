@@ -655,11 +655,10 @@ EXTAUTH_MUTATIONS = [
      "                    if scope[\"type\"] == \"http\":\n"
      "                        send = self._send_with_cookie(scope, headers, send)\n"
      "                    else:\n"
-     "                        scope[SIGNED_IN_SCOPE_KEY] = True\n"
+     "                        scope[SIGNED_IN_SCOPE_KEY] = self.signin_generation\n"
      "                    await self.app(scope, receive, send)\n"
      "                    return\n",
      ""),
-
     ("the owner's every request hands a guesser fresh free tries",
      "                if signed_in:\n"
      "                    if scope[\"type\"] == \"http\":\n",
@@ -727,9 +726,11 @@ EXTAUTH_MUTATIONS = [
 
     # A refusal says why, to the page and to the log.
     ("a refused socket is closed before it is accepted -- 1006 and no reason",
-     '            await send({"type": "websocket.accept"})\n',
-     ""),
-
+     '            await receive()  # websocket.connect\n'
+     '            await send({"type": "websocket.accept"})\n'
+     '            await send({"type": "websocket.close", "code": ws_code,\n',
+     '            await receive()  # websocket.connect\n'
+     '            await send({"type": "websocket.close", "code": ws_code,\n'),
     ("every refusal closes with the same code",
      '            await send({"type": "websocket.close", "code": ws_code,',
      '            await send({"type": "websocket.close", "code": WS_CLOSE_SIGN_IN,'),
@@ -2049,9 +2050,8 @@ FOREIGN_MUTATIONS = [
      '        with _hub_urlopen(port, "/api/running", timeout=None) as resp:'),
 
     ("the probe leaves the machine",
-     '    url = f"http://127.0.0.1:{port}{path}"',
-     '    url = f"http://0.0.0.0:{port}{path}"'),
-
+     '            f"http://127.0.0.1:{port}{target}", data=body,',
+     '            f"http://0.0.0.0:{port}{target}", data=body,'),
     ("a promoted session is not flagged, so it looks locally attachable",
      '        "foreign": True,',
      '        "foreign": False,'),
@@ -13265,16 +13265,27 @@ SIGNIN_SERVER_MUTATIONS = [
      "    closed = _close_signed_in_sockets()\n",
      "    closed = 0\n"),
     ("/sign-out-all closes every socket, the LAN's too",
-     "    signed_in = [ws for ws in _ws_clients if ws.scope.get(SIGNED_IN_SCOPE_KEY)]\n",
-     "    signed_in = list(_ws_clients)\n"),
+     "    signed_out = [ws for ws in _ws_clients if _signed_out(ws)]\n",
+     "    signed_out = list(_ws_clients)\n"),
+    ("the key's generation is not counted: no socket is ever signed out",
+     '        self.signin_generation = getattr(self, "signin_generation", 0) + 1\n',
+     "        self.signin_generation = 1\n"),
+    ("a signed-out socket is closed before the command's answer can go",
+     "    await asyncio.sleep(0.25)               # the command's answer, still to queue\n"
+     "    await ws_channel.drain(ws, _SIGN_OUT_DRAIN)\n",
+     ""),
+    ("a signed-out tab counts as one asleep, its session never idled out",
+     "    _leaving_ws.add(ws)\n"
+     "    await asyncio.sleep(0.25)               # the command's answer, still to queue\n",
+     "    await asyncio.sleep(0.25)               # the command's answer, still to queue\n"),
     ("a socket a cookie let in is not marked as signed in",
      "                    else:\n"
-     "                        scope[SIGNED_IN_SCOPE_KEY] = True\n"
+     "                        scope[SIGNED_IN_SCOPE_KEY] = self.signin_generation\n"
      "                    await self.app(scope, receive, send)\n",
      "                    await self.app(scope, receive, send)\n"),
     ("a socket the password let in is not marked as signed in",
      "                else:\n"
-     "                    scope[SIGNED_IN_SCOPE_KEY] = True\n"
+     "                    scope[SIGNED_IN_SCOPE_KEY] = self.signin_generation\n"
      "        await self.app(scope, receive, send)\n",
      "        await self.app(scope, receive, send)\n"),
     ("/sign-out-all does not say a browser that remembers the password is back in",
@@ -13346,18 +13357,33 @@ PROXY_SERVER_MUTATIONS = [
      '        local_token=_local_token() if _ext.lan_trust == "off" else None,\n',
      "        local_token=_local_token(),\n"),
     ("the token is shown to a listener that proved nothing",
-     "        if not (token and hmac.compare_digest(\n"
-     '                proof, _local_proof(token, nonce, port).encode("ascii"))):\n'
-     "            raise\n",
-     "        if not token:\n"
-     "            raise\n"),
+     "    if token and hmac.compare_digest(\n"
+     '            proof, _local_proof(token, nonce, "127.0.0.1", port).encode("ascii")):\n',
+     "    if token:\n"),
     ("the proof does not say for which port",
-     '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{port}".encode("ascii"),\n',
-     '    return hmac.new(token, f"orch2 local proof\\0{nonce}".encode("ascii"),\n'),
+     '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
+     '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}".encode("ascii"),\n'),
+    ("the proof does not say at which address",
+     '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
+     '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{port}".encode("ascii"),\n'),
     ("the hub proves nothing",
-     "        if self._local_token is None or not nonce or not server:\n"
+     "        if self._local_token is None or not server or not _NONCE_RE.fullmatch(nonce):\n"
      "            return []\n",
      "        return []\n"),
+    ("any challenge is answered, and one not ASCII fails the request",
+     "        if self._local_token is None or not server or not _NONCE_RE.fullmatch(nonce):\n",
+     "        if self._local_token is None or not server or not nonce:\n"),
+    ("a launch's challenge is logged as a refusal",
+     "                    if not proof:\n"
+     "                        self._refusals.note(scope, client_ip,\n"
+     "                                            self._disabled_reason + why_too)\n",
+     "                    self._refusals.note(scope, client_ip,\n"
+     "                                        self._disabled_reason + why_too)\n"),
+    ("the body goes with the challenge, before any proof",
+     '        resp = _local_urlopen(request(path if data is None else "/api/whoami",\n'
+     "                                      {LOCAL_CHALLENGE_HEADER: nonce}), timeout=timeout)\n",
+     "        resp = _local_urlopen(request(path, {LOCAL_CHALLENGE_HEADER: nonce}, data),\n"
+     "                              timeout=timeout)\n"),
     ("a launch's probe asks for no proof and shows no token",
      '            with _hub_urlopen(port, "/api/whoami", timeout=2.0) as resp:\n',
      '            with _local_urlopen(__import__("urllib.request").request.Request(\n'
@@ -13373,15 +13399,20 @@ PROXY_SERVER_MUTATIONS = [
      '                f"http://127.0.0.1:{port}/api/session/launch", data=payload,\n'
      '                headers={"Content-Type": "application/json"}), timeout=60) as resp:\n'),
     ("the hub's requests go through the proxy the system names",
-     "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
-     "    return opener.open(req, timeout=timeout)\n",
-     "    return urllib.request.urlopen(req, timeout=timeout)\n"),
+     "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)\n",
+     "    opener = urllib.request.build_opener(_NoRedirect)\n"),
+    ("the hub's requests follow a redirect",
+     "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)\n",
+     "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"),
     ("a hub that refuses the launch leaves it to start one of its own",
      "            if _a_hub_refused(exc):\n",
      "            if False:\n"),
-    ("a refusal in the hub's own words is not taken for one",
-     "    return exc.code in (401, 429) and (\n",
-     "    return False and (\n"),
+    ("a refusal without the Basic challenge is not taken for the hub's",
+     "    return exc.code in (401, 429) and bool((exc.headers or {}).get(REFUSED_HEADER))\n",
+     "    return exc.code == 401 and \"realm\" in str((exc.headers or {}).get(\"WWW-Authenticate\"))\n"),
+    ("the hub's refusals are not marked",
+     '                [REFUSED_HEADER.lower().encode("ascii"), b"1"],\n',
+     ""),
     ("the next hub is not told why it trusts nothing",
      '    if getattr(cfg, "lan_trust_problem", None):\n'
      "        env[LAN_TRUST_PROBLEM_ENV] = cfg.lan_trust_problem\n",
@@ -13502,37 +13533,61 @@ CROSSSITE_SERVER_MUTATIONS = [
      "            dropped = _link_actions_dropped(scope, headers)\n",
      "            dropped = None\n"),
     ("the browser's own link may not ask either",
-     '    if not (site == b"cross-site"\n',
-     '    if not (site in (b"cross-site", b"none")\n'),
+     '    if site == b"cross-site":\n',
+     '    if site in (b"cross-site", b"none"):\n'),
     ("a sibling hub's link may not ask",
-     '            or (site == b"same-site" and not _top_level_navigation(scope, headers))):\n',
-     '            or site == b"same-site"):\n'),
+     '        kept_actions = frozenset({"open", "cwd", "account"}) if opens else frozenset()\n',
+     "        kept_actions = frozenset()\n"),
+    ("a same-site page may ask for anything",
+     '        kept_actions = frozenset({"open", "cwd", "account"}) if opens else frozenset()\n',
+     "        kept_actions = _LINK_ACTIONS\n"),
     ("a same-site image may ask",
-     '            or (site == b"same-site" and not _top_level_navigation(scope, headers))):\n',
-     "            or False):\n"),
+     "        opens = (_top_level_navigation(scope, headers)\n"
+     '                 and any(k == "open" for k, _ in query))\n',
+     '        opens = any(k == "open" for k, _ in query)\n'),
     ("the actions are dropped at / alone",
      '    if scope["type"] != "http" or scope.get("method") not in ("GET", "HEAD"):\n',
      '    if scope["type"] != "http" or scope.get("path") != "/":\n'),
     ("a refusal of one kind hides another's from the address",
-     "        key = (kind, ip)\n",
+     "        key = (verb, kind, ip)\n",
      "        key = ip\n"),
+    ("a redirect hides a refusal from the address",
+     "        key = (verb, kind, ip)\n",
+     "        key = (kind, ip)\n"),
     ("the chat page is served as a static file too, without its policy",
-     '    if file_path.samefile(STATIC_DIR / "index.html"):\n',
+     '    if file_path.resolve() == (STATIC_DIR / "index.html").resolve():\n',
      "    if False:\n"),
-    ("the chat page as a static file is matched by name, not by identity",
-     '    if file_path.samefile(STATIC_DIR / "index.html"):\n',
+    ("the chat page as a static file is matched by name, not as resolved",
+     '    if file_path.resolve() == (STATIC_DIR / "index.html").resolve():\n',
      '    if path == "index.html":\n'),
+    ("the other files break without the chat page",
+     '    if file_path.resolve() == (STATIC_DIR / "index.html").resolve():\n',
+     '    if file_path.samefile(STATIC_DIR / "index.html"):\n'),
+    ("the hub's other pages may be shown in another site's frame",
+     '                send = _with_header(send, b"x-frame-options", b"SAMEORIGIN")\n',
+     "                pass\n"),
+    ("a signed-in browser straight to the hub passes whatever its origin",
+     "            cross = _cross_site(scope, headers, signed_in and bool(proxy))\n",
+     "            cross = _cross_site(scope, headers, signed_in)\n"),
+    ("a cross-site socket is closed unexplained, before it is accepted",
+     '            await send({"type": "websocket.accept"})\n'
+     '            await send({"type": "websocket.close", "code": WS_CLOSE_CROSS_SITE,\n',
+     '            await send({"type": "websocket.close", "code": WS_CLOSE_CROSS_SITE,\n'),
+    ("the redirect may leave the hub, for //host",
+     '    path = "/" + quote(scope.get("path") or "/").lstrip("/")\n',
+     '    path = quote(scope.get("path") or "/")\n'),
     ("the chat page may be shown in another site's frame",
      "                 \"frame-ancestors 'self'\")\n",
      "                 \"\")\n"),
     ("where a link asked to go is logged, ?password= and all",
      '                self._refusals.note(scope, client_ip, "another site\'s page asked "\n'
      '                                    "it to open or switch a session; sent to the "\n'
-     '                                    "page without that", kind="a cross-site")\n',
+     '                                    "page without that", kind="a cross-site",\n',
      '                self._refusals.note(scope, client_ip, "another site\'s page asked "\n'
-     '                                    "it to go to " + dropped + " " + scope.get("query_string", b"").decode(), kind="a cross-site")\n'),
+     '                                    "it to go to " + dropped + " " + scope.get("query_string", b"").decode(), kind="a cross-site",\n'),
     ("everything in the link's address is dropped",
-     "    kept = [(k, v) for k, v in query if k not in _LINK_ACTIONS]\n",
+     "    kept = [(k, v) for k, v in query\n"
+     "            if k not in _LINK_ACTIONS or k in kept_actions]\n",
      "    kept = []\n"),
     ("a refusal is not logged",
      '                self._refusals.note(scope, client_ip, f"another site\'s page "\n'

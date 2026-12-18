@@ -70,6 +70,9 @@ const App = (() => {
             advice: 'Reload the page for how to turn it on.' },
     4429: { label: 'locked out',
             advice: 'Wait for the lockout to end, then reload the page to sign in again.' },
+    4400: { label: 'refused as another site',
+            advice: 'If you reach the hub through a proxy, make it pass on the Host '
+                    + 'it was asked for (nginx: proxy_set_header Host $host;).' },
   };
   const PROMPT_WATCHDOG_MS = 8000; // ~how long a turn should take to start
   // Tab-unique so two tabs on one session can't collide on an id.

@@ -120,7 +120,8 @@ def test_the_hub_launch_payload_carries_the_bell_spec():
 
     class _FakeReq:
         def __init__(self, url, data=None, method=None, headers=None):
-            captured.update(json.loads(data.decode()))
+            if data:                        # not the challenge before it
+                captured.update(json.loads(data.decode()))
 
     import urllib.request
     orig_req, orig_open = urllib.request.Request, server._local_urlopen

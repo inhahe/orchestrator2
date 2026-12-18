@@ -328,6 +328,7 @@ def test_the_hub_says_what_it_trusts(monkeypatch, caplog, acct):
 # ---------------------------------------------------------------------------
 
 TOKEN = b"\7" * 32
+NONCE = b"0123456789abcdef0123456789abcdef"
 
 
 def _local(token):
@@ -397,26 +398,26 @@ class _Resp(io.BytesIO):
 ANSWER = {"app": "orchestrator2", "running": [], "ok": True, "rid": "s1"}
 
 
-def _off_hub(monkeypatch, token=TOKEN, port=8420, *, prove=True):
+def _off_hub(monkeypatch, token=TOKEN, port=8420, *, prove=True, host="127.0.0.1"):
     """Stand in a hub started with --lan-trust off holding *token*, which
-    answers a challenge with its proof for *port*: the requests it was
-    sent, as (headers, refused)."""
+    answers a challenge with its proof for *host*:*port* (where it was
+    reached): the requests it was sent, as (headers, refused, body)."""
     seen = []
 
     def hub(req, timeout=None):
         headers = {k.lower(): v for k, v in req.header_items()}
         given = headers.get("x-orch2-local-token")
         if given == token.hex():
-            seen.append((headers, False))
+            seen.append((headers, False, req.data))
             return _Resp(json.dumps(ANSWER).encode())
-        seen.append((headers, True))
+        seen.append((headers, True, req.data))
         nonce = headers.get("x-orch2-local-challenge")
-        proof = ({"X-Orch2-Local-Proof": server._local_proof(token, nonce, port)}
+        proof = ({"X-Orch2-Local-Proof": server._local_proof(token, nonce, host, port)}
                  if prove and nonce else {})
         raise urllib.error.HTTPError(
             req.full_url, 401, "Unauthorized",
             {"WWW-Authenticate": 'Basic realm="orchestrator2", charset="UTF-8"',
-             **proof}, None)
+             "X-Orch2-Refused": "1", **proof}, None)
 
     monkeypatch.setattr(server, "_local_urlopen", hub)
     monkeypatch.setattr(server, "_hub_probe_cache", {})
@@ -440,26 +441,36 @@ def test_the_hubs_own_requests_show_a_hub_that_proves_it_the_token(monkeypatch, 
     # Each asked first with a challenge alone, and showed the token only to
     # the hub that answered it.
     assert len(seen) == 6
-    for (first, refused), (second, let_in) in zip(seen[::2], seen[1::2]):
+    for (first, refused, body), (second, let_in, _) in zip(seen[::2], seen[1::2]):
         assert refused and "x-orch2-local-token" not in first
         assert first.get("x-orch2-local-challenge")
+        assert body is None, "a body went with the challenge, before the proof"
         assert not let_in and second["x-orch2-local-token"] == TOKEN.hex()
+    # The session's body, with its API key, went only to the proven hub.
+    assert seen[3][2] and b'"cwd"' in seen[3][2]
 
 
-@pytest.mark.parametrize("listener", ["no proof", "another hub's proof"])
+@pytest.mark.parametrize("listener", ["no proof", "another port's proof",
+                                      "the hub's proof at its LAN address"])
 def test_the_token_goes_to_no_listener_that_cannot_prove_it_holds_it(
         monkeypatch, acct, listener):
     """Another user's program holding the port first, say: it would take
     the token and use it to come in without the password.  One that passes
-    on the proof of a hub on another port is no better."""
+    on the proof of a hub elsewhere -- another port, or the real hub at its
+    LAN address beside a squatter on 127.0.0.1 -- is no better."""
     server._write_secret(session.local_token_path(), TOKEN, replace=False)
-    if listener == "no proof":
-        seen = _off_hub(monkeypatch, prove=False)
-    else:
-        seen = _off_hub(monkeypatch, port=8421)
+    seen = _off_hub(monkeypatch, **{
+        "no proof": dict(prove=False),
+        "another port's proof": dict(port=8421),
+        "the hub's proof at its LAN address": dict(host="192.168.1.10"),
+    }[listener])
     with pytest.raises(server.LaunchRefused):
         server._probe_hub(8420)
-    assert seen and all("x-orch2-local-token" not in h for h, _ in seen)
+    with pytest.raises(urllib.error.HTTPError):
+        server._hub_urlopen(8420, "/api/session/launch", data=b'{"api_key": "x"}',
+                            timeout=5)
+    assert seen and all("x-orch2-local-token" not in h for h, _, _ in seen)
+    assert all(body is None for _, _, body in seen), "a body went to it"
 
 
 def test_a_hub_that_asks_no_token_is_shown_none(monkeypatch, acct):
@@ -476,7 +487,8 @@ def test_a_hub_that_asks_no_token_is_shown_none(monkeypatch, acct):
     monkeypatch.setattr(server, "_hub_probe_cache", {})
     monkeypatch.setattr(server._socket.socket, "connect", lambda self, addr: None)
     _all_three(acct)
-    assert len(seen) == 3 and all("x-orch2-local-token" not in h for h in seen)
+    # The session's POST after a body-less challenge of /api/whoami.
+    assert len(seen) == 4 and all("x-orch2-local-token" not in h for h in seen)
 
 
 def test_the_hub_proves_it_holds_the_token_for_its_port():
@@ -484,7 +496,7 @@ def test_the_hub_proves_it_holds_the_token_for_its_port():
     mw = _mw(PW, lan_trust="off", local_token=TOKEN)
     scope = {"type": "http", "path": "/api/whoami", "client": (LOOPBACK, 5),
              "server": ("127.0.0.1", 8420), "query_string": b"", "scheme": "http",
-             "headers": [(b"x-orch2-local-challenge", b"abc123")]}
+             "headers": [(b"x-orch2-local-challenge", NONCE)]}
     sent = []
 
     async def receive():
@@ -497,13 +509,47 @@ def test_the_hub_proves_it_holds_the_token_for_its_port():
     headers = dict(sent[0]["headers"])
     assert sent[0]["status"] == 401
     assert headers[b"x-orch2-local-proof"] == server._local_proof(
-        TOKEN, "abc123", 8420).encode()
-    assert server._local_proof(TOKEN, "abc123", 8421) != server._local_proof(
-        TOKEN, "abc123", 8420)
+        TOKEN, NONCE.decode(), "127.0.0.1", 8420).encode()
+    assert headers[b"x-orch2-refused"] == b"1"
+    for elsewhere in (("127.0.0.1", 8421), ("192.168.1.10", 8420)):
+        assert server._local_proof(TOKEN, NONCE.decode(), *elsewhere) != \
+            server._local_proof(TOKEN, NONCE.decode(), "127.0.0.1", 8420)
     # A hub that holds no token proves nothing.
     sent.clear()
     asyncio.run(_mw(PW)(scope, receive, send))
     assert b"x-orch2-local-proof" not in dict(sent[0]["headers"])
+
+
+@pytest.mark.parametrize("nonce", [b"\xe9\xff", b"abc", b"z" * 32, b"a" * 65])
+def test_a_challenge_not_of_the_hubs_form_gets_no_proof_and_no_error(nonce):
+    """Anyone can send the header: one that is not hex of the length a
+    launch sends is ignored, never an error before the password is asked."""
+    mw = _mw(PW, lan_trust="off", local_token=TOKEN)
+    scope = {"type": "http", "path": "/", "client": (PUBLIC, 5),
+             "server": ("127.0.0.1", 8420), "query_string": b"", "scheme": "http",
+             "headers": [(b"x-orch2-local-challenge", nonce)]}
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    asyncio.run(mw(scope, receive, send))
+    assert sent[0]["status"] == 401
+    assert b"x-orch2-local-proof" not in dict(sent[0]["headers"])
+
+
+def test_a_launchs_challenge_is_no_refusal_to_log(caplog):
+    """Refused on purpose, every time a launch or a peer asks: logged, it
+    would fill the log and hold back a real visitor's line from 127.0.0.1."""
+    caplog.set_level(logging.INFO, logger="orchestrator2")
+    mw = _mw(lan_trust="off", local_token=TOKEN)        # and no password
+    _request(mw, LOOPBACK, [(b"x-orch2-local-challenge", NONCE)])
+    assert not any(r.getMessage().startswith("refused") for r in caplog.records)
+    _request(mw, LOOPBACK)
+    assert any(r.getMessage().startswith("refused") for r in caplog.records)
 
 
 def test_a_hub_that_refuses_the_launch_stops_it(monkeypatch, acct):
@@ -524,19 +570,20 @@ def test_a_hub_that_refuses_the_launch_stops_it(monkeypatch, acct):
     assert stopped and "--standalone" in stopped[0]
 
 
-@pytest.mark.parametrize("code,body,refused", [
-    (401, b"This connection counts as an outside one: --lan-trust off lets no "
-          b"address in without the password.", True),
-    (429, b"Too many failed password attempts. Try again in 9s.", True),
-    (401, b"Unauthorized", False),               # something else on the port
-    (403, b"--lan-trust", False),
+@pytest.mark.parametrize("code,marked,refused", [
+    (401, True, True),          # no password in force: no Basic challenge
+    (429, True, True),          # a lockout
+    (401, False, False),        # something else on the port
+    (403, True, False),
 ])
 def test_a_hub_that_refuses_without_a_challenge_stops_it_too(
-        monkeypatch, acct, code, body, refused):
+        monkeypatch, acct, code, marked, refused):
     """With no password in force, or in a lockout, the hub refuses with no
-    Basic challenge, in its own words."""
+    Basic challenge; every refusal of its says it is one."""
     def hub(req, timeout=None):
-        raise urllib.error.HTTPError(req.full_url, code, "No", {}, io.BytesIO(body))
+        raise urllib.error.HTTPError(req.full_url, code, "No",
+                                     {"X-Orch2-Refused": "1"} if marked else {},
+                                     io.BytesIO(b""))
 
     monkeypatch.setattr(server, "_local_urlopen", hub)
     monkeypatch.setattr(server._socket.socket, "connect", lambda self, addr: None)
@@ -545,6 +592,53 @@ def test_a_hub_that_refuses_without_a_challenge_stops_it_too(
             server._probe_hub(8420)
     else:
         assert server._probe_hub(8420) is None
+
+
+def test_the_hubs_requests_mark_every_refusal_as_the_hubs():
+    """What _a_hub_refused looks for, in all three of the middleware's
+    refusals of a launch, whatever their words."""
+    for mw, ip in ((_mw(lan_trust="off"), LOOPBACK),           # no password
+                   (_mw(PW, lan_trust="off"), LOOPBACK)):     # asked for it
+        scope = {"type": "http", "path": "/api/whoami", "client": (ip, 5),
+                 "server": ("127.0.0.1", 8420), "query_string": b"",
+                 "scheme": "http", "headers": []}
+        sent = []
+
+        async def receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        async def send(message):
+            sent.append(message)
+
+        asyncio.run(mw(scope, receive, send))
+        assert dict(sent[0]["headers"]).get(b"x-orch2-refused") == b"1"
+
+
+def test_the_hubs_own_requests_follow_no_redirect(monkeypatch):
+    """Whatever holds the port must not send the challenge on to the hub at
+    another address, to come back with its proof."""
+    import http.server
+    import threading
+
+    class Squatter(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", "http://192.168.1.10:8420/api/whoami")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    squatter = http.server.HTTPServer(("127.0.0.1", 0), Squatter)
+    threading.Thread(target=squatter.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{squatter.server_address[1]}/api/whoami"
+        with pytest.raises(urllib.error.HTTPError) as caught:
+            _REAL_LOCAL_URLOPEN(urllib.request.Request(url), timeout=5)
+        assert caught.value.code == 302
+    finally:
+        squatter.shutdown()
+        squatter.server_close()
 
 
 def test_the_hubs_own_requests_go_past_any_proxy(monkeypatch):

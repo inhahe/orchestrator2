@@ -3361,6 +3361,8 @@ _FORWARDING_PREFIXES = (b"x-forwarded", b"cf-", b"x-arr-", b"tailscale-")
 LOCAL_TOKEN_HEADER = "X-Orch2-Local-Token"
 LOCAL_CHALLENGE_HEADER = "X-Orch2-Local-Challenge"
 LOCAL_PROOF_HEADER = "X-Orch2-Local-Proof"
+#: On every refusal of the middleware's (_reject).
+REFUSED_HEADER = "X-Orch2-Refused"
 _LOCAL_TOKEN_KEY = LOCAL_TOKEN_HEADER.lower().encode("ascii")
 _LOCAL_CHALLENGE_KEY = LOCAL_CHALLENGE_HEADER.lower().encode("ascii")
 
@@ -3530,8 +3532,8 @@ _SIGNIN_MAX_AGE = 400 * 86400
 #: The length of a sign-in key, in bytes.
 _SECRET_BYTES = 32
 #: Set in a socket's ASGI scope by the middleware when a browser signed in to
-#: open it (a cookie or the password), so that /sign-out-all can close it
-#: (_sign_everyone_out).
+#: open it (a cookie or the password), to the sign-in key's generation, so
+#: that /sign-out-all can close it (_signed_out).
 SIGNED_IN_SCOPE_KEY = "orch2.signed_in"
 
 #: Close codes a refused outside socket is closed with, so the page can tell a
@@ -3540,6 +3542,7 @@ SIGNED_IN_SCOPE_KEY = "orch2.signed_in"
 WS_CLOSE_SIGN_IN = 4401      # neither a password nor a valid sign-in cookie
 WS_CLOSE_DISABLED = 4403     # external access is off, or on with no password
 WS_CLOSE_LOCKED_OUT = 4429   # the brute-force throttle's lockout
+WS_CLOSE_CROSS_SITE = 4400   # another site's page, as far as the hub can tell
 
 
 def _secret_matches(given: str, secret: bytes) -> bool:
@@ -3584,8 +3587,8 @@ def _write_secret(path: Path, secret: bytes, *, replace: bool) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     data = secret.hex().encode("ascii") + b"\n"
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
-    _write_new(tmp, data)
     try:
+        _write_new(tmp, data)
         if replace:
             os.replace(tmp, path)
             return True
@@ -3612,8 +3615,14 @@ def _write_new(path: Path, data: bytes) -> None:
     Raises FileExistsError if it is there already, and OSError."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL
                  | getattr(os, "O_BINARY", 0), 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+    except OSError:
+        # Half a secret is none: a full disk must not leave one behind.
+        with contextlib.suppress(OSError):
+            os.unlink(path)
+        raise
 
 
 def _secret_in(path: Path, what: str) -> bytes:
@@ -3690,14 +3699,13 @@ def _cookie_values(cookie_header: bytes, name: str) -> list[str]:
     return values
 
 
-def _with_set_cookie(send: Any, cookie: bytes) -> Any:
-    """*send*, wrapped to add ``Set-Cookie: <cookie>`` to the HTTP
+def _with_header(send: Any, name: bytes, value: bytes) -> Any:
+    """*send*, wrapped to add the header *name*: *value* to the HTTP
     response's headers."""
     async def wrapped(message: dict) -> None:
         if message.get("type") == "http.response.start":
             message = dict(message)
-            message["headers"] = list(message.get("headers", [])) + [
-                (b"set-cookie", cookie)]
+            message["headers"] = list(message.get("headers", [])) + [(name, value)]
         await send(message)
 
     return wrapped
@@ -3737,7 +3745,8 @@ _FRAME_DESTS = frozenset({b"iframe", b"frame", b"embed", b"object", b"fencedfram
 def _cross_site(scope: dict, headers: dict, signed_in: bool) -> str | None:
     """Why the request *scope*, which carried *headers*, is one another
     site's page made that the hub refuses; None if it is not, or may pass.
-    *signed_in*: it carries a valid sign-in cookie.
+    *signed_in*: it carries a valid sign-in cookie, and came through a
+    proxy.
 
     A socket has no same-origin rule, so a page anywhere could open one to
     ``localhost`` or a LAN address and drive every session with no
@@ -3755,11 +3764,15 @@ def _cross_site(scope: dict, headers: dict, signed_in: bool) -> str | None:
     at a LAN or tailnet address over plain HTTP.  There, and from a browser
     that never says, a socket or a POST is judged by ``Origin``, which every
     browser sends with them: it must name the host the request was sent to
-    (``Host``, or a proxy's ``X-Forwarded-Host``), unless the request carries
-    the sign-in cookie, which ``SameSite`` keeps from another site's socket
-    or POST -- so a proxy that rewrote ``Host`` (nginx's default) does not
-    lock the hub's own page out.  ``Origin: null`` names no host.  A request
-    with neither header is no page's (a launch, curl)."""
+    (``Host``, or a proxy's ``X-Forwarded-Host``).  A proxy that rewrote
+    ``Host`` (nginx's default) would lock the hub's own page out, so a
+    request that came through one and carries the sign-in cookie is taken
+    for the page's own: ``SameSite`` keeps the cookie from another site's
+    socket or POST.  Not one straight from a browser: there ``Host`` is what
+    the browser asked for, and ``SameSite`` lets the cookie go with a socket
+    from another port of the same host, which is the same site.
+    ``Origin: null`` names no host.  A request with neither header is no
+    page's (a launch, curl)."""
     is_read = scope["type"] == "http" and scope.get("method") in ("GET", "HEAD")
     site = headers.get(b"sec-fetch-site")
     if site is not None:
@@ -3824,21 +3837,33 @@ def _link_actions_dropped(scope: dict, headers: dict) -> str | None:
     ``same-site`` is another program on the same host (on an IP address or
     ``localhost`` the port is not part of the site), and a page of a hub on
     another port is such a program: its lobby sends a tab to the session
-    another hub has open.  So a ``same-site`` link opening a page at top
-    level keeps its actions; anything else ``same-site`` -- an ``<img>``, a
-    script -- does not.  Any path: the chat page is also a static file."""
+    another hub has open, with ``?open=`` and that session's ``cwd`` and
+    ``account`` (``lobby.js`` ``onSessionElsewhere``).  So a ``same-site``
+    link opening a page at top level keeps an ``open`` with those, and no
+    other action: a dev server's page must not switch the hub's session, or
+    start one in a directory of its choosing.  Anything else ``same-site``
+    -- an ``<img>``, a script -- keeps none.  Any path: the chat page is
+    also a static file.  Never a path that would leave the hub: ``//host``
+    is another site's address."""
     if scope["type"] != "http" or scope.get("method") not in ("GET", "HEAD"):
-        return None
-    site = headers.get(b"sec-fetch-site")
-    if not (site == b"cross-site"
-            or (site == b"same-site" and not _top_level_navigation(scope, headers))):
         return None
     query = parse_qsl((scope.get("query_string") or b"").decode("latin-1"),
                       keep_blank_values=True)
-    kept = [(k, v) for k, v in query if k not in _LINK_ACTIONS]
+    site = headers.get(b"sec-fetch-site")
+    if site == b"cross-site":
+        kept_actions: frozenset = frozenset()
+    elif site == b"same-site":
+        opens = (_top_level_navigation(scope, headers)
+                 and any(k == "open" for k, _ in query))
+        kept_actions = frozenset({"open", "cwd", "account"}) if opens else frozenset()
+    else:
+        return None
+    kept = [(k, v) for k, v in query
+            if k not in _LINK_ACTIONS or k in kept_actions]
     if len(kept) == len(query):
         return None
-    return quote(scope.get("path") or "/") + ("?" + urlencode(kept) if kept else "")
+    path = "/" + quote(scope.get("path") or "/").lstrip("/")
+    return path + ("?" + urlencode(kept) if kept else "")
 
 
 def _ws_close_reason(text: str) -> str:
@@ -3883,26 +3908,29 @@ class _RefusalLog:
 
     def __init__(self) -> None:
         self._written: deque[float] = deque()      # when lines went out, last minute
-        # (kind, address) -> its last line: a cross-site refusal must not hide
-        # an outside one from the same address, nor the other way about.
-        self._last_from: dict[tuple[str, str], float] = {}
+        # (verb, kind, address) -> its last line: a cross-site refusal must
+        # not hide an outside one from the same address, nor a redirect a
+        # refusal, nor the other way about.
+        self._last_from: dict[tuple[str, str, str], float] = {}
         self._held = 0
         self._held_from: set[str] = set()
         self._flush_armed = False
 
-    def note(self, scope: dict, ip: str, why: str, kind: str = "an outside") -> None:
+    def note(self, scope: dict, ip: str, why: str, kind: str = "an outside",
+             verb: str = "refused") -> None:
         """Record that the request or socket *scope*, from *ip*, was refused
-        because *why*: *kind* of one, "an outside" or "a cross-site"."""
+        because *why*: *kind* of one, "an outside" or "a cross-site"; or what
+        else was done with it, *verb* ("redirected")."""
         now = time.monotonic()
         while self._written and now - self._written[0] >= 60.0:
             self._written.popleft()
-        key = (kind, ip)
+        key = (verb, kind, ip)
         last = self._last_from.get(key)
         if ((last is not None and now - last < self.REPEAT_AFTER)
                 or len(self._written) >= self.PER_MINUTE):
             self._hold(ip)
             return
-        log.info("refused %s %s from %s: %s", kind, _refused_what(scope), ip, why)
+        log.info("%s %s %s from %s: %s", verb, kind, _refused_what(scope), ip, why)
         self._written.append(now)
         self._last_from.pop(key, None)             # re-inserted as the newest
         self._last_from[key] = now
@@ -4053,17 +4081,23 @@ class _ExternalAuthMiddleware:
             cookies = headers.get(b"cookie", b"")
             if scope["type"] == "http" and _cookie_values(cookies, _OLD_AUTH_COOKIE):
                 # From the LAN too: wherever it goes, it goes in every request.
-                send = _with_set_cookie(send, (
+                send = _with_header(send, b"set-cookie", (
                     f"{_OLD_AUTH_COOKIE}=; Max-Age=0; Path=/; HttpOnly; "
                     "SameSite=Lax").encode())
+            if scope["type"] == "http":
+                # No page of the hub's in another site's frame, from any
+                # browser (clickjacking): those that say where a request
+                # comes from are refused such a frame anyway (_cross_site).
+                send = _with_header(send, b"x-frame-options", b"SAMEORIGIN")
             client = scope.get("client")
             client_ip = client[0] if client else "127.0.0.1"
+            proxy = _forwarding_header(scope)
             # Another site's page is refused whoever runs it, before any
             # credential is looked at: a LAN's or this machine's browser
             # needs none, and one signed in carries its Basic credentials
             # to a form's POST.
             signed_in = self._cookie_ok(cookies, self.cookie_name(scope))
-            cross = _cross_site(scope, headers, signed_in)
+            cross = _cross_site(scope, headers, signed_in and bool(proxy))
             if cross:
                 self._refusals.note(scope, client_ip, f"another site's page "
                                     f"made it ({cross})", kind="a cross-site")
@@ -4074,13 +4108,13 @@ class _ExternalAuthMiddleware:
                 # Not where to: the address can carry ?password=.
                 self._refusals.note(scope, client_ip, "another site's page asked "
                                     "it to open or switch a session; sent to the "
-                                    "page without that", kind="a cross-site")
+                                    "page without that", kind="a cross-site",
+                                    verb="redirected")
                 await send({"type": "http.response.start", "status": 303,
                             "headers": [(b"location", dropped.encode("ascii")),
                                         (b"content-length", b"0")]})
                 await send({"type": "http.response.body", "body": b""})
                 return
-            proxy = _forwarding_header(scope)
             if proxy or not (
                     _ip_in(client_ip, self._trusted_nets)
                     or (self.trust_tailscale and _is_tailnet_connection(scope))
@@ -4094,9 +4128,11 @@ class _ExternalAuthMiddleware:
                     # No password in force → external access is off (either the
                     # default, or "on" with no password, which is refused).
                     # Don't send a Basic-Auth challenge: it would prompt for a
-                    # password that can never work.
-                    self._refusals.note(scope, client_ip,
-                                        self._disabled_reason + why_too)
+                    # password that can never work.  A launch's challenge,
+                    # refused on purpose, is no refusal to log.
+                    if not proof:
+                        self._refusals.note(scope, client_ip,
+                                            self._disabled_reason + why_too)
                     await self._reject(
                         scope, receive, send,
                         (f"This connection counts as an outside one: {because}.\n\n"
@@ -4125,7 +4161,7 @@ class _ExternalAuthMiddleware:
                     if scope["type"] == "http":
                         send = self._send_with_cookie(scope, headers, send)
                     else:
-                        scope[SIGNED_IN_SCOPE_KEY] = True
+                        scope[SIGNED_IN_SCOPE_KEY] = self.signin_generation
                     await self.app(scope, receive, send)
                     return
 
@@ -4133,8 +4169,9 @@ class _ExternalAuthMiddleware:
                 # gets nothing (not even a timing signal) during the window.
                 retry_after = self._lockout_remaining()
                 if retry_after > 0:
-                    self._refusals.note(scope, client_ip, "locked out after "
-                                        "too many wrong passwords" + why_too)
+                    if not proof:
+                        self._refusals.note(scope, client_ip, "locked out after "
+                                            "too many wrong passwords" + why_too)
                     await self._reject(
                         scope, receive, send,
                         f"Too many failed password attempts. Try again in "
@@ -4181,7 +4218,7 @@ class _ExternalAuthMiddleware:
                 if scope["type"] == "http":
                     send = self._send_with_cookie(scope, headers, send)
                 else:
-                    scope[SIGNED_IN_SCOPE_KEY] = True
+                    scope[SIGNED_IN_SCOPE_KEY] = self.signin_generation
         await self.app(scope, receive, send)
 
     def _lockout_remaining(self) -> float:
@@ -4244,7 +4281,11 @@ class _ExternalAuthMiddleware:
 
     def replace_signin_key(self, key: bytes) -> None:
         """Make sign-in cookies under *key* from now on: every one made under
-        the key before opens nothing any more."""
+        the key before opens nothing any more, and a socket marked as let in
+        under it (SIGNED_IN_SCOPE_KEY) is no longer signed in
+        (_signed_out)."""
+        #: Counts the keys: what a signed-in socket's scope is marked with.
+        self.signin_generation = getattr(self, "signin_generation", 0) + 1
         self._signin_value: str | None = None
         if self._password_bytes is not None:
             # The password's hash, not the password: the key is what keeps
@@ -4260,11 +4301,15 @@ class _ExternalAuthMiddleware:
     def cookie_name(scope: dict) -> str:
         """The sign-in cookie's name for the hub *scope* reached: with the
         port the browser asked for, which tells apart hubs a browser reaches
-        at one host -- its ``Host``'s, which a forwarded port or a tunnel
-        (``ssh -L``) keeps, else the one the hub listens on."""
+        at one host -- the one in ``X-Forwarded-Host``, where a proxy that
+        rewrote ``Host`` puts the browser's, else in ``Host``, which a
+        forwarded port or a tunnel (``ssh -L``) keeps, else the one the hub
+        listens on."""
         port = None
-        for name, value in scope.get("headers") or ():
-            if name == b"host":
+        given = dict(scope.get("headers") or ())
+        for name in (b"x-forwarded-host", b"host"):
+            value = given.get(name, b"").split(b",")[0].strip()
+            if value:
                 with contextlib.suppress(ValueError):   # a port that is no number
                     port = urlsplit("//" + value.decode("latin-1")).port
                 break
@@ -4299,7 +4344,7 @@ class _ExternalAuthMiddleware:
     def _local_token_ok(self, client_ip: str, headers: dict) -> bool:
         """Whether the request, from *client_ip*, which carried *headers*,
         shows the local token: one of the hub's own launches on this
-        machine (_local_headers).  Only from loopback: the token never
+        machine (_hub_urlopen).  Only from loopback: the token never
         leaves the machine, and one that came from elsewhere is no
         credential.  A wrong one is not counted as a failed password: it
         cannot be guessed, and is no guess at the password."""
@@ -4311,13 +4356,15 @@ class _ExternalAuthMiddleware:
     def _proof_for(self, scope: dict, headers: dict) -> list:
         """The header that answers a launch's challenge (_hub_urlopen), for a
         refusal of the request *scope*, which carried *headers*: proof that
-        this hub holds the local token, for the port it listens on.  None to
-        give -- an empty list -- without a token or a challenge."""
-        nonce = headers.get(_LOCAL_CHALLENGE_KEY)
+        this hub holds the local token, for the address the request reached.
+        None to give -- an empty list -- without a token, or a challenge of
+        the form _hub_urlopen sends."""
+        nonce = headers.get(_LOCAL_CHALLENGE_KEY, b"")
         server = scope.get("server")
-        if self._local_token is None or not nonce or not server:
+        if self._local_token is None or not server or not _NONCE_RE.fullmatch(nonce):
             return []
-        proof = _local_proof(self._local_token, nonce.decode("latin-1")[:64], server[1])
+        proof = _local_proof(self._local_token, nonce.decode("ascii"),
+                             str(server[0]), server[1])
         return [[LOCAL_PROOF_HEADER.lower().encode("ascii"), proof.encode("ascii")]]
 
     def _cookie_ok(self, cookie_header: bytes, name: str) -> bool:
@@ -4347,25 +4394,33 @@ class _ExternalAuthMiddleware:
             f"Max-Age={_SIGNIN_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax"
             + ("; Secure" if _came_over_https(scope, headers) else "")
         ).encode()
-        return _with_set_cookie(send, cookie)
+        return _with_header(send, b"set-cookie", cookie)
 
     @staticmethod
     async def _reject_cross_site(scope: dict, receive: Any, send: Any,
                                  why: str) -> None:
         """Refuse a request or socket another site's page made (_cross_site),
-        saying *why*.  A socket is closed before it is accepted, which the
-        page that made it sees as a failed handshake: it is no page of the
-        hub's, which would want to be told why."""
+        saying *why*.  A socket is accepted and closed with
+        WS_CLOSE_CROSS_SITE and the reason, as other refusals are: the page
+        may be the hub's own behind a proxy that rewrote ``Host``, whose
+        user needs telling what to set.  Nothing is sent in between, so
+        accepting lets nobody in."""
         if scope["type"] == "http":
             body = (f"Refused: another site's page made this request ({why}). "
-                    "Open the hub's own page instead.").encode("utf-8")
+                    "Open the hub's own page instead; if this is it, behind a "
+                    "proxy, the proxy must pass on the Host it was asked for "
+                    "(nginx: proxy_set_header Host $host;).").encode("utf-8")
             await send({"type": "http.response.start", "status": 403,
                         "headers": [[b"content-type", b"text/plain; charset=utf-8"],
                                     [b"content-length", str(len(body)).encode()]]})
             await send({"type": "http.response.body", "body": body})
         else:
             await receive()  # websocket.connect
-            await send({"type": "websocket.close", "code": 1008})
+            await send({"type": "websocket.accept"})
+            await send({"type": "websocket.close", "code": WS_CLOSE_CROSS_SITE,
+                        "reason": _ws_close_reason(
+                            f"Refused as another site's page ({why}); a proxy "
+                            "must pass on Host")})
 
     @staticmethod
     async def _reject(scope: dict, receive: Any, send: Any, message: str,
@@ -4382,13 +4437,16 @@ class _ExternalAuthMiddleware:
         throttle emit a ``429`` with a ``Retry-After`` hint during a lockout.
         *ws_code* is the close code a socket gets instead, with *message*'s
         first paragraph as the reason.  *more*: headers for a request's
-        refusal besides (the local proof: _proof_for).
+        refusal besides (the local proof: _proof_for).  Every refusal says it
+        is one in ``X-Orch2-Refused``, which a launch knows the hub's refusal
+        by (_a_hub_refused), whatever its words.
         """
         if scope["type"] == "http":
             body = message.encode("utf-8")
             resp_headers = [
                 [b"content-type", b"text/plain; charset=utf-8"],
                 [b"content-length", str(len(body)).encode()],
+                [REFUSED_HEADER.lower().encode("ascii"), b"1"],
                 *(more or ()),
             ]
             if challenge:
@@ -4479,56 +4537,91 @@ def _local_token() -> bytes:
     return _secret_in(local_token_path(), "the local token")
 
 
-def _local_proof(token: bytes, nonce: str, port: int) -> str:
-    """What a hub holding the local *token*, listening on *port*, answers a
-    launch's challenge *nonce* with (LOCAL_PROOF_HEADER): proof that it holds
-    the token, which tells nothing of it.  The port is in it so that whoever
-    holds the port a launch asked cannot pass on another hub's proof."""
-    return hmac.new(token, f"orch2 local proof\0{nonce}\0{port}".encode("ascii"),
+def _local_proof(token: bytes, nonce: str, host: str, port: int) -> str:
+    """What a hub holding the local *token*, reached at *host*:*port*,
+    answers a launch's challenge *nonce* with (LOCAL_PROOF_HEADER): proof
+    that it holds the token, which tells nothing of it.  The address it was
+    reached at is in it, so that whoever holds the address a launch asked
+    (``127.0.0.1``, the port) cannot pass on, or redirect the launch to, the
+    proof of a hub reached elsewhere -- the same hub at its LAN address
+    among them."""
+    return hmac.new(token, f"orch2 local proof\0{nonce}\0{host}\0{port}".encode("ascii"),
                     hashlib.sha256).hexdigest()
+
+
+#: A challenge's nonce, as a hub takes it: hex, as _hub_urlopen makes them.
+_NONCE_RE = re.compile(rb"[0-9a-f]{16,64}")
 
 
 def _local_urlopen(req: Any, timeout: float) -> Any:
     """urllib's ``urlopen`` for a request to a hub on this machine, past any
     proxy the environment or the system names (urllib would send
     ``127.0.0.1`` to a system proxy, and the request's API key and local
-    token with it).  Raises what ``urlopen`` raises."""
+    token with it), and following no redirect: a hub sends none, and
+    whatever holds the port must not send the request elsewhere.  Raises
+    what ``urlopen`` raises (a redirect is an HTTPError)."""
     import urllib.request
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect)
     return opener.open(req, timeout=timeout)
 
 
 def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = None,
                  headers: dict[str, str] | None = None) -> Any:
-    """Open *path* of the hub on this machine's *port* (_local_urlopen),
-    showing it the local token if, and only if, it asks for one and proves
-    it holds the same: a hub started with ``--lan-trust off`` refuses the
-    request without one, and answers the challenge it carried
-    (_local_proof).  So the token never goes to whatever holds the port
-    when that is not such a hub -- another user's program, say.  The token
-    is read afresh: a hub may have made it since.  Raises what
-    ``urlopen`` raises."""
+    """Open *path* of the hub on this machine's *port* (_local_urlopen) --
+    POSTing *data*, if given -- showing it the local token if, and only if,
+    it asks for one and proves it holds the same: a hub started with
+    ``--lan-trust off`` refuses a request without one, and answers the
+    challenge it carried (_local_proof).  So the token never goes to
+    whatever holds the port when that is not such a hub -- another user's
+    program, say -- and neither does a body: the challenge goes on a GET
+    (of ``/api/whoami`` for a POST), and the body only after it.  The token
+    is read afresh: a hub may have made it since.  Raises what ``urlopen``
+    raises.
+
+    A hub that asks no token (``on``, ``loopback``) proves nothing, holding
+    nothing to prove with, and is taken as it answers: known-issues.md."""
     import urllib.error
     import urllib.request
-    url = f"http://127.0.0.1:{port}{path}"
     nonce = secrets.token_hex(16)
 
-    def request(extra: dict[str, str]) -> Any:
-        return urllib.request.Request(url, data=data, method="POST" if data else "GET",
-                                      headers={**(headers or {}), **extra})
+    def request(target: str, extra: dict[str, str], body: bytes | None = None) -> Any:
+        return urllib.request.Request(
+            f"http://127.0.0.1:{port}{target}", data=body,
+            method="POST" if body else "GET", headers={**(headers or {}), **extra})
 
     try:
-        return _local_urlopen(request({LOCAL_CHALLENGE_HEADER: nonce}), timeout=timeout)
+        resp = _local_urlopen(request(path if data is None else "/api/whoami",
+                                      {LOCAL_CHALLENGE_HEADER: nonce}), timeout=timeout)
     except urllib.error.HTTPError as exc:
-        proof = ((exc.headers or {}).get(LOCAL_PROOF_HEADER) or "").encode("ascii", "replace")
-        try:
-            token = _read_secret(local_token_path())
-        except OSError:
-            token = None
-        if not (token and hmac.compare_digest(
-                proof, _local_proof(token, nonce, port).encode("ascii"))):
+        token = _proved_token(exc, nonce, port)
+        if token is None:
             raise
-    return _local_urlopen(request({LOCAL_TOKEN_HEADER: token.hex()}), timeout=timeout)
+        extra = {LOCAL_TOKEN_HEADER: token.hex()}
+    else:
+        if data is None:
+            return resp
+        with resp:                          # the challenge's answer: done with
+            extra = {}
+    return _local_urlopen(request(path, extra, data), timeout=timeout)
+
+
+def _proved_token(exc: Any, nonce: str, port: int) -> bytes | None:
+    """The local token, if the refusal *exc* proves the hub that sent it, at
+    ``127.0.0.1``:*port*, holds it (_local_proof of *nonce*); else None."""
+    proof = ((exc.headers or {}).get(LOCAL_PROOF_HEADER) or "").encode("ascii", "replace")
+    try:
+        token = _read_secret(local_token_path())
+    except OSError:
+        return None
+    if token and hmac.compare_digest(
+            proof, _local_proof(token, nonce, "127.0.0.1", port).encode("ascii")):
+        return token
+    return None
 
 
 def _sign_everyone_out() -> str:
@@ -4569,22 +4662,44 @@ def _sign_everyone_out() -> str:
 
 
 def _close_signed_in_sockets() -> int:
-    """Close every socket a browser signed in to open (the middleware marks
-    it: SIGNED_IN_SCOPE_KEY), telling the page it must sign in again; how
-    many.  Without a running event loop there are no sockets: 0."""
+    """Close every socket a browser signed in to open under a key replaced
+    since (_signed_out), telling the page it must sign in again; how many.
+    Without a running event loop there are no sockets: 0."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
         return 0
-    signed_in = [ws for ws in _ws_clients if ws.scope.get(SIGNED_IN_SCOPE_KEY)]
-    for ws in signed_in:
+    signed_out = [ws for ws in _ws_clients if _signed_out(ws)]
+    for ws in signed_out:
         loop.create_task(_close_signed_out(ws))
-    return len(signed_in)
+    return len(signed_out)
+
+
+def _signed_out(ws: Any) -> bool:
+    """Whether the socket *ws* was let in by a sign-in made under a key the
+    hub has replaced since: the middleware marked it with the key's
+    generation (SIGNED_IN_SCOPE_KEY).  A socket that signed in to nothing
+    (the LAN's) is not."""
+    generation = ws.scope.get(SIGNED_IN_SCOPE_KEY)
+    mw = _auth_middleware
+    return (generation is not None and mw is not None
+            and generation != mw.signin_generation)
+
+
+#: How long a signed-out socket is given to carry what is already on its way
+#: to it -- /sign-out-all's own answer, when it is the one that asked.
+_SIGN_OUT_DRAIN = 2.0
 
 
 async def _close_signed_out(ws: Any) -> None:
     """Close the socket *ws* as one whose sign-in is no longer valid; its
-    handler sees the disconnect and tears it down as any other."""
+    handler sees the disconnect and tears it down as any other.  Once what
+    is queued for it is sent: the tab that ran /sign-out-all is signed out
+    too, and must see what the command said first.  As a tab that left, not
+    one asleep (_note_how_it_ended), so its session's idle timer runs."""
+    _leaving_ws.add(ws)
+    await asyncio.sleep(0.25)               # the command's answer, still to queue
+    await ws_channel.drain(ws, _SIGN_OUT_DRAIN)
     with contextlib.suppress(Exception):    # gone meanwhile
         await ws.close(code=WS_CLOSE_SIGN_IN,
                        reason="Signed out: sign in again with the password.")
@@ -5178,8 +5293,8 @@ async def serve_static(path: str, request: Request):
         file_path.resolve().relative_to(STATIC_DIR.resolve())
     except ValueError:
         return Response("Forbidden", status_code=403)
-    # By identity, not by name: Windows finds it as INDEX.HTML too.
-    if file_path.samefile(STATIC_DIR / "index.html"):
+    # As resolved, not by name: Windows finds it as INDEX.HTML too.
+    if file_path.resolve() == (STATIC_DIR / "index.html").resolve():
         query = request.url.query
         return RedirectResponse("/" + ("?" + query if query else ""), status_code=307)
     suffix = file_path.suffix.lower()
@@ -6969,6 +7084,10 @@ async def websocket_endpoint(ws: WebSocket) -> None:
     ws_channel.register(ws)
     async with _ws_lock:
         _ws_clients.add(ws)
+    # Let in under a key /sign-out-all replaced while it was on its way here,
+    # where it closes the sockets it finds: it is closed all the same.
+    if _signed_out(ws):
+        asyncio.get_running_loop().create_task(_close_signed_out(ws))
 
     try:
         # Landing behaviour:
@@ -9230,17 +9349,10 @@ def _probe_hub(port: int) -> dict | None:
 
 def _a_hub_refused(exc: Any) -> bool:
     """Whether the HTTP error *exc* is a hub's refusal of a launch with no
-    credential: its password challenge, or, with no password in force or
-    during a lockout, a refusal that says so in the hub's own words."""
-    challenge = (exc.headers or {}).get("WWW-Authenticate") or ""
-    if exc.code == 401 and 'realm="orchestrator2"' in challenge:
-        return True
-    try:
-        body = exc.read(4096)
-    except Exception:
-        return False
-    return exc.code in (401, 429) and (
-        b"--lan-trust" in body or b"Too many failed password attempts" in body)
+    credential -- the password challenge, or, with no password in force or
+    during a lockout, a refusal without one: each says it is a refusal
+    (REFUSED_HEADER)."""
+    return exc.code in (401, 429) and bool((exc.headers or {}).get(REFUSED_HEADER))
 
 
 def _hub_on(port: int, dialog: bool) -> bool:

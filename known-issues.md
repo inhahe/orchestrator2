@@ -1,5 +1,26 @@
 # Known issues / tech debt — orchestrator2
 
+## A launch takes whatever answers on the hub's port for its hub — OPEN, needs a design (2026-12-17)
+
+A launch that joins a hub (`_probe_hub`, `_launch_into_hub`) asks
+`127.0.0.1:<port>` whether a hub is there and, if what answers says so,
+sends it the session: its directory, its `--initial-prompt`, and its
+`ANTHROPIC_API_KEY`. Under `--lan-trust off` the hub must first prove it
+holds the local token (`_hub_urlopen`), and the body waits for that. Under
+`on` and `loopback` a hub holds no secret to prove itself with, so another
+user of the machine whose program holds the port -- before the hub binds it,
+or beside it: Windows lets a program bind `127.0.0.1:8420` beside a
+`0.0.0.0:8420` that did not ask for exclusive use (`_bind_port` sets no
+`SO_EXCLUSIVEADDRUSE`) -- gets the launch's key and prompt. Pre-existing;
+found by the second review of 2026-12-17. On a machine with one user it is
+nothing.
+
+Fix: every hub holds the local token (made at first start, whatever
+`--lan-trust`), and answers every challenge; a launch sends a body only to a
+hub that proved it; and the hub binds its port for exclusive use on Windows.
+The first two change what a hub writes to the user's folder at every start,
+and what an older hub, which proves nothing, is to a newer launch.
+
 ## DNS rebinding can make another site's page the hub's own — OPEN, needs the user's decision (2026-12-17)
 
 A name an attacker controls (`evil.example`) can be made to resolve first to

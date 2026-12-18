@@ -468,11 +468,13 @@ def test_the_page_knows_every_refusal_code():
     block = re.search(r"const HUB_REFUSALS = \{(.*?)\n  \};", src, re.S).group(1)
     entries = dict(re.findall(r"(\d+): \{ label: '([^']*)'", block))
     assert {int(code) for code in entries} == {
-        server.WS_CLOSE_SIGN_IN, server.WS_CLOSE_DISABLED, server.WS_CLOSE_LOCKED_OUT}
+        server.WS_CLOSE_SIGN_IN, server.WS_CLOSE_DISABLED, server.WS_CLOSE_LOCKED_OUT,
+        server.WS_CLOSE_CROSS_SITE}
     # And each code means what the hub means by it.
     assert entries[str(server.WS_CLOSE_SIGN_IN)] == "sign-in needed"
     assert entries[str(server.WS_CLOSE_DISABLED)] == "outside access off"
     assert entries[str(server.WS_CLOSE_LOCKED_OUT)] == "locked out"
+    assert entries[str(server.WS_CLOSE_CROSS_SITE)] == "refused as another site"
 
 
 def _ws_untouched(sent):
@@ -557,7 +559,7 @@ def test_an_address_repeating_itself_is_written_once(mw, refusals):
 
 def test_an_address_is_written_again_after_a_while(mw, refusals):
     _drive_ws(mw, ip="203.0.113.7")
-    mw._refusals._last_from[("an outside", "203.0.113.7")] -= mw._refusals.REPEAT_AFTER
+    mw._refusals._last_from[("refused", "an outside", "203.0.113.7")] -= mw._refusals.REPEAT_AFTER
     _drive_ws(mw, ip="203.0.113.7")
     assert len(refusals()) == 2
 

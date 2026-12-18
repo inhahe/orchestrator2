@@ -577,7 +577,8 @@ def test_it_goes_on_the_wire(monkeypatch):
             return b'{"ok": true, "rid": "R1"}'
 
     def fake_urlopen(req, timeout=None):
-        seen.update(json.loads(req.data.decode("utf-8")))
+        if req.data:                        # not the challenge before it
+            seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
     monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)

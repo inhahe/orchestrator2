@@ -38,8 +38,8 @@ HOST = b"192.168.1.10:8420"
 def _request(mw, ip, headers=(), *, kind="http", method="GET", path="/",
              query=b"", host=HOST):
     """(status, response headers, ran) of a request from *ip*; for a socket,
-    status is "accepted", "closed" before accepting, or the code it was
-    closed with after accepting."""
+    status is "untouched" if it was let in, else the code it was closed
+    with (it is accepted first, so the page can say why)."""
     scope = {"type": kind, "path": path, "client": (ip, 50000),
              "server": ("192.168.1.10", 8420), "method": method,
              "headers": [(b"host", host), *headers], "query_string": query,
@@ -61,12 +61,10 @@ def _request(mw, ip, headers=(), *, kind="http", method="GET", path="/",
     mw.app = app
     asyncio.run(mw(scope, receive, send))
     if kind == "websocket":
-        types = [m["type"] for m in sent]
         if not sent:
             return "untouched", {}, bool(ran)
-        if types[0] == "websocket.close":
-            return "closed", {}, bool(ran)
-        return sent[-1].get("code"), {}, bool(ran)
+        assert [m["type"] for m in sent] == ["websocket.accept", "websocket.close"], sent
+        return sent[-1]["code"], {}, bool(ran)
     start = next(m for m in sent if m["type"] == "http.response.start")
     return start["status"], {bytes(k): bytes(v) for k, v in start["headers"]}, bool(ran)
 
@@ -93,7 +91,7 @@ NAVIGATE = dict(mode=b"navigate", dest=b"document")
 def test_another_sites_socket_is_refused(ip, site):
     """The hole itself: a LAN or loopback address needs no credential."""
     status, _, ran = _request(_mw(), ip, _fetch(site, **SOCKET), kind="websocket")
-    assert (status, ran) == ("closed", False)
+    assert (status, ran) == (server.WS_CLOSE_CROSS_SITE, False)
 
 
 def test_another_sites_socket_is_refused_with_a_cookie_too():
@@ -102,7 +100,7 @@ def test_another_sites_socket_is_refused_with_a_cookie_too():
     assert _request(mw, PUBLIC, cookie, kind="websocket")[2], "the cookie works"
     status, _, ran = _request(mw, PUBLIC, cookie + _fetch(b"cross-site", **SOCKET),
                               kind="websocket")
-    assert (status, ran) == ("closed", False)
+    assert (status, ran) == (server.WS_CLOSE_CROSS_SITE, False)
 
 
 @pytest.mark.parametrize("site", [b"same-origin", b"none"])
@@ -139,7 +137,36 @@ def test_a_signed_in_browser_behind_a_proxy_that_rewrote_host_is_let_in():
                     host=b"127.0.0.1:8420")[2]
     # Without the cookie it is refused as another site's.
     assert _request(mw, LOOPBACK, via, kind="websocket", host=b"127.0.0.1:8420")[0] \
-        == "closed"
+        == server.WS_CLOSE_CROSS_SITE
+
+
+def test_a_signed_in_browser_straight_to_the_hub_is_judged_by_its_origin():
+    """SameSite lets the cookie go with a socket from another port of the
+    same host -- the same site: straight to the hub, where Host is what the
+    browser asked for, the cookie is no reason to let in another Origin."""
+    mw = _mw(PW)
+    cookie = [(b"cookie", mw.signin_cookie({"server": ("x", 8420)}).encode())]
+    status, _, ran = _request(mw, PUBLIC, cookie + [(b"origin", b"http://192.168.1.10:3000")],
+                              kind="websocket")
+    assert (status, ran) == (server.WS_CLOSE_CROSS_SITE, False)
+    assert _request(mw, PUBLIC, cookie + [(b"origin", b"http://192.168.1.10:8420")],
+                    kind="websocket")[2]
+
+
+def test_a_refused_socket_is_told_why():
+    """The page may be the hub's own, behind a proxy that rewrote Host: it
+    is told what to set, and stops retrying (HUB_REFUSALS in app.js)."""
+    code, _, _ = _request(_mw(), LAN, [(b"origin", b"http://nas.lan")], kind="websocket")
+    assert code == server.WS_CLOSE_CROSS_SITE
+
+
+def test_no_page_of_the_hubs_is_shown_in_another_sites_frame_by_any_browser():
+    """X-Frame-Options on every answer: no browser says where a request
+    comes from over plain HTTP to a LAN address, and the picker or the
+    settings in another site's frame could take its clicks."""
+    for path in ("/", "/settings", "/static/resume.html", "/api/whoami"):
+        _, headers, _ = _request(_mw(), LAN, path=path)
+        assert headers.get(b"x-frame-options") == b"SAMEORIGIN", path
 
 
 def test_a_read_is_not_refused_for_its_origin():
@@ -285,10 +312,25 @@ def test_but_not_ask_it_to_open_a_session(query, goes_to):
 
 def test_a_sibling_hubs_link_may_ask():
     """A hub's lobby sends a tab to the session another hub on this host has
-    open (lobby.js onSessionElsewhere): same-site, at top level."""
+    open (lobby.js onSessionElsewhere): same-site, at top level, ?open= with
+    its cwd and account."""
     status, _, ran = _request(_mw(), LOOPBACK, _fetch(b"same-site", **NAVIGATE),
-                              query=b"open=abc&cwd=C%3A%5Cx")
+                              query=b"open=abc&cwd=C%3A%5Cx&account=y")
     assert (status, ran) == (200, True)
+
+
+@pytest.mark.parametrize("query,goes_to", [
+    (b"cwd=C%3A%5Cx", b"/"),                     # switch the hub's session
+    (b"new=1&cwd=C%3A%5Cx", b"/"),               # start one in a directory
+    (b"resume=abc&rid=s1", b"/?rid=s1"),
+    (b"open=abc&new=1", b"/?open=abc"),
+])
+def test_but_a_dev_servers_page_on_the_same_host_may_ask_nothing_else(query, goes_to):
+    """Any program on another port of this host is same-site: its page must
+    not switch the hub's session, or start one where it chooses."""
+    status, headers, ran = _request(_mw(), LOOPBACK, _fetch(b"same-site", **NAVIGATE),
+                                    query=query)
+    assert (status, headers.get(b"location"), ran) == (303, goes_to, False)
     # Anything else same-site -- a script, an image -- may not.
     status, _, ran = _request(_mw(), LOOPBACK, _fetch(b"same-site", b"no-cors", b"image"),
                               query=b"open=abc")
@@ -302,14 +344,39 @@ def test_the_chat_page_at_another_path_asks_for_no_action_either():
     assert (status, headers.get(b"location")) == (303, b"/static/index.html?rid=s2")
 
 
+@pytest.mark.parametrize("path,goes_to", [
+    ("//evil.example/x", b"/evil.example/x"),
+    ("///evil.example", b"/evil.example"),
+    ("/\\evil.example", b"/%5Cevil.example"),
+])
+def test_the_redirect_never_leaves_the_hub(path, goes_to):
+    """A path of //host would make a Location of another site's address."""
+    status, headers, _ = _request(_mw(), LAN, _fetch(b"cross-site", **NAVIGATE),
+                                  path=path, query=b"new=1")
+    assert (status, headers.get(b"location")) == (303, goes_to)
+
+
 def test_what_a_link_asked_for_is_not_logged(caplog):
     """Its address can carry ?password=."""
     caplog.set_level(logging.INFO, logger="orchestrator2")
     _request(_mw(), LAN, _fetch(b"cross-site", **NAVIGATE),
              query=b"new=1&password=made-up-pw-5")
     said = " ".join(r.getMessage() for r in caplog.records)
+    assert "redirected a cross-site request" in said
     assert "asked it to open or switch a session" in said
     assert "made-up-pw-5" not in said
+
+
+def test_a_redirect_hides_no_refusal_from_the_address(caplog):
+    """A link's harmless redirect and a page's refused socket, from one
+    browser: each has its line."""
+    caplog.set_level(logging.INFO, logger="orchestrator2")
+    mw = _mw()
+    _request(mw, LAN, _fetch(b"cross-site", **NAVIGATE), query=b"new=1")
+    _request(mw, LAN, _fetch(b"cross-site", **SOCKET), kind="websocket")
+    said = [r.getMessage().split(" from ")[0] for r in caplog.records]
+    assert said == ["redirected a cross-site request for /",
+                    "refused a cross-site socket"], said
 
 
 def test_the_chat_page_is_not_shown_in_another_sites_frame():
@@ -329,6 +396,19 @@ def test_the_chat_page_as_a_static_file_is_sent_to_slash(monkeypatch):
                        "query_string": b"new=1&rid=s2", "headers": []})
         resp = asyncio.run(server.serve_static(path, req))
         assert resp.status_code == 307 and resp.headers["location"] == "/?new=1&rid=s2"
+    req = Request({"type": "http", "method": "GET", "path": "/static/app.js",
+                   "query_string": b"", "headers": []})
+    assert asyncio.run(server.serve_static("app.js", req)).status_code == 200
+
+
+def test_the_other_files_are_served_without_the_chat_page(monkeypatch, tmp_path):
+    """An install or a save that has no index.html for the moment: the rest
+    of static/ is served all the same."""
+    from starlette import responses
+    from starlette.requests import Request
+    monkeypatch.setattr(server, "Response", responses.Response, raising=False)
+    (tmp_path / "app.js").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(server, "STATIC_DIR", tmp_path)
     req = Request({"type": "http", "method": "GET", "path": "/static/app.js",
                    "query_string": b"", "headers": []})
     assert asyncio.run(server.serve_static("app.js", req)).status_code == 200

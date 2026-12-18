@@ -201,6 +201,13 @@ def send(ws: Any, msg: dict[str, Any] | Outgoing) -> bool:
     return True
 
 
+async def drain(ws: Any, timeout: float) -> None:
+    """Best-effort flush of *ws*'s channel, if it has one."""
+    ch = _channels.get(ws)
+    if ch is not None:
+        await ch.drain(timeout)
+
+
 async def drain_all(timeout: float) -> None:
     """Best-effort flush of every channel (used on server shutdown)."""
     channels = list(_channels.values())
