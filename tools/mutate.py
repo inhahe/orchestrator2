@@ -14251,6 +14251,17 @@ DETACH_IDENTITY_MUTATIONS = [
     ("the launch keeps its own copy of the port",
      "        for s in socks:\n            s.close()       # the child's now, or its to bind again\n",
      ""),
+    ("a child that cannot be started at all ends the launch in a traceback",
+     "        except Exception as exc:\n            # Not started even without the sockets",
+     "        except ZeroDivisionError as exc:\n            # Not started even without the sockets"),
+    ("a child that cannot be started leaves its output file behind",
+     "            err_file.close()\n            with contextlib.suppress(OSError):\n"
+     "                os.unlink(err_path)\n",
+     "            err_file.close()\n"),
+    ("a child that cannot be started leaves the launch holding the port",
+     "            for s in socks:\n                s.close()\n"
+     "            _stop_launch(f\"Failed to start: the headless server could not be started \"\n",
+     "            _stop_launch(f\"Failed to start: the headless server could not be started \"\n"),
     ("a --detach launch whose port is held does not wait for the hub there",
      "        if not config.standalone and not config.wait_port \\\n",
      "        if not config.standalone and not config.wait_port and not config.detach \\\n"),

@@ -8255,7 +8255,12 @@ dialog.
 A `--detach` launch hands off to a `CREATE_NO_WINDOW` child, whose console no
 one sees. The parent captures the child's stdout **and** stderr in one temp
 file and, if the child dies before its port answers, prints the last 20 lines
-and logs them (`launch: the headless server ... exited`).
+and logs them (`launch: the headless server ... exited`). A child that cannot
+be started at all -- the spawn fails with the sockets and again without them
+(`_start_handing_over`) -- is a failed start too: said through `_stop_launch`
+(stderr, `launch-error.log`, the `--log-file`), exit 1, the launch's sockets
+closed and the temp file removed (until 2026-12-18 it ended in a traceback
+and left the file, empty, in `%TEMP%`).
 
 **The port is the child's from the parent's bind on.** The parent binds the
 port as any launch that serves does -- riding out one held, joining the hub

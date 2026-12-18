@@ -1,5 +1,18 @@
 # Known issues / tech debt — orchestrator2
 
+## A --detach launch whose child could not be started at all ended in a traceback — FIXED (2026-12-18)
+
+`main`'s `--detach` path starts its headless child through
+`_start_handing_over`, which tries again without the sockets when the spawn
+refuses them, and raises what the second spawn raises. That went uncaught:
+a child that could not be started either way -- no such interpreter, say --
+ended the launch in a traceback, left the port's sockets to the process's
+exit, and left the temp file the child's output was to go in, empty, in
+`%TEMP%`. Now it is a failed start like a child that dies starting: said
+through `_stop_launch` (stderr, `launch-error.log`, the `--log-file`), exit
+1, the sockets closed and the file removed. design.md §10a;
+`tests/test_detach_identity.py`; mutation target `detach-identity`.
+
 ## A ?password= in a page's address was printed in the hub's console — FIXED (2026-12-17)
 
 The middleware takes the external password from `?password=` as well as from

@@ -12002,15 +12002,26 @@ def main() -> None:
         # and serves them at once, binding none of its own, so no other
         # program can take the port between the two -- or, where they cannot
         # be handed over, binds that port itself (_start_handing_over).
-        proc = _start_handing_over(
-            child_argv, child_env_vars, socks, exiting=False,
-            what="launch: the headless server",
-            stdin=subprocess.DEVNULL,
-            stdout=err_file,
-            stderr=subprocess.STDOUT,
-            close_fds=True,
-            **kwargs,
-        )
+        try:
+            proc = _start_handing_over(
+                child_argv, child_env_vars, socks, exiting=False,
+                what="launch: the headless server",
+                stdin=subprocess.DEVNULL,
+                stdout=err_file,
+                stderr=subprocess.STDOUT,
+                close_fds=True,
+                **kwargs,
+            )
+        except Exception as exc:
+            # Not started even without the sockets: a failed start like any
+            # other, and no file left for output nothing will write.
+            err_file.close()
+            with contextlib.suppress(OSError):
+                os.unlink(err_path)
+            for s in socks:
+                s.close()
+            _stop_launch(f"Failed to start: the headless server could not be started "
+                         f"({exc}).", dialog=config.open_browser, code=1)
         err_file.close()
         for s in socks:
             s.close()       # the child's now, or its to bind again

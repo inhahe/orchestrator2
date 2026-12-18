@@ -528,6 +528,43 @@ def test_a_launch_that_cannot_hand_its_sockets_over_starts_its_child_without_the
     assert "the port is unguarded" in caplog.text
 
 
+def test_a_launch_whose_child_cannot_be_started_at_all_says_so_and_leaves_nothing(
+        monkeypatch, tmp_path, capsys):
+    """A spawn that fails without the sockets too -- no such interpreter, say
+    -- is a failed start like any other: said, with no traceback, and the
+    file the child's output was to go in is not left behind."""
+    files = []
+
+    def popen(argv, **kw):
+        files.append(kw["stdout"].name)
+        raise OSError("made up: no such interpreter")
+
+    monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
+    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(8)
+    monkeypatch.setattr(server, "config", None)
+    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue", "--port", "8421"])
+    monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
+    monkeypatch.setattr(server, "_probe_hub", lambda port: None)
+    monkeypatch.setattr(server, "_ensure_logged_in", lambda **kw: None)
+    monkeypatch.setattr(server, "_bind_port", lambda host, port, **kw: (sock, 8421))
+    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    try:
+        with pytest.raises(SystemExit) as ei:
+            server.main()
+    finally:
+        sock.close()
+    err = capsys.readouterr().err
+    assert ei.value.code == 1
+    assert "the headless server could not be started (made up: no such interpreter)" in err
+    assert len(files) == 2, "tried with the sockets, then without"
+    assert not any(os.path.exists(name) for name in files), "its output file was left"
+    assert sock.fileno() == -1, "the launch kept the port it would have handed over"
+
+
 @pytest.mark.parametrize("rc", [0, 1])
 def test_a_child_that_ends_before_serving_failed_to_start(monkeypatch, tmp_path,
                                                           capsys, rc):
