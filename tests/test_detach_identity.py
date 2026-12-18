@@ -267,9 +267,9 @@ def test_main_opens_a_joined_session_where_its_hub_says(monkeypatch, tmp_path,
     monkeypatch.setattr(server, "_ensure_logged_in", lambda **kw: None)
     binds = []
 
-    def bind(host, port, **kw):
+    def bind(host, port, **kw):             # held at main's bind and the wait's first
         binds.append(port)
-        if len(binds) > 1:
+        if len(binds) > 2:
             raise _Bound()
         raise server.PortUnavailable(port, OSError(10048, "made up: held"))
 

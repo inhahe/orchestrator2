@@ -373,10 +373,19 @@ def _no_hub(monkeypatch):
     monkeypatch.setattr(server, "_probe_hub", lambda port: None)
 
 
+def _held_by_the_hub(monkeypatch):
+    """The launch's port is held -- by the hub it joins -- so it looks."""
+    def held(host, port, **kw):
+        raise server.PortUnavailable(port, OSError(10048, "made up: held"))
+
+    monkeypatch.setattr(server, "_bind_port", held)
+
+
 def test_joining_a_hub_does_not_run_the_check(monkeypatch, capsys):
     """A join never imports fastapi/uvicorn, so requiring them would reject
     launches that work fine today."""
     monkeypatch.setattr(sys, "argv", ["server.py"])
+    _held_by_the_hub(monkeypatch)
     monkeypatch.setattr(server, "_probe_hub", lambda port: {"app": "orchestrator2"})
     monkeypatch.setattr(server, "_launch_into_hub", lambda *a, **kw: "s7")
 

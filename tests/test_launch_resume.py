@@ -487,21 +487,23 @@ def test_nothing_to_resume_is_left_alone(machine, resume):
 # --------------------------------------------------------------------------
 
 def _main(monkeypatch, cfg, tmp_path):
-    """Run main() up to where it would probe the hub."""
+    """Run main() up to where it would bind its port, to start a hub or
+    look for one there."""
     log = tmp_path / "launch-error.log"
     monkeypatch.setattr(server, "config", None)       # main() rebinds it
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
     monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(log))
     monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
 
-    class _Probed(Exception):
+    class _Reached(Exception):
         pass
 
-    def probe(port):
-        raise _Probed(port)
+    def reached(*args, **kwargs):
+        raise _Reached(args)
 
-    monkeypatch.setattr(server, "_probe_hub", probe)
-    with pytest.raises((SystemExit, _Probed)) as ei:
+    monkeypatch.setattr(server, "_bind_port", reached)
+    monkeypatch.setattr(server, "_probe_hub", reached)
+    with pytest.raises((SystemExit, _Reached)) as ei:
         server.main()
     return ei.value, log
 
@@ -561,6 +563,11 @@ def test_a_launch_joining_a_hub_hands_over_the_account_it_inherited(
                         lambda: _cfg(machine, machine.os, "OS F old"))
     monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "e.log"))
     monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
+
+    def held(host, port, **kw):                     # by the hub
+        raise server.PortUnavailable(port, OSError(10048, "made up: held"))
+
+    monkeypatch.setattr(server, "_bind_port", held)
     monkeypatch.setattr(server, "_probe_hub", lambda _port: {"pid": 1})
     monkeypatch.setattr(server, "_launch_into_hub", launch)
     with pytest.raises(_Joined):

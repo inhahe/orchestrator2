@@ -10250,12 +10250,15 @@ def _probe_hub(port: int) -> "dict | _HubOfAnotherNamespace | None":
     server on a different port — a slow full SDK startup that also litters the
     browser with duplicate/stray tabs.
 
-    The retries are gated behind a fast TCP-listening check so a *missing* hub
-    (first launch) stays cheap: the OS accepts a loopback connection to a
-    listening socket in well under a millisecond even when the app's event loop
-    is blocked, so if nothing is listening we bail immediately instead of
-    burning three HTTP timeouts (a closed port can *time out* rather than refuse
-    on some Windows firewall configurations).
+    Asked of a port the launch found held (main, _port_for_launch): a free
+    one its bind tells at once, where this would take a second.  The retries
+    are gated behind a TCP-listening check, so that a port held with nothing
+    listening -- one the system keeps, or a holder just gone -- costs at most
+    the check's 1 s rather than three HTTP timeouts.  The OS accepts a
+    loopback connection to a listening socket in well under a millisecond
+    even when the app's event loop is blocked; but Windows refuses one to a
+    port nothing listens on only after about 2 s (it retries the SYN), so
+    there the check takes its whole timeout.
 
     What answers must prove it holds this user's local token (_hub_urlopen).
     One that answers as a hub does and proves nothing -- an older hub, or
@@ -10984,54 +10987,49 @@ def _join_hub(cfg: Config, join_account: str, hub: dict) -> bool:
 
 def _port_for_launch(cfg: Config, hub: Any, join_account: str
                      ) -> tuple[_socket.socket, Config]:
-    """The listening socket a launch that starts a hub serves -- not a
-    restart's replacement nor a ``--detach`` launch's child, which serve the
-    port they were started for (main) -- and its Config, on the port that
-    is.  *hub*: what the look before the bind found on the port (_hub_on)
-    -- a hub of the user's there only if it answered that it could not open
-    the session, as main exits once one has opened it; *join_account*: the
-    account a launch that joins a hub sends.
+    """The listening socket a launch that starts a hub serves when its
+    first bind found the port held (main) -- not a restart's replacement
+    nor a ``--detach`` launch's child, which serve the port they were
+    started for -- and its Config, on the port that is.  *hub*: what the
+    look after that bind found on the port (_hub_on) -- a hub of the user's
+    there only if it answered that it could not open the session, as main
+    exits once one has opened it; *join_account*: the account a launch that
+    joins a hub sends.  Never ``--port 0``, the system's pick, which is not
+    held.
 
-    ``--port 0`` is a port the system picks: no port is busy, and no hub is
-    looked for.  A busy port is held by something: a hub of the user's
-    still in its startup splash, which the look before the bind could not
-    join yet, or one whose answer to the join never came, is waited for,
-    up to _JOIN_WAIT, and joined -- the launch exits then -- and a holder
-    that lets the port go meanwhile (a hub still exiting) leaves it to this
-    launch, which binds it again as it waits.  A hub of the user's that
+    The port is held by something: a hub of the user's still in its startup
+    splash, which that look could not join yet, or one whose answer to the
+    join never came, is waited for, up to _JOIN_WAIT, and joined -- the
+    launch exits then -- and a holder that lets the port go meanwhile (a hub
+    still exiting) leaves it to this launch, which binds it again before
+    each look, so that a port let go is taken with no look at it (one
+    Windows takes a second over: _probe_hub).  A hub of the user's that
     answers and cannot open the session is asked no more: it has said why
     (_join_hub).  Otherwise a launch that must keep its port
     (_launch_keeps_its_port) refuses to start, naming what holds it
     (_port_holder), and any other starts on a port the system picks, saying
     so (README).  ``--standalone`` and the browser picker join no
     hub."""
-    if cfg.port == 0:
-        sock, actual = _bind_port("0.0.0.0", 0)
-        return sock, dataclasses.replace(cfg, port=actual)
-    try:
-        sock, _bound = _bind_port("0.0.0.0", cfg.port)
-        return sock, cfg
-    except PortUnavailable:
-        pass
     looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL
     # Waited out only while nothing has answered: neither a hub of the
     # user's that could not open the session, nor one of another path
     # namespace, which comes to no hub to join however long it is waited
     # on, and has been said.
-    if looked and hub is None:
-        deadline = time.monotonic() + _JOIN_WAIT
-        while time.monotonic() < deadline:
-            hub = _hub_on(cfg.port, cfg.open_browser)
-            if hub:
-                if _join_hub(cfg, join_account, hub):
-                    break
-                hub = None              # no answer: not one that could not open it
-            elif hub is OTHER_NAMESPACE:
+    deadline = time.monotonic() + (_JOIN_WAIT if looked and hub is None else 0.0)
+    while True:
+        with contextlib.suppress(PortUnavailable):
+            sock, _bound = _bind_port("0.0.0.0", cfg.port)
+            return sock, cfg
+        if time.monotonic() >= deadline:
+            break
+        hub = _hub_on(cfg.port, cfg.open_browser)
+        if hub:
+            if _join_hub(cfg, join_account, hub):
                 break
-            with contextlib.suppress(PortUnavailable):
-                sock, _bound = _bind_port("0.0.0.0", cfg.port)
-                return sock, cfg
-            time.sleep(0.5)
+            hub = None                  # no answer: not one that could not open it
+        elif hub is OTHER_NAMESPACE:
+            break
+        time.sleep(0.5)
     holder = _port_holder(cfg.port)
     busy = _how_busy(holder)
     if holder is None:
@@ -12866,35 +12864,54 @@ def main() -> None:
     # default as ~/.claude, since the hub may work in another one.
     join_account = config.config_dir or str(default_dir())
 
-    # --- Central-hub reuse -------------------------------------------------
-    # If an orchestrator2 hub is already serving on our port, join it — open
-    # the launched session there and point a browser at it — instead of
-    # starting a second, independent server.  Different accounts are fine:
-    # each session spawns its own bridge subprocess in the launcher's
-    # account, sent by name (the default as ~/.claude).  Skipped by --standalone and the in-browser resume
-    # picker.  Runs before --detach so a hub short-circuits the spawn.
+    # --- The port, and central-hub reuse ------------------------------------
+    # A launch that starts a hub binds its port before anything else.  Bound,
+    # nothing holds the port, so no hub is there to join: the socket is the
+    # one this launch serves (or a --detach launch hands its child), kept
+    # from here on so that no other program can take the port first, and no
+    # hub is looked for: the look would take a second there, as Windows
+    # refuses a connect to a port nothing listens on only after about 2 s
+    # (_probe_hub).  With --port 0 the Config takes the port the system
+    # picked, and a system with none to pick fails the launch at once:
+    # nothing will come up on "port 0" to join, nor let it go.
     #
-    # Also skipped by a restart's replacement (config.take_over), whose whole
-    # job is to take the port over from the old hub, which serves it until
-    # this one is ready: joined as a hub session there, it would exit 0, and
-    # the old hub would call the restart off.  And by a --detach launch's
-    # child: its launch asked, found no hub, and bound the port for it --
-    # what answers there now is itself.
+    # Held, the launch looks for an orchestrator2 hub serving there and
+    # joins it -- opens the launched session there and points a browser at
+    # it -- instead of starting a second, independent server.  Different
+    # accounts are fine: each session spawns its own bridge subprocess in the
+    # launcher's account, sent by name (the default as ~/.claude).  Not
+    # joined, the port is waited on, refused or moved off (_port_for_launch).
+    # --standalone and the in-browser resume picker join no hub.  Before
+    # --detach, so that a hub short-circuits the spawn.
+    #
+    # Neither binds nor looks: a restart's replacement (config.take_over),
+    # whose whole job is to take the port over from the old hub, which
+    # serves it until this one is ready -- joined as a hub session there, it
+    # would exit 0, and the old hub would call the restart off -- and a
+    # --detach launch's child, whose launch bound the port for it: what
+    # answers there now is itself.  Each serves the port it was started for
+    # (below).
+    sock: _socket.socket | None = None
     hub = None
-    if (not config.standalone
-            and not config.take_over
-            and not detach_child
-            and config.resume != _PICKER_SENTINEL
-            and config.port != 0            # a port the system picks: no hub there
-            and (hub := _hub_on(config.port, config.open_browser))):
-        if _join_hub(config, join_account, hub):
-            # The hub could not open the session, and has said why: its port
-            # is busy, for _port_for_launch to refuse or move off, asking it
-            # no more.
-            _file_log(logging.WARNING, "launch: the hub on port %d could not open "
-                      "the session", config.port)
-        else:
-            hub = None      # no answer came: waited for, as a hub starting is
+    if not config.take_over and not detach_child:
+        try:
+            sock, actual = _bind_port("0.0.0.0", config.port)
+            config = dataclasses.replace(config, port=actual)
+        except PortUnavailable:
+            if config.port == 0:
+                raise
+        if (sock is None
+                and not config.standalone
+                and config.resume != _PICKER_SENTINEL
+                and (hub := _hub_on(config.port, config.open_browser))):
+            if _join_hub(config, join_account, hub):
+                # The hub could not open the session, and has said why: its
+                # port is busy, for _port_for_launch to refuse or move off,
+                # asking it no more.
+                _file_log(logging.WARNING, "launch: the hub on port %d could not "
+                          "open the session", config.port)
+            else:
+                hub = None  # no answer came: waited for, as a hub starting is
 
     # A server of this launch's own opens the session the hub would have, and
     # under this launch's name, so the hub's refusal to rename a session the
@@ -12928,18 +12945,20 @@ def main() -> None:
     elif not config.skip_auto_login:
         _ensure_logged_in(block=False, api_key=config.api_key)
 
-    # Bind the socket ourselves so we know the actual port before
-    # uvicorn starts (needed for --open and the startup message) -- or, in a
-    # --detach launch, before its headless child starts, which is handed it.
-    # A restart child (--take-over) and a --detach launch's child serve the
-    # sockets they were handed, so the port is never free for another
-    # program to take (_take_handed_sockets) -- a restart's once the old hub
-    # has stopped accepting (_TakeOver), or, the old hub being of before the
-    # hand-over, once it has exited; failing that, a restart child of such a
-    # hub retries the same port while it finishes exiting, so the browser
-    # can reload in place, and a --detach launch's child binds that port
-    # again or stops.  A restart child has pre-flighted already, before
-    # anything slow (see after the log setup).
+    # The socket this server serves, bound by this process before uvicorn
+    # starts, so the actual port is known for --open and the startup message
+    # -- or, in a --detach launch, before its headless child starts, which is
+    # handed it.  A launch that starts a hub bound its port above, or found
+    # it held, and here waits for it, refuses it or moves off it
+    # (_port_for_launch).  A restart child (--take-over) and a --detach
+    # launch's child serve the sockets they were handed, so the port is
+    # never free for another program to take (_take_handed_sockets) -- a
+    # restart's once the old hub has stopped accepting (_TakeOver), or, the
+    # old hub being of before the hand-over, once it has exited; failing
+    # that, a restart child of such a hub retries the same port while it
+    # finishes exiting, so the browser can reload in place, and a --detach
+    # launch's child binds that port again or stops.  A restart child has
+    # pre-flighted already, before anything slow (see after the log setup).
     handed = (_take_handed_sockets(handed_to_me, config.port)
               if handed_to_me and _takeover is None else None)
     if _takeover is not None:
@@ -12966,8 +12985,8 @@ def main() -> None:
                 f"a restart, is {busy}, so it does not start: a restart never moves "
                 "the hub to another port, where nobody who reaches it by this one "
                 "would find it.", dialog=False, code=1)
-    else:
-        # Busy: joined, refused or moved (_port_for_launch).
+    elif sock is None:
+        # Held at the launch's bind: joined, refused or moved (_port_for_launch).
         sock, config = _port_for_launch(config, hub, join_account)
     actual_port = config.port
 

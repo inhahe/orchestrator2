@@ -623,7 +623,7 @@ def test_a_launch_says_a_hub_of_another_namespace_once_and_waits_on_it_not(
 
     def bind(host, port, **kw):
         binds.append(port)
-        if len(binds) > 1:
+        if port == 0:
             raise _Served()
         raise server.PortUnavailable(port, OSError(10048, "made up: held"))
 
@@ -633,7 +633,7 @@ def test_a_launch_says_a_hub_of_another_namespace_once_and_waits_on_it_not(
     with pytest.raises(_Served):
         server.main()
     assert time.monotonic() - started < 2.0, "it waited on that hub"
-    assert binds == [8420, 0]
+    assert binds == [8420, 8420, 0]         # main's, the wait's first, the move
     assert capsys.readouterr().out.count("A different orchestrator2 (wsl:Made-up)") == 1
     assert len([h for h, _ in seen if h.get("x-orch2-local-challenge")]) == 1
 

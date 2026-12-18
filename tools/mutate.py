@@ -84,12 +84,14 @@ Targets:
              keeps Restart from a second; one called off, and why, till
              a lobby dismisses it for all; nothing from a hub of before
   busy-port/ server.py, config.py x tests/test_busy_port.py    (pytest)
-   busy-     a launch whose port is busy joins the user's hub there,
-   port-     refuses to start (external access, --trust-tailscale,
-   config    --port given) naming what holds it, or moves -- binding it
-             if it is let go meanwhile, and asking a hub that could not
-             open the session no more; --port 0 is a port the system
-             picks
+   busy-     a launch binds its port first, and serves that socket,
+   port-     looking for no hub on a port it could bind; one whose port
+   config    is busy joins the user's hub there, refuses to start
+             (external access, --trust-tailscale, --port given) naming
+             what holds it, or moves -- binding it if it is let go
+             meanwhile, before any look at it, and asking a hub that
+             could not open the session no more; --port 0 is a port the
+             system picks
   file-      file_replace.py, session.py, record_store.py,
    replace/  copy_session.py, copy_session_tui.py x test_file_replace.py;
    session/  the repair tool x test_repair_session_jsonl.py
@@ -8887,8 +8889,8 @@ MOVEWHOLE_SERVER_MUTATIONS = [
      "        if True:\n"),
 
     ("a copy that never comes up is waited for forever",
-     "        if time.monotonic() >= deadline:\n",
-     "        if False:\n"),
+     "        if time.monotonic() >= deadline:\n            return (f\"the copy had not started",
+     "        if False:\n            return (f\"the copy had not started"),
 
     ("a copy that gave up is waited for",
      "        if not st.connecting:\n            return \"the copy did not start\"\n",
@@ -13486,10 +13488,10 @@ PROXY_SERVER_MUTATIONS = [
      "    def __bool__(self) -> bool:\n        return False\n",
      "    def __bool__(self) -> bool:\n        return True\n"),
     ("the launch waits on a hub of another namespace found at the first look, saying it again",
-     "    if looked and hub is None:\n",
-     "    if looked and not hub:\n"),
+     "(_JOIN_WAIT if looked and hub is None else 0.0)",
+     "(_JOIN_WAIT if looked and not hub else 0.0)"),
     ("the launch waits on a hub of another namespace found while it waits",
-     "            elif hub is OTHER_NAMESPACE:\n                break\n",
+     "        elif hub is OTHER_NAMESPACE:\n            break\n",
      ""),
     ("a launch's request met by what is no hub now is taken for the hub's answer",
      "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
@@ -14282,8 +14284,8 @@ DETACH_IDENTITY_MUTATIONS = [
      "        _announce_joined(cfg.port, rid, cfg.open_browser, hub)\n",
      "        _announce_joined(cfg.port, rid, cfg.open_browser, {})\n"),
     ("a launch that joins once the port is found held joins no hub",
-     "            if hub:\n                if _join_hub(cfg, join_account, hub):\n                    break\n",
-     "            if hub:\n                break\n"),
+     "        if hub:\n            if _join_hub(cfg, join_account, hub):\n                break\n",
+     "        if hub:\n            break\n"),
     ("a --detach launch opens localhost, whatever its child says",
      "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
      "        url = f\"http://localhost:{actual_port}\"\n"),
@@ -14332,9 +14334,9 @@ DETACH_IDENTITY_MUTATIONS = [
     ("a --detach launch whose port is held does not wait for the hub there",
      "    looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL\n",
      "    looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL and not cfg.detach\n"),
-    ("a --detach launch's child asks for a hub on the port its launch bound",
-     "            and not detach_child\n",
-     ""),
+    ("a --detach launch's child binds its port again, and asks for a hub there",
+     "    if not config.take_over and not detach_child:\n",
+     "    if not config.take_over:\n"),
     ("a --detach launch's child does not serve what it was handed",
      "    handed_to_me = handed_over if config.take_over or detach_child else None\n",
      "    handed_to_me = handed_over if config.take_over else None\n"),
@@ -14730,24 +14732,39 @@ BUSY_PORT_MUTATIONS = [
      "    looked = (not cfg.standalone and cfg.resume != _PICKER_SENTINEL\n"
      "              and not _launch_keeps_its_port(cfg))\n"),
     ("a port let go while the launch waits is not bound, but refused or moved off",
-     "            with contextlib.suppress(PortUnavailable):\n"
-     "                sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
-     "                return sock, cfg\n"
-     "            time.sleep(0.5)\n",
-     "            time.sleep(0.5)\n"),
+     "        with contextlib.suppress(PortUnavailable):\n"
+     "            sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
+     "            return sock, cfg\n"
+     "        if time.monotonic() >= deadline:\n",
+     "        if time.monotonic() >= deadline:\n"),
+    # Each look follows a bind that found the port held: a port let go is
+    # taken with no look at it, which Windows takes a second over.
+    ("a port let go while the launch waits is looked at before it is bound",
+     "        with contextlib.suppress(PortUnavailable):\n"
+     "            sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
+     "            return sock, cfg\n"
+     "        if time.monotonic() >= deadline:\n"
+     "            break\n"
+     "        hub = _hub_on(cfg.port, cfg.open_browser)\n",
+     "        if time.monotonic() >= deadline:\n"
+     "            break\n"
+     "        hub = _hub_on(cfg.port, cfg.open_browser)\n"
+     "        with contextlib.suppress(PortUnavailable):\n"
+     "            sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
+     "            return sock, cfg\n"),
     ("a hub that could not open the session is asked again as the launch waits",
-     "    if looked and hub is None:\n",
-     "    if looked:\n"),
+     "(_JOIN_WAIT if looked and hub is None else 0.0)",
+     "(_JOIN_WAIT if looked else 0.0)"),
     ("a hub found as the launch waits is asked again once it could not open the session",
-     "                if _join_hub(cfg, join_account, hub):\n                    break\n",
-     "                if _join_hub(cfg, join_account, hub):\n                    pass\n"),
+     "            if _join_hub(cfg, join_account, hub):\n                break\n",
+     "            if _join_hub(cfg, join_account, hub):\n                pass\n"),
     ("a launch whose hub could not open the session says it starts a server of its own",
-     "            _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
-     "                      \"the session\", config.port)\n",
-     "            print(\"Hub was running but couldn't open the session -- starting a \"\n"
-     "                  \"separate server.\")\n"
-     "            _file_log(logging.WARNING, \"launch: the hub on port %d could not open \"\n"
-     "                      \"the session\", config.port)\n"),
+     "                _file_log(logging.WARNING, \"launch: the hub on port %d could not \"\n"
+     "                          \"open the session\", config.port)\n",
+     "                print(\"Hub was running but couldn't open the session -- starting a \"\n"
+     "                      \"separate server.\")\n"
+     "                _file_log(logging.WARNING, \"launch: the hub on port %d could not \"\n"
+     "                          \"open the session\", config.port)\n"),
     # A join that got no answer is no hub's refusal: waited for, and asked again.
     ("a join that got no answer is taken for a hub that could not open the session",
      "    except JoinUnanswered:\n        return False\n",
@@ -14758,10 +14775,10 @@ BUSY_PORT_MUTATIONS = [
      "    except Exception as exc:\n        log.warning(\"hub session launch failed: %s\", exc)\n"
      "        return None\n"),
     ("a join with no answer at the first look is not waited for",
-     "        else:\n            hub = None      # no answer came: waited for, as a hub starting is\n",
+     "            else:\n                hub = None  # no answer came: waited for, as a hub starting is\n",
      ""),
     ("a hub that never answered the launch is said as one that could not open the session",
-     "                hub = None              # no answer: not one that could not open it\n",
+     "            hub = None                  # no answer: not one that could not open it\n",
      ""),
     ("the refusal does not say what holds the port",
      "        _stop_launch(f\"Port {cfg.port} is {busy}, so orchestrator2 does not start: \"\n",
@@ -14775,13 +14792,24 @@ BUSY_PORT_MUTATIONS = [
     ("a move does not say what held the port",
      "    print(f\"Port {cfg.port} is {busy}, so orchestrator2 starts on port {actual} instead.\")\n",
      "    print(f\"Port {cfg.port} is busy, so orchestrator2 starts on port {actual} instead.\")\n"),
-    ("--port 0 is taken for a port to keep, and served as port 0",
-     "    if cfg.port == 0:\n        sock, actual = _bind_port(\"0.0.0.0\", 0)\n"
-     "        return sock, dataclasses.replace(cfg, port=actual)\n",
+    ("--port 0 is served as port 0, not the port the system picked",
+     "            config = dataclasses.replace(config, port=actual)\n",
      ""),
-    ("a launch on --port 0 looks for a hub on port 0",
-     "            and config.port != 0            # a port the system picks: no hub there\n",
-     ""),
+    ("a --port 0 the system has none to give for is waited on as a port held",
+     "            if config.port == 0:\n                raise\n",
+     "            pass\n"),
+    # A launch binds its port before anything else: bound, there is no hub
+    # to look for, and that socket is the one served.
+    ("the launch looks for a hub before it binds its port, and binds it after (the bug)",
+     "            sock, actual = _bind_port(\"0.0.0.0\", config.port)\n"
+     "            config = dataclasses.replace(config, port=actual)\n",
+     "            pass\n"),
+    ("the launch binds its port again to serve, beside the socket it bound first",
+     "    elif sock is None:\n        # Held at the launch's bind",
+     "    else:\n        # Held at the launch's bind"),
+    ("a restart's replacement binds its port as a launch does, and looks for a hub there",
+     "    if not config.take_over and not detach_child:\n",
+     "    if not detach_child:\n"),
     ("a restart's replacement whose port is held is taken for a launch",
      "    elif config.take_over or detach_child:\n",
      "    elif detach_child:\n"),

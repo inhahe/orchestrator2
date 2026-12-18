@@ -180,8 +180,9 @@ check inside that window kept it up.
 
 ### Central-hub reuse
 
-A launch probes `/api/whoami`. If a hub for the **same account
-(`CLAUDE_CONFIG_DIR`) and port** is already up, it POSTs `/api/session/launch`
+A launch binds its port first (below, "A launch binds its port before it
+looks"); only a port it finds held is asked `/api/whoami`. If a hub for the **same account
+(`CLAUDE_CONFIG_DIR`) and port** is already up there, it POSTs `/api/session/launch`
 instead of starting a second server. It prints the session's address,
 `/?rid=<rid>`, and opens it in the browser if `--open` was given.
 `--standalone` opts out. If 8420 is held by something that isn't such a hub, it
@@ -200,12 +201,13 @@ the port was held, which is how a restart's replacement could end up on a
 port nobody knew -- and raises `PortUnavailable`; each caller says what then.
 A launch that starts a hub (not a restart's replacement nor a `--detach`
 child, which serve the port they were started for and stop if it is held,
-`main`) first waits up to `_JOIN_WAIT` for a hub of the user's to come up
-there and joins it (one still in its splash at the first look), unless
-`--standalone` or the browser picker -- and binds the port again at each
-look that finds nothing, so that a holder that lets it go meanwhile (a hub
-just stopped, still exiting) leaves it to this launch rather than have it
-refused or moved off as held by nothing (Fable review). It waits only while
+`main`) and finds its port held first waits up to `_JOIN_WAIT` for a hub of
+the user's to come up there and joins it (one still in its splash at the
+first look), unless `--standalone` or the browser picker -- and binds the
+port again before each look, so that a holder that lets it go meanwhile (a
+hub just stopped, still exiting) leaves it to this launch rather than have
+it refused or moved off as held by nothing (Fable review), and with no
+look at the port once it is free, which Windows takes a second over (below). It waits only while
 nothing has answered: a hub of the user's that answers and cannot open the
 session -- it says why, `_launch_into_hub` -- is asked once, at the first
 look or while waiting, and the launch goes on as below (it used to ask it
@@ -243,11 +245,44 @@ same. Any other launch -- on this machine, opening the browser wherever it
 serves -- starts on a port the system picks and says so, on the console and
 in the `--log-file`, with what held its port. A `--detach` launch does all
 this itself before starting its child (§10a). **`--port 0`** is a port the
-system picks: no port is busy and no hub is looked for (the look before the
-bind is skipped too, since nothing answers on port 0), and the Config takes
-the port given, which a restart and a `--detach` child are then handed.
+system picks: no port is busy and no hub is looked for, and the Config takes
+the port given, which a restart and a `--detach` child are then handed; a
+system with no port to give fails the launch at once (`PortUnavailable`,
+uncaught as before), as nothing will come up on "port 0" to join or let go.
 Tests: `tests/test_busy_port.py`; mutation targets `busy-port`,
 `busy-port-config`.
+
+**A launch binds its port before it looks** (`main`, 2026-12-18). The
+look (`_probe_hub`) begins with a plain `connect` to `127.0.0.1`, timed
+out at 1 s, to tell a port nothing listens on from one a hub's busy event
+loop is slow to answer on. But Windows refuses a loopback connect to a
+port nothing listens on only after retrying the SYN, about 2 s (measured
+2.03 s, build 26300), so the look took its whole second on every launch
+that found no hub -- every one that started a hub, the first of the day
+among them. Now a launch that starts a hub binds its port first, as
+`_bind_port` binds (`SO_EXCLUSIVEADDRUSE`, listening at once). Bound,
+nothing holds the port, so there is no hub to join and nothing is looked
+for: from `main()`'s start to serving, a launch on a free port took
+~1010 ms and now under 1 ms (stood-in serving, the real bind and look;
+`tests/test_busy_port.py` measures it). The socket is kept and is the one
+served -- or handed to a `--detach` launch's child -- never let go of for a
+second bind another program could beat. Only a port found held is looked
+at, joined, waited on, refused or moved off (`_port_for_launch`, which no
+longer binds first itself). A bind fails only for something holding the
+port: a server-side TIME_WAIT of a hub just gone does not make a
+`SO_EXCLUSIVEADDRUSE` bind fail (checked on build 26300). Since the port
+is held from that bind, it is held through everything the launch does
+before serving -- the session check under its name, the sign-in a
+`--detach` launch waits for (up to 5 min, when not signed in), the
+dependency pre-flight -- and a launch started meanwhile finds it held and
+waits for this hub to come up, as for one in its splash (up to
+`_JOIN_WAIT`, then refusing or moving as for any busy port). A restart's
+replacement and a `--detach` child neither bind early nor look. The
+suite binds the default port nowhere, IPv4 or `[::1]`, not even to see
+whether it is free (`tests/conftest.py`, `_no_bind_of_the_default_port`),
+as a launch test that reached the real bind would take the developer's own
+hub's port, or, with that hub up, be refused and go down the busy path
+unseen. Mutation targets `busy-port`, `detach-identity`, `proxy-server`.
 
 **The port is the hub's identity, which is how you get a second one.** Since
 the probe targets `config.port`, `--standalone --port N` starts an independent
@@ -8555,7 +8590,10 @@ tells its old hub), and none starts with another's restart notice
 (`_no_restart_notice`). Nor does a test leave a file's lane working
 (`_file_lanes_settled`, §3 `file_replace.py`): what it asked on an event loop
 is made before the next test starts, and a removal that failed for good is
-not taken for made by the next.
+not taken for made by the next. Nor does a test bind the default port, the
+developer's own hub's, on IPv4 or `[::1]` (`_no_bind_of_the_default_port`,
+§4 "A launch binds its port before it looks"): a test of a launch on that
+port stands in a bind of its own.
 
 Run with the interpreter that has the SDK installed.  **Use the C: one**:
 D: is a spinning disk and C: is NVMe, so the same suite takes ~4 min there
@@ -8686,8 +8724,9 @@ closed and the temp file removed (until 2026-12-18 it ended in a traceback
 and left the file, empty, in `%TEMP%`).
 
 **The port is the child's from the parent's bind on.** The parent binds the
-port as any launch that serves does (`_port_for_launch`, §4) -- riding out
-one held, joining the hub that comes up there (another launch's, still in
+port as any launch that serves does, before anything else (`main`, §4) -- and
+holds it from then on, through the sign-in it waits for -- riding out
+one held (`_port_for_launch`), joining the hub that comes up there (another launch's, still in
 its splash) or, after `_JOIN_WAIT`, refusing to start where the port must be
 kept (external access, `--trust-tailscale`, `--port` given), else taking a
 port the system picks, said on the console and in the `--log-file`

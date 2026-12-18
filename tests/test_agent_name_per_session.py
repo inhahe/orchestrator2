@@ -532,9 +532,10 @@ class _FellThrough(Exception):
 
 
 def _launch(monkeypatch, tmp_path, argv, *, hub, title=None):
-    """Run main() on *argv* with a hub that answers *hub* (None: no hub),
-    stopping wherever it would start a server of its own.  Every session's
-    title on disk is *title*."""
+    """Run main() on *argv* with a hub that answers *hub* (None: no hub,
+    and the port is bound -- made up), stopping wherever it would start a
+    server of its own: its sign-in, or its bind once the port was found
+    held.  Every session's title on disk is *title*."""
     log = tmp_path / "launch-error.log"
     monkeypatch.setattr(server, "read_human_title",
                         lambda sid, config_dir=None: title)
@@ -556,8 +557,18 @@ def _launch(monkeypatch, tmp_path, argv, *, hub, title=None):
     def fell_through(*a, **kw):
         raise _FellThrough()
 
+    binds = []
+
+    def bind(host, port, **kw):
+        binds.append(port)
+        if len(binds) > 1:
+            fell_through()
+        if hub is not None:                 # the hub's
+            raise server.PortUnavailable(port, OSError(10048, "made up: held"))
+        return types.SimpleNamespace(close=lambda: None), port
+
     monkeypatch.setattr(server, "_ensure_logged_in", fell_through)
-    monkeypatch.setattr(server, "_bind_port", fell_through)
+    monkeypatch.setattr(server, "_bind_port", bind)
     with pytest.raises((SystemExit, _FellThrough)) as ei:
         server.main()
     return ei.value, log

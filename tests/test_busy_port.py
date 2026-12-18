@@ -54,26 +54,32 @@ def _held(*ports):
 
 
 def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
-            looks=True, first_look=False, opens="s7", asked=None, requests=None):
+            looks=True, first_look=False, opens="s7", asked=None, requests=None,
+            looked=None, probe=None, served=None):
     """Run main() on *argv*, its binds by *bind* (None: the real one), what
     holds a port named *holder* (None: the real lookup), and a hub of the
     user's that answers on its port from the second look on if *hub* (from
     the first with *first_look*) -- looking for one failing the test unless
-    *looks* -- and opens the session as *opens* (None: it cannot), each
-    launch into it put in the list *asked* -- or, with *requests*, answers
-    each launch's request to it (_hub_urlopen) as the next of them does: an
-    exception raised, or what it answers.  Time is made up: each of the
-    launch's waits is as long as it asks.  (How it ended: the SystemExit, or
-    _Served.)"""
+    *looks*, each port looked at put in the list *looked* -- and opens the
+    session as *opens* (None: it cannot), each launch into it put in the
+    list *asked* -- or, with *requests*, answers each launch's request to it
+    (_hub_urlopen) as the next of them does: an exception raised, or what it
+    answers.  With *probe*, that looks instead (the real _probe_hub, say).
+    Time is made up: each of the launch's waits is as long as it asks.
+    With *served*, the launch goes on to the sockets it serves, the first of
+    them -- its port's -- put in that list.  (How it ended: the SystemExit,
+    or _Served.)"""
     monkeypatch.setattr(server, "config", None)
     cfg = parse_args(["--cwd", str(tmp_path), "--no-continue", "--skip-auto-login", *argv])
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
-    seen = []
+    seen = [] if looked is None else looked
 
     def look(port):
         if not looks:
             pytest.fail(f"looked for a hub on port {port}")
         seen.append(port)
+        if probe is not None:
+            return probe(port)
         return hub if first_look or len(seen) > 1 else None
 
     def launch(port, **kw):
@@ -107,11 +113,40 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
     def serve():
         raise _Served()
 
+    def sockets(port, four, *args, **kwargs):
+        served.append(four)
+        raise _Served()
+
     monkeypatch.setattr(server, "_require_dependencies", lambda **kw: None)
-    monkeypatch.setattr(server, "_prepare_agent_comms_env", serve)
+    if served is None:
+        monkeypatch.setattr(server, "_prepare_agent_comms_env", serve)
+    else:
+        monkeypatch.setattr(server, "_prepare_agent_comms_env", lambda: None)
+        monkeypatch.setattr(server, "_the_ports_sockets", sockets)
     with pytest.raises((SystemExit, _Served)) as ei:
         server.main()
     return ei.value
+
+
+def _bound_here(bound):
+    """A _bind_port that binds for real, on 127.0.0.1 -- this machine's
+    alone: no firewall asks -- each (socket, port) it made put in the list
+    *bound*, for the test to close."""
+    real = server._bind_port
+
+    def bind(host, port, wait_secs=0.0):
+        got = real("127.0.0.1", port, wait_secs)
+        bound.append(got)
+        return got
+
+    return bind
+
+
+def _free_port():
+    """A port nothing on this machine listens on, as far as it knows now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
 
 
 @pytest.mark.parametrize("flags,why", [
@@ -221,9 +256,10 @@ def test_a_port_let_go_while_the_launch_waits_is_bound(monkeypatch, tmp_path, ca
     """A hub just stopped, still exiting, holds the port at the first bind
     and lets it go while the launch waits for a hub there: the launch binds
     it then, rather than wait out the half-minute and refuse it (or move)
-    as held by nothing."""
+    as held by nothing -- with no look at it once it is free, which Windows
+    takes a second over: each look follows a bind that found it held."""
     port = 8431 if flags else DEFAULT_PORT
-    tries = []
+    tries, looked = [], []
 
     def bind(host, wanted, wait_secs=0.0):
         tries.append(wanted)
@@ -231,9 +267,10 @@ def test_a_port_let_go_while_the_launch_waits_is_bound(monkeypatch, tmp_path, ca
             raise server.PortUnavailable(wanted, OSError(10048, "made up: still exiting"))
         return types.SimpleNamespace(close=lambda: None), wanted
 
-    ended = _launch(monkeypatch, tmp_path, flags, bind=bind)
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind, looked=looked)
     assert isinstance(ended, _Served), ended
     assert tries == [port] * 4 and server.config.port == port
+    assert looked == [port] * 3, "looked at the port let go"
     assert "busy" not in capsys.readouterr().out
 
 
@@ -311,16 +348,10 @@ def test_a_hub_that_never_answers_the_join_is_not_said_to_have_refused_it(monkey
 def test_port_0_is_a_port_the_system_picks(monkeypatch, tmp_path, capsys, flags):
     """No port is busy, and no hub is looked for on "port 0": the launch
     serves the port the system gave, and says nothing of a busy one."""
-    real, bound = server._bind_port, []
-
-    def bind(host, port, wait_secs=0.0):
-        got = real("127.0.0.1", port, wait_secs)    # this machine's alone: no firewall asks
-        bound.append(got)
-        return got
-
+    bound = []
     try:
-        ended = _launch(monkeypatch, tmp_path, ["--port", "0", *flags], bind=bind,
-                        looks=False)
+        ended = _launch(monkeypatch, tmp_path, ["--port", "0", *flags],
+                        bind=_bound_here(bound), looks=False)
     finally:
         for sock, _port in bound:
             sock.close()
@@ -328,6 +359,57 @@ def test_port_0_is_a_port_the_system_picks(monkeypatch, tmp_path, capsys, flags)
     assert isinstance(ended, _Served)
     assert [port for _sock, port in bound] == [server.config.port] and server.config.port
     assert "busy" not in out
+
+
+def test_a_port_0_the_system_has_none_to_give_is_not_waited_on(monkeypatch, tmp_path):
+    """No port to pick: nothing will come up on "port 0" to join, nor let
+    it go -- the launch fails at once, looking for no hub there."""
+    bind, asked = _held(0)
+    with pytest.raises(server.PortUnavailable):
+        _launch(monkeypatch, tmp_path, ["--port", "0"], bind=bind, looks=False)
+    assert asked == [0]
+
+
+# ---------------------------------------------------------------------------
+# A free port
+# ---------------------------------------------------------------------------
+
+def test_a_launch_on_a_free_port_serves_the_socket_it_bound_first(monkeypatch, tmp_path):
+    """For real: the launch binds its port before anything else.  Bound, the
+    port is free, so no hub is there to look for; and that socket is the one
+    served, kept from the bind on -- never let go of for a second bind,
+    which another program could beat to the port."""
+    bound, served = [], []
+    port = _free_port()
+    try:
+        ended = _launch(monkeypatch, tmp_path, ["--port", str(port)],
+                        bind=_bound_here(bound), looks=False, served=served)
+    finally:
+        for sock, _port in bound:
+            sock.close()
+    assert isinstance(ended, _Served), ended
+    assert [p for _sock, p in bound] == [port] and server.config.port == port
+    assert served == [bound[0][0]], "it served another socket than the one it bound"
+
+
+def test_a_launch_on_a_free_port_does_not_wait_on_a_look(monkeypatch, tmp_path):
+    """For real, with the real look: it took its whole second on every
+    launch that started a hub, as Windows refuses a connect to a port
+    nothing listens on only after about 2 s (on Linux at once, where the
+    test above tells the look apart).  The bind tells a free port at once,
+    so the launch serves well within that second."""
+    bound = []
+    port = _free_port()
+    started = time.perf_counter()
+    try:
+        ended = _launch(monkeypatch, tmp_path, ["--port", str(port)],
+                        bind=_bound_here(bound), probe=server._probe_hub)
+    finally:
+        took = time.perf_counter() - started
+        for sock, _port in bound:
+            sock.close()
+    assert isinstance(ended, _Served), ended
+    assert took < 1.0, f"the launch took {took:.2f} s to serve"
 
 
 def test_a_detach_launch_given_port_0_hands_its_child_the_port_picked(monkeypatch, tmp_path):

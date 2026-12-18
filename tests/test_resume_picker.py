@@ -68,6 +68,7 @@ def _launch(monkeypatch, tmp_path, picked, argv=("--resume", "--detach"),
     def went_on(*_a, **_k):
         raise _WentOn()
 
+    monkeypatch.setattr(server, "_bind_port", went_on)
     monkeypatch.setattr(server, "_probe_hub", went_on)
     monkeypatch.setattr(server, "_ensure_logged_in", went_on)
     with pytest.raises((SystemExit, _WentOn)) as ei:

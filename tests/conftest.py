@@ -188,6 +188,37 @@ def _no_real_hub(monkeypatch):
     monkeypatch.setattr(server, "_local_connection", no_hub)
 
 
+@pytest.fixture(autouse=True)
+def _no_bind_of_the_default_port(monkeypatch):
+    """No test binds the default port -- the developer's own hub's, 8420 --
+    on IPv4 or ``[::1]``, not even to see whether it is free: a launch binds
+    its port before it looks for a hub there (server.main), and one a test
+    let do so would take the port from that hub's next start, or, with the
+    hub up, be refused and go down the busy port's path unseen.  A test of a
+    launch on that port stands in a bind of its own; the rest are given a
+    port of the system's."""
+    server = sys.modules.get("server")
+    if server is None:
+        return
+    from config import DEFAULT_PORT
+    real_bind, real_six = server._bind_port, server._bind_loopback_v6
+
+    def refused(port):
+        if port == DEFAULT_PORT:
+            pytest.fail(f"a test bound port {port}, the developer's own hub's")
+
+    def bind(host, port, *args, **kwargs):
+        refused(port)
+        return real_bind(host, port, *args, **kwargs)
+
+    def six(port, *args, **kwargs):
+        refused(port)
+        return real_six(port, *args, **kwargs)
+
+    monkeypatch.setattr(server, "_bind_port", bind)
+    monkeypatch.setattr(server, "_bind_loopback_v6", six)
+
+
 _SUITE_ACCOUNT = os.environ.get("CLAUDE_CONFIG_DIR")
 
 

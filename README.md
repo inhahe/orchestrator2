@@ -68,6 +68,9 @@ The server is a **central hub**: the first launch starts it on port 8420, and
 every later launch from another directory *joins that hub* as a new session
 rather than starting a second server. The launch opens a browser tab attached
 to its own session, and all tabs viewing the same session stay in live sync.
+A launch takes its port before anything else: when it can, no hub is running
+there, so it starts one at once, holding the port from that moment; only a
+port already held is asked whether a hub of yours is on it.
 
 ```
 C:\project-a> orch

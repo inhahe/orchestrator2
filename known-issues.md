@@ -66,27 +66,76 @@ makes; a mutant that no longer compiled) were handled in `27b1ad4`, whose
 targets then caught 76/76. restart-handover's one re-anchored mutant was
 checked alone (caught). Full suite: 3858 passed, 3 skipped.
 
-## A launch with no hub to join waits a second on Windows before it starts one — OPEN (found 2026-12-18)
+## A launch with no hub to join waited a second on Windows before it started one — FIXED (2026-12-18)
 
 `_probe_hub` first checks whether anything listens on the port with a
 plain `connect` to `127.0.0.1`, timed out at 1 s, on the belief that a
 closed port refuses at once. On Windows it does not: a connect to a
 loopback port nothing listens on is refused only after the SYN has been
-retried, about 2 s (measured 2.03 s, build 26300), so the check always
-takes its whole 1 s timeout there -- every launch that finds no hub (the
-first of the day, a `--standalone` one excepted) starts a second late,
-and so does every test whose probe meets a closed port. The 2 s is
-Windows' retry after the RST; `TCP_MAXRTMS` (socket option 14) cuts it to
-0.5 s, and `SIO_TCP_INITIAL_RTO` with no SYN retransmissions (`WSAIoctl`,
-which Python's `socket.ioctl` does not offer) to nothing. Found by the
-Opus `max` review of `d6364fe..e2e3bbc` as a cost of the busy port's wait,
-which probes before it binds. **Fix:** try a bind of the port first, as
-`_bind_port` does (`SO_EXCLUSIVEADDRUSE`): one that succeeds means nothing
-listens there, and the probe answers None at once (the bind let go); one
-that fails -- a listener, or connections of a hub just gone still in
-TIME_WAIT -- goes on to the connect as now. Mind the suite: tests probe
-port 8420, the developer's own hub's, which no test may bind even to
-look, so they must be given another port or the bind stood in first.
+retried, about 2 s (measured 2.03 s, build 26300), so the check took its
+whole 1 s timeout there, and every launch that found no hub -- every one
+that started a hub but a `--standalone` one -- started a second late.
+(`TCP_MAXRTMS`, socket option 14, cuts the 2 s to 0.5 s, and
+`SIO_TCP_INITIAL_RTO` with no SYN retransmissions, through `WSAIoctl`,
+which Python's `socket.ioctl` does not offer, to nothing.) Found by the
+Opus `max` review of `d6364fe..e2e3bbc`.
+
+**Fixed** by binding first rather than looking first, and keeping what
+the bind gave: a launch that starts a hub binds its port before anything
+else (`main`). Bound, nothing holds the port, so no hub is looked for, and
+that socket is the one served -- or handed to a `--detach` launch's child
+-- never let go of for a second bind another program could beat. Held, the
+launch looks for a hub there, joins it, waits on the port, refuses it or
+moves off it as before (`_port_for_launch`, which now binds again *before*
+each look of its wait, so that a port let go is taken with no look at it
+either). `--port 0`'s pick is made by that first bind, and a system with
+none to give fails the launch at once, as before. From `main()`'s start to
+serving, a launch on a free port took 1001-1015 ms (five runs) and now
+under 1 ms (scratch measurement, serving stood in, the real bind and look).
+The proposed fix's other premise, that connections of a hub just gone in
+TIME_WAIT make the bind fail, did not hold: a `SO_EXCLUSIVEADDRUSE` bind
+succeeds beside a server-side TIME_WAIT on build 26300 (checked). The
+port is held from the first bind on: a launch started while a `--detach`
+launch waits for its sign-in (up to 5 min, when not signed in) finds it
+held, and waits for that hub as for one in its splash (half a minute,
+then it refuses or moves, as for any busy port).
+
+The rest that connects to a port, checked: `_probe_hub` is asked only
+after a bind found the port held. A peer's question
+(`_probe_hub_running`) goes to the port a peer hub was found listening on,
+so its connect is instant; a peer that has died since costs its 1 s
+(`_HUB_PROBE_TIMEOUT`), in an executor, then 30 s of backoff, as designed
+(design.md §8) -- a bind there would race that hub's restart or the
+user's next launch. A `--detach` launch's poll of its child
+(`_detached_child_serving`) asks the port it handed over, listening from
+its bind; only in the fallback where the sockets could not be handed over
+(logged as the port unguarded) does it meet a closed port until the child
+binds it, and wait up to its 2 s per poll -- a bind there would beat the
+child to its port, and the child would stop. A restart's replacement takes
+the old hub's sockets, and asks no free port. All left as they are.
+
+Tests (`tests/test_busy_port.py`): a launch on a free port, for real,
+binds it once, looks for no hub, and serves that socket; with the real
+look it serves in under the look's second (1.01 s with the fix undone);
+each look of the busy port's wait follows a bind that found the port
+held (one look more with the fix undone); a `--port 0` the system has no
+port for is not waited on. Each of the first three fails with the fix
+undone. `tests/conftest.py` (`_no_bind_of_the_default_port`) fails any
+test that binds port 8420, IPv4 or `[::1]`: the launch tests that reached
+the look on that port now stand in a bind that finds it held (none bound
+it before this change, checked with the guard on the old code).
+Mutation targets re-anchored (`busy-port`, `detach-identity`,
+`proxy-server`, and `movewhole-server`, whose `time.monotonic() >=
+deadline` anchor the new loop repeated). Four mutants are new: the look
+before the bind (the bug), a second bind beside the first, a restart's
+replacement binding and looking as a launch, and a look before each bind
+of the wait. Three are rewritten for the code that replaced theirs:
+`--port 0` served as 0, a `--port 0` with no port to give waited on, and
+a `--detach` child binding and looking. Sweep at idle priority: 229/229
+caught over `busy-port`, `busy-port-config`, `detach-identity`,
+`proxy-server`, `movewhole-server` and `launchresume-server`. Full suite:
+3861 passed, 3 skipped (baseline 3858 and 3, 411 s; now 427 s, both under
+the machine's video jobs).
 
 ## The restart's hand-over, reviewed a third time: eight holes, a join taken for a refusal, and the lobby's loose ends — FIXED (2026-12-18)
 
