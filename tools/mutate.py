@@ -13267,6 +13267,10 @@ SIGNIN_SERVER_MUTATIONS = [
     ("/sign-out-all closes every socket, the LAN's too",
      "    signed_out = [ws for ws in _ws_clients if _signed_out(ws)]\n",
      "    signed_out = list(_ws_clients)\n"),
+    ("a socket that registers after a sign-out stays open",
+     "    if _signed_out(ws):\n"
+     "        asyncio.get_running_loop().create_task(_close_signed_out(ws))\n",
+     ""),
     ("the key's generation is not counted: no socket is ever signed out",
      '        self.signin_generation = getattr(self, "signin_generation", 0) + 1\n',
      "        self.signin_generation = 1\n"),

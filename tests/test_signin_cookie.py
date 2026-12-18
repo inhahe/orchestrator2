@@ -504,6 +504,63 @@ def test_sign_out_all_closes_the_sockets_signed_in_browsers_hold(acct, monkeypat
     assert server._leaving_ws == {by_cookie, by_password}
 
 
+def test_the_hub_closes_a_socket_that_registers_after_a_sign_out(acct, monkeypatch):
+    """Through the real endpoint: a socket the middleware let in under the
+    old key, registering only after /sign-out-all looked, is closed there."""
+    from session_runtime import SessionRuntime
+    from state import init_state_from_config
+
+    app = _hub(monkeypatch)
+    old_scope = _socket_scope(app, _with(_signed_in(app)))
+    _sign_out_all()
+    cfg = parse_args([])
+    rt = SessionRuntime(config=cfg, state=init_state_from_config(cfg), rid="s-late")
+    monkeypatch.setattr(server, "runtimes", {rt.rid: rt})
+    monkeypatch.setattr(server, "_ws_runtime", {})
+    monkeypatch.setattr(server, "_ws_clients", set())
+    monkeypatch.setattr(server, "_leaving_ws", set())
+
+    async def light_attach(ws, r):
+        r.add_client(ws)
+        server._ws_runtime[ws] = r
+
+    async def nothing(*a, **k):
+        pass
+
+    monkeypatch.setattr(server, "_attach_ws", light_attach)
+    monkeypatch.setattr(server, "_push_session_list", nothing)
+    closed = []
+
+    class Late:
+        scope = old_scope
+        headers: dict = {}
+        query_params = {"rid": rt.rid}
+
+        async def accept(self):
+            pass
+
+        async def send_text(self, _t):
+            pass
+
+        async def send_json(self, _o):
+            pass
+
+        async def close(self, code=1000, reason=""):
+            closed.append(code)
+
+        async def receive_text(self):
+            await asyncio.sleep(0.6)        # open while the close comes
+            raise server.WebSocketDisconnect(1000)
+
+    async def go():
+        await server.websocket_endpoint(Late())
+        if rt.idle_timer is not None:
+            rt.idle_timer.cancel()
+
+    asyncio.run(go())
+    assert closed == [server.WS_CLOSE_SIGN_IN]
+
+
 def test_a_socket_let_in_under_the_old_key_is_signed_out_however_late(acct, monkeypatch):
     """One the middleware let in just before /sign-out-all, still on its way
     to the hub's list of sockets when the command looked: marked with the

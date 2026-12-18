@@ -4680,7 +4680,8 @@ def _signed_out(ws: Any) -> bool:
     hub has replaced since: the middleware marked it with the key's
     generation (SIGNED_IN_SCOPE_KEY).  A socket that signed in to nothing
     (the LAN's) is not."""
-    generation = ws.scope.get(SIGNED_IN_SCOPE_KEY)
+    # A socket the tests make has no ASGI scope: it signed in to nothing.
+    generation = (getattr(ws, "scope", None) or {}).get(SIGNED_IN_SCOPE_KEY)
     mw = _auth_middleware
     return (generation is not None and mw is not None
             and generation != mw.signin_generation)
