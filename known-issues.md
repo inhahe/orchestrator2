@@ -225,7 +225,7 @@ Opus review of that fix, every launch's: one whose stdout is redirected to
 a file or a pipe died the same way. design.md §10a;
 `tests/test_detach_identity.py`; mutation target `detach-identity`.
 
-## `--port 0` is taken for a busy port, and waits half a minute to join a hub on port 0 — OPEN (2026-12-18)
+## `--port 0` is taken for a busy port, and waits half a minute to join a hub on port 0 — FIXED: a port the system picks (2026-12-18)
 
 Found by the Fable review of the `--detach` hand-over. `main` takes a port
 `_bind_port` returns that differs from `config.port` for a busy one: with
@@ -238,6 +238,14 @@ system gave, and set `config.port` to it, without the join loop. Left to
 the task that makes a launch with an explicit `--port` refuse a busy port
 instead of moving (2026-12-18), which rewrites that block and must say what
 `--port 0` means there.
+
+Done there: `--port 0` is any free port, chosen by the system. No port is
+busy then, so `_port_for_launch` binds port 0 and takes the Config to the
+port given, with no join loop and no refusal (external access on or not),
+and `main` skips the look for a hub before the bind, since nothing answers
+on port 0. A restart and a `--detach` child are handed the port picked.
+design.md §4, "A busy port"; `tests/test_busy_port.py`; mutation target
+`busy-port`.
 
 ## On Linux a program could bind beside a hub's port until the hub listened — FIXED (2026-12-18)
 
@@ -5225,7 +5233,7 @@ All 11 mutations of these fixes are caught by the tests.
   launch response + the launcher's browser-open is the remaining piece.
 
 
-## A server that falls back to a random port is orphaned forever — OPEN (found 2026-08-28)
+## A server that falls back to a random port is orphaned forever — OPEN for a plain launch; a launch reached from elsewhere refuses instead (found 2026-08-28; 2026-12-18)
 
 Found while checking a user's control experiment ("I started a session from
 Windows, then tried WSL again, same problem"). It didn't test what it looked
@@ -5264,6 +5272,20 @@ like it tested, and this is why.
   launch does (entry above, "A --detach launch's child could end up on a
   port its launch never knew"); every hub that leaves a busy port says
   where it went in its `--log-file`. No later launch finds it all the same.
+- **Since 2026-12-18 a launch that would strand someone refuses instead.**
+  A hub on another port is useless to whoever reaches it from elsewhere:
+  they cannot see the new port, and it is in neither the router's port
+  forward nor the firewall's exception. So a launch with external access
+  on, with `--trust-tailscale`, or given `--port` refuses to start when its
+  port is busy and no hub of the user's there can be joined, exiting 1 and
+  naming what holds the port (`_port_for_launch`, `_port_holder`); and
+  `_bind_port` no longer picks a free port by itself, so nothing moves but
+  where a caller says so. A plain launch on this machine still moves -- it
+  opens the browser wherever it serves, and says where and why -- and that
+  hub is still found by no later launch: what is left of this entry, for
+  the hub record the "Proper fix" above describes. design.md §4, "A busy
+  port"; `tests/test_busy_port.py`; mutation targets `busy-port`,
+  `busy-port-config`.
 
 ## A WSL launch joined the Windows hub and got an invented `D:\mnt\d\…` cwd — FIXED (2026-08-28)
 

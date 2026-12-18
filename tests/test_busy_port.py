@@ -1,0 +1,297 @@
+"""A launch whose port is busy joins the user's hub there, refuses to start,
+or moves -- and ``--port 0`` is a port the system picks.
+
+A hub on another port strands whoever reaches it by its port from
+elsewhere: from outside, through a router's port forward and a firewall's
+exception, or over a tailnet -- they cannot see the new port, and it is in
+neither the forward nor the exception.  So a launch with external access
+on, with --trust-tailscale, or given --port refuses to start rather than
+move, naming what holds the port; a plain launch on this machine moves, and
+says so.  A hub of the user's there is joined, as ever, waited for while it
+starts.
+
+No test binds or asks the default port: where a launch takes it, the bind
+is made up.  The ports a test really binds are the system's picks.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import sys
+import time
+import types
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import server                                        # noqa: E402
+from config import DEFAULT_PORT, parse_args          # noqa: E402
+
+HOLDER = "made-up.exe (pid 99)"
+
+
+class _Served(Exception):
+    """main() went on to serve, on server.config.port."""
+
+
+def _held(*ports):
+    """A _bind_port for which *ports* are busy and any other is bound, the
+    system's pick (0) said to be 8555: (the bind, the ports it was asked)."""
+    asked = []
+
+    def bind(host, port, wait_secs=0.0):
+        asked.append(port)
+        if port in ports:
+            raise server.PortUnavailable(port, OSError(10048, "made up: held"))
+        return types.SimpleNamespace(close=lambda: None), port or 8555
+
+    return bind, asked
+
+
+def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
+            looks=True):
+    """Run main() on *argv*, its binds by *bind* (None: the real one), what
+    holds a port named *holder* (None: the real lookup), and a hub of the
+    user's that answers on its port from the second look on if *hub* --
+    looking for one failing the test unless *looks*.  Time is made up: each
+    of the launch's waits is as long as it asks.  (How it ended: the
+    SystemExit, or _Served.)"""
+    monkeypatch.setattr(server, "config", None)
+    cfg = parse_args(["--cwd", str(tmp_path), "--no-continue", "--skip-auto-login", *argv])
+    monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
+    seen = []
+
+    def look(port):
+        if not looks:
+            pytest.fail(f"looked for a hub on port {port}")
+        seen.append(port)
+        return hub if len(seen) > 1 else None
+
+    monkeypatch.setattr(server, "_probe_hub", look)
+    monkeypatch.setattr(server, "_launch_into_hub", lambda port, **kw: "s7")
+    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
+    monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
+    if bind is not None:
+        monkeypatch.setattr(server, "_bind_port", bind)
+    if holder is not None:
+        monkeypatch.setattr(server, "_port_holder", lambda port: holder)
+    clock = [0.0]
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+
+    def serve():
+        raise _Served()
+
+    monkeypatch.setattr(server, "_require_dependencies", lambda **kw: None)
+    monkeypatch.setattr(server, "_prepare_agent_comms_env", serve)
+    with pytest.raises((SystemExit, _Served)) as ei:
+        server.main()
+    return ei.value
+
+
+@pytest.mark.parametrize("flags,why", [
+    (["--external-access", "on"],
+     "external access is on, and whoever reaches this hub from outside -- through a "
+     "router's port forward and the firewall's exception -- comes to port 8420"),
+    (["--trust-tailscale"], "--trust-tailscale is on, and the tailnet's devices come "
+                            "to port 8420"),
+], ids=["external access", "tailscale"])
+def test_a_busy_port_refuses_a_launch_reached_from_elsewhere(monkeypatch, tmp_path, capsys,
+                                                             flags, why):
+    """The default port, not given: still the port whoever comes from
+    elsewhere comes to.  It waits for a hub of the user's there as any
+    launch does, then refuses, saying what holds the port, in its console
+    and in launch-error.log -- and moves nowhere."""
+    bind, asked = _held(DEFAULT_PORT)
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind)
+    err = capsys.readouterr().err
+    assert isinstance(ended, SystemExit) and ended.code == 1
+    assert asked == [DEFAULT_PORT], "it moved"
+    said = (f"Port 8420 is busy -- held by {HOLDER}, and no hub of yours there could be "
+            f"joined -- so orchestrator2 does not start: {why}")
+    assert said in err
+    assert said in (tmp_path / "launch-error.log").read_text(encoding="utf-8")
+    assert err.rstrip().endswith(
+        "or give another with --port (and move the port forward and the firewall's "
+        "exception to it)." if flags[0] == "--external-access" else
+        "or give another with --port.")
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["joining", "--standalone"])
+def test_a_busy_port_given_with_port_refuses_naming_what_holds_it(monkeypatch, tmp_path,
+                                                                  capsys, standalone):
+    """For real: this process holds the port, and the launch -- its bind and
+    its look at what holds the port both real -- names it."""
+    import psutil
+    held, port = server._bind_port("127.0.0.1", 0)
+    try:
+        ended = _launch(monkeypatch, tmp_path,
+                        ["--port", str(port)] + (["--standalone"] if standalone else []),
+                        holder=None)
+    finally:
+        held.close()
+    err = capsys.readouterr().err
+    assert isinstance(ended, SystemExit) and ended.code == 1
+    me = f"{psutil.Process().name()} (pid {os.getpid()})"
+    assert (f"Port {port} is busy -- held by {me}"
+            + ("" if standalone else ", and no hub of yours there could be joined")
+            + f" -- so orchestrator2 does not start: port {port} was given with --port, "
+            "and a hub on another is not where it was asked to be.") in err
+
+
+@pytest.mark.parametrize("standalone", [False, True], ids=["joining", "--standalone"])
+def test_a_plain_launch_moves_and_says_what_held_its_port(monkeypatch, tmp_path, capsys,
+                                                         standalone):
+    """Nobody reaches it from elsewhere, and it opens the browser wherever
+    it serves: it starts on a port the system picks, and says so."""
+    bind, asked = _held(DEFAULT_PORT)
+    ended = _launch(monkeypatch, tmp_path, ["--standalone"] if standalone else [],
+                    bind=bind)
+    assert isinstance(ended, _Served)
+    assert asked == [DEFAULT_PORT, 0] and server.config.port == 8555
+    assert (f"Port 8420 is busy (held by {HOLDER})"
+            + ("" if standalone else ", and no hub of yours there could be joined")
+            + ", so orchestrator2 starts on port 8555 instead.\n") in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [["--external-access", "on"], ["--port", "8431"]],
+                         ids=["external access", "--port"])
+def test_a_launch_that_keeps_its_port_still_joins_your_hub_there(monkeypatch, tmp_path,
+                                                                 capsys, flags):
+    """What holds the port is the user's own hub, still in its splash at the
+    first look: waited for and joined, as ever."""
+    bind, _asked = _held(DEFAULT_PORT, 8431)
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind,
+                    hub={"app": "orchestrator2", "browser_host": "127.0.0.1"})
+    port = server.config.port
+    assert isinstance(ended, SystemExit) and ended.code == 0
+    assert f"session s7 at http://127.0.0.1:{port}/?rid=s7" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("flags", [[], ["--external-access", "on"]],
+                         ids=["plain", "external access"])
+def test_port_0_is_a_port_the_system_picks(monkeypatch, tmp_path, capsys, flags):
+    """No port is busy, and no hub is looked for on "port 0": the launch
+    serves the port the system gave, and says nothing of a busy one."""
+    real, bound = server._bind_port, []
+
+    def bind(host, port, wait_secs=0.0):
+        got = real("127.0.0.1", port, wait_secs)    # this machine's alone: no firewall asks
+        bound.append(got)
+        return got
+
+    try:
+        ended = _launch(monkeypatch, tmp_path, ["--port", "0", *flags], bind=bind,
+                        looks=False)
+    finally:
+        for sock, _port in bound:
+            sock.close()
+    out = capsys.readouterr().out
+    assert isinstance(ended, _Served)
+    assert [port for _sock, port in bound] == [server.config.port] and server.config.port
+    assert "busy" not in out
+
+
+def test_a_detach_launch_given_port_0_hands_its_child_the_port_picked(monkeypatch, tmp_path):
+    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--port", "0"])
+    argv = server._detach_child_argv(["server.py", "--detach", "--port", "0"], cfg, 52123)
+    assert argv[argv.index("--port") + 1] == "52123" and argv.count("--port") == 1
+
+
+def test_a_restart_replacement_whose_port_is_held_stops_and_never_moves(monkeypatch,
+                                                                        tmp_path, capsys):
+    """Held after the old hub's exit, as long as it waits: it stops, saying
+    so, rather than serve a port nobody knows (until 2026-12-18 it took one
+    the system picked)."""
+    bind, asked = _held(8431)
+    monkeypatch.delenv(server.HANDED_SOCKETS_ENV, raising=False)
+    ended = _launch(monkeypatch, tmp_path, ["--wait-port", "--port", "8431"], bind=bind)
+    assert isinstance(ended, SystemExit) and ended.code == 1 and asked == [8431]
+    assert (f"Port 8431, which this server was started to take over in a restart, is "
+            f"held by {HOLDER}, so it does not start: a restart never moves the hub to "
+            "another port") in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# What holds a port
+# ---------------------------------------------------------------------------
+
+def test_what_holds_a_port_is_named_by_name_and_pid():
+    import psutil
+    held, port = server._bind_port("127.0.0.1", 0)
+    try:
+        said = server._port_holder(port)
+    finally:
+        held.close()
+    assert f"{psutil.Process().name()} (pid {os.getpid()})" == said
+
+
+def test_a_port_nothing_listens_on_is_said_so():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    assert server._port_holder(port) == "nothing this launch can see listening there"
+
+
+def test_a_listener_the_system_names_no_process_for_is_another_users(monkeypatch):
+    """Linux names only this user's processes, to a user not root."""
+    import psutil
+    conn = types.SimpleNamespace(status=psutil.CONN_LISTEN,
+                                 laddr=types.SimpleNamespace(port=8431), pid=None)
+    monkeypatch.setattr(psutil, "net_connections", lambda kind: [conn])
+    assert server._port_holder(8431) == "another user's program"
+
+
+def test_a_connection_on_the_port_is_not_what_holds_it(monkeypatch):
+    """One a browser made to a hub that has gone, say: only a listener holds
+    the port."""
+    import psutil
+    conn = types.SimpleNamespace(status=psutil.CONN_ESTABLISHED,
+                                 laddr=types.SimpleNamespace(port=8431), pid=4242)
+    monkeypatch.setattr(psutil, "net_connections", lambda kind: [conn])
+    assert server._port_holder(8431) == "nothing this launch can see listening there"
+
+
+def test_a_process_whose_name_is_not_to_be_read_is_named_by_pid(monkeypatch):
+    import psutil
+    conn = types.SimpleNamespace(status=psutil.CONN_LISTEN,
+                                 laddr=types.SimpleNamespace(port=8431), pid=4242)
+
+    def denied(pid):
+        raise psutil.AccessDenied(pid)
+
+    monkeypatch.setattr(psutil, "net_connections", lambda kind: [conn, conn])
+    monkeypatch.setattr(psutil, "Process", denied)
+    assert server._port_holder(8431) == "process 4242"
+
+
+def test_a_system_that_will_not_say_is_said_so(monkeypatch):
+    """macOS, to a user not root."""
+    import psutil
+
+    def denied(kind):
+        raise psutil.AccessDenied()
+
+    monkeypatch.setattr(psutil, "net_connections", denied)
+    assert server._port_holder(8431) == "a program this launch cannot see"
+
+
+# ---------------------------------------------------------------------------
+# --port given, or not
+# ---------------------------------------------------------------------------
+
+def test_the_default_port_is_not_a_port_given():
+    assert (parse_args([]).port, parse_args([]).port_given) == (DEFAULT_PORT, False)
+    assert parse_args(["--port", str(DEFAULT_PORT)]).port_given
+    assert parse_args(["--port", "0"]).port == 0
+
+
+@pytest.mark.parametrize("value", ["70000", "-1", "eighty"])
+def test_a_port_that_is_no_port_is_refused_by_argparse(value, capsys):
+    with pytest.raises(SystemExit) as ei:
+        parse_args(["--port", value])
+    assert ei.value.code == 2
+    assert "--port" in capsys.readouterr().err

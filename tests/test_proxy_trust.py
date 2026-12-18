@@ -625,9 +625,10 @@ def test_a_launch_says_a_hub_of_another_namespace_once_and_waits_on_it_not(
         binds.append(port)
         if len(binds) > 1:
             raise _Served()
-        return types.SimpleNamespace(close=lambda: None), port + 1    # held
+        raise server.PortUnavailable(port, OSError(10048, "made up: held"))
 
     monkeypatch.setattr(server, "_bind_port", bind)
+    monkeypatch.setattr(server, "_port_holder", lambda port: "wslrelay.exe (pid 99)")
     started = time.monotonic()
     with pytest.raises(_Served):
         server.main()

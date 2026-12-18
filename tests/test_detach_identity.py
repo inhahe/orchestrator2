@@ -271,7 +271,7 @@ def test_main_opens_a_joined_session_where_its_hub_says(monkeypatch, tmp_path,
         binds.append(port)
         if len(binds) > 1:
             raise _Bound()
-        return types.SimpleNamespace(close=lambda: None), port + 1    # held
+        raise server.PortUnavailable(port, OSError(10048, "made up: held"))
 
     monkeypatch.setattr(server, "_bind_port", bind)
     monkeypatch.setattr(time, "sleep", lambda s: None)
@@ -384,11 +384,14 @@ def _free_port():
 
 
 def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
-            held=False, started=None, logged=None, refused=False):
-    """Run main() as a --detach launch for port 8421, which it binds -- a
-    real socket, on a port of the system's, said to be 8421 -- with no
-    [::1] to be had.  With *held*, something that is no hub holds 8421 the
-    whole time, and the port the system picks instead is 8555.  The child,
+            held=False, started=None, logged=None, refused=False,
+            port_flag=("--port", "8421")):
+    """Run main() as a --detach launch given *port_flag* (none: the default
+    port), which it binds -- a real socket, on a port of the system's, said
+    to be the port asked -- with no [::1] to be had.  With *held*,
+    something that is no hub holds the port asked the whole time --
+    "made-up.exe (pid 99)" -- and the port the system picks instead is
+    8555.  The child,
     made up, ends with *rc* at *exits_at* seconds having said *said*, or
     never ends (None); and proves itself serving on the port it was handed,
     saying to be opened at *serves*, or never (None).  With *refused*, the
@@ -405,17 +408,19 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
     sock.bind(("127.0.0.1", 0))
     sock.listen(8)                          # as _bind_port's does
     monkeypatch.setattr(server, "config", None)
-    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue",
-                      "--port", "8421"])
+    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue", *port_flag])
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
     monkeypatch.setattr(server, "_probe_hub", lambda port: None)
     monkeypatch.setattr(server, "_ensure_logged_in", lambda **kw: None)
-    ports = [8422, 8555] if held else [8421]
-    serving = ports[-1]
+    monkeypatch.setattr(server, "_port_holder", lambda port: "made-up.exe (pid 99)")
+    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
+    monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
+    serving = 8555 if held else cfg.port
 
     def bind(host, port, **kw):
-        got = ports.pop(0)
-        return (types.SimpleNamespace(close=lambda: None) if got == 8422 else sock), got
+        if held and port == cfg.port:
+            raise server.PortUnavailable(port, OSError(10048, "made up: held"))
+        return sock, serving
 
     monkeypatch.setattr(server, "_bind_port", bind)
     monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
@@ -609,8 +614,11 @@ def test_a_detach_launch_whose_port_is_held_joins_the_hub_that_comes_up_there(
                         lambda port: answers.pop(0) if len(answers) > 1 else answers[0])
     monkeypatch.setattr(server, "_launch_into_hub", lambda port, **kw: "s7")
     monkeypatch.setattr(server, "_ensure_logged_in", lambda **kw: None)
-    monkeypatch.setattr(server, "_bind_port", lambda host, port, **kw: (
-        types.SimpleNamespace(close=lambda: None), 8555))           # 8421 is held
+
+    def held(host, port, **kw):
+        raise server.PortUnavailable(port, OSError(10048, "made up: held"))
+
+    monkeypatch.setattr(server, "_bind_port", held)
     clock = [0.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
@@ -627,26 +635,45 @@ def test_a_detach_launch_whose_port_is_held_joins_the_hub_that_comes_up_there(
 
 def test_a_detach_launch_whose_port_stays_held_hands_its_child_another(
         monkeypatch, tmp_path, capsys):
-    """Held by something that is no hub for as long as a launch waits: the
-    launch binds a port the system picks, hands its child that one, and
-    says why the hub is there, on its console and in the --log-file."""
+    """Held by something that is no hub for as long as a launch waits, the
+    default port, on a launch nobody reaches from elsewhere: the launch
+    binds a port the system picks, hands its child that one, and says why
+    the hub is there and what held its port, on its console and in the
+    --log-file."""
     started, logged = [], []
     code, opened = _detach(monkeypatch, tmp_path, serves="127.0.0.1", held=True,
-                           started=started, logged=logged)
+                           started=started, logged=logged, port_flag=())
     out = capsys.readouterr().out
     argv = started[0]["argv"]
     assert code == 0 and argv[argv.index("--port") + 1] == "8555"
-    assert "Port 8421 in use but couldn't join the hub" in out
-    assert "Port 8421 in use — using 8555 instead.\n" in out
-    assert "launch: port 8421 is busy, so the hub serves on port 8555 instead" in logged
+    assert ("Port 8420 is busy (held by made-up.exe (pid 99)), and no hub of yours "
+            "there could be joined, so orchestrator2 starts on port 8555 instead.\n") in out
+    assert ("launch: port 8420 is busy (held by made-up.exe (pid 99)), so the hub "
+            "serves on port 8555 instead") in logged
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8555/?rid=default&t=")
+
+
+def test_a_detach_launch_given_a_busy_port_refuses_naming_what_holds_it(
+        monkeypatch, tmp_path, capsys):
+    """--port given: a hub on another port is not where it was asked to be,
+    so the launch itself refuses, before any child is started, and says
+    what holds the port."""
+    started = []
+    code, opened = _detach(monkeypatch, tmp_path, serves="127.0.0.1", held=True,
+                           started=started)
+    err = capsys.readouterr().err
+    assert code == 1 and started == [] and opened == []
+    assert ("Port 8421 is busy -- held by made-up.exe (pid 99), and no hub of yours "
+            "there could be joined -- so orchestrator2 does not start: port 8421 was "
+            "given with --port") in err
 
 
 def _as_child(monkeypatch, tmp_path, *, handed, take=None, bound=None):
     """Run main() as a --detach launch's child for port 8299: holding its
     launch's key, and handed *handed* in its environment (None: nothing),
     which _take_handed_sockets makes *take*.  _bind_port gives *bound*, a
-    (socket, port), or fails the test if None.  It asks for no hub on the
+    (socket, port), or raises it if an exception (the port held by
+    "made-up.exe (pid 99)"), or fails the test if None.  It asks for no hub on the
     port, nor joins one, whatever happens.  (what it ended with: the
     SystemExit, or None once it went on to build the hub; the sockets it
     served; what it asked _take_handed_sockets)."""
@@ -669,7 +696,13 @@ def _as_child(monkeypatch, tmp_path, *, handed, take=None, bound=None):
                         lambda port: pytest.fail("it asked for a hub on its own port"))
     monkeypatch.setattr(server, "_launch_into_hub",
                         lambda *a, **kw: pytest.fail("it joined a hub"))
-    monkeypatch.setattr(server, "_bind_port", lambda *a, **kw: bound or pytest.fail("it bound"))
+    def bind(*a, **kw):
+        if isinstance(bound, BaseException):
+            raise bound
+        return bound or pytest.fail("it bound")
+
+    monkeypatch.setattr(server, "_bind_port", bind)
+    monkeypatch.setattr(server, "_port_holder", lambda port: "made-up.exe (pid 99)")
     monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
     monkeypatch.setattr(server, "_require_dependencies", lambda **kw: None)
     monkeypatch.setattr(server, "_prepare_agent_comms_env", lambda: None)
@@ -716,15 +749,14 @@ def test_a_detach_child_without_its_sockets_binds_the_port_again(monkeypatch, tm
 def test_a_detach_child_whose_port_is_held_stops(monkeypatch, tmp_path, capsys, handed):
     """Held meanwhile: it serves no other port, nor joins the hub there --
     its launch opens that port alone, and would say it failed to start, or
-    give an address nothing serves -- but stops, saying why, which its
-    launch relays."""
-    closed = []
-    elsewhere = types.SimpleNamespace(close=lambda: closed.append(True))
-    ended, served, _taken = _as_child(monkeypatch, tmp_path, handed=handed,
-                                      bound=(elsewhere, 8555))
-    assert ended is not None and ended.code == 1 and served == [] and closed
+    give an address nothing serves -- but stops, saying why and what holds
+    it, which its launch relays."""
+    ended, served, _taken = _as_child(
+        monkeypatch, tmp_path, handed=handed,
+        bound=server.PortUnavailable(8299, OSError(10048, "made up: held")))
+    assert ended is not None and ended.code == 1 and served == []
     assert ("Port 8299, which this server's --detach launch bound for it, is held by "
-            "something else now, so it does not start") in capsys.readouterr().err
+            "made-up.exe (pid 99) now, so it does not start") in capsys.readouterr().err
 
 
 #: A --detach launch's child, as far as serving goes: takes what its launch

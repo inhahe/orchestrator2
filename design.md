@@ -185,10 +185,43 @@ A launch probes `/api/whoami`. If a hub for the **same account
 instead of starting a second server. It prints the session's address,
 `/?rid=<rid>`, and opens it in the browser if `--open` was given.
 `--standalone` opts out. If 8420 is held by something that isn't such a hub, it
-binds an auto-picked free port. The hub must first prove it is the user's own,
+moves to a free port, or refuses to start when moving would strand whoever
+reaches the hub by its port (below, "A busy port"). The hub must first prove it is the user's own,
 holding the user's local token, or it is sent nothing; one that answers as a
 hub and proves nothing stops the launch (§9, "A launch sends nothing to a hub
 that has not proved it holds the token").
+
+**A busy port: join, refuse, or move** (`_port_for_launch`, asked
+2026-12-18). The user reaches the hub from the LAN, from outside through a
+router's port forward and a firewall exception, and over Tailscale; a hub
+on another port is one none of those can see or reach. `_bind_port` binds the
+port asked and no other -- until 2026-12-18 it picked a free one itself when
+the port was held, which is how a restart's replacement could end up on a
+port nobody knew -- and raises `PortUnavailable`; each caller says what then.
+A launch that starts a hub (not a restart's replacement nor a `--detach`
+child, which serve the port they were started for and stop if it is held,
+`main`) first waits up to `_JOIN_WAIT` for a hub of the user's to come up
+there and joins it (one still in its splash at the first look), unless
+`--standalone` or the browser picker. Not joined: a launch that must keep its
+port (`_launch_keeps_its_port`) -- external access on, `--trust-tailscale`,
+or `--port` given (`Config.port_given`: argparse's default is None, so
+`--port 8420` typed is given; there is no environment variable for the port)
+-- refuses to start, exit 1 through `_stop_launch`, naming what holds the port
+(`_port_holder`: every process listening there, by name and pid from
+`psutil.net_connections`, by pid alone when its name is not the user's to
+read, "another user's program" where the system names none -- Linux to a
+user not root -- or "a program this launch cannot see" where psutil may not
+look, macOS). `--trust-tailscale` is not in the brief of 2026-12-18
+(external access or `--port`), but its devices come by the port just the
+same. Any other launch -- on this machine, opening the browser wherever it
+serves -- starts on a port the system picks and says so, on the console and
+in the `--log-file`, with what held its port. A `--detach` launch does all
+this itself before starting its child (§10a). **`--port 0`** is a port the
+system picks: no port is busy and no hub is looked for (the look before the
+bind is skipped too, since nothing answers on port 0), and the Config takes
+the port given, which a restart and a `--detach` child are then handed.
+Tests: `tests/test_busy_port.py`; mutation targets `busy-port`,
+`busy-port-config`.
 
 **The port is the hub's identity, which is how you get a second one.** Since
 the probe targets `config.port`, `--standalone --port N` starts an independent
@@ -7043,8 +7076,10 @@ hub of its own would leave the user two, one of them undiscoverable
 else -- a starting hub's splash (503), another web server -- is no hub, and
 the launch serves the session from a hub of its own on another port, as the
 README has said of a busy port since 2026-04-28 (when the old
-`_try_shutdown_old_server` stopped being called); a `--detach` launch
-does so itself, and hands its child that port (§10a). A peer that proves
+`_try_shutdown_old_server` stopped being called) -- or, since 2026-12-18,
+refuses to start where moving would strand whoever reaches the hub by its
+port (§4, "A busy port"); a `--detach` launch does so itself, and hands its
+child the port it bound (§10a). A peer that proves
 nothing is one the lobby could not ask: its sessions' cards show the hollow
 "unknown" ring.
 
@@ -8263,10 +8298,12 @@ closed and the temp file removed (until 2026-12-18 it ended in a traceback
 and left the file, empty, in `%TEMP%`).
 
 **The port is the child's from the parent's bind on.** The parent binds the
-port as any launch that serves does -- riding out one held, joining the hub
-that comes up there (another launch's, still in its splash) or, after
-`_JOIN_WAIT`, taking a port the system picks, said on the console and in the
-`--log-file` (`launch: port P is busy, so the hub serves on port N instead`)
+port as any launch that serves does (`_port_for_launch`, §4) -- riding out
+one held, joining the hub that comes up there (another launch's, still in
+its splash) or, after `_JOIN_WAIT`, refusing to start where the port must be
+kept (external access, `--trust-tailscale`, `--port` given), else taking a
+port the system picks, said on the console and in the `--log-file`
+(`launch: port P is busy (held by X), so the hub serves on port N instead`)
 -- and `[::1]`'s beside it, both listening from their bind (§9), and hands
 them to the child it starts (`_inherit_sockets`, as ⟳ Restart hands its replacement its
 sockets, §9, but with no "wait for me to exit": the launch waits for the
@@ -8290,7 +8327,7 @@ handle list), the parent starts the child without them, as a restart does
 (`_start_handing_over`), with the warning that the port is unguarded until
 the child binds it. A child that was handed nothing, or could not take
 what it was handed, binds that port again itself -- and only that port:
-held by then, it stops, saying why (`main`, `detach_child`), which the
+held by then, it stops, saying why and what holds it (`main`, `detach_child`), which the
 parent relays as a failed start. It never moves to another port, nor joins
 a hub there: its launch opens that port alone, and a child elsewhere was a
 hub at an address nothing served, and one that joined a hub and exited 0

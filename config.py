@@ -268,6 +268,16 @@ def _positive_int(text: str) -> int:
     return n
 
 
+def _port_number(text: str) -> int:
+    """``--port``'s value: a TCP port, 0 to 65535 (0: one the system picks).
+    Out of range, argparse refuses it, rather than the bind failing with an
+    OverflowError hundreds of lines into the launch."""
+    port = int(text)
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"{port} is no TCP port: 0 to 65535")
+    return port
+
+
 def _unmangled_path(text: str) -> str:
     """An argparse type for a path option: *text* as given, unless, on
     Windows, it has a quote in it, which no Windows path has.  There a quote
@@ -685,6 +695,9 @@ class Config:
 
     # Server
     port: int = DEFAULT_PORT
+    # --port was given, rather than the default taken: a launch whose port is
+    # busy then refuses to start rather than move (server._launch_keeps_its_port).
+    port_given: bool = False
     open_browser: bool = False
     detach: bool = False               # re-launch headless and exit terminal
     auto_shutdown: bool = False        # shut down when all browser tabs close
@@ -1402,9 +1415,16 @@ def parse_args(argv: list[str] | None = None) -> Config:
     # -- Server --
     ap.add_argument(
         "--port",
-        type=int,
-        default=DEFAULT_PORT,
-        help=f"HTTP server port. Default: {DEFAULT_PORT}. Auto-selects a free port if in use.",
+        type=_port_number,
+        default=None,
+        help=(
+            f"HTTP server port. Default: {DEFAULT_PORT}. When it is busy and no "
+            "hub of yours there can be joined, a launch given --port, or with "
+            "external access on, or --trust-tailscale, refuses to start, naming "
+            "what holds the port: whoever reaches the hub by that port could not "
+            "find it on another. Any other launch starts on a free port instead, "
+            "and says so. 0: a free port the system picks."
+        ),
     )
     ap.add_argument(
         "--open",
@@ -1772,7 +1792,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
         wakeup_enabled=args.wakeup_enabled,
         debug=args.debug,
         log_file=args.log_file,
-        port=args.port,
+        port=DEFAULT_PORT if args.port is None else args.port,
+        port_given=args.port is not None,
         open_browser=args.open or args.detach,
         detach=args.detach,
         auto_shutdown=(

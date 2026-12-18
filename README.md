@@ -40,7 +40,7 @@ python server.py --cwd . --open
 ```
 
 - `--cwd .` — the working directory Claude operates in: the one you are in. Leaving `--cwd` out does the same. A session opened with `--resume` runs in its own directory either way. Don't write `--cwd "%cd%"`: at the root of a drive that is `"C:\"`, whose backslash escapes the closing quote and swallows the arguments after it (orchestrator2 refuses a path with a quote in it, on Windows, for `--cwd`, `--config-dir`, `--log-file` and `--cli-path`).
-- `--open` — open the browser automatically. Otherwise browse to the printed URL (default `http://localhost:8420`; it auto-picks a free port if 8420 is taken). A launch that joins a hub that is already running prints its session's own address (`http://localhost:8420/?rid=s12`), and opens it only with `--open`.
+- `--open` — open the browser automatically. Otherwise browse to the printed URL (default `http://localhost:8420`; if 8420 is busy, see *When the port is busy*, below). A launch that joins a hub that is already running prints its session's own address (`http://localhost:8420/?rid=s12`), and opens it only with `--open`.
 
 The server starts serving and the browser opens **immediately**; the status bar shows **`connecting…`** while the Claude SDK finishes loading in the background, then flips to `idle` when it's ready to take your first message.
 
@@ -131,9 +131,11 @@ A launch only reuses a hub with the **same account** (`CLAUDE_CONFIG_DIR`) on
 the same port. Notes:
 
 - **`--standalone`** forces a separate, independent server instead of joining
-  the hub (it binds 8420, or auto-picks a free port if that's taken).
+  the hub (on 8420; if that is busy, see *When the port is busy*, below).
 - If port 8420 is occupied by something that *isn't* an orchestrator2 hub for
-  this account, the launch starts its own server on an auto-selected free port.
+  this account, the launch starts its own server on a free port -- or refuses
+  to start, when moving would strand whoever reaches the hub by its port (see
+  *When the port is busy*, below).
   A hub must prove it is yours before a launch sends it anything; one that
   answers like a hub but can't -- a hub started by an older orchestrator2, or
   another user's program -- stops the launch with a message saying so (see
@@ -162,6 +164,39 @@ the same port. Notes:
     loaded before this change don't say when they leave, and are judged the
     old way until they reload. An iPad is treated as a desktop, since iPadOS
     Safari reports a desktop User-Agent.)
+
+### When the port is busy
+
+A launch that finds its port held by something other than a hub of yours
+(waiting up to half a minute for one that is still starting there, and
+joining it) either moves to a free port or refuses to start:
+
+- **It refuses** when whoever reaches the hub by its port would be stranded
+  on another: with **external access on** (a phone or laptop outside comes in
+  through your router's port forward and the firewall's exception, both for
+  this port, and could neither see nor reach a hub elsewhere), with
+  **`--trust-tailscale`** (the tailnet's devices come to this port), or when you
+  gave **`--port`** yourself (that is where you asked the hub to be). It exits
+  with an error naming what holds the port:
+
+  ```
+  Port 8420 is busy -- held by node.exe (pid 1234), and no hub of yours there
+  could be joined -- so orchestrator2 does not start: external access is on,
+  and whoever reaches this hub from outside -- through a router's port forward
+  and the firewall's exception -- comes to port 8420, and could neither see
+  nor reach a hub on another. Free the port and launch again, or give another
+  with --port (and move the port forward and the firewall's exception to it).
+  ```
+
+  Where the system won't say which process it is (another user's, on Linux),
+  it says "another user's program". A `--detach` launch refuses the same way,
+  in its own terminal, before starting anything.
+- **It moves** otherwise -- a plain launch on this machine, which opens the
+  browser wherever its hub is -- to a port the system picks, and says so,
+  with what held its port.
+
+`--port 0` asks for any free port, chosen by the system: no port is busy then,
+and no hub is looked for on it. ⟳ Restart never moves a hub to another port.
 
 ### A second hub, with several sessions in it
 
@@ -434,7 +469,9 @@ launch, too, opens the browser only once the hub it started has proved it
 is that one. It binds the port itself and hands it to that hub, which
 serves it, so no other program can take the port in between; if the port
 is busy, it waits for a hub of yours coming up there and joins it, as any
-launch does, or else takes a free port, saying which and why. ⟳ Restart hands the port to the new hub without ever letting
+launch does, or else takes a free port, saying which and why -- or refuses to
+start, as any launch does when moving would strand whoever reaches the hub by
+its port (*When the port is busy*). ⟳ Restart hands the port to the new hub without ever letting
 it go, so no program can take it in between; the one moment another
 program can be on the port first is before a hub's very first start. (The hub's own requests
 to a hub on this machine never go through a proxy your system or
@@ -835,7 +872,7 @@ The status bar grows a `cli` field once memory approaches the threshold.
 
 | Flag | Default | Description |
 |------|---------|-------------|
-| `--port N` | 8420 | HTTP server port (auto-selects a free port if in use) |
+| `--port N` | 8420 | HTTP server port. Busy, and not a hub of yours: given with `--port` (or with external access on, or `--trust-tailscale`), the launch refuses to start, naming what holds it; otherwise it moves to a free port. `0`: a free port the system picks (see *When the port is busy*) |
 | `--open` | off | Open browser automatically on startup |
 | `--detach` | off | Launch the server in the background and exit the terminal (implies `--open`) |
 | `--auto-shutdown` | off | Shut the server down when all browser tabs close (auto-set by `--open`/`--detach`) |

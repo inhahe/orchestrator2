@@ -66,6 +66,11 @@ Targets:
    handover  a restart hands its listening sockets to the replacement:
              the port is never free for another program to take; only
              a restart or a --detach launch's child takes them
+  busy-port/ server.py, config.py x tests/test_busy_port.py    (pytest)
+   busy-     a launch whose port is busy joins the user's hub there,
+   port-     refuses to start (external access, --trust-tailscale,
+   config    --port given) naming what holds it, or moves; --port 0 is
+             a port the system picks
   file-      file_replace.py, session.py, record_store.py,
    replace/  copy_session.py, copy_session_tui.py x test_file_replace.py;
    session/  the repair tool x test_repair_session_jsonl.py
@@ -13443,8 +13448,8 @@ PROXY_SERVER_MUTATIONS = [
      "    def __bool__(self) -> bool:\n        return False\n",
      "    def __bool__(self) -> bool:\n        return True\n"),
     ("the launch waits on a hub of another namespace, saying it at every look",
-     "            while hub is not OTHER_NAMESPACE and _time.monotonic() < deadline:\n",
-     "            while _time.monotonic() < deadline:\n"),
+     "        while hub is not OTHER_NAMESPACE and time.monotonic() < deadline:\n",
+     "        while time.monotonic() < deadline:\n"),
     ("the session's request to a listener that proves nothing falls back to a hub beside it",
      "        if exc.claims_hub:\n"
      "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
@@ -14229,8 +14234,8 @@ DETACH_IDENTITY_MUTATIONS = [
      "        if rid:\n            _announce_joined(config.port, rid, config.open_browser, hub)\n",
      "        if rid:\n            _announce_joined(config.port, rid, config.open_browser, {})\n"),
     ("main's join once the port is found held opens where no hub said",
-     "                _announce_joined(config.port, rid, config.open_browser, hub)\n",
-     "                _announce_joined(config.port, rid, config.open_browser, {})\n"),
+     "                    _announce_joined(cfg.port, rid, cfg.open_browser, hub)\n",
+     "                    _announce_joined(cfg.port, rid, cfg.open_browser, {})\n"),
     ("a --detach launch opens localhost, whatever its child says",
      "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
      "        url = f\"http://localhost:{actual_port}\"\n"),
@@ -14263,8 +14268,8 @@ DETACH_IDENTITY_MUTATIONS = [
      "            _stop_launch(f\"Failed to start: the headless server could not be started \"\n",
      "            _stop_launch(f\"Failed to start: the headless server could not be started \"\n"),
     ("a --detach launch whose port is held does not wait for the hub there",
-     "        if not config.standalone and not config.wait_port \\\n",
-     "        if not config.standalone and not config.wait_port and not config.detach \\\n"),
+     "    looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL\n",
+     "    looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL and not cfg.detach\n"),
     ("a --detach launch's child asks for a hub on the port its launch bound",
      "            and not detach_child\n",
      ""),
@@ -14275,15 +14280,11 @@ DETACH_IDENTITY_MUTATIONS = [
      "    detach_child = _launch_key is not None\n",
      "    detach_child = False\n"),
     ("a --detach child whose port is held serves another, or joins the hub there",
-     "    if detach_child and actual_port != config.port:\n",
-     "    if False:\n"),
-    ("a --detach child that stops keeps the port it bound instead",
-     "        sock.close()\n"
-     "        _stop_launch(f\"Port {config.port}, which this server's --detach launch bound \"\n",
-     "        _stop_launch(f\"Port {config.port}, which this server's --detach launch bound \"\n"),
+     "    elif config.wait_port or detach_child:\n",
+     "    elif config.wait_port:\n"),
     ("a hub's --log-file does not say where it went from a busy port",
-     "        _file_log(logging.WARNING, \"launch: port %d is busy, so the hub serves on \"\n"
-     "                  \"port %d instead\", config.port, actual_port)\n",
+     "    _file_log(logging.WARNING, \"launch: port %d is busy (held by %s), so the hub \"\n"
+     "              \"serves on port %d instead\", cfg.port, holder, actual)\n",
      ""),
     ("a launch dies printing a character its code page lacks",
      '        sys.stdout.reconfigure(errors="backslashreplace")\n',
@@ -14416,6 +14417,82 @@ FILE_REPLACE_PICKER_MUTATIONS = [
      ""),
 ]
 
+# A launch whose port is busy joins the user's hub there, refuses to start
+# (external access on, --trust-tailscale, --port given), or moves, naming
+# what holds the port; --port 0 is a port the system picks.
+# tests/test_busy_port.py.
+BUSY_PORT_MUTATIONS = [
+    ("a busy port is moved off by _bind_port itself (the old fallback)",
+     "            raise PortUnavailable(port, exc) from exc\n",
+     "            sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)\n"
+     "            sock.bind((host, 0))\n"),
+    ("a launch with external access on moves off its port",
+     "    if cfg.external_access:\n        return (\"external access is on",
+     "    if False:\n        return (\"external access is on"),
+    ("a launch with --trust-tailscale moves off its port",
+     "    if cfg.trust_tailscale:\n",
+     "    if False:\n"),
+    ("a launch given --port moves off it",
+     "    if cfg.port_given:\n",
+     "    if False:\n"),
+    ("a plain launch refuses a busy port too",
+     "                \"where it was asked to be\")\n    return None\n",
+     "                \"where it was asked to be\")\n    return \"made up\"\n"),
+    ("a launch that keeps its port refuses before waiting for its hub there",
+     "    looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL\n",
+     "    looked = (not cfg.standalone and cfg.resume != _PICKER_SENTINEL\n"
+     "              and not _launch_keeps_its_port(cfg))\n"),
+    ("the refusal does not say what holds the port",
+     "        _stop_launch(f\"Port {cfg.port} is busy -- held by {holder}{unjoined} -- so \"\n",
+     "        _stop_launch(f\"Port {cfg.port} is busy{unjoined} -- so \"\n"),
+    ("the refusal ends the launch well",
+     "                     dialog=cfg.open_browser, code=1)\n    sock, actual = ",
+     "                     dialog=cfg.open_browser, code=0)\n    sock, actual = "),
+    ("the external-access refusal does not say to move the forward with it",
+     "                        \"it)\" if cfg.external_access else \"\") + \".\",\n",
+     "                        \"it)\" if False else \"\") + \".\",\n"),
+    ("a move does not say what held the port",
+     "    print(f\"Port {cfg.port} is busy (held by {holder}){unjoined}, so orchestrator2 \"\n",
+     "    print(f\"Port {cfg.port} is busy{unjoined}, so orchestrator2 \"\n"),
+    ("--port 0 is taken for a port to keep, and served as port 0",
+     "    if cfg.port == 0:\n        sock, actual = _bind_port(\"0.0.0.0\", 0)\n"
+     "        return sock, dataclasses.replace(cfg, port=actual)\n",
+     ""),
+    ("a launch on --port 0 looks for a hub on port 0",
+     "            and config.port != 0            # a port the system picks: no hub there\n",
+     ""),
+    ("a restart's replacement whose port is held is taken for a launch",
+     "    elif config.wait_port or detach_child:\n",
+     "    elif detach_child:\n"),
+    ("what holds a port is not named",
+     "            names.append(f\"{psutil.Process(pid).name()} (pid {pid})\")\n",
+     "            names.append(f\"process {pid}\")\n"),
+    ("a listener the system names no process for is not said",
+     "    if unnamed:\n        names.append(\"another user's program\")\n",
+     ""),
+    ("a process listening twice on the port is named twice",
+     "        elif conn.pid not in pids:\n",
+     "        else:\n"),
+    ("a connection on the port is taken for what holds it",
+     "        if conn.status != psutil.CONN_LISTEN or not conn.laddr or conn.laddr.port != port:\n",
+     "        if not conn.laddr or conn.laddr.port != port:\n"),
+    ("a system that will not say ends the launch in a traceback",
+     "    except Exception:               # psutil not let look (macOS), or missing\n",
+     "    except ZeroDivisionError:\n"),
+]
+
+BUSY_PORT_CONFIG_MUTATIONS = [
+    ("the default port counts as given",
+     "        port_given=args.port is not None,\n",
+     "        port_given=True,\n"),
+    ("a port given counts as the default",
+     "        port_given=args.port is not None,\n",
+     "        port_given=False,\n"),
+    ("a port out of range reaches the bind",
+     "    if not 0 <= port <= 65535:\n",
+     "    if False:\n"),
+]
+
 # A ⟳ Restart hands its listening sockets to the replacement, and the port is
 # never free for another program to take.  tests/test_restart_handover.py.
 RESTART_HANDOVER_MUTATIONS = [
@@ -14516,8 +14593,8 @@ RESTART_HANDOVER_MUTATIONS = [
      "    handed_to_me = handed_over if config.wait_port or detach_child else None\n",
      "    handed_to_me = handed_over\n"),
     ("the replacement binds its port though it was handed it",
-     "    if handed:\n        sock, actual_port = handed[0], config.port\n",
-     "    if False:\n        sock, actual_port = handed[0], config.port\n"),
+     "    if handed:\n        sock = handed[0]\n",
+     "    if False:\n        sock = handed[0]\n"),
     ("the replacement binds [::1] though it was handed it",
      "    sock6 = (handed[1] if handed and handed[1] is not None else\n",
      "    sock6 = (None if handed and handed[1] is not None else\n"),
@@ -16294,6 +16371,9 @@ TARGETS = {
                         DETACH_IDENTITY_MUTATIONS, "pytest"),
     "restart-handover": ("server.py", "tests/test_restart_handover.py",
                          RESTART_HANDOVER_MUTATIONS, "pytest"),
+    "busy-port": ("server.py", "tests/test_busy_port.py", BUSY_PORT_MUTATIONS, "pytest"),
+    "busy-port-config": ("config.py", "tests/test_busy_port.py",
+                         BUSY_PORT_CONFIG_MUTATIONS, "pytest"),
     "file-replace": ("file_replace.py", "tests/test_file_replace.py",
                      FILE_REPLACE_MUTATIONS, "pytest"),
     "file-replace-session": ("session.py", "tests/test_file_replace.py",

@@ -10160,15 +10160,16 @@ def _probe_hub(port: int) -> "dict | _HubOfAnotherNamespace | None":
 def _of_another_namespace(port: int, whoami: dict) -> bool:
     """Whether the hub on *port*, whose ``/api/whoami`` is *whoami*, reads
     paths in another namespace than this launch (_path_namespace), and so
-    cannot be joined; if so the launch says it starts a server of its own.
-    One that says no namespace predates the check, and is taken to match."""
+    cannot be joined; if so the launch says it does not join it (and then,
+    its port busy, what it does instead: _port_for_launch).  One that says
+    no namespace predates the check, and is taken to match."""
     theirs = whoami.get("namespace")
     ours = _path_namespace()
     if theirs is None or theirs == ours:
         return False
     print(f"A different orchestrator2 ({theirs}) is on port {port}; "
-          f"this one is {ours} and can't share its paths — "
-          f"starting a separate server.")
+          f"this one is {ours} and can't share its paths, so it does not "
+          f"join it.")
     log.info("hub on port %d is namespace %r, we are %r — not joining",
              port, theirs, ours)
     return True
@@ -10672,8 +10673,26 @@ _JOIN_WAIT = 30.0
 _DETACH_START_WAIT = 20.0
 
 
+class PortUnavailable(OSError):
+    """The port asked of _bind_port could not be bound: another program
+    holds it, or the system refused it (*reason*, what bind raised).
+    *port*: the port asked."""
+
+    def __init__(self, port: int, reason: OSError) -> None:
+        super().__init__(reason.errno, f"port {port} could not be bound: {reason}")
+        self.port = port
+        self.reason = reason
+
+
 def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.socket, int]:
-    """Try to bind *port*; on failure, let the OS pick a free one.
+    """Bind *port* on *host* -- that port and no other, or with 0 one the
+    system picks: ``(the listening socket, the port it is on)``.  Raises
+    PortUnavailable when the port cannot be had, and each caller says what
+    then: a launch joins the hub there, refuses to start, or moves to a port
+    the system picks (_port_for_launch); a restart's replacement or a
+    ``--detach`` launch's child stops (main), as the port is the one it was
+    started for.  Until 2026-12-18 this picked a free port itself, and so a
+    restart's replacement, finding the port held, served one nobody knew.
 
     On Windows, ``SO_REUSEADDR`` silently allows multiple processes to
     bind the same port — the OS then routes connections unpredictably.
@@ -10687,10 +10706,8 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
     a system does (BSD's ``SO_REUSEADDR``), a launch still sends nothing to
     a listener that cannot prove it is the user's hub (_hub_urlopen).
 
-    When *wait_secs* > 0 (a restart child taking over from an instance that
-    is still exiting), retry binding the *requested* port for that many
-    seconds before giving up and letting the OS pick a free one.  This keeps
-    the restarted server on the same port so the browser can reload in place.
+    With *wait_secs*, tries again that long while the port is held: a hub
+    letting it go (a restart's replacement binding it again).
 
     The socket listens at once: Linux lets a second ``SO_REUSEADDR`` socket
     bind beside one that does not listen yet, whatever its user, and only a
@@ -10707,16 +10724,131 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
             sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
         try:
             sock.bind((host, port))
-        except OSError:
+        except OSError as exc:
+            sock.close()
             if _t.monotonic() < deadline:
-                sock.close()
                 _t.sleep(0.2)
                 continue
-            sock.bind((host, 0))
+            raise PortUnavailable(port, exc) from exc
         sock.listen(128)
         actual = sock.getsockname()[1]
         sock.set_inheritable(True)
         return sock, actual
+
+
+def _port_holder(port: int) -> str:
+    """What holds this machine's TCP *port*, as the user can act on it:
+    each process listening there by name and pid ("node.exe (pid 1234)"),
+    or by pid alone when its name is not this user's to read; "another
+    user's program" where the system names no process (Linux names only
+    this user's, and macOS none without root); else that nothing this
+    launch can see listens there -- the system refused the port for a
+    reason of its own (a privileged port, one Windows reserved)."""
+    try:
+        import psutil
+        conns = psutil.net_connections(kind="tcp")
+    except Exception:               # psutil not let look (macOS), or missing
+        return "a program this launch cannot see"
+    pids: list[int] = []
+    unnamed = False
+    for conn in conns:
+        if conn.status != psutil.CONN_LISTEN or not conn.laddr or conn.laddr.port != port:
+            continue
+        if conn.pid is None:
+            unnamed = True
+        elif conn.pid not in pids:
+            pids.append(conn.pid)
+    names = []
+    for pid in pids:
+        try:
+            names.append(f"{psutil.Process(pid).name()} (pid {pid})")
+        except psutil.Error:
+            names.append(f"process {pid}")
+    if unnamed:
+        names.append("another user's program")
+    return ", ".join(names) or "nothing this launch can see listening there"
+
+
+def _launch_keeps_its_port(cfg: Config) -> str | None:
+    """Why a launch whose port is busy, with no hub of the user's there to
+    join, must not start on another port (_port_for_launch), or None when it
+    may.  Whoever reaches the hub by its port from elsewhere -- from outside,
+    through a router's port forward and a firewall's exception, or over a
+    tailnet -- could neither see a hub on another port nor get through to
+    it; and a port given with ``--port`` is where the hub was asked to be.
+    A plain launch on this machine opens the browser wherever it serves."""
+    if cfg.external_access:
+        return ("external access is on, and whoever reaches this hub from outside "
+                "-- through a router's port forward and the firewall's exception -- "
+                f"comes to port {cfg.port}, and could neither see nor reach a hub "
+                "on another")
+    if cfg.trust_tailscale:
+        return (f"--trust-tailscale is on, and the tailnet's devices come to port "
+                f"{cfg.port}, and would not find a hub on another")
+    if cfg.port_given:
+        return (f"port {cfg.port} was given with --port, and a hub on another is not "
+                "where it was asked to be")
+    return None
+
+
+def _port_for_launch(cfg: Config, hub: Any, join_account: str
+                     ) -> tuple[_socket.socket, Config]:
+    """The listening socket a launch that starts a hub serves -- not a
+    restart's replacement nor a ``--detach`` launch's child, which serve the
+    port they were started for (main) -- and its Config, on the port that
+    is.  *hub*: what the look before the bind found on the port (_hub_on);
+    *join_account*: the account a launch that joins a hub sends.
+
+    ``--port 0`` is a port the system picks: no port is busy, and no hub is
+    looked for.  A busy port is held by something: a hub of the user's
+    still in its startup splash, which the look before the bind could not
+    join yet, is waited for, up to _JOIN_WAIT, and joined -- the launch
+    exits then.  Otherwise a launch that must keep its port
+    (_launch_keeps_its_port) refuses to start, naming what holds it
+    (_port_holder), and any other starts on a port the system picks,
+    saying so (README).  ``--standalone`` and the browser picker join no
+    hub."""
+    if cfg.port == 0:
+        sock, actual = _bind_port("0.0.0.0", 0)
+        return sock, dataclasses.replace(cfg, port=actual)
+    try:
+        sock, _bound = _bind_port("0.0.0.0", cfg.port)
+        return sock, cfg
+    except PortUnavailable:
+        pass
+    looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL
+    if looked:
+        deadline = time.monotonic() + _JOIN_WAIT
+        # Not for a hub of another path namespace, which comes to no hub to
+        # join however long it is waited on, and has been said.
+        while hub is not OTHER_NAMESPACE and time.monotonic() < deadline:
+            hub = _hub_on(cfg.port, cfg.open_browser)
+            if hub:
+                try:
+                    rid = _launch_into_hub(cfg.port, **_hub_launch_kwargs(cfg, join_account))
+                except LaunchRefused as exc:
+                    _stop_launch(str(exc), dialog=cfg.open_browser)
+                if rid:
+                    _announce_joined(cfg.port, rid, cfg.open_browser, hub)
+                    sys.exit(0)
+            if hub is not OTHER_NAMESPACE:
+                time.sleep(0.5)
+    holder = _port_holder(cfg.port)
+    unjoined = ", and no hub of yours there could be joined" if looked else ""
+    why = _launch_keeps_its_port(cfg)
+    if why:
+        _stop_launch(f"Port {cfg.port} is busy -- held by {holder}{unjoined} -- so "
+                     f"orchestrator2 does not start: {why}. Free the port and launch "
+                     "again, or give another with --port"
+                     + (" (and move the port forward and the firewall's exception to "
+                        "it)" if cfg.external_access else "") + ".",
+                     dialog=cfg.open_browser, code=1)
+    sock, actual = _bind_port("0.0.0.0", 0)
+    print(f"Port {cfg.port} is busy (held by {holder}){unjoined}, so orchestrator2 "
+          f"starts on port {actual} instead.")
+    _file_log(logging.WARNING, "launch: port %d is busy (held by %s), so the hub "
+              "serves on port %d instead", cfg.port, holder, actual)
+    return sock, dataclasses.replace(cfg, port=actual)
 
 
 # Lightweight "starting…" page served by the stdlib pre-server (below) while
@@ -11827,6 +11959,7 @@ def main() -> None:
             and not config.wait_port
             and not detach_child
             and config.resume != _PICKER_SENTINEL
+            and config.port != 0            # a port the system picks: no hub there
             and (hub := _hub_on(config.port, config.open_browser))):
         try:
             rid = _launch_into_hub(
@@ -11891,68 +12024,31 @@ def main() -> None:
     handed = (_take_handed_sockets(handed_to_me, config.port)
               if handed_to_me else None)
     if handed:
-        sock, actual_port = handed[0], config.port
+        sock = handed[0]
+    elif config.wait_port or detach_child:
+        # The port this server was started for, and no other: a restart's
+        # replacement, the old hub's -- tabs reload there, and whoever comes
+        # from elsewhere comes back there -- riding out the old one's exit;
+        # a --detach launch's child, its launch's, which that launch opens.
+        # Held, it stops, saying why: a hub elsewhere is one nobody finds,
+        # and one joined there exits as if this had failed to start.
+        try:
+            sock, _bound = _bind_port("0.0.0.0", config.port,
+                                      wait_secs=20.0 if config.wait_port else 0.0)
+        except PortUnavailable:
+            held = _port_holder(config.port)
+            _stop_launch(
+                f"Port {config.port}, which this server's --detach launch bound for "
+                f"it, is held by {held} now, so it does not start: the launch opens "
+                "that port and no other. Run the launch again." if detach_child else
+                f"Port {config.port}, which this server was started to take over in "
+                f"a restart, is held by {held}, so it does not start: a restart "
+                "never moves the hub to another port, where nobody who reaches it "
+                "by this one would find it.", dialog=False, code=1)
     else:
-        sock, actual_port = _bind_port(
-            "0.0.0.0", config.port, wait_secs=20.0 if config.wait_port else 0.0
-        )
-    if detach_child and actual_port != config.port:
-        # Not handed the port, or unable to take what was, and the port is
-        # held: a hub served here on another port is one its launch never
-        # opens, and one joined there exits as if this had failed to start.
-        sock.close()
-        _stop_launch(f"Port {config.port}, which this server's --detach launch bound "
-                     "for it, is held by something else now, so it does not start: the "
-                     "launch opens that port and no other. Run the launch again.",
-                     dialog=False, code=1)
-
-    if actual_port != config.port:
-        # The requested port is occupied — definitive proof another server
-        # already owns it.  For a normal launch that means our hub is (or is
-        # coming) up there and we should JOIN it, not start a second, fully
-        # independent server on a random port (which splits sessions across
-        # two hubs and burns a whole extra SDK startup).  The earlier reuse
-        # probe (before binding) can miss a hub that was still in its startup
-        # splash or had a momentarily-blocked event loop, so retry the join
-        # here now that we KNOW something holds the port — riding out the
-        # splash/busy window before falling back.  --standalone and the
-        # restart child (--wait-port) legitimately want their own port.
-        if not config.standalone and not config.wait_port \
-                and config.resume != _PICKER_SENTINEL:
-            sock.close()  # release the useless fallback port
-            import time as _time
-            deadline = _time.monotonic() + _JOIN_WAIT
-            rid = None
-            # Not for a hub of another path namespace, which comes to no hub
-            # to join however long it is waited on, and has been said.
-            while hub is not OTHER_NAMESPACE and _time.monotonic() < deadline:
-                hub = _hub_on(config.port, config.open_browser)
-                if hub:
-                    try:
-                        rid = _launch_into_hub(
-                            config.port, **_hub_launch_kwargs(config, join_account))
-                    except LaunchRefused as exc:
-                        _stop_launch(str(exc), dialog=config.open_browser)
-                    if rid:
-                        break
-                if hub is not OTHER_NAMESPACE:
-                    _time.sleep(0.5)
-            if rid:
-                _announce_joined(config.port, rid, config.open_browser, hub)
-                sys.exit(0)
-            # Couldn't join after retrying — fall back to a standalone server
-            # on a fresh port so the user at least gets a working instance.
-            print(f"Port {config.port} in use but couldn't join the hub — "
-                  f"starting a separate server.")
-            _file_log(logging.WARNING, "launch: port %d is in use but its hub "
-                      "could not be joined; starting a separate server",
-                      config.port)
-            sock, actual_port = _bind_port("0.0.0.0", 0)
-
-        print(f"Port {config.port} in use — using {actual_port} instead.")
-        _file_log(logging.WARNING, "launch: port %d is busy, so the hub serves on "
-                  "port %d instead", config.port, actual_port)
-        config = dataclasses.replace(config, port=actual_port)
+        # Busy: joined, refused or moved (_port_for_launch).
+        sock, config = _port_for_launch(config, hub, join_account)
+    actual_port = config.port
 
     # --detach: everything validated here (errors visible in the terminal),
     # the port bound, then the headless child started and handed it.
