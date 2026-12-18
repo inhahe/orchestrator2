@@ -700,12 +700,13 @@ def test_a_hub_that_proved_itself_and_refuses_the_launch_stops_it(monkeypatch, a
 def test_no_program_binds_the_hubs_port_beside_it():
     """Windows lets a program bind 127.0.0.1:<port> beside a 0.0.0.0:<port>
     that did not ask for exclusive use, and the connections to 127.0.0.1 --
-    the hub's own launches' -- go to it."""
+    the hub's own launches' -- go to it.  And Linux lets one bind beside a
+    socket that does not listen yet: the hub's listens from its bind on."""
     import socket
     sock, port = server._bind_port("0.0.0.0", 0)
-    sock.listen(1)
     beside = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        assert sock.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
         beside.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         with pytest.raises(OSError):
             beside.bind(("127.0.0.1", port))
@@ -732,10 +733,10 @@ def test_nor_beside_it_on_ipv6s_loopback(caplog):
     sock6 = server._bind_loopback_v6(_free_port())
     if sock6 is None:
         pytest.skip("no IPv6 loopback here")
-    sock6.listen(1)
     port = sock6.getsockname()[1]
     beside = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
     try:
+        assert sock6.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
         beside.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         with pytest.raises(OSError):
             beside.bind(("::1", port))

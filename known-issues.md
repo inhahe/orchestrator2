@@ -179,6 +179,20 @@ before it served. Its stderr already escapes such characters. Now `main`
 gives the child's stdout `errors="backslashreplace"` too. design.md §10a;
 `tests/test_detach_identity.py`; mutation target `detach-identity`.
 
+## On Linux a program could bind beside a hub's port until the hub listened — FIXED (2026-12-18)
+
+Found by the Fable review of the `--detach` hand-over. Linux lets a second
+`SO_REUSEADDR` socket bind an address beside one that does not listen yet,
+whatever its user; only a listening one keeps it out. `_bind_port` and
+`_bind_loopback_v6` bound the port and left it, and a launch listened only
+once its splash started (after the pre-flight), a `--detach` launch just
+before starting its child: in between, another program could bind beside it,
+and the launch's own `listen` then failed. The two-process test of the
+hand-over could fail there for the same reason. Now both listen as they
+bind, and what arrives before the hub serves waits in the backlog. Windows
+was never open to it (`SO_EXCLUSIVEADDRUSE`). design.md §9, "The port is the
+hub's alone"; `tests/test_proxy_trust.py`; mutation target `proxy-server`.
+
 ## A --detach hand-over that failed left the launch stuck, or its child on a port it never knew — FIXED (2026-12-18)
 
 Found by the Opus and Fable reviews of the hand-over below. Three ways for

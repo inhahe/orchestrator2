@@ -191,7 +191,6 @@ def listening(monkeypatch):
     inheritable, as the [::1] one is not (_bind_loopback_v6)."""
     sock, _port = server._bind_port("127.0.0.1", 0)
     sock.set_inheritable(False)
-    sock.listen(1)
     monkeypatch.setattr(server, "_listening", (sock,))
     yield sock
     sock.close()
@@ -292,7 +291,6 @@ def test_the_replacement_waits_for_the_old_hub_to_exit(caplog):
     free to, what it was handed closed."""
     import psutil
     sock, port = server._bind_port("127.0.0.1", 0)
-    sock.listen(1)
     caplog.set_level(logging.WARNING, logger="orchestrator2")
     handed = _handed(sock, started=psutil.Process().create_time())  # alive: this one
     started = time.monotonic()
@@ -308,7 +306,6 @@ def test_the_replacement_waits_for_the_old_hub_to_exit(caplog):
 def test_a_gone_old_hub_is_not_waited_for():
     """Its pid another's by now, perhaps: the start time tells."""
     sock, port = server._bind_port("127.0.0.1", 0)
-    sock.listen(1)
     taken = server._take_handed_sockets(_handed(sock, started=1.0), port, wait_secs=5.0)
     sock.detach()                   # the same handle as what was taken
     try:
@@ -334,7 +331,6 @@ def test_a_socket_whose_completion_port_cannot_be_let_go_of_is_not_taken(
                                                 ctypes.c_size_t, wintypes.DWORD]
     kernel32.CreateIoCompletionPort.restype = wintypes.HANDLE
     sock, _port = server._bind_port("127.0.0.1", 0)
-    sock.listen(1)
     other = kernel32.CreateIoCompletionPort(wintypes.HANDLE(-1), None, 0, 1)
     if bound:
         assert kernel32.CreateIoCompletionPort(sock.fileno(), other, 0, 0)
@@ -370,10 +366,12 @@ class _Unaskable(socket.socket):
 def test_what_is_not_the_ports_listening_socket_is_not_taken(monkeypatch, caplog, what):
     if what == "unbound":
         sock, port = socket.socket(socket.AF_INET, socket.SOCK_STREAM), 1
+    elif what == "not listening":
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
     else:
-        sock, port = server._bind_port("127.0.0.1", 0)
-    if what not in ("not listening", "unbound"):
-        sock.listen(1)
+        sock, port = server._bind_port("127.0.0.1", 0)     # listening
     caplog.set_level(logging.WARNING, logger="orchestrator2")
     handed = _handed(sock, started=1.0)
     if what == "no socket":
@@ -399,7 +397,6 @@ def test_a_take_that_fails_lets_go_of_every_socket_of_the_port(caplog, first):
     port's listening sockets is left open, holding the port with nothing to
     accept on it, so the port is this hub's to bind again."""
     four, port = server._bind_port("127.0.0.1", 0)
-    four.listen(1)
     stranger = socket.socket(socket.AF_INET, socket.SOCK_STREAM)    # bound, not listening
     stranger.bind(("127.0.0.1", 0))
     handle = four.detach()                  # the take's to close, or not

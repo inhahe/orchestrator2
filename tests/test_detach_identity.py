@@ -403,6 +403,7 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
     --log-file in *logged*.  (exit code, the addresses it opened)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
+    sock.listen(8)                          # as _bind_port's does
     monkeypatch.setattr(server, "config", None)
     cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue",
                       "--port", "8421"])

@@ -7053,7 +7053,12 @@ Windows (since 2026-07-19), which refuses a bind of `127.0.0.1:<port>` beside
 the hub's `0.0.0.0:<port>`, by any user: without it Windows allows one
 (checked 2026-12-17, with and without `SO_REUSEADDR` on either socket), and
 connections to `127.0.0.1` go to the more specific socket. Linux refuses one
-beside a listening wildcard socket to another user; where a system allows it
+beside a listening wildcard socket to another user -- but lets any
+`SO_REUSEADDR` socket bind beside one that does not listen yet, so
+`_bind_port` and `_bind_loopback_v6` listen at once, and what arrives before
+the hub serves waits in the backlog (Fable review: a launch listened only
+once its splash, or its `--detach` child, was about to serve); where a
+system allows a bind beside a listening one
 (BSD's `SO_REUSEADDR`), the proof above is what keeps a launch's secrets
 from it. A known-issues entry of 2026-12-17 said `_bind_port` set no
 `SO_EXCLUSIVEADDRUSE`; it did. The hub serves IPv4, and a browser opening
@@ -8257,8 +8262,8 @@ port as any launch that serves does -- riding out one held, joining the hub
 that comes up there (another launch's, still in its splash) or, after
 `_JOIN_WAIT`, taking a port the system picks, said on the console and in the
 `--log-file` (`launch: port P is busy, so the hub serves on port N instead`)
--- and `[::1]`'s beside it, then has both listen and hands them to the child
-it starts (`_inherit_sockets`, as ⟳ Restart hands its replacement its
+-- and `[::1]`'s beside it, both listening from their bind (§9), and hands
+them to the child it starts (`_inherit_sockets`, as ⟳ Restart hands its replacement its
 sockets, §9, but with no "wait for me to exit": the launch waits for the
 child). The child, taking them (`_take_handed_sockets`; only a restart's
 replacement or a child holding a launch key does, never a launch a stray

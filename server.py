@@ -10691,6 +10691,11 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
     is still exiting), retry binding the *requested* port for that many
     seconds before giving up and letting the OS pick a free one.  This keeps
     the restarted server on the same port so the browser can reload in place.
+
+    The socket listens at once: Linux lets a second ``SO_REUSEADDR`` socket
+    bind beside one that does not listen yet, whatever its user, and only a
+    listening one keeps it out.  What arrives before the hub serves waits in
+    the backlog.
     """
     import time as _t
     deadline = _t.monotonic() + max(0.0, wait_secs)
@@ -10708,6 +10713,7 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
                 _t.sleep(0.2)
                 continue
             sock.bind((host, 0))
+        sock.listen(128)
         actual = sock.getsockname()[1]
         sock.set_inheritable(True)
         return sock, actual
@@ -10876,11 +10882,12 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
     (_bind_port), bound as that is for its own use.  The hub serves IPv4,
     and a browser opening ``localhost`` tries ``::1`` first, where another
     program -- another user's -- could listen in the hub's place and be
-    sent its cookies.  With *wait_secs*, tries again that long while
-    something holds it (a restart's old hub, letting go).  None where IPv6
-    is not to be had, or when another program holds it, which is said as a
-    SECURITY warning: the hub then opens the browser at ``127.0.0.1``
-    instead, and says to (main, _browser_host)."""
+    sent its cookies.  Listening at once, as _bind_port's is, for the same
+    reason.  With *wait_secs*, tries again that long while something holds
+    it (a restart's old hub, letting go).  None where IPv6 is not to be
+    had, or when another program holds it, which is said as a SECURITY
+    warning: the hub then opens the browser at ``127.0.0.1`` instead, and
+    says to (main, _browser_host)."""
     import errno
     if not _socket.has_ipv6:
         return None
@@ -10897,6 +10904,7 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
             else:
                 sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
             sock.bind(("::1", port))
+            sock.listen(128)
             return sock
         except OSError as exc:
             sock.close()
@@ -11948,10 +11956,10 @@ def main() -> None:
     if config.detach:
         # [::1]'s beside it, where a browser opening localhost tries first;
         # one another program holds is said here, in this visible terminal.
+        # Both listen from their bind: what arrives before the child serves
+        # waits in the backlog.
         sock6 = _bind_loopback_v6(actual_port)
         socks = (sock, sock6) if sock6 is not None else (sock,)
-        for s in socks:
-            s.listen(128)   # what arrives before the child serves waits for it
         child_argv = _detach_child_argv(sys.argv, config, actual_port)
 
         import subprocess
@@ -12098,8 +12106,8 @@ def main() -> None:
     # Instant-startup splash.  fastapi/uvicorn take ~1.5s+ to import and build
     # (occasionally much longer under Windows process-launch overhead); binding
     # a port is instant, but the browser can't be pointed at it until *something*
-    # is listening.  So we spin up a stdlib pre-server on the already-bound
-    # socket (listens in ~0.3s), open the browser at it immediately, and load
+    # answers there.  So we spin up a stdlib pre-server on the already-bound,
+    # listening socket (answering in ~0.3s), open the browser at it immediately, and load
     # the heavy stack on this thread meanwhile.  The pre-server shows a
     # "starting…" splash whose JS polls /api/ready; once we hand the (still
     # listening) socket to uvicorn, that poll returns 200 and the page redirects
