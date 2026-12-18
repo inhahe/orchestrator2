@@ -13279,6 +13279,10 @@ TAILSCALE_COMMANDS_MUTATIONS = [
 # key signs every browser out, a restart signs nobody out, and the cookie of
 # before is refused and dropped.  tests/test_signin_cookie.py.
 SIGNIN_SERVER_MUTATIONS = [
+    ("the key's read is not tried again, and a run held off it for a moment "
+     "signs browsers in under a key of its own",
+     '    with open_retrying(path, "rb") as f:\n',
+     '    with open(path, "rb") as f:\n'),
     ("the cookie is the password's plain hash again (the original bug)",
      '            mac = hmac.new(key, b"orch2 sign-in v1\\0"\n'
      '                           + hashlib.sha256(self._password_bytes).digest(),\n'
@@ -14454,6 +14458,25 @@ FILE_REPLACE_SESSION_MUTATIONS = [
     ("the integrity index's rename is not tried again",
      "        replace_retrying(tmp, _INTEGRITY_INDEX_PATH)\n",
      "        os.replace(tmp, _INTEGRITY_INDEX_PATH)\n"),
+    ("the queue's read is not tried again",
+     "    path = queue_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
+     '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
+     "    path = queue_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
+     '        with open(path, "r", encoding="utf-8") as f:\n'),
+    ("the background tasks' read is not tried again",
+     "    path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
+     '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
+     "    path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
+     '        with open(path, "r", encoding="utf-8") as f:\n'),
+    ("the title index's read is not tried again",
+     '        with open_retrying(_TITLE_INDEX_PATH, encoding="utf-8") as f:\n',
+     '        with _TITLE_INDEX_PATH.open(encoding="utf-8") as f:\n'),
+    ("the rename pins' read is not tried again",
+     '        with open_retrying(_RENAME_PIN_PATH, encoding="utf-8") as f:\n',
+     '        with _RENAME_PIN_PATH.open(encoding="utf-8") as f:\n'),
+    ("the integrity index's read is not tried again",
+     '        with open_retrying(_INTEGRITY_INDEX_PATH, encoding="utf-8") as f:\n',
+     '        with _INTEGRITY_INDEX_PATH.open(encoding="utf-8") as f:\n'),
 ]
 
 FILE_REPLACE_STORE_MUTATIONS = [

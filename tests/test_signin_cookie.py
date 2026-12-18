@@ -38,7 +38,8 @@ import session                                       # noqa: E402
 from config import parse_args                        # noqa: E402
 from server import _ExternalAuthMiddleware           # noqa: E402
 from tests.test_external_auth import _inner_app      # noqa: E402
-from refusals import WINDOWS_ONLY, refuse_replace    # noqa: E402
+from refusals import (WINDOWS_ONLY, held_for_a_moment,  # noqa: E402
+                      refuse_replace)
 
 PW = "made-up-pw-1"
 OTHER_PW = "made-up-pw-2"
@@ -263,6 +264,22 @@ def test_a_key_file_held_open_for_a_moment_is_replaced_all_the_same(acct, caplog
     assert server._read_secret(path) == key and server._signin_key() == key
     assert not any("could not keep it" in r.getMessage() for r in caplog.records)
     assert [p.name for p in path.parent.iterdir()] == ["sign-in-key"]
+
+
+@WINDOWS_ONLY
+def test_a_key_file_held_open_for_a_moment_is_read_all_the_same(acct, caplog,
+                                                                monkeypatch):
+    """For real: Windows refuses the read too while another process holds
+    the file -- a virus scanner, another hub of the account replacing it:
+    the hub tries again (open_retrying) and signs browsers in under the
+    account's key, rather than one of this run's own, which a restart
+    would replace, signing every browser out."""
+    key = server._signin_key()
+    with held_for_a_moment(monkeypatch, session.signin_key_path()) as slept, \
+            caplog.at_level(logging.WARNING, logger="orchestrator2"):
+        assert server._signin_key() == key
+    assert slept and not any("could not keep it" in r.getMessage()
+                             for r in caplog.records)
 
 
 @WINDOWS_ONLY

@@ -379,9 +379,54 @@ def _record_store_records(tmp_path, monkeypatch):
     return path, lambda: [rec.get("x") for rec in store.records()] == [1]
 
 
+def _queue_read(tmp_path, monkeypatch):
+    cwd, cfg = str(tmp_path / "project"), str(tmp_path)
+    session.save_persisted_queue(cwd, ["next"], SID, cfg)
+    return (session.queue_file_for_cwd(cwd, SID, cfg),
+            lambda: session.load_persisted_queue(cwd, SID, config_dir=cfg) == ["next"])
+
+
+def _bg_tasks_read(tmp_path, monkeypatch):
+    cwd, cfg = str(tmp_path / "project"), str(tmp_path)
+    session.save_persisted_bg_tasks(cwd, {"t1": {"name": "build"}}, SID, cfg)
+    return (session.bg_tasks_file_for_cwd(cwd, SID, cfg),
+            lambda: [t["task_id"] for t in session.load_persisted_bg_tasks(
+                cwd, SID, config_dir=cfg)] == ["t1"])
+
+
+def _kept_table(tmp_path, monkeypatch, path_name, cache_name):
+    """A table session keeps in one file, *path_name* naming where and
+    *cache_name* the copy it keeps in memory, if any: one entry written
+    there, nothing in memory.  The file."""
+    path = tmp_path / f"{path_name.strip('_').lower()}.json"
+    path.write_text(json.dumps({"k": {"title": "t"}}), encoding="utf-8")
+    monkeypatch.setattr(session, path_name, path)
+    if cache_name:
+        monkeypatch.setattr(session, cache_name, None)
+    return path
+
+
+def _title_index_read(tmp_path, monkeypatch):
+    path = _kept_table(tmp_path, monkeypatch, "_TITLE_INDEX_PATH", "_title_index")
+    return path, lambda: session._load_title_index() == {"k": {"title": "t"}}
+
+
+def _rename_pins_read(tmp_path, monkeypatch):
+    path = _kept_table(tmp_path, monkeypatch, "_RENAME_PIN_PATH", "_rename_pins")
+    return path, lambda: session._load_rename_pins() == {"k": {"title": "t"}}
+
+
+def _integrity_index_read(tmp_path, monkeypatch):
+    path = _kept_table(tmp_path, monkeypatch, "_INTEGRITY_INDEX_PATH", None)
+    return path, lambda: session._load_integrity_index() == {"k": {"title": "t"}}
+
+
 _READERS = {"a session record": _session_record_read,
             "a record store's record": _record_store_load,
-            "a record store's records, every one": _record_store_records}
+            "a record store's records, every one": _record_store_records,
+            "the queue": _queue_read, "background tasks": _bg_tasks_read,
+            "the title index": _title_index_read, "rename pins": _rename_pins_read,
+            "the integrity index": _integrity_index_read}
 
 
 @WINDOWS_ONLY

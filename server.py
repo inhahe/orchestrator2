@@ -55,7 +55,7 @@ import limit_resume
 import result_images
 import text_store
 import wakeup_store
-from file_replace import replace_retrying
+from file_replace import open_retrying, replace_retrying
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import dataclasses
@@ -3961,13 +3961,15 @@ def _read_secret(path: Path) -> bytes | None:
     """The secret kept in the file *path*: ``_SECRET_BYTES`` bytes, written
     as hex digits.  None when there is none there: no file, or one that is
     not a regular file or holds anything else.  Raises OSError when the
-    file cannot be read."""
+    file cannot be read -- after about a second, while Windows refuses
+    because another process holds it open (open_retrying), off the event
+    loop."""
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             return None
     except FileNotFoundError:
         return None
-    with open(path, "rb") as f:
+    with open_retrying(path, "rb") as f:
         data = f.read(4 * _SECRET_BYTES)
     try:
         secret = bytes.fromhex(data.decode("ascii").strip())

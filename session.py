@@ -169,7 +169,7 @@ def load_persisted_queue(cwd: str, session_id: str | None = None, *,
         return []
     path = queue_file_for_cwd(cwd, session_id, config_dir)
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open_retrying(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return []
@@ -348,7 +348,7 @@ def load_persisted_bg_tasks(cwd: str, session_id: str | None = None, *,
         return []
     path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)
     try:
-        with open(path, "r", encoding="utf-8") as f:
+        with open_retrying(path, "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return []
@@ -1027,7 +1027,7 @@ def _load_title_index() -> dict[str, dict[str, Any]]:
     if _title_index is not None:
         return _title_index
     try:
-        with _TITLE_INDEX_PATH.open(encoding="utf-8") as f:
+        with open_retrying(_TITLE_INDEX_PATH, encoding="utf-8") as f:
             data = json.load(f)
         _title_index = (
             {k: v for k, v in data.items() if isinstance(v, dict)}
@@ -1136,7 +1136,7 @@ def _load_rename_pins() -> dict[str, dict[str, Any]]:
     if _rename_pins is not None:
         return _rename_pins
     try:
-        with _RENAME_PIN_PATH.open(encoding="utf-8") as f:
+        with open_retrying(_RENAME_PIN_PATH, encoding="utf-8") as f:
             data = json.load(f)
         _rename_pins = {
             k: v for k, v in data.items()
@@ -2177,7 +2177,7 @@ _SIDECHAIN_RE = re.compile(rb'"isSidechain":true')
 
 def _load_integrity_index() -> dict[str, Any]:
     try:
-        with _INTEGRITY_INDEX_PATH.open(encoding="utf-8") as f:
+        with open_retrying(_INTEGRITY_INDEX_PATH, encoding="utf-8") as f:
             data = json.load(f)
         return data if isinstance(data, dict) else {}
     except Exception:
