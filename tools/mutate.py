@@ -59,7 +59,9 @@ Targets:
   detach-    server.py x tests/test_detach_identity.py        (pytest)
    identity  a --detach launch opens the browser only at a server that
              proves it is its child, and every launch opens it where
-             the hub says (localhost, or 127.0.0.1 if [::1] is held)
+             the hub says (localhost, or 127.0.0.1 if [::1] is held);
+             a child that moved to a port of its own is followed there
+             by the line it prints, once it proves itself there too
   restart-   server.py x tests/test_restart_handover.py        (pytest)
    handover  a restart hands its listening sockets to the replacement:
              the port is never free for another program to take
@@ -14214,18 +14216,72 @@ DETACH_IDENTITY_MUTATIONS = [
      "                _announce_joined(config.port, rid, config.open_browser, hub)\n",
      "                _announce_joined(config.port, rid, config.open_browser, {})\n"),
     ("a --detach launch opens localhost, whatever its child says",
-     "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
-     "        url = f\"http://localhost:{actual_port}\"\n"),
+     "        url = f\"http://{open_at or '127.0.0.1'}:{port}\"\n",
+     "        url = f\"http://localhost:{port}\"\n"),
     ("a --detach launch that cannot tell gives an address another program may hold",
-     "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
-     "        url = f\"http://{open_at or 'localhost'}:{actual_port}\"\n"),
+     "        url = f\"http://{open_at or '127.0.0.1'}:{port}\"\n",
+     "        url = f\"http://{open_at or 'localhost'}:{port}\"\n"),
     ("a --detach launch waits less than its child may wait to join",
      "        waited = _DETACH_START_WAIT + _JOIN_WAIT\n",
      "        waited = _DETACH_START_WAIT\n"),
     ("any child that ends well is taken to have joined a hub",
-     "                if rc == 0 and _detached_child_joined(err, proc.pid, config.open_browser):\n",
-     "                if rc == 0:\n"
-     "                    _detached_child_joined(err, proc.pid, config.open_browser)\n"),
+     "                    if rc == 0 and _detached_child_joined(err, proc.pid,\n"
+     "                                                          config.open_browser):\n",
+     "                    if rc == 0:\n"
+     "                        _detached_child_joined(err, proc.pid, config.open_browser)\n"),
+    # Its child on a port of its own: the launch follows it there, by the line
+    # the child prints, once what answers there proves it is the child.
+    ("the launch never follows its child to a port of its own (as before)",
+     "                port = _claimed_port(_child_said(said)) or actual_port\n",
+     "                port = actual_port\n"),
+    ("the launch opens the port its child names, unproved",
+     "                open_at = _detached_child_serving(port, launch_key)\n",
+     "                open_at = (_detached_child_serving(port, launch_key)\n"
+     "                           or (\"localhost\" if port != actual_port else None))\n"),
+    ("the launch proves the port it gave, and opens the one its child names",
+     "                open_at = _detached_child_serving(port, launch_key)\n",
+     "                open_at = _detached_child_serving(actual_port, launch_key)\n"),
+    ("the launch reads the child's output by its path, which the child deletes as it serves",
+     "                said += output.read()\n",
+     "                said = Path(err_path).read_bytes() if os.path.exists(err_path) else said\n"),
+    ("the launch's handle on the output keeps the child from deleting it",
+     "    if sys.platform != \"win32\":\n        return open(path, \"rb\")\n",
+     "    return open(path, \"rb\")\n"),
+    ("a line the child is still writing names a port",
+     '                          r":(\\d{1,5})(?:  \\(config-dir: [^\\n]*\\))?\\n", re.MULTILINE)\n',
+     '                          r":(\\d{1,5})", re.MULTILINE)\n'),
+    ("the line's words inside another line are taken for it",
+     '_STARTING_RE = re.compile(r"^orchestrator2 starting on http://',
+     '_STARTING_RE = re.compile(r"orchestrator2 starting on http://'),
+    ("a line with the account beside it names no port",
+     '                          r":(\\d{1,5})(?:  \\(config-dir: [^\\n]*\\))?\\n", re.MULTILINE)\n',
+     '                          r":(\\d{1,5})\\n", re.MULTILINE)\n'),
+    ("the child's lines are read as written, ended \\r\\n on Windows",
+     "    return (output.decode(locale.getpreferredencoding(False), \"replace\")\n"
+     "            .replace(\"\\r\\n\", \"\\n\"))\n",
+     "    return output.decode(locale.getpreferredencoding(False), \"replace\")\n"),
+    ("a port there cannot be is taken for a claim",
+     "    return port if 0 < port < 65536 else None\n",
+     "    return port\n"),
+    ("the launch does not say its child moved because the port was busy",
+     "            if moved:\n"
+     "                print(f\"Port {actual_port} was busy, so orchestrator2 is on port \"\n"
+     "                      f\"{port} instead.\")\n",
+     ""),
+    ("the launch's --log-file does not say why the hub is on another port",
+     "                      f\", as port {actual_port} was busy\" if moved else \"\")\n",
+     "                      \"\")\n"),
+    ("an unproved port the child named is not said",
+     "        elif moved:\n",
+     "        elif False:\n"),
+    ("a hub's --log-file does not say where it went from a busy port",
+     "        _file_log(logging.WARNING, \"launch: port %d is busy, so this hub serves on \"\n"
+     "                  \"port %d instead\", config.port, actual_port)\n",
+     ""),
+    ("a --detach launch's --log-file does not say it found its port busy",
+     "            _file_log(logging.WARNING, \"launch: port %d is busy, so the headless \"\n"
+     "                      \"server is to start on port %d instead\", config.port, actual_port)\n",
+     ""),
     ("a child's join is said with all else it said",
      "    _show_joined(joined.group(0), joined.group(1), open_browser)\n",
      "    print(said)\n    _show_joined(joined.group(0), joined.group(1), open_browser)\n"),

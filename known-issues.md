@@ -118,6 +118,33 @@ lets the port go"; `tests/test_restart_handover.py` (two real processes
 restarting, a probe binding the port throughout; and the same probe seeing
 the gap without the hand-over); mutation target `restart-handover`.
 
+## A --detach launch could not follow its child to a port of its own — FIXED (2026-12-18)
+
+Left over from the entry below, which made a `--detach` launch open only a
+server that proves it is its child. When the port the launch gave its
+headless child was taken before the child could bind it, by something that
+is no hub to join, the child served on a free port of its own and printed
+which; the launch asked only the port it gave, and after 50 s said nothing
+had proved itself there and that the hub might be on a port of its own,
+which its `--log-file` named. It could not have read the child's line where
+it went: it read the child's output only once the child had exited, and the
+child deletes that file as its splash starts to listen, just after printing
+the line -- by path it was gone, and a handle Python's `open` makes on
+Windows would have kept the child from deleting it.
+
+Now the launch reads the output as it waits, through a handle opened before
+the child starts that shares deletion on Windows (`_open_child_output`),
+finds the child's "starting on" line (`_STARTING_RE`, beside `_JOINED_RE`;
+`_starting_line` prints it), and asks that port exactly as the one it gave,
+opening it only once the child proves itself there, at the host its proof
+names (`_detached_child_serving`). Unproved, nothing is opened and the
+launch says which port the child named. The console and the `--log-file`
+say the hub is on port N because port P was busy. design.md §10a, "A child
+on a port of its own is followed there"; `tests/test_detach_identity.py`;
+mutation target `detach-identity`. A hub on a port of its own is still
+found by no later launch ("A server that falls back to a random port is
+orphaned forever", OPEN).
+
 ## A --detach launch can open the browser at another program's port — FIXED (2026-12-17)
 
 `main`'s `--detach` path binds the port to see that it is free, closes it,
@@ -5068,6 +5095,10 @@ like it tested, and this is why.
   had to take 57645 is still findable. Secondary: when the fallback fires,
   consider re-trying the canonical port briefly after the outgoing hub exits,
   so the common "restart" case lands back on 8420 rather than drifting.
+- **Since 2026-12-18** a `--detach` launch at least follows its own child to
+  such a port and opens it there (entry above, "A --detach launch could not
+  follow its child"), and every hub that leaves a busy port says where it
+  went in its `--log-file`; no later launch finds it all the same.
 
 ## A WSL launch joined the Windows hub and got an invented `D:\mnt\d\…` cwd — FIXED (2026-08-28)
 

@@ -7042,7 +7042,8 @@ hub of its own would leave the user two, one of them undiscoverable
 else -- a starting hub's splash (503), another web server -- is no hub, and
 the launch serves the session from a hub of its own on another port, as the
 README has said of a busy port since 2026-04-28 (when the old
-`_try_shutdown_old_server` stopped being called). A peer that proves
+`_try_shutdown_old_server` stopped being called); a `--detach` launch
+follows its child there, once the child proves itself there (§10a). A peer that proves
 nothing is one the lobby could not ask: its sessions' cards show the hollow
 "unknown" ring.
 
@@ -8264,11 +8265,48 @@ review). That child may wait up to `_JOIN_WAIT` (30 s), as any launch that
 finds its port held, for the first launch's hub to come up from its
 splash; so the parent waits `_DETACH_START_WAIT` (20 s) for its start and
 `_JOIN_WAIT` beyond (third Opus review: it waited 20 s in all, and said
-nothing had answered while its child was about to join). Not answered by
-then, the child alive, the parent cannot tell whether it is slow, still
-joining a hub that took the port, or serving on a port of its own after
-another program took it, and says all three, with the address at
-`127.0.0.1`, opening nothing. Once the
+nothing had answered while its child was about to join).
+
+**A child on a port of its own is followed there.** A child that finds the
+port it was given taken by something that is no hub to join -- another
+program took it between the parent's check and the child's bind -- serves on
+a free port of its own (`_bind_port`'s fallback, once `_JOIN_WAIT` has
+passed for a child that is no `--standalone` one), and says which as it
+starts: its "starting on" line (`_starting_line`, which every hub prints)
+names that port. The parent reads the child's output as it waits, not only
+once the child has exited, through a handle of its own opened before the
+child starts (`_open_child_output`): the child deletes the file as its splash
+starts to listen, just after printing that line, and the handle reads on past
+that. On Windows it is opened with `FILE_SHARE_DELETE` (`CreateFileW`), which
+Python's `open` does not ask, and without which the child could not delete
+the file at all (checked 2026-12-18: its unlink then failed with a sharing
+violation). The line is found by `_STARTING_RE`, kept beside `_JOINED_RE`:
+whole, ended, at a line's start (`_claimed_port`; a line still being written
+names no port, and one inside a log record is none). What it names is a
+claim, not proof: the parent asks that port exactly as it asks the one it
+gave (`_detached_child_serving`: the launch-key challenge on one connection,
+and nothing else is sent), and opens it only once it proves itself, at the
+host the proof names. The console then says `Port P was busy, so
+orchestrator2 is on port N instead.`, and the `--log-file` `launch: started a
+headless server, pid ..., on port N, as port P was busy`; beside it are the
+child's own record, which any hub that leaves a busy port writes (`launch:
+port P is busy, so this hub serves on port N instead`), and the parent's, when
+it found the user's port busy itself and gave the child another (`... the
+headless server is to start on port ... instead`). Until 2026-12-18 the parent
+asked only the port it gave, and its child, there or not, was left to its
+`--log-file` to find.
+
+Not answered by then, the child alive, the parent says what it can, opening
+nothing. A child that named a port of its own where nothing proved to be it
+is said with that port, and the address at `127.0.0.1`. One that named
+none may be slow, still joining a hub that took the port, or serving on a
+port of its own not yet said, and the parent says all three, with the
+address at `127.0.0.1`, as before. Tests: `tests/test_detach_identity.py` (a
+real splash on a port of its own, which the parent follows while the made-up
+child deletes the file; a listener on the named port that answers as a hub,
+or with a proof not its own for that port, which is sent the challenge alone
+and never opened; and output that names no port of its own); mutation target
+`detach-identity`. Once the
 port answers, which the splash pre-server makes happen right after the
 pre-flight, the parent has gone and nothing reads the file. So the child, told the file's
 path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the
