@@ -54,6 +54,7 @@ import limit_resume
 import result_images
 import text_store
 import wakeup_store
+from file_replace import replace_retrying
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import dataclasses
@@ -3894,34 +3895,22 @@ def _read_secret(path: Path) -> bytes | None:
     return secret if len(secret) == _SECRET_BYTES else None
 
 
-#: How often, and how far apart, a secret's file is replaced while Windows
-#: refuses it, as it does while another process holds the file open: a
-#: virus scanner reading a file just written, a hub reading the key.
-_REPLACE_TRIES = 20
-_REPLACE_WAIT_S = 0.05
-
-
 def _write_secret(path: Path, secret: bytes, *, replace: bool) -> bool:
     """Keep *secret* in the file *path*, as hex digits, for its owner alone:
     mode 0600 on POSIX; on Windows the file is in the user's profile, which
     other users cannot read.  Atomic: a reader finds the old file or the new
     one, never half of one.  With *replace* false only if there is none:
-    False when another process made one first.  A replacement refused
-    (PermissionError) is tried again for about a second.  Raises OSError."""
+    False when another process made one first.  A replacement Windows
+    refuses while another process holds the file open is tried again
+    (replace_retrying).  Raises OSError."""
     path.parent.mkdir(parents=True, exist_ok=True)
     data = secret.hex().encode("ascii") + b"\n"
     tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     try:
         _write_new(tmp, data)
         if replace:
-            for attempt in range(_REPLACE_TRIES):
-                try:
-                    os.replace(tmp, path)
-                    return True
-                except PermissionError:
-                    if attempt == _REPLACE_TRIES - 1:
-                        raise
-                    time.sleep(_REPLACE_WAIT_S)
+            replace_retrying(tmp, path)
+            return True
         try:
             os.link(tmp, path)      # fails, rather than replaces, if it is there
         except FileExistsError:

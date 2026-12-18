@@ -39,6 +39,7 @@ from pathlib import Path
 from typing import Any
 
 from account import hub_account
+from file_replace import replace_retrying
 
 # Title prefix that tells tray_minimizer to leave this window visible (never
 # minimize it to the tray).  Must match tray_minimizer.NO_HIDE_TITLE_PREFIX.
@@ -368,7 +369,7 @@ def copy_session_file(src_jsonl: Path, dest_jsonl: Path, new_id: str, *,
                     if fix is not None and any(m in stripped for m in mentions):
                         rec = _map_strings(rec, fix)
                 fout.write(json.dumps(rec) + "\n")
-        os.replace(tmp, dest_jsonl)
+        replace_retrying(tmp, dest_jsonl)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

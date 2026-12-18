@@ -71,10 +71,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from file_replace import replace_retrying  # noqa: E402
 
 
 def scan(path: Path) -> list[dict]:
@@ -561,7 +563,7 @@ def run_relink(path: Path, apply: bool, backup_dir: Path) -> int:
             print("  " + p)
         tmp.unlink(missing_ok=True)
         return 1
-    os.replace(tmp, path)
+    replace_retrying(tmp, path)
     print("  verified; replaced.")
     print(f"  CLI now resumes at {result['leaf'][:8]} with a chain of "
           f"{result['chain_after']:,} records "
@@ -633,7 +635,7 @@ def main() -> int:
         tmp.unlink(missing_ok=True)
         return 1
 
-    os.replace(tmp, path)
+    replace_retrying(tmp, path)
     print(f"  verified; replaced. {path.stat().st_size:,} bytes "
           f"({size - path.stat().st_size:,} smaller)")
     return 0

@@ -479,3 +479,53 @@ def test_meta_records_without_a_uuid_survive_the_rewrite(tmp_path, monkeypatch):
     kinds = [json.loads(l)["type"] for l in p.read_text().splitlines()]
     assert kinds.count("custom-title") == 1
     assert kinds.count("last-prompt") == 1
+
+
+# --- a transcript held open for a moment -------------------------------------
+#
+# A CLI reading the transcript holds it open, and Windows refuses the rename
+# over it (ERROR_SHARING_VIOLATION) until it lets go: the repair waits that
+# out (file_replace.replace_retrying) rather than stop at a traceback.
+
+_WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses "
+                                   "to rename over a file another process holds open")
+
+
+def _held_open_twice(monkeypatch):
+    import os
+    import file_replace
+    real, refused = os.replace, []
+
+    def replace(src, dst):
+        if len(refused) < 2:
+            refused.append(dst)
+            raise OSError(None, "in use", None, 32)
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(file_replace.time, "sleep", lambda s: None)
+    return refused
+
+
+@_WINDOWS_ONLY
+def test_a_repair_waits_out_a_transcript_held_open_for_a_moment(tmp_path, monkeypatch,
+                                                                 capsys):
+    p = build(tmp_path, [rec("a"), b"\x00" * 500 + TITLE, rec("b", "a")])
+    refused = _held_open_twice(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["repair", str(p), "--apply",
+                                      "--backup-dir", str(tmp_path / "b")])
+    assert R.main() == 0
+    assert len(refused) == 2 and b"\x00" not in p.read_bytes()
+
+
+@_WINDOWS_ONLY
+def test_a_relink_waits_out_a_transcript_held_open_for_a_moment(tmp_path, monkeypatch,
+                                                                capsys):
+    p = damaged(tmp_path)
+    refused = _held_open_twice(monkeypatch)
+    monkeypatch.setattr(sys, "argv", ["repair", str(p), "--relink", "--apply",
+                                      "--backup-dir", str(tmp_path / "b")])
+    assert R.main() == 0
+    after = R.index_records(p)
+    assert len(refused) == 2
+    assert after.chain(after.resume_leaf()) == ["B1", "h1", "h2", "s1", "s2"]

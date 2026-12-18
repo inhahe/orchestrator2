@@ -120,6 +120,7 @@ Three layers, deliberately separated:
 | `sdk_bridge.py` | `SDKBridge`: SDK connection, `worker_loop`, `_message_dispatcher`, turn management, the wakeup loop, the resume after a usage limit (§6h) |
 | `limit_resume.py` | `--resume-after-limit` without the bridge (§6h): what stopped a session, read from its transcript; its last prompt; the resume prompt; and the on-disk schedule the hub reopens sessions from |
 | `record_store.py` | `RecordStore`: one small JSON record per session, kept across hub restarts, read back only into its own slot, moved when the session's id changes. Under `wakeup_store` and `limit_resume` |
+| `file_replace.py` | `replace_retrying`: every file the hub keeps whole -- a secret, a session record, the queue, background tasks, the title, rename-pin and integrity indexes, a record store's record, a copied transcript, the repair tool's output -- is written beside its place and renamed over it, and Windows refuses that rename while another process holds either file open (a virus scanner, another hub reading the record, a CLI reading a transcript). It is tried again for about a second, on Windows' held-open refusals alone (`ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`; elsewhere a refusal is for good), and only off the event loop: on a thread running one -- the queue's and a bridge's saves, `/sign-out-all` -- once, as `os.replace` does, since a wait would stall every session and those saves are made again at the next change; moving them to worker threads would let an older save land after a newer one. Stdlib only |
 | `state.py` | `State` dataclass + `state_to_status_dict()` / `state_to_panels_dict()` serialisers, rate-limit helpers |
 | `config.py` | `Config` dataclass, `parse_args()`, constants (`CONTINUE_PROMPT`, `MARKERS`, …) |
 | `account.py` | Which Claude account (config dir) the hub and each CLI use: the hub's, adopted out of its environment at startup; where an account's files are; and what `CLAUDE_CONFIG_DIR` a child is given — none for the default ("Central-hub reuse": "A CLI on the default account runs with `CLAUDE_CONFIG_DIR` unset"). Stdlib only |
@@ -7183,12 +7184,13 @@ own, with a warning that a restart will sign browsers out. The key is never
 logged. `_write_secret` writes a temporary file with `O_EXCL` and mode 0600,
 then `os.link`s it into place, which fails rather than replaces if another
 hub of the account made one meanwhile (the loser takes the winner's key), or
-`os.replace`s it for a replacement: a reader finds a whole file or none.
-Windows refuses that rename while another process holds the file open -- a
-virus scanner reading a file just written -- so a refused one
-(`PermissionError`) is tried again for about a second (`_REPLACE_TRIES`;
-until 2026-12-18 the first refusal gave the run a key of its own, found by
-a suite run). Where hard links are not to be had (FAT, exFAT, some network shares) it is
+renames it over the old one for a replacement (`replace_retrying`, §3's
+`file_replace.py`: a rename Windows refuses while another process holds the
+file open is tried again for about a second, off the event loop; until
+2026-12-18 the first refusal gave the run a key of its own, found by a suite
+run): a reader finds a whole file or none. `/sign-out-all` runs on the event
+loop, so its rename is tried once there, and a refusal is said ("the new key
+could not be kept"), as before. Where hard links are not to be had (FAT, exFAT, some network shares) it is
 made in place with `O_EXCL` instead (`_write_new`; review), where a hub
 reading between the making and the writing finds it empty and replaces it,
 signing out the other's browsers at its next start. On

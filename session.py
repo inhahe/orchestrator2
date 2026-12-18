@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
+from file_replace import replace_retrying
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -217,7 +218,7 @@ def save_persisted_queue(cwd: str, items: Any,
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"cwd": cwd, "session_id": session_id,
                        "queue": lst, "saved_at": time.time()}, f)
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except OSError:
         pass
 
@@ -329,7 +330,7 @@ def save_persisted_bg_tasks(cwd: str, tasks: Any,
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({"cwd": cwd, "session_id": session_id,
                        "tasks": items, "saved_at": time.time()}, f)
-        os.replace(tmp, path)
+        replace_retrying(tmp, path)
     except OSError:
         pass
 
@@ -1049,7 +1050,7 @@ def flush_title_index() -> None:
         tmp = _TITLE_INDEX_PATH.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as f:
             json.dump(snapshot, f)
-        os.replace(tmp, _TITLE_INDEX_PATH)
+        replace_retrying(tmp, _TITLE_INDEX_PATH)
     except OSError:
         # Couldn't persist — keep the in-memory index; retry on next flush.
         with _title_index_lock:
@@ -1157,7 +1158,7 @@ def _save_rename_pins(pins: dict[str, dict[str, Any]]) -> None:
         tmp = _RENAME_PIN_PATH.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as f:
             json.dump(pins, f, indent=1)
-        os.replace(tmp, _RENAME_PIN_PATH)
+        replace_retrying(tmp, _RENAME_PIN_PATH)
     except OSError:
         pass
 
@@ -1357,8 +1358,8 @@ def _saved_total(line: bytes, session_id: str) -> float | None:
 # would be lost with the hub.  So it is kept per session, in the session's
 # account, like its queued prompts.
 
-#: How often, and how far apart, a refused read or rename of a cost record is
-#: tried.
+#: How often, and how far apart, a refused read of a session record is tried
+#: (a refused rename: replace_retrying).
 _COST_READ_TRIES = 5
 _COST_READ_WAIT_S = 0.05
 
@@ -1562,14 +1563,7 @@ def _save_session_record(kind: str, session_id: str, record: dict[str, Any],
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump({**record, "session_id": session_id,
                        "saved_at": time.time()}, f)
-        for attempt in range(_COST_READ_TRIES):
-            try:
-                os.replace(tmp, path)
-                break
-            except PermissionError:
-                if attempt == _COST_READ_TRIES - 1:
-                    raise
-                time.sleep(_COST_READ_WAIT_S)
+        replace_retrying(tmp, path)
     except OSError:
         try:
             tmp.unlink(missing_ok=True)
@@ -2204,7 +2198,7 @@ def _save_integrity_index(index: dict[str, Any]) -> None:
         tmp = _INTEGRITY_INDEX_PATH.with_suffix(".tmp")
         with tmp.open("w", encoding="utf-8") as f:
             json.dump(index, f)
-        tmp.replace(_INTEGRITY_INDEX_PATH)
+        replace_retrying(tmp, _INTEGRITY_INDEX_PATH)
     except Exception:
         pass
 

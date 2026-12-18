@@ -118,6 +118,36 @@ lets the port go"; `tests/test_restart_handover.py` (two real processes
 restarting, a probe binding the port throughout; and the same probe seeing
 the gap without the hand-over); mutation target `restart-handover`.
 
+## Every file kept whole dropped its write when another process held it open for a moment — FIXED (2026-12-18)
+
+Left over from the entry below, by the Opus review of its fix. That fix
+retried the secret's rename inside `_write_secret`, on any
+`PermissionError`, on every platform, and `/sign-out-all` ran it on the
+event loop: a held key file stalled every session on the hub for up to a
+second, and a refusal that would never pass (POSIX's, a folder in the
+file's place) cost that second too. And it was a second copy of the loop
+`session._save_session_record` already had, while the hub's other whole-file
+writes -- the queue, background tasks, the title, rename-pin and integrity
+indexes, `RecordStore`'s records (wakeups, usage-limit resumes), a copied
+transcript, the repair tool's output -- kept the plain `os.replace` and
+dropped their write, or stopped, at the first refusal.
+
+Now every one of them renames through `file_replace.replace_retrying`: tried
+again for about a second on Windows' held-open refusals alone
+(`ERROR_ACCESS_DENIED`, `ERROR_SHARING_VIOLATION`), raised at once for any
+other, and given up on after that second, raising what Windows said. It
+waits only off the event loop: on a thread running one it tries once, as
+before, so the queue's and a bridge's saves and `/sign-out-all` never stall
+the hub; those saves are made again at the next change, and moving them to
+worker threads would let an older one land after a newer one.
+`session._save_session_record`'s own loop is gone (its reads keep theirs).
+design.md §3, `file_replace.py`; `tests/test_file_replace.py` (each keeper
+waiting a refusal out, and the helper giving up, raising at once, and never
+waiting on a loop), `tests/test_repair_session_jsonl.py`,
+`tests/test_signin_cookie.py`, `tests/test_session_cost.py`; mutation
+targets `file-replace`, `-session`, `-store`, `-copy`, `-repair`, and
+`signin-server` and `cost-session` re-anchored.
+
 ## A secret's file held open for a moment left the hub with a key of its own — FIXED (2026-12-18)
 
 Found by a full suite run: `test_a_key_file_that_holds_no_key_is_replaced`
@@ -131,9 +161,10 @@ launches could not join that hub. Only a replacement could hit it (a file
 there that holds no key, or `/sign-out-all`); a key made where there was
 none is linked into place, whose failure falls back to making it in place.
 
-Now a refused rename is tried again for about a second (`_REPLACE_TRIES`), as
-`session._save_session_record` already did for its records. design.md §9,
-the sign-in key's file; `tests/test_signin_cookie.py`; mutation target
+Now a refused rename is tried again for about a second, as
+`session._save_session_record` already did for its records -- since done for
+every whole-file write by one helper (entry above). design.md §9, the
+sign-in key's file; `tests/test_signin_cookie.py`; mutation target
 `signin-server`.
 
 ## A --detach child died printing a character its code page lacks — FIXED (2026-12-18)

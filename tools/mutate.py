@@ -66,6 +66,12 @@ Targets:
    handover  a restart hands its listening sockets to the replacement:
              the port is never free for another program to take; only
              a restart or a --detach launch's child takes them
+  file-      file_replace.py, session.py, record_store.py,
+   replace/  copy_session.py x test_file_replace.py; the repair tool x
+   session/  test_repair_session_jsonl.py
+   store/    a file kept whole is put in its place while Windows
+   copy/     refuses for a moment (another process holds it open):
+   repair    tried again off the event loop, once on it, given up on
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -9317,12 +9323,10 @@ EFFORT_SERVER_MUTATIONS = [
 # what each version restores.  tests/test_session_cost.py.
 COST_SESSION_MUTATIONS = [
     ("a rename refused while a reader has the file drops the write",
-     "            except PermissionError:\n"
-     "                if attempt == _COST_READ_TRIES - 1:\n"
-     "                    raise\n"
-     "                time.sleep(_COST_READ_WAIT_S)\n",
-     "            except PermissionError:\n"
-     "                raise\n"),
+     '                       "saved_at": time.time()}, f)\n'
+     "        replace_retrying(tmp, path)\n",
+     '                       "saved_at": time.time()}, f)\n'
+     "        os.replace(tmp, path)\n"),
 
     ("a record being replaced is read as none, and saved over",
      "        except PermissionError:\n"
@@ -13247,12 +13251,8 @@ SIGNIN_SERVER_MUTATIONS = [
      "            os.link(tmp, path)      # fails, rather than replaces, if it is there\n",
      "            os.replace(tmp, path)\n"),
     ("a rename Windows refuses while another process holds the file is not tried again",
-     "                except PermissionError:\n"
-     "                    if attempt == _REPLACE_TRIES - 1:\n"
-     "                        raise\n"
-     "                    time.sleep(_REPLACE_WAIT_S)\n",
-     "                except PermissionError:\n"
-     "                    raise\n"),
+     "            replace_retrying(tmp, path)\n            return True\n",
+     "            os.replace(tmp, path)\n            return True\n"),
     ("a key that cannot be kept stops the hub",
      '    except OSError as exc:\n'
      '        log.warning("%s: could not keep it in %s (%s); this run uses one of its "\n',
@@ -14271,6 +14271,79 @@ DETACH_IDENTITY_MUTATIONS = [
     ("the splash does not serve [::1]",
      "    listening = [sock, *more]\n",
      "    listening = [sock]\n"),
+]
+
+# A file kept whole is put in its place while Windows refuses for a moment:
+# tried again off the event loop, once on it, and given up on in the end.
+# tests/test_file_replace.py, and test_repair_session_jsonl.py for the tool.
+FILE_REPLACE_MUTATIONS = [
+    ("a refusal is not tried again",
+     "    for _ in range(_TRIES - 1 if not _on_event_loop() else 0):\n",
+     "    for _ in range(0):\n"),
+    ("a refusal is waited on where an event loop runs, stalling the hub",
+     "    for _ in range(_TRIES - 1 if not _on_event_loop() else 0):\n",
+     "    for _ in range(_TRIES - 1):\n"),
+    ("a refusal is tried once more than a second's worth",
+     "    for _ in range(_TRIES - 1 if not _on_event_loop() else 0):\n",
+     "    for _ in range(_TRIES if not _on_event_loop() else 0):\n"),
+    ("any refusal is taken for a file held open",
+     "            if not held_open(exc):\n                raise\n",
+     ""),
+    ("a refusal is waited out on every platform",
+     '    return sys.platform == "win32" and getattr(exc, "winerror", None) in (5, 32)\n',
+     '    return getattr(exc, "winerror", None) in (5, 32)\n'),
+    ("a sharing violation is not taken for a file held open",
+     '    return sys.platform == "win32" and getattr(exc, "winerror", None) in (5, 32)\n',
+     '    return sys.platform == "win32" and getattr(exc, "winerror", None) in (5,)\n'),
+    ("a refused rename is tried again at once",
+     "            time.sleep(_WAIT_S)\n",
+     "            pass\n"),
+    ("the last try's refusal is swallowed",
+     "    os.replace(src, dst)                # the last try: what it raises is raised\n",
+     "    try:\n        os.replace(src, dst)\n    except OSError:\n        pass\n"),
+]
+
+FILE_REPLACE_SESSION_MUTATIONS = [
+    ("the queue's rename is not tried again",
+     '                       "queue": lst, "saved_at": time.time()}, f)\n'
+     "        replace_retrying(tmp, path)\n",
+     '                       "queue": lst, "saved_at": time.time()}, f)\n'
+     "        os.replace(tmp, path)\n"),
+    ("the background tasks' rename is not tried again",
+     '                       "tasks": items, "saved_at": time.time()}, f)\n'
+     "        replace_retrying(tmp, path)\n",
+     '                       "tasks": items, "saved_at": time.time()}, f)\n'
+     "        os.replace(tmp, path)\n"),
+    ("the title index's rename is not tried again",
+     "        replace_retrying(tmp, _TITLE_INDEX_PATH)\n",
+     "        os.replace(tmp, _TITLE_INDEX_PATH)\n"),
+    ("the rename pins' rename is not tried again",
+     "        replace_retrying(tmp, _RENAME_PIN_PATH)\n",
+     "        os.replace(tmp, _RENAME_PIN_PATH)\n"),
+    ("the integrity index's rename is not tried again",
+     "        replace_retrying(tmp, _INTEGRITY_INDEX_PATH)\n",
+     "        os.replace(tmp, _INTEGRITY_INDEX_PATH)\n"),
+]
+
+FILE_REPLACE_STORE_MUTATIONS = [
+    ("a record store's rename is not tried again",
+     "            replace_retrying(tmp, path)\n",
+     "            __import__(\"os\").replace(tmp, path)\n"),
+]
+
+FILE_REPLACE_COPY_MUTATIONS = [
+    ("a session copy's rename is not tried again",
+     "        replace_retrying(tmp, dest_jsonl)\n",
+     "        os.replace(tmp, dest_jsonl)\n"),
+]
+
+FILE_REPLACE_REPAIR_MUTATIONS = [
+    ("a relink's rename is not tried again",
+     '    replace_retrying(tmp, path)\n    print("  verified; replaced.")\n',
+     '    __import__("os").replace(tmp, path)\n    print("  verified; replaced.")\n'),
+    ("a repair's rename is not tried again",
+     '    replace_retrying(tmp, path)\n    print(f"  verified; replaced. ',
+     '    __import__("os").replace(tmp, path)\n    print(f"  verified; replaced. '),
 ]
 
 # A ⟳ Restart hands its listening sockets to the replacement, and the port is
@@ -16133,6 +16206,17 @@ TARGETS = {
                         DETACH_IDENTITY_MUTATIONS, "pytest"),
     "restart-handover": ("server.py", "tests/test_restart_handover.py",
                          RESTART_HANDOVER_MUTATIONS, "pytest"),
+    "file-replace": ("file_replace.py", "tests/test_file_replace.py",
+                     FILE_REPLACE_MUTATIONS, "pytest"),
+    "file-replace-session": ("session.py", "tests/test_file_replace.py",
+                             FILE_REPLACE_SESSION_MUTATIONS, "pytest"),
+    "file-replace-store": ("record_store.py", "tests/test_file_replace.py",
+                           FILE_REPLACE_STORE_MUTATIONS, "pytest"),
+    "file-replace-copy": ("copy_session.py", "tests/test_file_replace.py",
+                          FILE_REPLACE_COPY_MUTATIONS, "pytest"),
+    "file-replace-repair": ("tools/repair_session_jsonl.py",
+                            "tests/test_repair_session_jsonl.py",
+                            FILE_REPLACE_REPAIR_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

@@ -15,11 +15,12 @@ What a record *means*, and whether one is still good, is the caller's to say
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
 from typing import Any, Callable
+
+from file_replace import replace_retrying
 
 
 def _sanitize(s: str) -> str:
@@ -58,7 +59,7 @@ class RecordStore:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump({**fields, "cwd": cwd, "session_id": session_id,
                            "saved_at": time.time()}, f)
-            os.replace(tmp, path)
+            replace_retrying(tmp, path)
         except OSError:
             pass
 

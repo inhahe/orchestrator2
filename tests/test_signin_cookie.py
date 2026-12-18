@@ -32,6 +32,7 @@ sys.path.insert(0, ROOT)
 
 import account                                       # noqa: E402
 import commands                                      # noqa: E402
+import file_replace                                  # noqa: E402
 import server                                        # noqa: E402
 import session                                       # noqa: E402
 from config import parse_args                        # noqa: E402
@@ -243,31 +244,73 @@ def test_a_key_file_that_holds_no_key_is_replaced(acct, caplog, held):
     assert any("sign-in key" in r.getMessage() for r in caplog.records)
 
 
+def _held_open_for(monkeypatch, refusals):
+    """os.replace as Windows answers while another process holds the file it
+    would replace open: refused (ERROR_ACCESS_DENIED) *refusals* times, then
+    done; the waits between made instant.  The list of the refusals made."""
+    real_replace, refused = os.replace, []
+
+    def replace(src, dst):
+        if len(refused) < refusals:
+            refused.append(dst)
+            raise OSError(None, "Access is denied", None, 5)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(file_replace.time, "sleep", lambda s: None)
+    return refused
+
+
+_WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses "
+                                   "to replace a file another process holds open")
+
+
+@_WINDOWS_ONLY
 def test_a_key_file_held_open_for_a_moment_is_replaced_all_the_same(acct, caplog,
                                                                     monkeypatch):
     """Windows refuses to rename onto a file another process holds open -- a
     virus scanner reading the file just written, here a moment after the
-    hub found it held no key: the hub tries again, and keeps its key there
-    rather than use one of this run's own, which a restart would replace."""
+    hub found it held no key: the hub tries again (replace_retrying), and
+    keeps its key there rather than use one of this run's own, which a
+    restart would replace."""
     path = session.signin_key_path()
     path.parent.mkdir(parents=True)
     path.write_text("not a key\n", encoding="utf-8")
-    real_replace, refused = os.replace, []
-
-    def held_open(src, dst):
-        if len(refused) < 3:
-            refused.append(dst)
-            raise PermissionError(13, "Access is denied")
-        real_replace(src, dst)
-
-    monkeypatch.setattr(server.os, "replace", held_open)
-    monkeypatch.setattr(server.time, "sleep", lambda s: None)
+    refused = _held_open_for(monkeypatch, 3)
     with caplog.at_level(logging.WARNING, logger="orchestrator2"):
         key = server._signin_key()
     assert len(refused) == 3
     assert server._read_secret(path) == key and server._signin_key() == key
     assert not any("could not keep it" in r.getMessage() for r in caplog.records)
     assert [p.name for p in path.parent.iterdir()] == ["sign-in-key"]
+
+
+@_WINDOWS_ONLY
+def test_a_key_file_held_open_for_good_is_given_up_on(acct, caplog, monkeypatch):
+    """Not for ever: after about a second the hub takes a key of its own,
+    as for any file it cannot write.  And /sign-out-all, which runs on the
+    hub's event loop, never waits there: it tries once, and says the new
+    key was not kept rather than that it was."""
+    path = session.signin_key_path()
+    path.parent.mkdir(parents=True)
+    path.write_text("not a key\n", encoding="utf-8")
+    refused = _held_open_for(monkeypatch, 10 ** 6)
+    with caplog.at_level(logging.WARNING, logger="orchestrator2"):
+        key = server._signin_key()
+    assert len(refused) == file_replace._TRIES
+    assert len(key) == 32 and path.read_text(encoding="utf-8") == "not a key\n"
+    assert any("could not keep it" in r.getMessage() for r in caplog.records)
+    mw = _ExternalAuthMiddleware(_inner_app, password=PW, signin_key=key)
+    monkeypatch.setattr(server, "_auth_middleware", mw)
+    generation = mw.signin_generation
+
+    async def on_the_loop():
+        return server._sign_everyone_out()
+
+    said = asyncio.run(on_the_loop())
+    assert "could not be kept" in said and mw.signin_generation == generation + 1
+    assert len(refused) == file_replace._TRIES + 1
+    assert path.read_text(encoding="utf-8") == "not a key\n"
 
 
 def test_a_key_made_meanwhile_is_not_overwritten(acct):

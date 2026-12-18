@@ -420,16 +420,19 @@ def test_a_restoring_cli_that_never_reported_is_looked_up_once(tmp_path, monkeyp
     assert s.st.total_cost_usd == pytest.approx(0.75)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses the rename "
+                    "while a reader holds the file open")
 def test_a_cost_record_is_renamed_into_place_again_when_refused(tmp_path, monkeypatch):
-    # Windows refuses the rename while a reader has the file open.
-    import session as session_mod
-    monkeypatch.setattr(session_mod, "_COST_READ_WAIT_S", 0)
+    # Windows refuses the rename while a reader has the file open
+    # (ERROR_SHARING_VIOLATION); file_replace.replace_retrying waits it out.
+    import file_replace
+    monkeypatch.setattr(file_replace.time, "sleep", lambda s: None)
     real, refused = os.replace, []
 
     def flaky(src, dst):
         if len(refused) < 2:
             refused.append(dst)
-            raise PermissionError(13, "in use")
+            raise OSError(None, "in use", None, 32)
         return real(src, dst)
 
     monkeypatch.setattr(os, "replace", flaky)
