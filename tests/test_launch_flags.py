@@ -23,6 +23,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                          # noqa: E402
+from hubkit import ListeningSocket                     # noqa: E402
 from config import parse_args                          # noqa: E402
 from state import State                                # noqa: E402
 
@@ -45,6 +46,7 @@ def _restarted(monkeypatch, argv: list[str]) -> list[str]:
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(server, "config", parse_args(argv[1:]))
     st = State()

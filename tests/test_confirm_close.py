@@ -17,6 +17,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                         # noqa: E402
+from hubkit import ListeningSocket                    # noqa: E402
 from config import parse_args                         # noqa: E402
 from state import init_state_from_config, state_to_status_dict  # noqa: E402
 
@@ -98,6 +99,7 @@ def _restart_argv(monkeypatch, argv, cfg):
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(server, "config", cfg)
     st = State()

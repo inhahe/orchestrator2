@@ -90,6 +90,8 @@ def test_a_restart_passes_the_launch_directory_resolved(monkeypatch, tmp_path):
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    from hubkit import ListeningSocket
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.chdir(tmp_path)
     cfg = parse_args(["--cwd", "."])
     # What main() makes of the launch command, then a /cwd elsewhere.

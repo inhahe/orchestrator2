@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import btw                                       # noqa: E402
 import server                                    # noqa: E402
+from hubkit import ListeningSocket               # noqa: E402
 import hubkit                                        # noqa: E402
 from config import parse_args                    # noqa: E402
 from sdk_bridge import SDKBridge                 # noqa: E402
@@ -398,6 +399,7 @@ def _restart(monkeypatch, rt, *, primary):
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", ["server.py"])
     monkeypatch.setattr(server, "state", rt.state)
     if primary:

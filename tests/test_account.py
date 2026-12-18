@@ -391,6 +391,8 @@ def _restart_env(monkeypatch, cfg):
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    from hubkit import ListeningSocket
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", ["server.py"])
     monkeypatch.setattr(server, "config", cfg)
     st = State()
@@ -423,6 +425,8 @@ def test_a_restart_hands_over_the_account_resolved_not_as_typed(home, monkeypatc
 
     given = str((home / "acct-b").resolve())
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    from hubkit import ListeningSocket
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", ["server.py", "--config-dir", "acct-b",
                                       "--config-dir=acct-b", "--effort", "high"])
     monkeypatch.setattr(server, "config",

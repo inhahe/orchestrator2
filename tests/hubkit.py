@@ -35,6 +35,19 @@ class FakeBridge:
         pass
 
 
+class ListeningSocket:
+    """The listening socket a hub serves, as main records it
+    (``server._listening``), for a test of what a ⟳ Restart starts whose
+    Popen starts nothing: a restart hands the port's sockets to its
+    replacement, or starts none."""
+
+    def fileno(self) -> int:
+        return 7
+
+    def set_inheritable(self, inheritable: bool) -> None:
+        pass
+
+
 @contextlib.contextmanager
 def one_session_hub(bridge=None):
     """Make a runtime with a fresh Config and State the hub's only and default

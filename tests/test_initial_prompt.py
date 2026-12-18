@@ -46,6 +46,7 @@ from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock  # noqa:
 
 import sdk_bridge                                        # noqa: E402
 import server                                            # noqa: E402
+from hubkit import ListeningSocket                       # noqa: E402
 import hubkit                                        # noqa: E402
 from config import parse_args                            # noqa: E402
 from sdk_bridge import SDKBridge                         # noqa: E402
@@ -507,6 +508,7 @@ def test_a_restart_does_not_send_it_again(monkeypatch):
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", [
         "server.py", "--initial-prompt", PROMPT, "-p", "again", "-pglued",
         "--initial-prompt=joined", "--session-note", "you moved",

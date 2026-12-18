@@ -26,6 +26,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                        # noqa: E402
+from hubkit import ListeningSocket                   # noqa: E402
 import hubkit                                        # noqa: E402
 from config import default_compact_at, parse_args    # noqa: E402
 
@@ -464,6 +465,7 @@ def test_a_restart_lets_the_kept_record_speak_for_the_resumed_session(monkeypatc
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", ["server.py", "--auto-compact", "--compact-at",
                                       "300000", "--no-compact", "--compact-at=5", "--open"])
     monkeypatch.setattr(server, "config", parse_args([]))

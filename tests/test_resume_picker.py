@@ -28,6 +28,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                            # noqa: E402
+from hubkit import ListeningSocket                       # noqa: E402
 from config import parse_args                            # noqa: E402
 from starlette.requests import Request                   # noqa: E402
 
@@ -371,6 +372,7 @@ def test_a_restart_does_not_carry_the_marker(monkeypatch):
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", ["server.py", "--resume", "--browser-picker"])
     monkeypatch.setattr(server, "config", parse_args([]))
     st = state_mod.State()

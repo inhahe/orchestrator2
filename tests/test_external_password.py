@@ -34,6 +34,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import commands                                      # noqa: E402
 import server                                        # noqa: E402
+from hubkit import ListeningSocket                   # noqa: E402
 from config import parse_args                        # noqa: E402
 from tests.test_external_auth import _drive, _inner_app  # noqa: E402
 
@@ -512,6 +513,7 @@ def _restarted(monkeypatch, argv, env):
         raise OSError("not started: a test")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", list(argv))
     monkeypatch.setattr(server, "config", parse_args(argv[1:]))
     st = State()
@@ -738,6 +740,7 @@ def _restart_with(monkeypatch, tmp_path, file_now, access="on"):
         raise OSError("not started: a test")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(server, "config", cfg)
     st = State()

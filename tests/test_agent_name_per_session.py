@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agent_comms                                       # noqa: E402
 import commands                                          # noqa: E402
 import server                                            # noqa: E402
+from hubkit import ListeningSocket                       # noqa: E402
 import hubkit                                        # noqa: E402
 from config import parse_args                            # noqa: E402
 from sdk_bridge import SDKBridge                          # noqa: E402
@@ -661,6 +662,7 @@ def test_a_restart_keeps_the_primary_sessions_current_name(monkeypatch):
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", ["server.py", "--agent-name", "Stale", "--open"])
     monkeypatch.setattr(server, "config", parse_args([]))
     st = State()
@@ -1009,6 +1011,7 @@ def test_a_restart_keeps_the_primary_sessions_current_labels(monkeypatch):
         raise OSError("not really")
 
     monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(server, "_listening", (ListeningSocket(),))
     monkeypatch.setattr(sys, "argv", ["server.py", "--agent-label", "lane=stale",
                                       "--agent-label=role=old"])
     monkeypatch.setattr(server, "config", parse_args([]))
