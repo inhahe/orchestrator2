@@ -1,13 +1,14 @@
 """A --detach launch opens the browser only at its own server, and every
 launch opens it where the hub says.
 
-It checks the port is free, lets it go, and starts the headless child, which
-binds it again; what holds the port by the time the child serves may be
-another program, or another hub of the user's that a second launch started
-at once.  So the launch hands the child a key of its own, in its
-environment, and opens the browser only when what answers proves it holds
-that key, for the address the launch asked: the child's startup splash, and
-the hub after it, answering a refusal (--lan-trust off) too.
+It binds the port -- having ridden out one held, as any launch does, joining
+the hub that comes up there -- and hands it, and [::1]'s beside it, to the
+headless child it starts, which serves them: the port is never let go, so
+no other program can take it in between, and the child never ends up on
+another port.  The launch hands the child a key of its own too, in its
+environment, and opens the browser once what answers proves it holds that
+key, for the address the launch asked: the child's startup splash, and the
+hub after it, answering a refusal (--lan-trust off) too.
 
 A browser opening localhost tries [::1] first, where another program may
 listen if it held that before the hub started: the hub then says to open it
@@ -15,23 +16,28 @@ at 127.0.0.1 -- in its /api/whoami, to a launch that joins it, and beside its
 launch proof, to the --detach launch that started it -- and every launch
 opens the browser where it says.
 
-Everything here is made up.
+Everything here is made up but one test's child, a second Python that
+serves what it was handed.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import os
 import socket
 import subprocess
 import sys
 import threading
+import textwrap
 import time
 import types
 
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 from config import parse_args                        # noqa: E402
@@ -277,39 +283,6 @@ def test_main_opens_a_joined_session_where_its_hub_says(monkeypatch, tmp_path,
     assert len(opened) == 1 and opened[0].startswith(f"http://{says}:8420/?rid=s7&t=")
 
 
-def test_a_child_that_joined_the_hub_instead_is_no_failure(monkeypatch, capsys):
-    """The second launch's child found the first's hub on the port and
-    opened its session there: its launch says so, in that line alone -- not
-    that the child opened no tab, which it never does, nor its log -- and
-    opens that session."""
-    opened = []
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
-    said = ("2026-12-18 10:00:00 [orchestrator2] INFO: hub probe on port 8420 gave up\n"
-            "Joined running orchestrator2 hub on port 8420: session s4 "
-            "at http://127.0.0.1:8420/?rid=s4\n(Not opened in a tab; --open does that.)")
-    assert server._detached_child_joined(said, 4242, open_browser=True)
-    out = capsys.readouterr().out
-    assert out == ("Joined running orchestrator2 hub on port 8420: session s4 "
-                   "at http://127.0.0.1:8420/?rid=s4\n"), out
-    assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8420/?rid=s4&t=")
-    assert server._detached_child_joined(said, 4242, open_browser=False)
-    assert len(opened) == 1
-    assert "(Not opened in a tab; --open does that.)" in capsys.readouterr().out
-
-
-@pytest.mark.parametrize("said", [
-    "No session was picked, so nothing was started.",
-    "",
-    # Only this machine is opened, whatever the child's output holds.
-    "Joined running orchestrator2 hub on port 8420: session s4 at http://evil.example/?rid=s4",
-])
-def test_a_child_that_ended_well_without_joining_joined_nothing(monkeypatch, capsys, said):
-    opened = []
-    monkeypatch.setattr(server.webbrowser, "open", opened.append)
-    assert not server._detached_child_joined(said, 4242, open_browser=True)
-    assert capsys.readouterr().out == "" and opened == []
-
-
 def test_nor_a_program_that_took_the_port(monkeypatch):
     """It accepts the connection, and answers like a hub."""
     import http.server
@@ -402,31 +375,54 @@ def test_a_hub_of_no_launchs_says_nothing_of_where_to_open_it(monkeypatch):
 # The launch itself (main), with its child made up
 # ---------------------------------------------------------------------------
 
+def _free_port():
+    """A port nothing on this machine listens on, as far as it knows now."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
-            probed=None):
-    """Run main() as a --detach launch whose child, made up, ends with *rc*
-    at *exits_at* seconds having said *said*, or never ends (None); and
-    which proves itself serving on port 8421, the one it was given, saying
-    to be opened at *serves*, or never (None).  Time is made up too: each
-    wait of the launch's is 0.1 s.  Each port the launch asks is added to
-    the list *probed*, if given.  (exit code, the addresses it opened)."""
+            held=False, started=None, logged=None):
+    """Run main() as a --detach launch for port 8421, which it binds -- a
+    real socket, on a port of the system's, said to be 8421 -- with no
+    [::1] to be had.  With *held*, something that is no hub holds 8421 the
+    whole time, and the port the system picks instead is 8555.  The child,
+    made up, ends with *rc* at *exits_at* seconds having said *said*, or
+    never ends (None); and proves itself serving on the port it was handed,
+    saying to be opened at *serves*, or never (None).  Time is made up too:
+    each wait of the launch's is 0.1 s.  Each child started goes in the
+    list *started*, if given, as a dict: its command line (``argv``),
+    Popen's arguments (``kw``), the launch's socket's handle (``handle``),
+    whether it listened (``listening``), and whether the launch had let go
+    of its own copy by the child's first look (``let_go``); and each
+    record the launch wrote to its --log-file in *logged*.  (exit code, the
+    addresses it opened)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
     monkeypatch.setattr(server, "config", None)
-    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue"])
+    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue",
+                      "--port", "8421"])
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
     monkeypatch.setattr(server, "_probe_hub", lambda port: None)
     monkeypatch.setattr(server, "_ensure_logged_in", lambda **kw: None)
-    monkeypatch.setattr(server, "_bind_port", lambda host, port, **kw: (
-        types.SimpleNamespace(close=lambda: None), 8421))
+    ports = [8422, 8555] if held else [8421]
+    serving = ports[-1]
+
+    def bind(host, port, **kw):
+        got = ports.pop(0)
+        return (types.SimpleNamespace(close=lambda: None) if got == 8422 else sock), got
+
+    monkeypatch.setattr(server, "_bind_port", bind)
+    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
     clock = [0.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
-
-    def serving(port, key):
-        if probed is not None:
-            probed.append(port)
-        return serves if port == 8421 else None
-
-    monkeypatch.setattr(server, "_detached_child_serving", serving)
+    monkeypatch.setattr(server, "_detached_child_serving",
+                        lambda port, key: serves if port == serving else None)
+    if logged is not None:
+        monkeypatch.setattr(server, "_file_log",
+                            lambda level, msg, *args: logged.append(msg % args))
     files = []
 
     class _Child:
@@ -435,8 +431,15 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
         def __init__(self, argv, **kw):
             kw["stdout"].write(said)
             files.append(kw["stdout"].name)
+            handle = sock.fileno()          # -1: let go of before the child started
+            self.child = {"argv": argv, "kw": kw, "handle": handle, "listening": (
+                handle != -1 and bool(sock.getsockopt(socket.SOL_SOCKET,
+                                                      socket.SO_ACCEPTCONN)))}
+            if started is not None:
+                started.append(self.child)
 
         def poll(self):
+            self.child.setdefault("let_go", sock.fileno() == -1)
             return rc if exits_at is not None and clock[0] >= exits_at else None
 
     monkeypatch.setattr(subprocess, "Popen", _Child)
@@ -447,8 +450,9 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
             server.main()
     finally:
         for name in files:
-            with __import__("contextlib").suppress(OSError):
+            with contextlib.suppress(OSError):
                 os.unlink(name)
+        sock.close()
     return ei.value.code, opened
 
 
@@ -459,296 +463,126 @@ def test_the_launch_opens_where_its_child_says(monkeypatch, tmp_path, capsys):
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8421/?rid=default&t=")
 
 
-JOINED = ("2026-12-18 10:00:00 [orchestrator2] INFO: hub probe on port 8420 gave up\n"
-          "Joined running orchestrator2 hub on port 8420: session s4 "
-          "at http://localhost:8420/?rid=s4\n(Not opened in a tab; --open does that.)\n")
+def test_the_launch_hands_its_child_the_port_it_bound(monkeypatch, tmp_path):
+    """Bound and listening, the port is the child's to serve at once -- its
+    launch, waiting on it, is no hub to wait out -- by that socket and no
+    other: the launch lets go of its own copy, and never of the port."""
+    started = []
+    code, opened = _detach(monkeypatch, tmp_path, serves="localhost", started=started)
+    (child,) = started
+    assert code == 0 and len(opened) == 1
+    assert child["listening"] and child["let_go"]
+    handed = json.loads(child["kw"]["env"][server.HANDED_SOCKETS_ENV])
+    assert handed == {"sockets": [child["handle"]]}, handed
+    if sys.platform == "win32":
+        assert child["kw"]["startupinfo"].lpAttributeList["handle_list"] == [child["handle"]]
+    else:
+        assert child["kw"]["pass_fds"] == (child["handle"],)
+    argv = child["argv"]
+    assert argv[argv.index("--port") + 1] == "8421"
 
 
-def test_a_child_that_joins_while_its_launch_waits_is_its_join(monkeypatch, tmp_path,
-                                                                capsys):
-    """Two launches at once: the second's child waits up to _JOIN_WAIT for
-    the first's hub to come up from its splash, as any launch that finds its
-    port held does, and joins it then; its launch waits for that too, and
-    opens the session, rather than say nothing answered."""
-    code, opened = _detach(monkeypatch, tmp_path, exits_at=25.0, said=JOINED)
-    out = capsys.readouterr().out
-    assert code == 0 and "nothing on port" not in out
-    assert "session s4 at http://localhost:8420/?rid=s4" in out
-    assert "Not opened in a tab" not in out and "INFO" not in out
-    assert len(opened) == 1 and opened[0].startswith("http://localhost:8420/?rid=s4&t=")
-
-
-def test_a_child_that_ends_well_without_joining_failed_to_start(monkeypatch, tmp_path,
-                                                                capsys):
-    """Only a child that says it joined a hub joined one."""
-    code, opened = _detach(monkeypatch, tmp_path, exits_at=1.0,
+@pytest.mark.parametrize("rc", [0, 1])
+def test_a_child_that_ends_before_serving_failed_to_start(monkeypatch, tmp_path,
+                                                          capsys, rc):
+    """It joins no hub -- the port it serves is the one it was handed -- so
+    a child that ends at all, well or not, failed to start."""
+    code, opened = _detach(monkeypatch, tmp_path, exits_at=1.0, rc=rc,
                            said="No session was picked, so nothing was started.\n")
     err = capsys.readouterr().err
-    assert code == 1 and opened == []
-    assert "Failed to start (exit 0)" in err and "No session was picked" in err
+    assert code == (rc or 1) and opened == []
+    assert f"Failed to start (exit {rc})" in err and "No session was picked" in err
 
 
-def test_a_launch_that_cannot_tell_says_what_it_may_be(monkeypatch, tmp_path, capsys):
-    """Slow, still joining a hub that took the port, or serving on a port of
-    its own: it says so, at an address no other program can hold, and opens
-    nothing."""
-    code, opened = _detach(monkeypatch, tmp_path)
+def test_a_child_that_never_proves_itself_is_said_and_not_opened(monkeypatch, tmp_path,
+                                                                 capsys):
+    """Slow or stuck, on a port no other program can hold: said so, at an
+    address no other program can hold either, and nothing opened."""
+    logged = []
+    code, opened = _detach(monkeypatch, tmp_path, logged=logged)
     out = capsys.readouterr().out
-    waited = server._DETACH_START_WAIT + server._JOIN_WAIT
     assert code == 0 and opened == []
-    assert f"within {waited:.0f} s" in out and "http://127.0.0.1:8421" in out
-    assert "opens its session in the hub there" in out and "port of its own" in out
+    assert (f"on port 8421, but has not proved it is serving there within "
+            f"{server._DETACH_START_WAIT:.0f} s, so no browser was opened. If it is "
+            "only slow, it will be at http://127.0.0.1:8421;") in out
+    assert logged == [f"launch: started a headless server, pid 4242, on port 8421, "
+                      f"which was not serving after {server._DETACH_START_WAIT:.0f} s"]
 
 
-# ---------------------------------------------------------------------------
-# A child on a port of its own: the launch follows it there, once proved
-# ---------------------------------------------------------------------------
-
-def _free_port():
-    """A port nothing on this machine listens on, as far as it knows now."""
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-def _moved(given, port, host="localhost"):
-    """What a child given the port *given*, which it found held by something
-    that is no hub to join, says up to its "starting on" line, made as main
-    makes it, on a port of its own, *port*."""
-    return (f"Port {given} in use but couldn't join the hub — starting a separate "
-            f"server.\nPort {given} in use — using {port} instead.\n"
-            + server._starting_line(f"http://{host}:{port}", None) + "\n")
-
-
-def _launch(monkeypatch, tmp_path, start):
-    """Run main() as a --detach launch for port 8420 that finds it held and
-    gives its child a free port instead, on which nothing listens, and asks
-    what answers for real
-    (_detached_child_serving).  The child is made up: *start*(key, given)
-    runs as it starts, with the key the launch handed it in its environment
-    and the port it was given, and returns what it says.  By the launch's
-    first look the child has deleted the file its output went to, as it does
-    once its splash listens (_release_detach_output).  Time is made up: each
-    wait of the launch's is 5 s.  A namespace: the exit *code*, the
-    addresses *opened*, the records *logged* to the --log-file, the port
-    *given*, and whether the child could delete the file (*released*)."""
-    got = types.SimpleNamespace(given=_free_port(), released=None, logged=[], opened=[])
+def test_a_detach_launch_whose_port_is_held_joins_the_hub_that_comes_up_there(
+        monkeypatch, tmp_path, capsys):
+    """Two --detach launches a few seconds apart: the first's child holds
+    the port but serves only its splash yet, which is no hub to join.  The
+    second launch rides that out, as any launch that finds its port held
+    does, and joins the hub once it is up -- rather than start a second hub
+    on another port, which no later launch would find (Opus review)."""
     monkeypatch.setattr(server, "config", None)
-    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue"])
+    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue",
+                      "--port", "8421"])
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
-    monkeypatch.setattr(server, "_probe_hub", lambda port: None)
+    hub = {"app": "orchestrator2", "browser_host": "localhost"}
+    answers = [None, None, None, hub]
+    monkeypatch.setattr(server, "_probe_hub",
+                        lambda port: answers.pop(0) if len(answers) > 1 else answers[0])
+    monkeypatch.setattr(server, "_launch_into_hub", lambda port, **kw: "s7")
     monkeypatch.setattr(server, "_ensure_logged_in", lambda **kw: None)
     monkeypatch.setattr(server, "_bind_port", lambda host, port, **kw: (
-        types.SimpleNamespace(close=lambda: None), got.given))
-    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
-    clock = [0.0]
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 5.0))
-    monkeypatch.setattr(server, "_file_log",
-                        lambda level, msg, *args: got.logged.append(msg % args))
-    monkeypatch.setattr(server.webbrowser, "open", got.opened.append)
-    paths = []
-
-    class _Child:
-        pid = 4242
-
-        def __init__(self, argv, **kw):
-            paths.append(kw["stdout"].name)
-            kw["stdout"].write(start(bytes.fromhex(kw["env"][server.LAUNCH_KEY_ENV]),
-                                     got.given))
-            kw["stdout"].flush()
-
-        def poll(self):
-            if got.released is None:
-                try:
-                    os.unlink(paths[0])
-                    got.released = True
-                except OSError:
-                    got.released = False
-            return None
-
-    monkeypatch.setattr(subprocess, "Popen", _Child)
-    try:
-        with pytest.raises(SystemExit) as ei:
-            server.main()
-    finally:
-        for name in paths:
-            with __import__("contextlib").suppress(OSError):
-                os.unlink(name)
-    got.code = ei.value.code
-    return got
-
-
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
-def test_the_launch_follows_its_child_to_a_port_of_its_own(monkeypatch, tmp_path,
-                                                           capsys, host):
-    """The port the launch gave its child was taken before the child could
-    bind it, by something that is no hub to join: the child serves on a port
-    of its own, and says which as it starts.  The launch proves what answers
-    there is its child, as it would at the port it gave, and opens it at the
-    host the child's proof names -- having read that line though the child
-    deleted the file it went to as its splash started to listen.  It says
-    why the hub is there, on its console and in the --log-file."""
-    splash = {}
-
-    def start(key, given):
-        monkeypatch.setattr(server, "_launch_key", key)
-        monkeypatch.setattr(server, "_browser_host", host)
-        splash["port"], splash["stop"] = _splash()
-        return _moved(given, splash["port"], host)
-
-    try:
-        got = _launch(monkeypatch, tmp_path, start)
-    finally:
-        if "stop" in splash:
-            splash["stop"]()
-    out, port = capsys.readouterr().out, splash["port"]
-    assert got.code == 0 and got.released, got
-    assert len(got.opened) == 1, got.opened
-    assert got.opened[0].startswith(f"http://{host}:{port}/?rid=default&t=")
-    assert f"Port {got.given} was busy, so orchestrator2 is on port {port} instead.\n" in out
-    assert f"orchestrator2 launched on http://{host}:{port}\n" in out
-    # Twice moved: the launch found 8420 held and gave its child another
-    # port, which was taken in turn before the child could bind it.
-    assert got.logged == [
-        f"launch: port 8420 is busy, so the headless server is to start on port "
-        f"{got.given} instead",
-        f"launch: started a headless server, pid 4242, on port {port}, as port "
-        f"{got.given} was busy"], got.logged
-
-
-@pytest.mark.parametrize("answer", ["as a hub", "with the child's proof for its own port",
-                                    "with another launch's child's proof"])
-def test_a_port_the_child_names_is_not_opened_unproved(monkeypatch, tmp_path, capsys,
-                                                       answer):
-    """What a child says is a claim, not proof.  Here what answers on the
-    port it names is another program -- answering as a hub would, or with a
-    proof that is not its own for that port: the child's for where it was
-    reached, passed on, or another launch's child's.  It is sent a challenge
-    and nothing else, and nothing is opened; the launch says which port the
-    child named."""
-    import http.server
-    asked, child = [], {}
-
-    class Squatter(http.server.BaseHTTPRequestHandler):
-        def do_GET(self):
-            self._answer()
-
-        def do_POST(self):
-            self._answer()
-
-        def _answer(self):
-            length = int(self.headers.get("Content-Length") or 0)
-            asked.append((self.command, self.path, {h.lower() for h in self.headers},
-                          self.rfile.read(length)))
-            nonce = self.headers.get(server.LOCAL_CHALLENGE_HEADER, "")
-            here = self.server.server_address[1]
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            if answer == "with the child's proof for its own port":
-                self.send_header(server.LAUNCH_PROOF_HEADER, server._launch_proof(
-                    child["key"], nonce, "127.0.0.1", child["given"]))
-            elif answer == "with another launch's child's proof":
-                self.send_header(server.LAUNCH_PROOF_HEADER, server._launch_proof(
-                    b"\x0a" * 32, nonce, "127.0.0.1", here))
-            self.send_header(server.BROWSER_HOST_HEADER, "localhost")
-            self.end_headers()
-            self.wfile.write(b'{"app": "orchestrator2", "pid": 1}')
-
-        def log_message(self, *a):
-            pass
-
-    squatter = http.server.HTTPServer(("127.0.0.1", 0), Squatter)
-    threading.Thread(target=squatter.serve_forever, daemon=True).start()
-    named = squatter.server_address[1]
-
-    def start(key, given):
-        child.update(key=key, given=given)
-        return _moved(given, named)
-
-    try:
-        got = _launch(monkeypatch, tmp_path, start)
-    finally:
-        squatter.shutdown()
-        squatter.server_close()
-    out = capsys.readouterr().out
-    assert got.code == 0 and got.opened == []
-    assert (f"Port {got.given} was busy, and it said it serves on port {named} "
-            f"instead, but nothing on port {named} has proved to be it") in out
-    assert "no browser was opened" in out and "launched on" not in out
-    assert any(f"said port {got.given} was busy and it serves on port {named} instead, "
-               "but nothing there proved to be it" in record for record in got.logged)
-    # Asked, and sent the challenge alone: no token, no body, nothing else.
-    assert asked
-    for method, path, headers, body in asked:
-        assert (method, path, body) == ("GET", "/api/whoami", b"")
-        assert headers == {"host", "accept-encoding", "x-orch2-local-challenge"}, headers
-
-
-@pytest.mark.parametrize("said", [
-    "",
-    # Before it moves: the port it was given is held, and no more.
-    "Port 8421 in use but couldn't join the hub — starting a separate server.\n",
-    # Still writing the line: it names no port yet.
-    "Port 8421 in use — using 51234 instead.\norchestrator2 starting on http://localhost:51",
-    # The line, for the port it was given.
-    "orchestrator2 starting on http://localhost:8421\n",
-    # The line's words inside another line.
-    "12:00:00 [orchestrator2] INFO: orchestrator2 starting on http://localhost:51234\n",
-])
-def test_a_child_that_names_no_port_of_its_own_is_asked_where_it_was_told(
-        monkeypatch, tmp_path, capsys, said):
-    """Until the child says, whole, that it serves on a port of its own, the
-    launch asks only the port it gave it; and, nothing proved there, says
-    what it said before it could follow a child anywhere."""
-    probed = []
-    code, opened = _detach(monkeypatch, tmp_path, said=said, probed=probed)
-    out = capsys.readouterr().out
-    waited = server._DETACH_START_WAIT + server._JOIN_WAIT
-    assert code == 0 and opened == []
-    assert probed and set(probed) == {8421}
-    assert (f"nothing on port 8421 has proved to be it within {waited:.0f} s, so no "
-            "browser was opened. If it is only slow, it will be at "
-            "http://127.0.0.1:8421.") in out
-    assert "serves on a port of its own, which its --log-file names." in out
-    assert "51234" not in out
-
-
-@pytest.mark.parametrize("config_dir", [False, True])
-@pytest.mark.parametrize("six,host", [(True, "localhost"), (False, "127.0.0.1")])
-def test_what_a_child_on_a_port_of_its_own_says_is_what_its_launch_reads(
-        monkeypatch, tmp_path, capsys, config_dir, six, host):
-    """The child's side: the port it was given held by something that is no
-    hub to join, it serves on one of its own, and the line it prints names
-    that port as its launch reads it (_claimed_port), whatever it says
-    beside it; and its --log-file says why it is there."""
-    import locale
-    monkeypatch.setattr(server, "config", None)
-    monkeypatch.setattr(server, "_browser_host", "unset")
-    monkeypatch.setattr(server, "_launch_key", None)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    args = ["--cwd", str(tmp_path), "--no-continue", "--skip-auto-login", "--port", "8299"]
-    if config_dir:
-        (tmp_path / "account").mkdir()
-        args += ["--config-dir", str(tmp_path / "account")]
-    cfg = parse_args(args)
-    monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
-    monkeypatch.setattr(server, "_probe_hub", lambda port: None)
-    binds = iter([8300, 51234])         # the port it was given is held; then its own
-    monkeypatch.setattr(server, "_bind_port", lambda host, port, **kw: (
-        types.SimpleNamespace(close=lambda: None), next(binds)))
+        types.SimpleNamespace(close=lambda: None), 8555))           # 8421 is held
     clock = [0.0]
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    monkeypatch.setattr(subprocess, "Popen",
+                        lambda *a, **kw: pytest.fail("a second hub was started"))
+    opened = []
+    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    with pytest.raises(SystemExit) as ei:
+        server.main()
+    assert ei.value.code == 0
+    assert "session s7 at http://localhost:8421/?rid=s7" in capsys.readouterr().out
+    assert len(opened) == 1 and opened[0].startswith("http://localhost:8421/?rid=s7&t=")
+
+
+def test_a_detach_launch_whose_port_stays_held_hands_its_child_another(
+        monkeypatch, tmp_path, capsys):
+    """Held by something that is no hub for as long as a launch waits: the
+    launch binds a port the system picks, hands its child that one, and
+    says why the hub is there, on its console and in the --log-file."""
+    started, logged = [], []
+    code, opened = _detach(monkeypatch, tmp_path, serves="127.0.0.1", held=True,
+                           started=started, logged=logged)
+    out = capsys.readouterr().out
+    argv = started[0]["argv"]
+    assert code == 0 and argv[argv.index("--port") + 1] == "8555"
+    assert "Port 8421 in use but couldn't join the hub" in out
+    assert "Port 8421 in use — using 8555 instead.\n" in out
+    assert "launch: port 8421 is busy, so the hub serves on port 8555 instead" in logged
+    assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8555/?rid=default&t=")
+
+
+def test_a_detach_child_serves_the_port_its_launch_handed_it(monkeypatch):
+    """main, as the child: it asks no hub on the port -- what answers there
+    is itself -- binds nothing, and serves what it was handed."""
+    four = types.SimpleNamespace(close=lambda: None)
+    monkeypatch.setenv(server.LAUNCH_KEY_ENV, KEY.hex())
+    monkeypatch.setenv(server.HANDED_SOCKETS_ENV, json.dumps({"sockets": [1]}))
+    monkeypatch.setattr(server, "config", None)
+    monkeypatch.setattr(server, "_launch_key", None)
+    monkeypatch.setattr(server, "_browser_host", "unset")
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setattr(sys, "argv", ["server.py", "--skip-auto-login", "--port", "8299",
+                                      "--no-continue"])
+    taken = []
+    monkeypatch.setattr(server, "_take_handed_sockets",
+                        lambda handed, port: taken.append((handed, port)) or (four, None))
+    monkeypatch.setattr(server, "_probe_hub",
+                        lambda port: pytest.fail("it asked for a hub on its own port"))
+    monkeypatch.setattr(server, "_bind_port", lambda *a, **kw: pytest.fail("it bound"))
+    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
     monkeypatch.setattr(server, "_require_dependencies", lambda **kw: None)
     monkeypatch.setattr(server, "_prepare_agent_comms_env", lambda: None)
-    sock6 = types.SimpleNamespace(close=lambda: None) if six else None
-    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: sock6)
+    served = []
     monkeypatch.setattr(server, "_serve_splash_until",
-                        lambda sock, stop, ready, more: ready.set())
-    logged = []
-    monkeypatch.setattr(server, "_file_log",
-                        lambda level, msg, *args: logged.append(msg % args))
+                        lambda sock, stop, ready, more: served.append(sock) or ready.set())
 
     def boom():
         raise _Boom()
@@ -756,21 +590,96 @@ def test_what_a_child_on_a_port_of_its_own_says_is_what_its_launch_reads(
     monkeypatch.setattr(server, "build_app", boom)
     with pytest.raises(_Boom):
         server.main()
-    out = capsys.readouterr().out
-    assert f"orchestrator2 starting on http://{host}:51234" in out
-    written = out.encode(locale.getpreferredencoding(False), "replace")
-    assert server._claimed_port(server._child_said(written)) == 51234
-    assert "launch: port 8299 is busy, so this hub serves on port 51234 instead" in logged
+    assert taken == [({"sockets": [1]}, 8299)] and served == [four]
 
 
-@pytest.mark.parametrize("said,port", [
-    ("orchestrator2 starting on http://localhost:51234\r\n", 51234),
-    ("orchestrator2 starting on http://127.0.0.1:1  (config-dir: C:\\a b)\n", 1),
-    ("orchestrator2 starting on http://localhost:0\n", None),
-    ("orchestrator2 starting on http://localhost:65536\n", None),
-])
-def test_only_a_port_there_can_be_is_a_claim(said, port):
-    assert server._claimed_port(server._child_said(said.encode("ascii"))) == port
+#: A --detach launch's child, as far as serving goes: takes what its launch
+#: handed it, as main does, says how many sockets that was, and serves its
+#: startup splash there, which proves it holds the launch's key.
+CHILD = textwrap.dedent("""
+    import os, sys, threading
+    sys.path.insert(0, {root!r})
+    import server
+
+    port = int(sys.argv[1])
+    server._launch_key = bytes.fromhex(os.environ.pop(server.LAUNCH_KEY_ENV))
+    handed = server._handed_sockets_in_env()
+    socks = server._take_handed_sockets(handed, port) if handed else None
+    if not socks:
+        sys.exit("nothing was handed over")
+    four, six = socks
+    with open(sys.argv[2], "w", encoding="utf-8") as f:
+        f.write(str(1 + (six is not None)))
+    server._browser_host = "localhost" if six is not None else "127.0.0.1"
+    stop, ready = threading.Event(), threading.Event()
+    threading.Thread(target=server._serve_splash_until,
+                     args=(four, stop, ready, (six,) if six is not None else ())).start()
+    ready.wait(10)
+    server._release_detach_output()
+""")
+
+
+def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
+        monkeypatch, tmp_path, capsys):
+    """For real: the launch binds the port, and [::1]'s where it can, and
+    hands them to its child -- a second Python -- which serves them.  A
+    probe binding the port as another program would never can, from the
+    launch's bind on; and the launch opens the browser there once the child
+    proves itself, at the host its proof names."""
+    from tests.test_restart_handover import _another_program_binds
+    script, said = tmp_path / "child.py", tmp_path / "said.txt"
+    script.write_text(CHILD.format(root=ROOT), encoding="utf-8")
+    monkeypatch.setattr(server, "config", None)
+    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue",
+                      "--port", str(_free_port())])
+    monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
+    monkeypatch.setattr(server, "_probe_hub", lambda port: None)
+    monkeypatch.setattr(server, "_ensure_logged_in", lambda **kw: None)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
+    monkeypatch.setattr(server, "_detach_child_argv", lambda argv, cfg, port: [
+        sys.executable, str(script), str(port), str(said)])
+    real_bind, stop, gaps, watchers, bound = server._bind_port, threading.Event(), [], [], []
+
+    def watch(port):
+        while not stop.is_set():
+            if _another_program_binds(port):
+                gaps.append(port)
+            time.sleep(0.005)
+
+    def bind(host, port, **kw):
+        got = real_bind("127.0.0.1", port, **kw)    # this machine's alone: no firewall asks
+        bound.append(got[1])
+        watchers.append(threading.Thread(target=watch, args=(got[1],), daemon=True))
+        watchers[-1].start()
+        return got
+
+    monkeypatch.setattr(server, "_bind_port", bind)
+    real_six, six = server._bind_loopback_v6, []
+    monkeypatch.setattr(server, "_bind_loopback_v6",
+                        lambda port, wait_secs=0.0: six.append(real_six(port)) or six[-1])
+    real_popen, children = subprocess.Popen, []
+    monkeypatch.setattr(subprocess, "Popen",
+                        lambda *a, **kw: children.append(real_popen(*a, **kw)) or children[-1])
+    opened = []
+    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    try:
+        with pytest.raises(SystemExit) as ei:
+            server.main()
+    finally:
+        stop.set()
+        for watcher in watchers:
+            watcher.join(10)
+        for child in children:                      # ours: started just above
+            with contextlib.suppress(Exception):
+                child.kill()
+                child.wait(10)
+    out = capsys.readouterr()
+    host = "localhost" if six and six[0] is not None else "127.0.0.1"
+    assert ei.value.code == 0, out
+    assert len(opened) == 1, out
+    assert opened[0].startswith(f"http://{host}:{bound[0]}/?rid=default&t="), opened
+    assert not gaps, "another program could have taken the port"
+    assert said.read_text(encoding="utf-8") == ("2" if host == "localhost" else "1")
 
 
 def test_the_child_takes_the_key_out_of_its_environment(monkeypatch):

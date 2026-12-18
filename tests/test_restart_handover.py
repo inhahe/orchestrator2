@@ -456,7 +456,9 @@ def test_the_replacement_serves_what_it_was_handed(monkeypatch, six):
 
 def test_only_a_restart_takes_what_it_was_handed(monkeypatch):
     """A launch of the user's, which a variable left in its environment
-    named sockets for, binds its port as ever."""
+    named sockets for, binds its port as ever: only a restart's replacement
+    (--wait-port) and a --detach launch's child (its launch key) serve what
+    they were handed."""
     monkeypatch.setenv(server.HANDED_SOCKETS_ENV, json.dumps({"sockets": [1]}))
     monkeypatch.setattr(server, "config", None)
     monkeypatch.setattr(sys, "argv", ["server.py", "--standalone", "--skip-auto-login",

@@ -60,11 +60,12 @@ Targets:
    identity  a --detach launch opens the browser only at a server that
              proves it is its child, and every launch opens it where
              the hub says (localhost, or 127.0.0.1 if [::1] is held);
-             a child that moved to a port of its own is followed there
-             by the line it prints, once it proves itself there too
+             the launch hands its child the port it bound, riding out
+             one held as any launch does, and the child serves it
   restart-   server.py x tests/test_restart_handover.py        (pytest)
    handover  a restart hands its listening sockets to the replacement:
-             the port is never free for another program to take
+             the port is never free for another program to take; only
+             a restart or a --detach launch's child takes them
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -14223,78 +14224,41 @@ DETACH_IDENTITY_MUTATIONS = [
      "                _announce_joined(config.port, rid, config.open_browser, hub)\n",
      "                _announce_joined(config.port, rid, config.open_browser, {})\n"),
     ("a --detach launch opens localhost, whatever its child says",
-     "        url = f\"http://{open_at or '127.0.0.1'}:{port}\"\n",
-     "        url = f\"http://localhost:{port}\"\n"),
+     "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
+     "        url = f\"http://localhost:{actual_port}\"\n"),
     ("a --detach launch that cannot tell gives an address another program may hold",
-     "        url = f\"http://{open_at or '127.0.0.1'}:{port}\"\n",
-     "        url = f\"http://{open_at or 'localhost'}:{port}\"\n"),
-    ("a --detach launch waits less than its child may wait to join",
-     "        waited = _DETACH_START_WAIT + _JOIN_WAIT\n",
-     "        waited = _DETACH_START_WAIT\n"),
-    ("any child that ends well is taken to have joined a hub",
-     "                    if rc == 0 and _detached_child_joined(err, proc.pid,\n"
-     "                                                          config.open_browser):\n",
-     "                    if rc == 0:\n"
-     "                        _detached_child_joined(err, proc.pid, config.open_browser)\n"),
-    # Its child on a port of its own: the launch follows it there, by the line
-    # the child prints, once what answers there proves it is the child.
-    ("the launch never follows its child to a port of its own (as before)",
-     "                port = _claimed_port(_child_said(said)) or actual_port\n",
-     "                port = actual_port\n"),
-    ("the launch opens the port its child names, unproved",
-     "                open_at = _detached_child_serving(port, launch_key)\n",
-     "                open_at = (_detached_child_serving(port, launch_key)\n"
-     "                           or (\"localhost\" if port != actual_port else None))\n"),
-    ("the launch proves the port it gave, and opens the one its child names",
-     "                open_at = _detached_child_serving(port, launch_key)\n",
-     "                open_at = _detached_child_serving(actual_port, launch_key)\n"),
-    ("the launch reads the child's output by its path, which the child deletes as it serves",
-     "                said += output.read()\n",
-     "                said = Path(err_path).read_bytes() if os.path.exists(err_path) else said\n"),
-    ("the launch's handle on the output keeps the child from deleting it",
-     "    if sys.platform != \"win32\":\n        return open(path, \"rb\")\n",
-     "    return open(path, \"rb\")\n"),
-    ("a line the child is still writing names a port",
-     '                          r":(\\d{1,5})(?:  \\(config-dir: [^\\n]*\\))?\\n", re.MULTILINE)\n',
-     '                          r":(\\d{1,5})", re.MULTILINE)\n'),
-    ("the line's words inside another line are taken for it",
-     '_STARTING_RE = re.compile(r"^orchestrator2 starting on http://',
-     '_STARTING_RE = re.compile(r"orchestrator2 starting on http://'),
-    ("a line with the account beside it names no port",
-     '                          r":(\\d{1,5})(?:  \\(config-dir: [^\\n]*\\))?\\n", re.MULTILINE)\n',
-     '                          r":(\\d{1,5})\\n", re.MULTILINE)\n'),
-    ("the child's lines are read as written, ended \\r\\n on Windows",
-     "    return (output.decode(locale.getpreferredencoding(False), \"replace\")\n"
-     "            .replace(\"\\r\\n\", \"\\n\"))\n",
-     "    return output.decode(locale.getpreferredencoding(False), \"replace\")\n"),
-    ("a port there cannot be is taken for a claim",
-     "    return port if 0 < port < 65536 else None\n",
-     "    return port\n"),
-    ("the launch does not say its child moved because the port was busy",
-     "            if moved:\n"
-     "                print(f\"Port {actual_port} was busy, so orchestrator2 is on port \"\n"
-     "                      f\"{port} instead.\")\n",
+     "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
+     "        url = f\"http://{open_at or 'localhost'}:{actual_port}\"\n"),
+    # The launch binds the port, riding out one held as any launch does, and
+    # hands it to its child, which serves it: never let go, and never another.
+    ("the launch lets the port go for its child to bind (as before)",
+     "        kwargs.update(_inherit_sockets(child_env_vars, socks, exiting=False))\n",
+     "        for s in socks:\n            s.close()\n"),
+    ("the child waits for its launch to exit before it serves",
+     "        kwargs.update(_inherit_sockets(child_env_vars, socks, exiting=False))\n",
+     "        kwargs.update(_inherit_sockets(child_env_vars, socks, exiting=True))\n"),
+    ("the launch hands its child the port's socket, and not [::1]'s",
+     "        socks = (sock, sock6) if sock6 is not None else (sock,)\n",
+     "        socks = (sock,)\n"),
+    ("the port is handed over before it listens",
+     "            s.listen(128)   # what arrives before the child serves waits for it\n",
+     "            pass\n"),
+    ("the launch keeps its own copy of the port",
+     "        for s in socks:\n            s.close()       # the child's now\n",
      ""),
-    ("the launch's --log-file does not say why the hub is on another port",
-     "                      f\", as port {actual_port} was busy\" if moved else \"\")\n",
-     "                      \"\")\n"),
-    ("an unproved port the child named is not said",
-     "        elif moved:\n",
-     "        elif False:\n"),
+    ("a --detach launch whose port is held does not wait for the hub there (the review's)",
+     "        if not config.standalone and not config.wait_port \\\n",
+     "        if not config.standalone and not config.wait_port and not config.detach \\\n"),
+    ("a --detach launch's child asks for a hub on the port it was handed",
+     "            and not handed_to_me\n",
+     ""),
+    ("a --detach launch's child does not serve what it was handed",
+     "    handed_to_me = handed_over if config.wait_port or _launch_key is not None else None\n",
+     "    handed_to_me = handed_over if config.wait_port else None\n"),
     ("a hub's --log-file does not say where it went from a busy port",
-     "        _file_log(logging.WARNING, \"launch: port %d is busy, so this hub serves on \"\n"
+     "        _file_log(logging.WARNING, \"launch: port %d is busy, so the hub serves on \"\n"
      "                  \"port %d instead\", config.port, actual_port)\n",
      ""),
-    ("a --detach launch's --log-file does not say it found its port busy",
-     "            _file_log(logging.WARNING, \"launch: port %d is busy, so the headless \"\n"
-     "                      \"server is to start on port %d instead\", config.port, actual_port)\n",
-     ""),
-    ("a child's join is said with all else it said",
-     "    _show_joined(joined.group(0), joined.group(1), open_browser)\n",
-     "    print(said)\n    _show_joined(joined.group(0), joined.group(1), open_browser)\n"),
-    ("a child's join opens whatever address its output names",
-     '                        r"at (http://(?:localhost|127\\.0\\.0\\.1):\\d+/\\?rid=\\S+)")\n',
-     '                        r"at (http://\\S+)")\n'),
     ("the child keeps the key in its environment, for all it starts",
      "        _launch_key = bytes.fromhex(os.environ.pop(LAUNCH_KEY_ENV, \"\") or \"\") or None\n",
      "        _launch_key = bytes.fromhex(os.environ.get(LAUNCH_KEY_ENV, \"\") or \"\") or None\n"),
@@ -14313,14 +14277,14 @@ RESTART_HANDOVER_MUTATIONS = [
      "    handover = _socket_handover(env)\n",
      "    handover = {}\n"),
     ("the hand-over names no sockets",
-     '                                          "sockets": handles})\n',
-     '                                          "sockets": []})\n'),
+     '    handed: dict[str, Any] = {"sockets": handles}\n',
+     '    handed: dict[str, Any] = {"sockets": []}\n'),
     ("the sockets are not inherited (Windows)",
      '        info.lpAttributeList = {"handle_list": handles}\n',
      "        info.lpAttributeList = {}\n"),
     ("the sockets are not made inheritable",
-     "        for s in socks:\n            s.set_inheritable(True)\n",
-     "        for s in socks:\n            pass\n"),
+     "    for s in socks:\n        s.set_inheritable(True)\n",
+     "    for s in socks:\n        pass\n"),
     ("a hub with nothing to hand over is not said to leave the port unguarded",
      '        log.warning("restart: the port\'s sockets cannot be handed to the "\n',
      '        log.info("restart: the port\'s sockets cannot be handed to the "\n'),
@@ -14333,8 +14297,14 @@ RESTART_HANDOVER_MUTATIONS = [
     ("the hand-over is left in the environment, for all the replacement starts",
      "    raw = os.environ.pop(HANDED_SOCKETS_ENV, None)\n",
      "    raw = os.environ.get(HANDED_SOCKETS_ENV)\n"),
+    ("a restart's hand-over does not say the old hub is exiting",
+     "        return _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],\n"
+     "                                exiting=True)\n",
+     "        return _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],\n"
+     "                                exiting=False)\n"),
     ("the replacement serves while the old hub still does",
-     '        _await_old_hub(int(handed["from"]), float(handed["started"]), wait_secs)\n',
+     '        if "from" in handed:\n'
+     '            _await_old_hub(int(handed["from"]), float(handed["started"]), wait_secs)\n',
      ""),
     ("a hub that has gone, its pid another's, is waited for",
      "        if old.create_time() != started:\n            return\n",
@@ -14376,11 +14346,11 @@ RESTART_HANDOVER_MUTATIONS = [
      "        # As text:",
      "        # As text:"),
     ("a hand-over that failed is not said",
-     '        log.warning("restart: the old hub\'s sockets could not be taken over (%s); "\n',
-     '        log.info("restart: the old hub\'s sockets could not be taken over (%s); "\n'),
+     '        log.warning("the sockets handed over could not be taken (%s); binding port "\n',
+     '        log.info("the sockets handed over could not be taken (%s); binding port "\n'),
     ("a launch that is no restart takes what a variable names",
-     "              if config.wait_port and handed_over else None)\n",
-     "              if handed_over else None)\n"),
+     "    handed_to_me = handed_over if config.wait_port or _launch_key is not None else None\n",
+     "    handed_to_me = handed_over\n"),
     ("the replacement binds its port though it was handed it",
      "    if handed:\n        sock, actual_port = handed[0], config.port\n",
      "    if False:\n        sock, actual_port = handed[0], config.port\n"),

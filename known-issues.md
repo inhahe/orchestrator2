@@ -136,32 +136,33 @@ Now a refused rename is tried again for about a second (`_REPLACE_TRIES`), as
 the sign-in key's file; `tests/test_signin_cookie.py`; mutation target
 `signin-server`.
 
-## A --detach launch could not follow its child to a port of its own — FIXED (2026-12-18)
+## A --detach launch's child could end up on a port its launch never knew — FIXED: the launch hands it the port (2026-12-18)
 
 Left over from the entry below, which made a `--detach` launch open only a
-server that proves it is its child. When the port the launch gave its
-headless child was taken before the child could bind it, by something that
-is no hub to join, the child served on a free port of its own and printed
-which; the launch asked only the port it gave, and after 50 s said nothing
-had proved itself there and that the hub might be on a port of its own,
-which its `--log-file` named. It could not have read the child's line where
-it went: it read the child's output only once the child had exited, and the
-child deletes that file as its splash starts to listen, just after printing
-the line -- by path it was gone, and a handle Python's `open` makes on
-Windows would have kept the child from deleting it.
+server that proves it is its child. The launch bound the port to see that
+it was free, let it go, and its headless child bound it again. Another
+program that took it in that moment left the child on a random port, and
+the launch, asking only the port it gave, said after 50 s that nothing had
+proved itself there and that the hub might be on a port of its own, which
+its `--log-file` named. And a second `--detach` launch a few seconds after
+a first found the first child's splash on the port -- no hub to join yet --
+and gave its own child another port at once: two hubs, the second found by
+no later launch (the Opus review of the first fix, below).
 
-Now the launch reads the output as it waits, through a handle opened before
-the child starts that shares deletion on Windows (`_open_child_output`),
-finds the child's "starting on" line (`_STARTING_RE`, beside `_JOINED_RE`;
-`_starting_line` prints it), and asks that port exactly as the one it gave,
-opening it only once the child proves itself there, at the host its proof
-names (`_detached_child_serving`). Unproved, nothing is opened and the
-launch says which port the child named. The console and the `--log-file`
-say the hub is on port N because port P was busy. design.md §10a, "A child
-on a port of its own is followed there"; `tests/test_detach_identity.py`;
-mutation target `detach-identity`. A hub on a port of its own is still
-found by no later launch ("A server that falls back to a random port is
-orphaned forever", OPEN).
+The first fix (87b1ea4) had the launch follow the child, reading its
+"starting on" line out of its output as it waited. The Opus review found the
+gap itself was the thing to close: now the launch binds the port as any
+launch that serves does -- riding out one held, joining the hub that comes
+up there, or after `_JOIN_WAIT` taking a port the system picks, said on its
+console and in the `--log-file` -- and hands it, and `[::1]`'s beside it, to
+the child, which serves them (`_inherit_sockets`, as ⟳ Restart hands its
+replacement its sockets, without the wait for the giver to exit). The port
+is never let go, the child never moves, and the launch opens the port it
+bound once the child proves itself there. The output-reading follow, its
+pattern and its raw Windows handle are gone. design.md §10a, "The port is the
+child's from the parent's bind on"; `tests/test_detach_identity.py` (two
+real processes, and a probe that would bind the port throughout);
+mutation targets `detach-identity` and `restart-handover`.
 
 ## A --detach launch can open the browser at another program's port — FIXED (2026-12-17)
 
@@ -5113,10 +5114,11 @@ like it tested, and this is why.
   had to take 57645 is still findable. Secondary: when the fallback fires,
   consider re-trying the canonical port briefly after the outgoing hub exits,
   so the common "restart" case lands back on 8420 rather than drifting.
-- **Since 2026-12-18** a `--detach` launch at least follows its own child to
-  such a port and opens it there (entry above, "A --detach launch could not
-  follow its child"), and every hub that leaves a busy port says where it
-  went in its `--log-file`; no later launch finds it all the same.
+- **Since 2026-12-18** a `--detach` launch hands its child the port it bound,
+  so the child never moves on its own, and rides out a held port as any
+  launch does (entry above, "A --detach launch's child could end up on a
+  port its launch never knew"); every hub that leaves a busy port says
+  where it went in its `--log-file`. No later launch finds it all the same.
 
 ## A WSL launch joined the Windows hub and got an invented `D:\mnt\d\…` cwd — FIXED (2026-08-28)
 

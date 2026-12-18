@@ -35,7 +35,6 @@ import inspect
 import io
 import ipaddress
 import json
-import locale
 import logging
 import logging.handlers
 import math
@@ -48,7 +47,7 @@ import sys
 import time
 from collections import OrderedDict, deque
 from pathlib import Path
-from typing import Any, BinaryIO, Callable, NamedTuple, NoReturn
+from typing import Any, Callable, NamedTuple, NoReturn
 
 import bg_stall
 import limit_resume
@@ -10567,14 +10566,7 @@ def _announce_joined(port: int, rid: str, open_browser: bool, hub: dict) -> None
     2026-09-27 as "nothing ever loaded in a new tab".
     """
     url = f"http://{_browser_host_in(hub.get('browser_host'))}:{port}/?rid={rid}"
-    _show_joined(f"Joined running orchestrator2 hub on port {port}: session {rid} "
-                 f"at {url}", url, open_browser)
-
-
-def _show_joined(said: str, url: str, open_browser: bool) -> None:
-    """Print *said*, which says a launch joined a hub, and open the session's
-    address *url* with *open_browser*, or say that it was not."""
-    print(said)
+    print(f"Joined running orchestrator2 hub on port {port}: session {rid} at {url}")
     if open_browser:
         webbrowser.open(f"{url}&t={int(time.time())}")
     else:
@@ -10699,8 +10691,7 @@ def _launch_into_hub(
 #: cannot be joined yet.
 _JOIN_WAIT = 30.0
 #: Seconds a ``--detach`` launch waits for its headless child to start
-#: serving, beyond the _JOIN_WAIT the child may spend joining a hub that
-#: took the port meanwhile instead.
+#: serving the port it handed it.
 _DETACH_START_WAIT = 20.0
 
 
@@ -10882,11 +10873,12 @@ def _detached_child_serving(port: int, key: bytes) -> str | None:
     _browser_host_in), when what answers at ``127.0.0.1`` there proves it
     holds the launch's own *key*, handed to the child in its environment
     (_launch_proof), whatever it answers -- a refusal under ``--lan-trust
-    off`` too.  None until then: nothing there yet, or what took the port is
-    another program, or another hub of this user's that a second launch
-    started at once (the launch let the port go for the child to bind).
-    Asked with a 2 s timeout, longer than the splash gives a slow connection
-    ahead of it."""
+    off`` too.  None until then: the child not serving yet, or what answers
+    not the child -- where a system lets another program listen on
+    ``127.0.0.1:<port>`` beside the child's socket (BSD's ``SO_REUSEADDR``;
+    _bind_port), which the launch handed it and never let go.  Asked with a
+    2 s timeout, longer than the splash gives a slow connection ahead of
+    it."""
     try:
         with _local_connection(port, 2.0) as conn:
             answer, _failed, nonce = _challenge(conn, "/api/whoami")
@@ -10900,93 +10892,6 @@ def _detached_child_serving(port: int, key: bytes) -> str | None:
     finally:
         with contextlib.suppress(Exception):
             answer.close()
-
-
-#: What a launch that joined a hub prints (_announce_joined), and the
-#: session's address in it: only ever this machine's.
-_JOINED_RE = re.compile(r"Joined running orchestrator2 hub on port \d+: session \S+ "
-                        r"at (http://(?:localhost|127\.0\.0\.1):\d+/\?rid=\S+)")
-#: What a hub prints as it starts to serve (_starting_line), and its port in
-#: it: the line by which a ``--detach`` launch follows its child to a port of
-#: its own (_claimed_port).  The whole line, ended, as the launch reads it
-#: (_child_said): one the child is still writing names no port yet.
-_STARTING_RE = re.compile(r"^orchestrator2 starting on http://(?:localhost|127\.0\.0\.1)"
-                          r":(\d{1,5})(?:  \(config-dir: [^\n]*\))?\n", re.MULTILINE)
-
-
-def _starting_line(url: str, config_dir: str | None) -> str:
-    """What a hub prints as it starts to serve at *url*, its address on this
-    machine, working in the account *config_dir* (None: the default one) --
-    the line _STARTING_RE reads, so the two are made beside each other."""
-    line = f"orchestrator2 starting on {url}"
-    if config_dir:
-        line += f"  (config-dir: {config_dir})"
-    return line
-
-
-def _claimed_port(said: str) -> int | None:
-    """The port a ``--detach`` launch's child says it serves on, in *said*,
-    its output so far (_child_said): the port its "starting on" line names
-    (_STARTING_RE) -- a port of its own when the one it was given was taken
-    before it could bind it.  None until it has said so, whole.  Only a
-    claim: the launch opens nothing there until what answers proves it is
-    the child (_detached_child_serving)."""
-    said_it = _STARTING_RE.search(said)
-    if said_it is None:
-        return None
-    port = int(said_it.group(1))
-    return port if 0 < port < 65536 else None
-
-
-def _child_said(output: bytes) -> str:
-    """*output*, what a ``--detach`` launch's child has written so far, as
-    text: decoded as the child wrote it (the locale's encoding, as a
-    file's), anything undecodable replaced, and lines ended ``\\n``."""
-    return (output.decode(locale.getpreferredencoding(False), "replace")
-            .replace("\r\n", "\n"))
-
-
-def _open_child_output(path: str) -> BinaryIO:
-    """A ``--detach`` launch's handle on the file at *path*, where its
-    headless child's output goes, opened before the child starts: it reads
-    on after the child has deleted the file, which the child does as its
-    splash starts to listen (_release_detach_output) -- just after it says
-    which port it serves on (_claimed_port).  On Windows it shares deletion
-    (``FILE_SHARE_DELETE``), which Python's ``open`` does not ask, and
-    without which the child could not delete the file at all; on POSIX a
-    handle reads on past an unlink anyway."""
-    if sys.platform != "win32":
-        return open(path, "rb")
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-    create = ctypes.WinDLL("kernel32", use_last_error=True).CreateFileW
-    create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
-                       wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
-    create.restype = wintypes.HANDLE
-    generic_read, share_all, open_existing, normal = 0x80000000, 0x7, 3, 0x80
-    handle = create(path, generic_read, share_all, None, open_existing, normal, None)
-    if handle is None or handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
-    return os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY), "rb")
-
-
-def _detached_child_joined(said: str, pid: int, open_browser: bool) -> bool:
-    """Whether a ``--detach`` launch's child, process *pid*, which ended
-    well before serving having said *said* (its output), joined a hub of the
-    user's on the port instead -- a second launch's, started at once, took
-    it -- opening its session there: it said so (_JOINED_RE), and nothing
-    else is taken for it.  If so, that line is said again, and nothing else
-    the child said -- not its log, nor that it opened no tab, which it never
-    does -- and the session's address opened with *open_browser*, as a
-    launch that joins a hub itself does (_show_joined)."""
-    joined = _JOINED_RE.search(said)
-    if joined is None:
-        return False
-    _file_log(logging.INFO, "launch: the headless server (pid %d) joined the hub "
-              "on its port instead, at %s", pid, joined.group(1))
-    _show_joined(joined.group(0), joined.group(1), open_browser)
-    return True
 
 
 def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | None:
@@ -11034,11 +10939,12 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
             return None
 
 
-# --- A restart hands its listening sockets over -------------------------------
+# --- A hub's port is handed over, never let go ---------------------------------
 
-#: The variable a ⟳ Restart names, to its replacement, the listening sockets
-#: it hands over in (_socket_handover); taken out of the environment as the
-#: replacement starts (main), so that nothing it starts inherits it.
+#: The variable a ⟳ Restart, or a ``--detach`` launch, names the listening
+#: sockets it hands its new hub in (_inherit_sockets); taken out of the
+#: environment as that hub starts (main), so that nothing it starts inherits
+#: it.
 HANDED_SOCKETS_ENV = "ORCH2_HANDED_SOCKETS"
 #: The hub's listening sockets as it serves -- its port's, and ``[::1]``'s
 #: if it has one: what a restart hands its replacement.  Set by main.
@@ -11048,65 +10954,83 @@ _listening: tuple[_socket.socket, ...] = ()
 _FILE_REPLACE_COMPLETION_INFORMATION = 61
 
 
-def _socket_handover(env: dict[str, str]) -> dict[str, Any]:
-    """The ``Popen`` arguments that hand a ⟳ Restart's replacement this
-    hub's listening sockets (_listening), so that it serves on them and the
-    port is never let go: between this hub's exit and a bind of the
-    replacement's own, another program could take it, and be what browsers
-    and launches reach.  The sockets are inherited -- on Windows by their
-    handles and no others (``handle_list``), on POSIX by their descriptors
-    (``pass_fds``) -- and named in *env* (HANDED_SOCKETS_ENV) with this
-    process's id and start time, the hub the replacement waits to exit
-    before it serves (_take_handed_sockets).  ``{}`` when they cannot be
-    handed over: the replacement then binds the port again once this hub
-    has gone, as before, and the gap is said in the log."""
-    socks = [s for s in _listening if s.fileno() != -1]
-    try:
-        if not socks:
-            raise OSError("this hub holds no listening socket")
-        for s in socks:
-            s.set_inheritable(True)
+def _inherit_sockets(env: dict[str, str], socks: tuple[_socket.socket, ...] | list,
+                     *, exiting: bool) -> dict[str, Any]:
+    """The ``Popen`` arguments that hand the process they start the
+    listening sockets *socks* -- a port's, and ``[::1]``'s beside it -- to
+    serve, so that the port is never let go: between the giver's letting go
+    and a bind of the new hub's own, another program could take it, and be
+    what browsers and launches reach.  The sockets are inherited -- on
+    Windows by their handles and no others (``handle_list``; Popen adds the
+    standard handles), on POSIX by their descriptors (``pass_fds``) -- and
+    named in *env*, the new hub's environment (HANDED_SOCKETS_ENV), which
+    takes them (_take_handed_sockets).  With *exiting*, this process is a
+    hub that is to exit, and its id and start time go with them: the new
+    hub serves them only once it has, so that one hub serves the port at a
+    time (a restart's replacement); without, it serves them at once (a
+    ``--detach`` launch's child, whose launch waits for it).  Raises what
+    keeps them from being handed over."""
+    if not socks:
+        raise OSError("no listening socket to hand over")
+    for s in socks:
+        s.set_inheritable(True)
+    handles = [s.fileno() for s in socks]
+    handed: dict[str, Any] = {"sockets": handles}
+    if exiting:
         import psutil
-        started = psutil.Process().create_time()
+        handed.update({"from": os.getpid(), "started": psutil.Process().create_time()})
+    if sys.platform == "win32":
+        import subprocess
+        info = subprocess.STARTUPINFO()
+        info.lpAttributeList = {"handle_list": handles}
+        args: dict[str, Any] = {"startupinfo": info}
+    else:
+        args = {"pass_fds": tuple(handles)}
+    env[HANDED_SOCKETS_ENV] = json.dumps(handed)     # last: named only if handed
+    return args
+
+
+def _socket_handover(env: dict[str, str]) -> dict[str, Any]:
+    """The ``Popen`` arguments that hand a ⟳ Restart's replacement, whose
+    environment is *env*, this hub's listening sockets (_listening), to
+    serve once this hub has exited (_inherit_sockets).  ``{}`` when they
+    cannot be handed over: the replacement then binds the port again once
+    this hub has gone, as before, and the gap is said in the log."""
+    try:
+        return _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],
+                                exiting=True)
     except Exception as exc:
         log.warning("restart: the port's sockets cannot be handed to the "
                     "replacement (%s): it binds the port again once this hub has "
                     "exited, and until then the port is unguarded", exc)
         return {}
-    handles = [s.fileno() for s in socks]
-    env[HANDED_SOCKETS_ENV] = json.dumps({"from": os.getpid(), "started": started,
-                                          "sockets": handles})
-    if sys.platform == "win32":
-        import subprocess
-        info = subprocess.STARTUPINFO()
-        info.lpAttributeList = {"handle_list": handles}
-        return {"startupinfo": info}
-    return {"pass_fds": tuple(handles)}
 
 
 def _handed_sockets_in_env() -> dict | None:
-    """What a ⟳ Restart's old hub handed this process (HANDED_SOCKETS_ENV,
-    _socket_handover), taken out of the environment; None in any other."""
+    """What a ⟳ Restart's old hub or a ``--detach`` launch handed this
+    process (HANDED_SOCKETS_ENV, _inherit_sockets), taken out of the
+    environment; None in any other."""
     raw = os.environ.pop(HANDED_SOCKETS_ENV, None)
     try:
         handed = json.loads(raw) if raw else None
     except ValueError:
-        log.warning("restart: %s is no hand-over: %r", HANDED_SOCKETS_ENV, raw)
+        log.warning("%s is no hand-over: %r", HANDED_SOCKETS_ENV, raw)
         return None
     return handed if isinstance(handed, dict) else None
 
 
 def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0
                          ) -> tuple[_socket.socket, _socket.socket | None] | None:
-    """The listening sockets a ⟳ Restart's old hub handed this replacement,
-    as *handed* describes them (_handed_sockets_in_env): ``(IPv4's, [::1]'s
-    or None)``, each listening on *port*, ready to serve once the old hub
-    has exited, which is waited for here as long as _bind_port would wait
-    for its port (*wait_secs*), so that one hub serves it at a time.  None
-    when they cannot be served -- not this port's listening sockets, the old
-    hub not gone, or, on Windows, their completion port not let go of --
-    each closed, and the gap said in the log: the replacement binds the
-    port again, as before the hand-over."""
+    """The listening sockets this hub was handed -- by a ⟳ Restart's old hub
+    or a ``--detach`` launch -- as *handed* describes them
+    (_handed_sockets_in_env): ``(IPv4's, [::1]'s or None)``, each listening
+    on *port*, ready to serve: at once, or, from a hub that said it is
+    exiting, once it has, which is waited for here as long as _bind_port
+    would wait for its port (*wait_secs*), so that one hub serves it at a
+    time.  None when they cannot be served -- not this port's listening
+    sockets, the old hub not gone, or, on Windows, their completion port not
+    let go of -- each closed, and the gap said in the log: this hub binds
+    the port again."""
     socks: list[_socket.socket] = []
     try:
         for number in handed.get("sockets") or ():
@@ -11125,7 +11049,8 @@ def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0
         six = [s for s in socks if s.family == _socket.AF_INET6]
         if len(four) != 1 or len(six) > 1 or len(socks) != len(four) + len(six):
             raise OSError(f"not the port's sockets: {[s.family for s in socks]}")
-        _await_old_hub(int(handed["from"]), float(handed["started"]), wait_secs)
+        if "from" in handed:
+            _await_old_hub(int(handed["from"]), float(handed["started"]), wait_secs)
         for sock in socks:
             _let_go_of_completion_port(sock)
     except Exception as exc:
@@ -11134,12 +11059,11 @@ def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0
                 sock.close()
         # As text: the exception's frames would keep the sockets alive in any
         # handler that keeps its records.
-        log.warning("restart: the old hub's sockets could not be taken over (%s); "
-                    "binding port %d again, which no hub holds until then", str(exc), port)
+        log.warning("the sockets handed over could not be taken (%s); binding port "
+                    "%d again, which no hub holds until then", str(exc), port)
         return None
-    log.info("restart: serving port %d on the sockets the old hub handed over", port)
+    log.info("serving port %d on the sockets handed over", port)
     return four[0], (six[0] if six else None)
-
 
 def _await_old_hub(pid: int, started: float, wait_secs: float) -> None:
     """Wait up to *wait_secs* for the hub that handed this replacement its
@@ -11721,9 +11645,9 @@ def main() -> None:
     global config, _launch_key, _browser_host, _listening
 
     # A --detach launch's key, which this child proves it holds to it
-    # (_launch_proof), and the sockets a restart's old hub handed over:
-    # taken out of the environment before anything here starts a process
-    # that would inherit them.
+    # (_launch_proof), and the sockets a restart's old hub or a --detach
+    # launch handed over: taken out of the environment before anything here
+    # starts a process that would inherit them.
     with contextlib.suppress(ValueError):
         _launch_key = bytes.fromhex(os.environ.pop(LAUNCH_KEY_ENV, "") or "") or None
     handed_over = _handed_sockets_in_env()
@@ -11745,6 +11669,10 @@ def main() -> None:
     config = _parse_args_or_report()
     if config.cwd_given:
         sys.argv[:] = _with_launch_cwd(sys.argv, config.cwd)
+    # Served only by the processes they are handed to, which say so: a
+    # restart's replacement (--wait-port) and a --detach launch's child (its
+    # key) -- not a launch whose environment a variable was left in.
+    handed_to_me = handed_over if config.wait_port or _launch_key is not None else None
 
     # This launch's API key is the session's it opens (see HANDOVER_KEYS_ENV),
     # and a restarting hub's are the sessions' it handed over.
@@ -11871,10 +11799,12 @@ def main() -> None:
     # briefly alive (it waits for us to come up before releasing the port).  If
     # we probed and joined it as a hub session here, we'd exit(0) instead of
     # binding the port — the parent's crash-check then sees the child gone and
-    # aborts the restart, leaving the stale process in place.
+    # aborts the restart, leaving the stale process in place.  And by a
+    # --detach launch's child handed its port: what answers there is itself.
     hub = None
     if (not config.standalone
             and not config.wait_port
+            and not handed_to_me
             and config.resume != _PICKER_SENTINEL
             and (hub := _hub_on(config.port, config.open_browser))):
         try:
@@ -11912,189 +11842,32 @@ def main() -> None:
         if _sid:
             config = dataclasses.replace(config, resume=_sid)
 
-    # --detach: validate everything here (errors visible in terminal),
-    # then respawn headless and exit.
+    # Signed in before anything is bound: a --detach launch blocking, in this
+    # visible terminal, so that the headless child it starts is signed in and
+    # pops no login window of its own (it skips this, with
+    # --skip-auto-login); any other launch without blocking: the login window
+    # opens and startup goes on, and the worker's connect-retry succeeds once
+    # the credentials appear.
     if config.detach:
-        # Ensure we're signed in before spawning the headless child, blocking
-        # in this visible terminal so the child starts authenticated and
-        # doesn't pop its own login window.
         _ensure_logged_in(block=True, api_key=config.api_key)
         # The child logs these too, but nobody sees its console.
         for note in _external_auth_notes(config):
             print(note, file=sys.stderr)
-        sock, actual_port = _bind_port("0.0.0.0", config.port)
-        if actual_port != config.port:
-            print(f"Port {config.port} in use — using {actual_port} instead.")
-            _file_log(logging.WARNING, "launch: port %d is busy, so the headless "
-                      "server is to start on port %d instead", config.port, actual_port)
-        sock.close()  # release for the child to rebind
-
-        child_argv = _detach_child_argv(sys.argv, config, actual_port)
-
-        import subprocess
-        import tempfile
-
-        # Send child stderr to a temp file so we can check for
-        # immediate crashes without broken-pipe issues.
-        err_file = tempfile.NamedTemporaryFile(
-            mode="w", suffix=".log", delete=False,
-        )
-        err_path = err_file.name
-        # Read through a handle of this launch's own, opened before the child
-        # starts, which reads on after the child deletes the file as it
-        # starts to serve -- just after saying where (_open_child_output).
-        output = _open_child_output(err_path)
-
-        kwargs: dict[str, Any] = {}
-        if sys.platform == "win32":
-            # CREATE_NO_WINDOW gives the child a hidden console that
-            # the Claude CLI subprocess inherits (no blank terminal).
-            # CREATE_NEW_PROCESS_GROUP prevents Ctrl+C from the parent
-            # console propagating to the child.
-            # Do NOT combine with DETACHED_PROCESS — they conflict and
-            # cause the CLI to allocate a visible console then crash.
-            kwargs["creationflags"] = (
-                subprocess.CREATE_NO_WINDOW
-                | subprocess.CREATE_NEW_PROCESS_GROUP
-            )
-        else:
-            kwargs["start_new_session"] = True
-
-        # Both streams: a child that says why it is stopping on stdout is as
-        # worth relaying as one that says so on stderr.
-        child_env_vars = _detach_child_env(config)
-        child_env_vars[DETACH_OUTPUT_ENV] = err_path
-        # What the child proves it holds, so that the browser is opened at
-        # it and not at whatever else took the port (_detached_child_serving).
-        launch_key = secrets.token_bytes(_SECRET_BYTES)
-        child_env_vars[LAUNCH_KEY_ENV] = launch_key.hex()
-        proc = subprocess.Popen(
-            child_argv,
-            stdin=subprocess.DEVNULL,
-            stdout=err_file,
-            stderr=subprocess.STDOUT,
-            close_fds=True,
-            env=child_env_vars,
-            **kwargs,
-        )
-        err_file.close()
-
-        # Poll until the child is actually serving HTTP, then open the browser
-        # immediately — rather than sleeping a fixed 2s and hoping.  This opens
-        # the tab the instant the port accepts a connection (usually well under
-        # a second once imports finish) and still catches an early crash.  The
-        # SDK connect happens *after* the child starts serving, so the page
-        # loads right away and shows a "connecting…" status while it finishes.
-        # For its start, and then for as long as it may wait to join a hub
-        # that took the port meanwhile -- a second launch's, started at once
-        # -- as any launch that finds its port held does (_JOIN_WAIT).
-        import time as _time
-        waited = _DETACH_START_WAIT + _JOIN_WAIT
-        deadline = _time.monotonic() + waited
-        open_at = None
-        said = b""
-        port = actual_port          # where the child serves, as far as it has said
-        with output:
-            while _time.monotonic() < deadline:
-                rc = proc.poll()
-                said += output.read()
-                if rc is not None:
-                    # Its command line holds this one's flags: what it said of
-                    # them is written down as _report_launch_failure writes them.
-                    err = _shown_launch(sys.argv, _child_said(said).strip())[1]
-                    if rc == 0 and _detached_child_joined(err, proc.pid,
-                                                          config.open_browser):
-                        # It joined a hub of the user's that took the port
-                        # meanwhile, and opened its session there: no failure.
-                        with contextlib.suppress(OSError):
-                            os.unlink(err_path)
-                        sys.exit(0)
-                    print(f"Failed to start (exit {rc}):", file=sys.stderr)
-                    if err:
-                        for line in err.splitlines()[-20:]:
-                            print(f"  {line}", file=sys.stderr)
-                    # The child may have died before opening the log itself.
-                    _file_log(logging.ERROR, "launch: the headless server (pid %d) "
-                              "exited with %s while starting; its last output:%s",
-                              proc.pid, rc, "".join(
-                                  f"\n    {line}" for line in err.splitlines()[-20:])
-                              or " none")
-                    with contextlib.suppress(OSError):
-                        os.unlink(err_path)
-                    sys.exit(rc or 1)
-                # It serves on a port of its own if the one it was given was
-                # taken before it could bind it, and says which as it starts.
-                # Said, not proved: the port is opened, as the one it was
-                # given would be, only once what answers there proves it is
-                # this launch's child -- a challenge, which is all it is sent.
-                port = _claimed_port(_child_said(said)) or actual_port
-                open_at = _detached_child_serving(port, launch_key)
-                if open_at:
-                    break
-                _time.sleep(0.1)
-
-        # Serving → open the browser from the parent (which has a visible
-        # console), where the child says to (_browser_host).  The child's
-        # CREATE_NO_WINDOW environment makes webbrowser.open() unreliable on
-        # Windows.  Not serving by the deadline, with the child alive, it may
-        # be slow, or still joining a hub that took the port, or on a port of
-        # its own after another program took it: which, this launch cannot
-        # tell unless the child said so, and it says what it can, opening
-        # nothing.
-        url = f"http://{open_at or '127.0.0.1'}:{port}"
-        moved = port != actual_port
-        if open_at:
-            _file_log(logging.INFO, "launch: started a headless server, pid %d, on "
-                      "port %d%s", proc.pid, port,
-                      f", as port {actual_port} was busy" if moved else "")
-            if moved:
-                print(f"Port {actual_port} was busy, so orchestrator2 is on port "
-                      f"{port} instead.")
-            print(f"orchestrator2 launched on {url}")
-        elif moved:
-            _file_log(logging.WARNING, "launch: started a headless server, pid %d, "
-                      "which said port %d was busy and it serves on port %d instead, "
-                      "but nothing there proved to be it within %.0f s",
-                      proc.pid, actual_port, port, waited)
-            print(f"orchestrator2 is starting (pid {proc.pid}). Port {actual_port} was "
-                  f"busy, and it said it serves on port {port} instead, but nothing "
-                  f"on port {port} has proved to be it within {waited:.0f} s, so no "
-                  f"browser was opened. If it is only slow, it will be at {url}; its "
-                  "--log-file says more.")
-        else:
-            _file_log(logging.WARNING, "launch: started a headless server, pid %d, "
-                      "on port %d, which was not serving after %.0f s",
-                      proc.pid, port, waited)
-            print(f"orchestrator2 is starting (pid {proc.pid}), but nothing on port "
-                  f"{actual_port} has proved to be it within {waited:.0f} s, so no "
-                  f"browser was opened. If it is only slow, it will be at {url}. If "
-                  "the port was taken meanwhile, it opens its session in the hub "
-                  "there if that is one of yours (in that hub's lobby), or else "
-                  "serves on a port of its own, which its --log-file names.")
-        if open_at and config.open_browser:
-            # Attach straight to the just-launched primary session (bare URLs
-            # now land in the lobby).  ``default`` resolves to the hub primary.
-            webbrowser.open(f"{url}/?rid=default&t={int(time.time())}")
-
-        sys.exit(0)
-
-    # Auto-login (non-detach path).  The --detach child skips this because the
-    # parent already ensured we're signed in.  Non-blocking: the login window
-    # opens and startup proceeds; the worker's connect-retry succeeds once the
-    # credentials appear.
-    if not config.skip_auto_login:
+    elif not config.skip_auto_login:
         _ensure_logged_in(block=False, api_key=config.api_key)
 
     # Bind the socket ourselves so we know the actual port before
-    # uvicorn starts (needed for --open and the startup message).
-    # A restart child (--wait-port) serves the sockets the old hub handed
-    # over, once it has exited, so the port is never free for another
-    # program to take (_take_handed_sockets); failing that, it retries the
-    # same port while the old instance finishes exiting, so the browser can
-    # reload in place.  It has pre-flighted already, before anything slow
-    # (see after the log setup).
-    handed = (_take_handed_sockets(handed_over, config.port)
-              if config.wait_port and handed_over else None)
+    # uvicorn starts (needed for --open and the startup message) -- or, in a
+    # --detach launch, before its headless child starts, which is handed it.
+    # A restart child (--wait-port) and a --detach launch's child serve the
+    # sockets they were handed, so the port is never free for another
+    # program to take (_take_handed_sockets) -- a restart's once the old hub
+    # has exited; failing that, a restart child retries the same port while
+    # the old instance finishes exiting, so the browser can reload in place.
+    # It has pre-flighted already, before anything slow (see after the log
+    # setup).
+    handed = (_take_handed_sockets(handed_to_me, config.port)
+              if handed_to_me else None)
     if handed:
         sock, actual_port = handed[0], config.port
     else:
@@ -12146,9 +11919,133 @@ def main() -> None:
             sock, actual_port = _bind_port("0.0.0.0", 0)
 
         print(f"Port {config.port} in use — using {actual_port} instead.")
-        _file_log(logging.WARNING, "launch: port %d is busy, so this hub serves on "
+        _file_log(logging.WARNING, "launch: port %d is busy, so the hub serves on "
                   "port %d instead", config.port, actual_port)
         config = dataclasses.replace(config, port=actual_port)
+
+    # --detach: everything validated here (errors visible in the terminal),
+    # the port bound, then the headless child started and handed it.
+    if config.detach:
+        # [::1]'s beside it, where a browser opening localhost tries first;
+        # one another program holds is said here, in this visible terminal.
+        sock6 = _bind_loopback_v6(actual_port)
+        socks = (sock, sock6) if sock6 is not None else (sock,)
+        for s in socks:
+            s.listen(128)   # what arrives before the child serves waits for it
+        child_argv = _detach_child_argv(sys.argv, config, actual_port)
+
+        import subprocess
+        import tempfile
+
+        # Send child stderr to a temp file so we can check for
+        # immediate crashes without broken-pipe issues.
+        err_file = tempfile.NamedTemporaryFile(
+            mode="w", suffix=".log", delete=False,
+        )
+        err_path = err_file.name
+
+        kwargs: dict[str, Any] = {}
+        if sys.platform == "win32":
+            # CREATE_NO_WINDOW gives the child a hidden console that
+            # the Claude CLI subprocess inherits (no blank terminal).
+            # CREATE_NEW_PROCESS_GROUP prevents Ctrl+C from the parent
+            # console propagating to the child.
+            # Do NOT combine with DETACHED_PROCESS — they conflict and
+            # cause the CLI to allocate a visible console then crash.
+            kwargs["creationflags"] = (
+                subprocess.CREATE_NO_WINDOW
+                | subprocess.CREATE_NEW_PROCESS_GROUP
+            )
+        else:
+            kwargs["start_new_session"] = True
+
+        # Both streams: a child that says why it is stopping on stdout is as
+        # worth relaying as one that says so on stderr.
+        child_env_vars = _detach_child_env(config)
+        child_env_vars[DETACH_OUTPUT_ENV] = err_path
+        # What the child proves it holds, so that the browser is opened at
+        # it and nowhere else (_detached_child_serving).
+        launch_key = secrets.token_bytes(_SECRET_BYTES)
+        child_env_vars[LAUNCH_KEY_ENV] = launch_key.hex()
+        # The port is never let go: the child inherits this launch's sockets
+        # and serves them at once, binding none of its own, so no other
+        # program can take the port between the two (_inherit_sockets).
+        kwargs.update(_inherit_sockets(child_env_vars, socks, exiting=False))
+        proc = subprocess.Popen(
+            child_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=err_file,
+            stderr=subprocess.STDOUT,
+            close_fds=True,
+            env=child_env_vars,
+            **kwargs,
+        )
+        err_file.close()
+        for s in socks:
+            s.close()       # the child's now
+
+        # Poll until the child is actually serving HTTP, then open the browser
+        # immediately — rather than sleeping a fixed 2s and hoping.  This opens
+        # the tab the instant the child's splash answers (usually well under a
+        # second once imports finish) and still catches an early crash.  The
+        # SDK connect happens *after* the child starts serving, so the page
+        # loads right away and shows a "connecting…" status while it finishes.
+        import time as _time
+        waited = _DETACH_START_WAIT
+        deadline = _time.monotonic() + waited
+        open_at = None
+        while _time.monotonic() < deadline:
+            rc = proc.poll()
+            if rc is not None:
+                try:
+                    err = Path(err_path).read_text(errors="replace").strip()
+                except OSError:     # it got as far as serving and released it
+                    err = ""
+                # Its command line holds this one's flags: what it said of
+                # them is written down as _report_launch_failure writes them.
+                err = _shown_launch(sys.argv, err)[1]
+                print(f"Failed to start (exit {rc}):", file=sys.stderr)
+                if err:
+                    for line in err.splitlines()[-20:]:
+                        print(f"  {line}", file=sys.stderr)
+                # The child may have died before opening the log itself.
+                _file_log(logging.ERROR, "launch: the headless server (pid %d) "
+                          "exited with %s while starting; its last output:%s",
+                          proc.pid, rc, "".join(
+                              f"\n    {line}" for line in err.splitlines()[-20:])
+                          or " none")
+                with contextlib.suppress(OSError):
+                    os.unlink(err_path)
+                sys.exit(rc or 1)
+            open_at = _detached_child_serving(actual_port, launch_key)
+            if open_at:
+                break
+            _time.sleep(0.1)
+
+        # Serving → open the browser from the parent (which has a visible
+        # console), where the child says to (_browser_host).  The child's
+        # CREATE_NO_WINDOW environment makes webbrowser.open() unreliable on
+        # Windows.  Not serving by the deadline, the child alive and the port
+        # its own, it is slow or stuck: said, at an address no other program
+        # can hold, opening nothing.
+        _file_log(logging.INFO if open_at else logging.WARNING,
+                  "launch: started a headless server, pid %d, on port %d%s",
+                  proc.pid, actual_port,
+                  "" if open_at else f", which was not serving after {waited:.0f} s")
+        url = f"http://{open_at or '127.0.0.1'}:{actual_port}"
+        if not open_at:
+            print(f"orchestrator2 is starting (pid {proc.pid}) on port {actual_port}, "
+                  f"but has not proved it is serving there within {waited:.0f} s, so "
+                  f"no browser was opened. If it is only slow, it will be at {url}; "
+                  "its --log-file says more.")
+        else:
+            print(f"orchestrator2 launched on {url}")
+        if open_at and config.open_browser:
+            # Attach straight to the just-launched primary session (bare URLs
+            # now land in the lobby).  ``default`` resolves to the hub primary.
+            webbrowser.open(f"{url}/?rid=default&t={int(time.time())}")
+
+        sys.exit(0)
 
     # Pre-flight the heavy dependencies HERE — after every path that exits
     # without serving (the hub join above, --detach, and the port-in-use
@@ -12173,8 +12070,10 @@ def main() -> None:
     more_socks = (sock6,) if sock6 is not None else ()
     _browser_host = "localhost" if sock6 is not None else "127.0.0.1"
     url = f"http://{_browser_host}:{actual_port}"
-    # A --detach launch follows its child to a port of its own by this line.
-    print(_starting_line(url, config.config_dir))
+    msg = f"orchestrator2 starting on {url}"
+    if config.config_dir:
+        msg += f"  (config-dir: {config.config_dir})"
+    print(msg)
 
     # Instant-startup splash.  fastapi/uvicorn take ~1.5s+ to import and build
     # (occasionally much longer under Windows process-launch overhead); binding

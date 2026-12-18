@@ -7043,7 +7043,7 @@ else -- a starting hub's splash (503), another web server -- is no hub, and
 the launch serves the session from a hub of its own on another port, as the
 README has said of a busy port since 2026-04-28 (when the old
 `_try_shutdown_old_server` stopped being called); a `--detach` launch
-follows its child there, once the child proves itself there (§10a). A peer that proves
+does so itself, and hands its child that port (§10a). A peer that proves
 nothing is one the lobby could not ask: its sessions' cards show the hollow
 "unknown" ring.
 
@@ -7084,12 +7084,18 @@ make its refusal one the log keeps quiet about.
 **A restart never lets the port go.** ⟳ Restart (`api_restart`, the one
 in-place restart) hands its replacement the hub's listening sockets, the
 port's and `[::1]`'s (`_socket_handover`, from `_listening`, which `main`
-sets as it serves): inherited by their handles alone on Windows
+sets as it serves; `_inherit_sockets` does the handing): inherited by their
+handles alone on Windows
 (`STARTUPINFO.lpAttributeList["handle_list"]`, so no other handle goes
 with them) or their descriptors on POSIX (`pass_fds`), and named in
 `ORCH2_HANDED_SOCKETS` with the old hub's pid and start time, which the
 replacement takes out of its environment first thing (`main`), as it does
-`ORCH2_LAUNCH_KEY`. The replacement (`--wait-port`) checks they are
+`ORCH2_LAUNCH_KEY`. A `--detach` launch hands its headless child the port
+it bound the same way, without the pid: the child serves at once (§10a).
+Only these two take what they were handed (`main`'s `handed_to_me`: the
+replacement's `--wait-port`, the child's launch key); a launch that a
+variable left in its environment names sockets for binds its port as
+ever. The replacement (`--wait-port`) checks they are
 listening sockets on its port (`_take_handed_sockets`), waits up to 20 s
 for the old hub to exit, as it waited for the port before, so that one hub
 serves it at a time (`_await_old_hub`: on POSIX until this process's
@@ -8234,83 +8240,62 @@ dialog.
 A `--detach` launch hands off to a `CREATE_NO_WINDOW` child, whose console no
 one sees. The parent captures the child's stdout **and** stderr in one temp
 file and, if the child dies before its port answers, prints the last 20 lines
-and logs them (`launch: the headless server ... exited`). The port answers
-when what listens there proves it is this launch's child
-(`_detached_child_serving`): the parent let the port go for the child to
-bind, and until 2026-12-17 took anything that accepted a connection for the
-child, so another program that took the port meanwhile -- the child then on
-a random one -- was where the browser was opened. The parent hands the
+and logs them (`launch: the headless server ... exited`).
+
+**The port is the child's from the parent's bind on.** The parent binds the
+port as any launch that serves does -- riding out one held, joining the hub
+that comes up there (another launch's, still in its splash) or, after
+`_JOIN_WAIT`, taking a port the system picks, said on the console and in the
+`--log-file` (`launch: port P is busy, so the hub serves on port N instead`)
+-- and `[::1]`'s beside it, then has both listen and hands them to the child
+it starts (`_inherit_sockets`, as ⟳ Restart hands its replacement its
+sockets, §9, but with no "wait for me to exit": the launch waits for the
+child). The child, taking them (`_take_handed_sockets`; only a restart's
+replacement or a child holding a launch key does, never a launch a stray
+variable names sockets for), asks no hub on the port -- what answers there
+is itself -- binds nothing, and serves them. Connections that arrive before
+it serves wait in the backlog. So no other program can take the port in
+between, and the child never ends up on another port. Until 2026-12-18 the
+parent bound the port, let it go, and the child bound it again: another
+program could take it in that moment, the child then went on to a random
+port, which the parent could not follow (for a day it did, by reading the
+child's "starting on" line out of its output -- the Opus review's altitude
+finding replaced that with the hand-over); and a second `--detach` launch a
+few seconds after a first found the first child's splash on the port, no hub
+yet, and gave its own child another port at once: two hubs, the second
+undiscoverable (that review's other finding).
+
+The parent then opens the browser once what answers on the port proves it is
+this launch's child (`_detached_child_serving`); until 2026-12-17 it took
+anything that accepted a connection for the child. The parent hands the
 child a key of its own (`ORCH2_LAUNCH_KEY`, 32 random bytes, which the
 child takes out of its environment first thing in `main`, so nothing it
 starts inherits it), and the child answers a challenge from this machine
 with `X-Orch2-Launch-Proof`, an HMAC under the key of the nonce and the
 address it was reached at (`_launch_proof`): its splash (`_splash_proof`)
 and, once that has handed over, its middleware (`_proofs_for`), on whatever
-it answers -- a refusal under `--lan-trust off` too. A second launch's
-child, the user's too, that took the port is not this one's (Opus and
-Fable reviews: a pid compared did that, but a Windows venv's `python.exe`
-is a launcher whose pid is not the interpreter's). The parent asks with a
-2 s timeout, longer than the splash gives an idle connection ahead of it.
-Beside its proof the child says where to open the browser at it
+it answers -- a refusal under `--lan-trust off` too. With the port handed
+over, the proof is how the parent knows the child serves, and where to open
+it; and it still keeps out a listener on `127.0.0.1:<port>` beside the
+child's, where a system lets one bind (BSD's `SO_REUSEADDR`, §9). (Opus and
+Fable reviews: a pid compared had stood for it, but a Windows venv's
+`python.exe` is a launcher whose pid is not the interpreter's.) The parent
+asks with a 2 s timeout, longer than the splash gives an idle connection
+ahead of it. Beside its proof the child says where to open the browser at it
 (`X-Orch2-Browser-Host`, `_launch_headers`: `localhost`, or `127.0.0.1`
-when another program held `[::1]` as it started -- `_browser_host`, §9,
-"The port is the hub's alone"), and the parent opens it there (third Opus review: the parent had
-asked `[::1]` itself, `_browser_address`, while a launch that joined a hub
-opened `localhost` unasked; now every launch opens where the hub says, and
-that second probe, with its own reading of a timeout, is gone). A second
-launch's child that found the first's hub on the port joins it, as any
-launch does, and exits 0 before serving: no failure, but what it printed
--- the "Joined ..." line, and only it (not its log, nor that it opened no
-tab, which it never does), and the session's address, which `--open`
-opens (`_detached_child_joined`; Opus review: it was reported as a failed
-start). Only a child that says so joined a hub: one that exits 0 without
-saying it failed to start, and is reported as any other (third Opus
-review). That child may wait up to `_JOIN_WAIT` (30 s), as any launch that
-finds its port held, for the first launch's hub to come up from its
-splash; so the parent waits `_DETACH_START_WAIT` (20 s) for its start and
-`_JOIN_WAIT` beyond (third Opus review: it waited 20 s in all, and said
-nothing had answered while its child was about to join).
-
-**A child on a port of its own is followed there.** A child that finds the
-port it was given taken by something that is no hub to join -- another
-program took it between the parent's check and the child's bind -- serves on
-a free port of its own (`_bind_port`'s fallback, once `_JOIN_WAIT` has
-passed for a child that is no `--standalone` one), and says which as it
-starts: its "starting on" line (`_starting_line`, which every hub prints)
-names that port. The parent reads the child's output as it waits, not only
-once the child has exited, through a handle of its own opened before the
-child starts (`_open_child_output`): the child deletes the file as its splash
-starts to listen, just after printing that line, and the handle reads on past
-that. On Windows it is opened with `FILE_SHARE_DELETE` (`CreateFileW`), which
-Python's `open` does not ask, and without which the child could not delete
-the file at all (checked 2026-12-18: its unlink then failed with a sharing
-violation). The line is found by `_STARTING_RE`, kept beside `_JOINED_RE`:
-whole, ended, at a line's start (`_claimed_port`; a line still being written
-names no port, and one inside a log record is none). What it names is a
-claim, not proof: the parent asks that port exactly as it asks the one it
-gave (`_detached_child_serving`: the launch-key challenge on one connection,
-and nothing else is sent), and opens it only once it proves itself, at the
-host the proof names. The console then says `Port P was busy, so
-orchestrator2 is on port N instead.`, and the `--log-file` `launch: started a
-headless server, pid ..., on port N, as port P was busy`; beside it are the
-child's own record, which any hub that leaves a busy port writes (`launch:
-port P is busy, so this hub serves on port N instead`), and the parent's, when
-it found the user's port busy itself and gave the child another (`... the
-headless server is to start on port ... instead`). Until 2026-12-18 the parent
-asked only the port it gave, and its child, there or not, was left to its
-`--log-file` to find.
-
-Not answered by then, the child alive, the parent says what it can, opening
-nothing. A child that named a port of its own where nothing proved to be it
-is said with that port, and the address at `127.0.0.1`. One that named
-none may be slow, still joining a hub that took the port, or serving on a
-port of its own not yet said, and the parent says all three, with the
-address at `127.0.0.1`, as before. Tests: `tests/test_detach_identity.py` (a
-real splash on a port of its own, which the parent follows while the made-up
-child deletes the file; a listener on the named port that answers as a hub,
-or with a proof not its own for that port, which is sent the challenge alone
-and never opened; and output that names no port of its own); mutation target
-`detach-identity`. Once the
+when it holds no `[::1]` of its own -- `_browser_host`, §9, "The port is the
+hub's alone"), and the parent opens it there (third Opus review: the parent
+had asked `[::1]` itself, `_browser_address`, while a launch that joined a
+hub opened `localhost` unasked; now every launch opens where the hub says,
+and that second probe, with its own reading of a timeout, is gone). The
+child joins no hub, so one that exits at all before serving failed to start,
+and is reported so. The parent waits `_DETACH_START_WAIT` (20 s) for it; not
+answered by then, the child alive and the port its own, it is slow or
+stuck, and the parent says so, with the address at `127.0.0.1`, opening
+nothing. Tests: `tests/test_detach_identity.py` (two real processes: the
+parent hands, the child serves, and a probe binding the port as another
+program would never can; the parent's side and the child's, and a held port
+ridden out); mutation target `detach-identity`. Once the
 port answers, which the splash pre-server makes happen right after the
 pre-flight, the parent has gone and nothing reads the file. So the child, told the file's
 path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the

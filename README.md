@@ -431,10 +431,10 @@ instead. Whenever it holds no `[::1]` of its own, it opens the browser at
 `127.0.0.1` itself, as does every launch that
 opens one at it: a launch that joins it, and a `--detach` one. A `--detach`
 launch, too, opens the browser only once the hub it started has proved it
-is that one. If another program takes the port before that hub can, the hub
-starts on a free port of its own, and the launch follows it there, saying
-which port and why, once the hub has proved itself there too; it never
-opens a port only because the hub named it. ⟳ Restart hands the port to the new hub without ever letting
+is that one. It binds the port itself and hands it to that hub, which
+serves it, so no other program can take the port in between; if the port
+is busy, it waits for a hub of yours coming up there and joins it, as any
+launch does, or else takes a free port, saying which and why. ⟳ Restart hands the port to the new hub without ever letting
 it go, so no program can take it in between; the one moment another
 program can be on the port first is before a hub's very first start. (The hub's own requests
 to a hub on this machine never go through a proxy your system or
