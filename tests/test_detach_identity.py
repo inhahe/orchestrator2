@@ -241,15 +241,16 @@ class _Bound(Exception):
     """main() went on to serve, having joined nothing."""
 
 
+@pytest.mark.parametrize("says", ["localhost", "127.0.0.1"])
 @pytest.mark.parametrize("path", ["at once", "after the port was found held"])
 def test_main_opens_a_joined_session_where_its_hub_says(monkeypatch, tmp_path,
-                                                        capsys, path):
+                                                        capsys, path, says):
     """Both of main's joins: the first look, and the retries once the port
     turns out held (a hub still in its splash at the first)."""
     monkeypatch.setattr(server, "config", None)
     cfg = parse_args(["--cwd", str(tmp_path), "--no-continue", "--open"])
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
-    hub = {"app": "orchestrator2", "browser_host": "127.0.0.1"}
+    hub = {"app": "orchestrator2", "browser_host": says}
     answers = [hub] if path == "at once" else [None, hub]
     monkeypatch.setattr(server, "_probe_hub", lambda port: answers.pop(0))
     monkeypatch.setattr(server, "_launch_into_hub", lambda port, **kw: "s7")
@@ -269,8 +270,8 @@ def test_main_opens_a_joined_session_where_its_hub_says(monkeypatch, tmp_path,
     with pytest.raises(SystemExit) as ei:
         server.main()
     assert ei.value.code == 0
-    assert "session s7 at http://127.0.0.1:8420/?rid=s7" in capsys.readouterr().out
-    assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8420/?rid=s7&t=")
+    assert f"session s7 at http://{says}:8420/?rid=s7" in capsys.readouterr().out
+    assert len(opened) == 1 and opened[0].startswith(f"http://{says}:8420/?rid=s7&t=")
 
 
 def test_a_child_that_joined_the_hub_instead_is_no_failure(monkeypatch, capsys):
