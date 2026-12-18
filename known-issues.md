@@ -1,5 +1,83 @@
 # Known issues / tech debt — orchestrator2
 
+## The restart's hand-over, reviewed again: eight more holes, and a fallback gone — FIXED (2026-12-18)
+
+Found by an Opus `max` review of the hand-over (`e0d2174..d6364fe`),
+each checked against the code as the Fable review's fixes left it
+(`d6364fe..32ee891`, the entry below):
+
+- **A session record's read was never tried again on Windows.** The retry
+  went by the refusal's Windows error, and `open()` carries none: its C
+  runtime says a file held without sharing as `EACCES` (checked). A record
+  being renamed over was read as none and saved over with a session's
+  fresh figures. `file_replace.held_open` now takes that `EACCES` too.
+- **Restart never worked where uvloop is installed** (`fastapi[standard]`
+  brings it, on Linux and macOS): uvicorn takes it, and its servers have no
+  protocol factory for the old hub to accept again with. The hub now runs
+  on asyncio's loop.
+- **A session the old hub was still stopping was "held elsewhere"** in its
+  replacement: reopened from the lobby, `/resume` or the picker in the
+  half-minute the old hub takes to stop its CLIs, it was refused -- "go
+  there", to a hub on this very port. It now opens, its CLI waiting with
+  the rest.
+- **A restart into code of before the hand-over** (checked out to bisect)
+  ran beside the old hub for two minutes, its restores beside the old
+  hub's, before being called off. The replacement's flag is now
+  `--take-over`, which such code refuses at once.
+- **A replacement restarted again** before its own old hub had gone
+  started the next one's CLIs on sessions that hub still ran. The restart
+  now waits for it.
+- **A replacement that stopped told the old hub before writing its
+  record**, and was killed before it could: the tab was sent to a record
+  that was not there. It writes first.
+- **A launch that must keep its port, held by the user's own hub**, said
+  to free the port -- to stop that hub and its sessions. It says the hub
+  could not open the session, and to launch again once it can.
+- **A refused `listen`** escaped every caller that handles a busy port as a
+  plain `OSError`. It is a port held, as a refused bind is.
+
+And **the no-sockets fallback is gone**: a restart whose sockets cannot be
+handed over is called off, the old hub serving on, rather than let the
+port go for the replacement to bind -- nothing known makes a hand-over
+fail in a serving hub, and where one did, the fallback opened the very gap
+the hand-over closes, and on a Windows that refuses a bind while accepted
+connections are open it would have left the old hub deaf. Also: the
+replacement's watcher of its old hub raised in its thread once the
+replacement had stopped; a launch's join is one helper. The review's
+findings on the queue restored early, the launch fixed at the click, a
+shutdown during a restart, the lobby's lost answer, the busy port's wait,
+the import in the gap, and the unforeseen failure were the Fable review's
+fixes already; that the fallback could not bind on Windows was dismissed
+there, and is moot now.
+
+Found while sweeping these: **a mutation sweep put a "launch failed" dialog
+on the user's desktop** -- a mutant sent a `--detach` launch down a refusal
+that shows one, and nothing set `ORCH2_NO_DIALOG` for the sweep's runs.
+The suite now sets it for every test, and fails any test that reaches a
+dialog, a message box or a browser tab (`tests/conftest.py`); the sweep
+sets it for its runs. And **"held by nothing this launch can see
+listening there"**, said of a port the system keeps for itself, is now
+"busy, but no program could be found listening on it".
+
+design.md §9, "A restart never changes the port", §4 "A busy port", §10;
+`tests/test_restart_handover.py`, `tests/test_busy_port.py`,
+`tests/test_session_cost.py`, `tests/test_file_replace.py`,
+`tests/test_launch_errors.py`.
+
+## A read racing a rename was once seen to find the file missing — OPEN, needs a reproduction (2026-12-18)
+
+Checking the session-record retry above, a probe that read a file in a
+loop while another thread renamed over it (`os.replace`) saw, besides the
+refusals the retry is for, `FileNotFoundError` on about 1 read in 100 in
+two runs of 20,000 -- and never again in thirteen more runs of 20,000 to
+60,000 (Windows 11, build 26300, under load from the suite at first).
+`session._load_session_record` reads a missing record as none, so such a
+read would start a session's cost afresh, as the refused one did. Not
+fixed: retrying every missing record would cost each session that has
+none, and a fix can be checked only once the miss can be made again.
+**Fix, once reproduced:** one immediate re-read on `FileNotFoundError`,
+the gap being a moment wide, with a test that makes the miss.
+
 ## The restart's hand-over had seven holes of its own — FIXED (2026-12-18)
 
 Found by a Fable `xhigh` review of the hand-over below (`e0d2174..d6364fe`),

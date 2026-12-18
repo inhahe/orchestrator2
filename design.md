@@ -8400,6 +8400,15 @@ works without it, because it once silently did not.
 **Convention:** pytest-asyncio is *not* installed. Async tests define an inner
 `async def go(): …` and call `asyncio.run(go())`.
 
+**No test shows a window.** `tests/conftest.py`'s `_no_window_shown` sets
+`ORCH2_NO_DIALOG` for every test, and so for every process a test starts,
+and makes `server._show_error_dialog`, user32's message boxes and
+`webbrowser`'s opens fail the test (one reached in a thread fails it at
+teardown); a test of the dialog path stands in a `_show_error_dialog` of
+its own. `tools/mutate.py` gives every run the variable too. A mutant of
+`detach-identity` once sent a `--detach` launch down a refusal that shows
+a dialog, and it waited on the user's desktop.
+
 Run with the interpreter that has the SDK installed.  **Use the C: one**:
 D: is a spinning disk and C: is NVMe, so the same suite takes ~4 min there
 against ~7 min on D:, and `import server` alone costs 0.4 s instead of 12 s
