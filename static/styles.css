@@ -1839,10 +1839,14 @@ html, body {
   padding: 28px 24px 48px;
 }
 
+/* Its buttons go under the title where the two do not fit side by side, as
+   on a phone, rather than run off the page. */
 .lobby-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
+  gap: 10px 12px;
   margin-bottom: 24px;
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border);
@@ -1870,8 +1874,11 @@ html, body {
 
 .lobby-header-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 12px;
+  margin-left: auto;
 }
 .lobby-shutdown {
   font-family: var(--font-mono);

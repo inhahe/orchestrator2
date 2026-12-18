@@ -1,5 +1,15 @@
 # Known issues / tech debt — orchestrator2
 
+## On a phone the lobby's Shut down server button ran off the page — FIXED (2026-12-18)
+
+Seen in a screenshot of the restart band at 390 px wide: the lobby header
+(`.lobby-header`) kept its title and its buttons on one line, so the
+buttons ran past the right edge, ⏻ Shut down server cut off -- and more of
+it in a tab on a session, whose × comes after it. The header and its
+buttons now wrap, the buttons under the title, right-aligned
+(`static/styles.css`); a desktop width looks as before. Checked by
+screenshot at 360, 412 and 1100 px, with and without the ×.
+
 ## The reason a restart was called off reached only the tab whose request got the answer — FIXED: every lobby is told, the user's choice (2026-12-18)
 
 A tab whose request to `/api/restart` was lost (its connection dropped, a
