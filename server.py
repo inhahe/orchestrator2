@@ -55,6 +55,7 @@ import limit_resume
 import result_images
 import text_store
 import wakeup_store
+import file_replace
 from file_replace import open_retrying, replace_retrying
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
@@ -163,9 +164,9 @@ from session import (
     save_moved_record,
     save_persisted_bg_tasks,
     save_persisted_queue,
-    save_session_compaction_soon,
+    save_session_compaction,
     save_session_cost,
-    save_session_settings_soon,
+    save_session_settings,
     sessions_anywhere,
     sessions_titled,
     signin_key_path,
@@ -452,9 +453,9 @@ def _sync_session_settings(sid: str, cfg: Config, st: Any) -> None:
                 give_setting(st, name, value)
         st._settings_merged = sid
         if own_compaction(st) != kept_c:
-            save_session_compaction_soon(sid, *own_compaction(st), config_dir)
+            save_session_compaction(sid, *own_compaction(st), config_dir)
         if own_settings(st) != kept_s:
-            save_session_settings_soon(sid, own_settings(st), config_dir)
+            save_session_settings(sid, own_settings(st), config_dir)
 
     try:
         loop = asyncio.get_running_loop()
@@ -2352,6 +2353,7 @@ async def lifespan(app: FastAPI):
         for _t in _mdone:
             if not _t.cancelled() and _t.exception() is not None:
                 log.debug("model-cache loop exited with %r", _t.exception())
+    await _settle_files()
     # Last, so that a shutdown that stalls says where.
     _loop_watchdog.stop()
 
@@ -6153,6 +6155,7 @@ async def api_shutdown() -> dict[str, Any]:
                 await rt.bridge.stop(hub_exiting=True)
             except Exception:
                 pass
+    await _settle_files()
     # Schedule a hard exit after a short delay so the response gets sent.
     asyncio.get_event_loop().call_later(0.5, lambda: os._exit(0))
     return {"ok": True, "message": "shutting down"}
@@ -7670,6 +7673,22 @@ def _maybe_start_shutdown_timer() -> None:
     )
 
 
+#: The longest a hub about to exit waits for its files' lanes
+#: (file_replace.drain): each write or removal there waits out a refusal for
+#: about a second at most, and a removal that failed for good is tried again.
+_SETTLE_FILES_S = 5.0
+
+
+async def _settle_files() -> None:
+    """Let what this hub asked of its files' lanes -- a wakeup's record
+    cleared, a queue emptied -- be made before it exits: ``os._exit`` ends
+    the lanes' threads where they are, and a record cleared but not yet
+    removed is acted on again at the next start (file_replace.drain)."""
+    if not await asyncio.to_thread(file_replace.drain, _SETTLE_FILES_S):
+        log.warning("exiting with writes or removals of the hub's files not made "
+                    "after %.0fs", _SETTLE_FILES_S)
+
+
 async def _shutdown_after_grace() -> None:
     """Wait for the grace period, then exit if no tabs reconnected -- for
     good once it begins: a tab that connects while the sessions stop does
@@ -7694,6 +7713,7 @@ async def _shutdown_after_grace() -> None:
                     await rt.bridge.stop(hub_exiting=True)
                 except Exception:
                     pass
+        await _settle_files()
         os._exit(0)
 
 
@@ -12155,6 +12175,8 @@ async def _leave_for_the_replacement() -> None:
                 await rt.bridge.stop(hub_exiting=True)
             except Exception:
                 pass
+    # Before the replacement, which waits for this hub's exit, reads them.
+    await _settle_files()
     # Time for the restart's answer to reach the tab that asked.
     asyncio.get_running_loop().call_later(0.5, lambda: os._exit(0))
 

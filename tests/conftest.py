@@ -37,6 +37,11 @@ its own (a ``tmp_path``) still gets that one.
 box, a browser tab (``_no_window_shown``) -- however the suite is run: a
 mutation sweep's mutant sends launches down paths no test meant, and the
 dialog there waits on the desktop of whoever is at the machine.
+
+**No test leaves a file's lane working** (``_file_lanes_settled``): what a
+test asked on an event loop of ``file_replace.write_whole`` or ``remove`` is
+made before the next test starts, and a removal that failed for good is not
+taken for removed by the next.
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import agent_comms  # noqa: E402
 from agent_comms.cli import NAME_ENV as AGENT_NAME_ENV  # noqa: E402
 import account  # noqa: E402
+import file_replace  # noqa: E402
 import session  # noqa: E402
 from config import CLI_COMPACTION_VARS  # noqa: E402
 import limit_resume  # noqa: E402
@@ -299,3 +305,17 @@ def hub():
     import hubkit
     with hubkit.one_session_hub() as rt:
         yield rt
+
+
+@pytest.fixture(autouse=True)
+def _file_lanes_settled():
+    """What the test asked of file_replace's lanes is made before the next
+    starts -- not tried again, as ``file_replace.drain`` tries a removal that
+    failed for good: the test's own fakes may still refuse it -- and the
+    files whose removal failed are forgotten."""
+    yield
+    lanes = file_replace._lanes
+    with lanes._settled:
+        settled = lanes._settled.wait_for(lambda: not lanes._lanes, 30)
+        lanes._unremoved.clear()
+    assert settled, "a file's lane was still working 30 s after the test"

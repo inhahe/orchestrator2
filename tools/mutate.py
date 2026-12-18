@@ -606,9 +606,10 @@ QUEUE_MUTATIONS = [
      '    if False:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("queue")'),
 
     ("the session id is not recorded, so nothing can be checked against it",
-     '            json.dump({"cwd": cwd, "session_id": session_id,\n'
-     '                       "queue": lst, "saved_at": time.time()}, f)',
-     '            json.dump({"cwd": cwd, "queue": lst, "saved_at": time.time()}, f)'),
+     'json.dumps({"cwd": cwd, "session_id": session_id,\n'
+     '                                          "queue": lst,',
+     'json.dumps({"cwd": cwd,\n'
+     '                                          "queue": lst,'),
 
     ("a queue never goes stale",
      '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("queue")',
@@ -2323,13 +2324,8 @@ LOSTBG_SESSION_MUTATIONS = [
 
     ("an emptied registry leaves its file behind, so a session that finished "
      "its work still reports it as lost",
-     "        if not items:\n"
-     "            try:\n"
-     "                path.unlink()\n"
-     "            except FileNotFoundError:\n"
-     "                pass\n"
-     "            return",
-     "        if not items:\n            return"),
+     "        if not items:\n            remove(path)\n",
+     "        if not items:\n            pass\n"),
 
     ("an unnamed task becomes an empty bullet the model cannot act on",
      '    return label or f"task {str(item.get(\'task_id\') or \'?\')[:12]}"',
@@ -3565,7 +3561,7 @@ RECSTORE_MUTATIONS = [
 
     ("clearing a record does nothing, leaving one that runs the same turn "
      "again on the next start",
-     "        try:\n            self.path_for(cwd, session_id).unlink()\n"
+     "        try:\n            remove(self.path_for(cwd, session_id))\n"
      "        except OSError:\n            pass",
      "        pass"),
 
@@ -8023,7 +8019,7 @@ COMPACTION_SERVER_MUTATIONS = [
      "        read()\n        return\n"),
 
     ("a merged record is not written back",
-     "        if own_compaction(st) != kept_c:\n            save_session_compaction_soon(sid, *own_compaction(st), config_dir)\n",
+     "        if own_compaction(st) != kept_c:\n            save_session_compaction(sid, *own_compaction(st), config_dir)\n",
      ""),
 
     ("a restart passes the launch's compaction again",
@@ -9380,11 +9376,9 @@ EFFORT_SERVER_MUTATIONS = [
 # What each CLI spent counts once across the session's CLIs and hubs, by
 # what each version restores.  tests/test_session_cost.py.
 COST_SESSION_MUTATIONS = [
-    ("a rename refused while a reader has the file drops the write",
-     '                       "saved_at": time.time()}, f)\n'
-     "        replace_retrying(tmp, path)\n",
-     '                       "saved_at": time.time()}, f)\n'
-     "        os.replace(tmp, path)\n"),
+    ("a session record is kept without its session's id, and read back as none",
+     '                    json.dumps({**record, "session_id": session_id,\n',
+     '                    json.dumps({**record,\n'),
 
     ("a record being replaced is read as none, and saved over",
      '        with open_retrying(path, "r", encoding="utf-8") as f:\n'
@@ -9397,12 +9391,6 @@ COST_SESSION_MUTATIONS = [
      "    except (OSError, ValueError):\n"
      "        return None\n"
      '    if not isinstance(data, dict) or data.get("session_id") != session_id:\n'),
-
-    ("two writes at once share one temporary file",
-     "    path = _session_record_file(kind, session_id, config_dir)\n"
-     "    tmp = temp_beside(path)\n",
-     "    path = _session_record_file(kind, session_id, config_dir)\n"
-     '    tmp = path.with_name(path.name + ".tmp")\n'),
 
     ("another session's saved total is taken for this one's",
      '            or rec.get("sessionId") != session_id:\n',
@@ -10597,7 +10585,7 @@ MOVELIMIT_SESSION_MUTATIONS = [
      "                       \"until\": 0.0 if at is None else at})"),
 
     ("a copy over a moved session keeps that session's record",
-     "            _session_record_file(\"arrived\", new_id, dest_account).unlink(missing_ok=True)\n",
+     "            remove(_session_record_file(\"arrived\", new_id, dest_account))\n",
      "            pass\n"),
 
     ("a record that cannot be removed breaks the copy",
@@ -12080,25 +12068,13 @@ OWNSETTINGS_SESSION_MUTATIONS = [
      "    _save_session_record(\"settings\", session_id, dict(settings), config_dir)\n",
      "    pass\n"),
 
-    ("a write a later one overtook is made all the same",
-     "                if _last_record_request[key] != asked:\n",
-     "                if False:\n"),
-
-    ("a write for one record overtakes one for another",
-     "    key = (save, session_id, args[-1])\n",
-     "    key = save\n"),
-
-    ("one record's write holds up another's",
-     "        lock = _record_locks.setdefault(key, threading.Lock())\n",
-     "        lock = _record_locks.setdefault(save, threading.Lock())\n"),
-
     ("a setting is kept before the merge",
-     "    sid = settings_merged_for(state)\n    if sid:\n        save_session_settings_soon(",
-     "    sid = getattr(state, \"session_id\", None)\n    if sid:\n        save_session_settings_soon("),
+     "    sid = settings_merged_for(state)\n    if sid:\n        save_session_settings(",
+     "    sid = getattr(state, \"session_id\", None)\n    if sid:\n        save_session_settings("),
 
     ("an /autocompact is kept before the merge",
-     "    sid = settings_merged_for(state)\n    if sid:\n        save_session_compaction_soon(",
-     "    sid = getattr(state, \"session_id\", None)\n    if sid:\n        save_session_compaction_soon("),
+     "    sid = settings_merged_for(state)\n    if sid:\n        save_session_compaction(",
+     "    sid = getattr(state, \"session_id\", None)\n    if sid:\n        save_session_compaction("),
 
     ("a kept bell set is not read back",
      "    out = {name: rec[name].strip() for name in (\"model\", \"effort\", \"bell_on\")\n",
@@ -12111,7 +12087,7 @@ OWNSETTINGS_SERVER_MUTATIONS = [
      "                {})\n"),
 
     ("the merge does not keep them, nor what was given while it read",
-     "        if own_settings(st) != kept_s:\n            save_session_settings_soon(sid, own_settings(st), config_dir)\n",
+     "        if own_settings(st) != kept_s:\n            save_session_settings(sid, own_settings(st), config_dir)\n",
      ""),
 
     ("what was kept is not applied",
@@ -12131,7 +12107,7 @@ OWNSETTINGS_SERVER_MUTATIONS = [
      "        if kept_c[1] is not None:\n"),
 
     ("an /autocompact made while the record was read is not kept",
-     "        if own_compaction(st) != kept_c:\n            save_session_compaction_soon(sid, *own_compaction(st), config_dir)\n",
+     "        if own_compaction(st) != kept_c:\n            save_session_compaction(sid, *own_compaction(st), config_dir)\n",
      ""),
 
     ("the record is merged again on every turn",
@@ -14420,12 +14396,6 @@ FILE_REPLACE_MUTATIONS = [
     ("an access denied is not taken for a file held open",
      "    if code == 5:\n",
      "    if code == 0:\n"),
-    ("what open() says of a file held open is not taken for one (no read is tried again)",
-     "    if code is None and exc.errno == errno.EACCES:\n        code = 5\n",
-     ""),
-    ("anything open() says is taken for a file held open",
-     "    if code is None and exc.errno == errno.EACCES:\n",
-     "    if code is None:\n"),
     ("a folder or a read-only file in the way is waited on for a second",
      "        return not any(_denied_for_good(path) for path in (exc.filename, exc.filename2)\n"
      "                       if path is not None)\n",
@@ -14440,36 +14410,126 @@ FILE_REPLACE_MUTATIONS = [
      '        getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY)\n',
      "        False)\n"),
     ("a refused rename is tried again at once",
-     "            time.sleep(_WAIT_S)\n",
-     "            pass\n"),
+     "        time.sleep(_WAIT_S)\n    return op(*args, **kwargs)",
+     "        pass\n    return op(*args, **kwargs)"),
     ("the last try's refusal is swallowed",
      "    return op(*args, **kwargs)          # the last try: what it raises is raised\n",
      "    try:\n        return op(*args, **kwargs)\n    except OSError:\n        return None\n"),
     ("a refused rename is not tried again",
-     "    _retrying(os.replace, src, dst)\n",
-     "    os.replace(src, dst)\n"),
+     "    _retrying(_rename, src, dst)\n",
+     "    _rename(src, dst)\n"),
     ("a refused read is not tried again",
-     "    return _retrying(open, file, mode, **kwargs)\n",
-     "    return open(file, mode, **kwargs)\n"),
+     "    return _retrying(_open_whole, file, mode, **kwargs)\n",
+     "    return _open_whole(file, mode, **kwargs)\n"),
     ("two writes at once share one temporary file",
      '    return path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")\n',
      '    return path.with_name(path.name + ".tmp")\n'),
     ("a failed write's temporary file is left beside the file",
      "        tmp.unlink(missing_ok=True)\n",
      "        pass\n"),
+    # The hub's reads refuse nobody's rename or removal.
+    ("the hub's reads share no deletion, refusing another's rename and removal",
+     "    _SHARE_ALL = 0x1 | 0x2 | 0x4       # FILE_SHARE_READ | _WRITE | _DELETE\n",
+     "    _SHARE_ALL = 0x1 | 0x2\n"),
+    ("a rename is refused by any handle on the file it renames over, as os.replace's is",
+     "            info = _Info(_REPLACE_IF_EXISTS | _POSIX_SEMANTICS, None, len(name) * 2, name)\n",
+     "            info = _Info(_REPLACE_IF_EXISTS, None, len(name) * 2, name)\n"),
+    ("a file system without POSIX renames is not renamed at all",
+     "        if code not in _NO_POSIX_RENAME:\n",
+     "        if True:\n"),
+    ("any refusal of a POSIX rename is renamed over by os.replace instead",
+     "        if code not in _NO_POSIX_RENAME:\n",
+     "        if False:\n"),
+    ("a refused rename does not name the file renamed over",
+     "            raise OSError(None, ctypes.FormatError(code), src_s, code, dst_s)\n",
+     "            raise OSError(None, ctypes.FormatError(code), src_s, code)\n"),
+    ("a refused open does not name its file",
+     "            raise OSError(None, exc.strerror, path, exc.winerror, other) from None\n",
+     "            raise\n"),
+    # A file missing while a rename over it is under way.
+    ("a file missing while a rename over it is under way is taken for no file",
+     "        if _replace_under_way(file):\n",
+     "        if False:\n"),
+    ("a file that is not there is taken for one being renamed over",
+     "        if _replace_under_way(file):\n",
+     "        if True:\n"),
+    ("a rename under way is not waited out",
+     "        except BeingReplaced:\n            pass\n",
+     ""),
+    ("a temporary file a write that died long ago left is taken for a rename under way",
+     "                    if now - entry.stat().st_mtime < _FRESH_TMP_S:\n",
+     "                    if True:\n"),
+    ("another file's temporary file is taken for this one's rename",
+     '                if not other.endswith(".tmp") or not other.startswith(name + "."):\n',
+     '                if not other.endswith(".tmp"):\n'),
+    ("a rename that ended before the look beside it is taken for no file",
+     "    # beside it: once more, which raises FileNotFoundError if there is none.\n"
+     "    return _open_shared(file, mode, **kwargs)\n",
+     "    # beside it: once more, which raises FileNotFoundError if there is none.\n"
+     '    raise FileNotFoundError(errno.ENOENT, "missing", os.fsdecode(file))\n'),
+    # Lanes.
+    ("what this hub asked of a lane and is not yet made is not what it reads",
+     "    staged = _lanes.staged(file)\n",
+     "    staged = None\n"),
+    ("a removal that failed for good is not taken for made",
+     "            return _REMOVED if key in self._unremoved else None\n",
+     "            return None\n"),
+    ("a file written after a removal that failed is taken for removed still",
+     "                elif error is None:\n                    self._unremoved.pop(key, None)\n",
+     "                elif False:\n                    self._unremoved.pop(key, None)\n"),
+    ("a removal that failed for good is not tried again as the hub exits",
+     "        for path in again:\n            self.submit(path, None)\n",
+     "        for path in again:\n            pass\n"),
+    ("a removal refused for good leaves the record as it was",
+     "        if _emptied(path):\n",
+     "        if False:\n"),
+    ("a file emptied in place is not emptied",
+     "            f.truncate(0)\n",
+     "            pass\n"),
+    ("a record emptied in place is not said in the log",
+     '            log.warning("could not remove %s (%s): emptied it instead, which reads "\n'
+     '                        "as none", path, exc)\n',
+     ""),
+    ("a removal neither made nor emptied is not said as an error",
+     '        log.error("could not remove %s, nor empty it (%s): this hub takes it for "\n',
+     '        log.debug("could not remove %s, nor empty it (%s): this hub takes it for "\n'),
+    ("a write that fails is not said in the log",
+     '            log.warning("could not write %s: %s", path, exc)\n',
+     ""),
+    ("every file is in one lane, and one held up holds up all",
+     "        op = _Op(Path(path), data)\n        key = _key(path)\n",
+     '        op = _Op(Path(path), data)\n        key = "every file"\n'),
+    ("a lane makes its newest op first",
+     "                op = self._lanes[key][0]\n",
+     "                op = self._lanes[key][-1]\n"),
+    ("a write asked off the event loop is not waited for",
+     "    if _may_wait():\n        done.result()\n",
+     "    pass\n"),
+    ("a write asked on a lane's own thread is waited for, by the lane it waits for",
+     '    return not _on_event_loop() and not getattr(_on_a_lane, "flag", False)\n',
+     "    return not _on_event_loop()\n"),
+    ("a removal that found no file says it removed one",
+     "    except FileNotFoundError:\n        return False\n    except OSError as exc:\n        if _emptied",
+     "    except FileNotFoundError:\n        return True\n    except OSError as exc:\n        if _emptied"),
 ]
 
 FILE_REPLACE_SESSION_MUTATIONS = [
-    ("the queue's rename is not tried again",
-     '                       "queue": lst, "saved_at": time.time()}, f)\n'
-     "        replace_retrying(tmp, path)\n",
-     '                       "queue": lst, "saved_at": time.time()}, f)\n'
-     "        os.replace(tmp, path)\n"),
-    ("the background tasks' rename is not tried again",
-     '                       "tasks": items, "saved_at": time.time()}, f)\n'
-     "        replace_retrying(tmp, path)\n",
-     '                       "tasks": items, "saved_at": time.time()}, f)\n'
-     "        os.replace(tmp, path)\n"),
+    ("an emptied queue is removed there and then, out of order with its writes",
+     "        if not lst:\n            remove(path)\n",
+     "        if not lst:\n            path.unlink(missing_ok=True)\n"),
+    ("emptied background tasks are removed there and then, out of order with "
+     "their writes",
+     "        if not items:\n            remove(path)\n",
+     "        if not items:\n            path.unlink(missing_ok=True)\n"),
+    ("a moved record is removed there and then, out of order with its writes",
+     '    return bool(remove(_session_record_file("moved", session_id, config_dir)))\n',
+     '    _session_record_file("moved", session_id, config_dir).unlink(missing_ok=True)\n'
+     "    return True\n"),
+    ("the queue is written there and then, out of order with its removal",
+     "            write_whole(path, json.dumps({\"cwd\": cwd, \"session_id\": session_id,\n"
+     "                                          \"queue\"",
+     "            (lambda p, d: p.write_bytes(d))(path, json.dumps({\"cwd\": cwd, \"session_id\": session_id,\n"
+     "                                          \"queue\""),
     ("the title index's rename is not tried again",
      "        replace_retrying(tmp, _TITLE_INDEX_PATH)\n",
      "        os.replace(tmp, _TITLE_INDEX_PATH)\n"),
@@ -14479,12 +14539,6 @@ FILE_REPLACE_SESSION_MUTATIONS = [
     ("the integrity index's rename is not tried again",
      "        replace_retrying(tmp, _INTEGRITY_INDEX_PATH)\n",
      "        os.replace(tmp, _INTEGRITY_INDEX_PATH)\n"),
-    ("the queue's writes at once share one temporary file",
-     "    lst = [str(x) for x in items]\n    tmp = temp_beside(path)\n",
-     '    lst = [str(x) for x in items]\n    tmp = path.with_name(path.name + ".tmp")\n'),
-    ("the background tasks' writes at once share one temporary file",
-     "    items = bg_task_items(tasks)\n    tmp = temp_beside(path)\n",
-     '    items = bg_task_items(tasks)\n    tmp = path.with_name(path.name + ".tmp")\n'),
     ("the title index's writes at once share one temporary file",
      "    tmp = temp_beside(_TITLE_INDEX_PATH)\n",
      '    tmp = _TITLE_INDEX_PATH.with_suffix(".tmp")\n'),
@@ -14522,19 +14576,42 @@ FILE_REPLACE_SESSION_MUTATIONS = [
 ]
 
 FILE_REPLACE_STORE_MUTATIONS = [
-    ("a record store's rename is not tried again",
-     "            replace_retrying(tmp, path)\n",
-     "            __import__(\"os\").replace(tmp, path)\n"),
-    ("a record store's writes at once share one temporary file",
-     "        tmp = temp_beside(path)\n",
-     '        tmp = path.with_name(path.name + ".tmp")\n'),
-    ("a record store's failed write is left beside the record",
-     "        except OSError:\n            discard(tmp)\n",
-     "        except OSError:\n            pass\n"),
+    ("a record store's clear is made there and then, out of order with its writes",
+     "            remove(self.path_for(cwd, session_id))\n",
+     "            self.path_for(cwd, session_id).unlink()\n"),
+    ("a record store's record is written there and then, out of order with its clear",
+     "            write_whole(self.path_for(cwd, session_id), data.encode(\"utf-8\"))\n",
+     "            self.path_for(cwd, session_id).write_bytes(data.encode(\"utf-8\"))\n"),
     ("a record store's read is not tried again, and a wakeup or a resume is "
      "dropped",
      '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
      '        with open(path, "r", encoding="utf-8") as f:\n'),
+]
+
+SETTLE_FILES_MUTATIONS = [
+    ("the lobby's Shut down exits before its files' lanes are done",
+     "                pass\n    await _settle_files()\n    # Schedule a hard exit",
+     "                pass\n    # Schedule a hard exit"),
+    ("the auto-shutdown exits before its files' lanes are done",
+     "        await _settle_files()\n        os._exit(0)\n",
+     "        os._exit(0)\n"),
+    ("a restart's old hub exits before its files' lanes are done",
+     "    await _settle_files()\n    # Time for the restart's answer",
+     "    # Time for the restart's answer"),
+    ("Ctrl+C's exit does not wait for the files' lanes",
+     "    await _settle_files()\n    # Last, so that a shutdown that stalls says where.\n",
+     "    # Last, so that a shutdown that stalls says where.\n"),
+    ("a hub's exit waits for none of its files' lanes",
+     "    if not await asyncio.to_thread(file_replace.drain, _SETTLE_FILES_S):\n",
+     "    if not True:\n"),
+]
+
+# A wakeup cleared through a hold the clear cannot wait out is not run again
+# at the next start.  tests/test_wakeup_store.py.
+FILE_REPLACE_WAKEUP_MUTATIONS = [
+    ("a removal refused for good leaves the record as it was",
+     "        if _emptied(path):\n",
+     "        if False:\n"),
 ]
 
 FILE_REPLACE_COPY_MUTATIONS = [
@@ -14985,9 +15062,9 @@ RESTART_HANDOVER_MUTATIONS = [
      "        pass\n"),
     ("the old hub's leaving erases its loops",
      "                await rt.bridge.stop(hub_exiting=True)\n            except Exception:\n"
-     "                pass\n    # Time for the restart's answer",
+     "                pass\n    # Before the replacement",
      "                await rt.bridge.stop(hub_exiting=False)\n            except Exception:\n"
-     "                pass\n    # Time for the restart's answer"),
+     "                pass\n    # Before the replacement"),
     ("the old hub does not exit once it has stopped its sessions",
      "    asyncio.get_running_loop().call_later(0.5, lambda: os._exit(0))\n\n\n# Every record",
      "\n\n# Every record"),
@@ -17148,6 +17225,10 @@ TARGETS = {
                              FILE_REPLACE_SESSION_MUTATIONS, "pytest"),
     "file-replace-store": ("record_store.py", "tests/test_file_replace.py",
                            FILE_REPLACE_STORE_MUTATIONS, "pytest"),
+    "file-replace-wakeup": ("file_replace.py", "tests/test_wakeup_store.py",
+                            FILE_REPLACE_WAKEUP_MUTATIONS, "pytest"),
+    "settle-files": ("server.py", "tests/test_loops_survive_restart.py",
+                     SETTLE_FILES_MUTATIONS, "pytest"),
     "file-replace-copy": ("copy_session.py", "tests/test_file_replace.py",
                           FILE_REPLACE_COPY_MUTATIONS, "pytest"),
     "file-replace-picker": ("copy_session_tui.py", "tests/test_file_replace.py",

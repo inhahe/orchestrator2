@@ -225,3 +225,76 @@ def test_every_hub_exit_keeps_loops_and_nothing_else_does():
         "a hub exit no longer stops its bridges where this test looks"
     wrong = [(fn, keeps) for fn, keeps in stops if keeps != (fn in HUB_EXITS)]
     assert not wrong, wrong
+
+
+# --------------------------------------------------------------------------
+# A loop ended just before the hub exits stays ended
+# --------------------------------------------------------------------------
+
+def _settles():
+    """{function: line of its _settle_files call} in server.py."""
+    tree = ast.parse(SERVER_PY.read_text(encoding="utf-8"))
+    found = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for node in ast.walk(fn):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                        and node.func.id == "_settle_files":
+                    found.setdefault(fn.name, node.lineno)
+    return found
+
+
+def test_every_hub_exit_lets_its_files_settle_once_its_bridges_have_stopped():
+    """A record's clear is made off the event loop (file_replace's lanes),
+    and so are the writes a bridge's stop asks for: each of the hub's four
+    exits waits for them (_settle_files) after stopping its bridges --
+    os._exit, or the end of the process, ends the lanes where they are."""
+    settles = _settles()
+    assert HUB_EXITS <= set(settles), HUB_EXITS - set(settles)
+    tree = ast.parse(SERVER_PY.read_text(encoding="utf-8"))
+    stops = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in HUB_EXITS:
+            stops[fn.name] = max(
+                node.lineno for node in ast.walk(fn)
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "stop"
+                and ((isinstance(node.func.value, ast.Name) and node.func.value.id == "bridge")
+                     or (isinstance(node.func.value, ast.Attribute)
+                         and node.func.value.attr == "bridge")))
+    late = {fn for fn in HUB_EXITS if settles[fn] < stops[fn]}
+    assert not late, late
+
+
+@pytest.mark.parametrize("exit_by", ["api_shutdown", "_shutdown_after_grace"])
+def test_a_loop_ended_just_before_the_hub_exits_is_not_brought_back(hub, monkeypatch,
+                                                                   exit_by):
+    """Its record's clear is made off the loop -- here slowly, as through a
+    virus scanner's hold -- and the hub exits only once it has been: ended
+    there, the lane would leave the record, and the next start run the loop
+    again."""
+    import time
+
+    import file_replace
+    real_make = file_replace._make
+
+    def slowly(op):
+        time.sleep(0.3)
+        return real_make(op)
+
+    monkeypatch.setattr(file_replace, "_make", slowly)
+    monkeypatch.setattr(server, "_ws_clients", set())
+    monkeypatch.setattr(server, "_SHUTDOWN_GRACE_SECONDS", 0)
+    at_exit = []
+
+    async def go():
+        rt = hub["session"](A)
+        path = wakeup_store._store.path_for(rt.config.cwd, A)
+        assert file_replace.drain(10) and path.exists()     # armed
+        monkeypatch.setattr(os, "_exit", lambda code: at_exit.append(path.exists()))
+        rt.bridge._cancel_wakeup()                          # ended
+        await getattr(server, exit_by)()
+        at_exit.append(path.exists())
+
+    asyncio.run(go())
+    assert at_exit and not any(at_exit)

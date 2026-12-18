@@ -7,9 +7,7 @@ window trim, and markdown export.
 
 from __future__ import annotations
 
-import asyncio
 import html
-import itertools
 import json
 import logging
 import math
@@ -25,7 +23,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import discard, open_retrying, replace_retrying, temp_beside
+from file_replace import (discard, open_retrying, remove, replace_retrying, temp_beside,
+                          write_whole)
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -193,8 +192,12 @@ def save_persisted_queue(cwd: str, items: Any,
                          config_dir: str | None = None) -> None:
     """Atomically write *session_id*'s pending-prompt queue for *cwd* to disk.
 
-    When *items* is empty the file is removed so stale empties don't linger.
-    Failures are swallowed — persistence must never break queue operations.
+    When *items* is empty the file is removed so stale empties don't linger:
+    a queue left behind is sent again when the session next opens.  Both go
+    through the file's lane (file_replace.write_whole, file_replace.remove):
+    in the order asked, off the event loop, a refusal waited out.  Failures
+    are logged there and swallowed — persistence must never break queue
+    operations.
 
     *session_id* is read at save time rather than bound once, so a session
     acquires persistence the moment it has an identity, without extra plumbing.
@@ -206,21 +209,15 @@ def save_persisted_queue(cwd: str, items: Any,
         return
     path = queue_file_for_cwd(cwd, session_id, config_dir)
     lst = [str(x) for x in items]
-    tmp = temp_beside(path)
     try:
         if not lst:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"cwd": cwd, "session_id": session_id,
-                       "queue": lst, "saved_at": time.time()}, f)
-        replace_retrying(tmp, path)
+            remove(path)
+        else:
+            write_whole(path, json.dumps({"cwd": cwd, "session_id": session_id,
+                                          "queue": lst, "saved_at": time.time()}
+                                         ).encode("utf-8"))
     except OSError:
-        discard(tmp)
+        pass
 
 
 # ---------------------------------------------------------------------------
@@ -306,8 +303,9 @@ def save_persisted_bg_tasks(cwd: str, tasks: Any,
 
     *tasks* is the ``State.background_tasks`` mapping. When it is empty the
     file is removed, so a session that finishes its work leaves nothing to
-    report. Failures are swallowed: persistence must never break task
-    bookkeeping.
+    report. Through the file's lane, as the queue (``save_persisted_queue``).
+    Failures are logged there and swallowed: persistence must never break
+    task bookkeeping.
 
     ``started_at`` is ``time.monotonic()``, which means nothing in another
     process, so it is converted to wall-clock on the way out. Without that the
@@ -318,21 +316,15 @@ def save_persisted_bg_tasks(cwd: str, tasks: Any,
         return
     path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)
     items = bg_task_items(tasks)
-    tmp = temp_beside(path)
     try:
         if not items:
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                pass
-            return
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"cwd": cwd, "session_id": session_id,
-                       "tasks": items, "saved_at": time.time()}, f)
-        replace_retrying(tmp, path)
+            remove(path)
+        else:
+            write_whole(path, json.dumps({"cwd": cwd, "session_id": session_id,
+                                          "tasks": items, "saved_at": time.time()}
+                                         ).encode("utf-8"))
     except OSError:
-        discard(tmp)
+        pass
 
 
 def load_persisted_bg_tasks(cwd: str, session_id: str | None = None, *,
@@ -1466,14 +1458,6 @@ def save_session_compaction(session_id: str, compact_at: int | None,
     _save_session_record("compaction", session_id, rec, config_dir)
 
 
-def save_session_compaction_soon(session_id: str, compact_at: int | None,
-                                 auto_compact: bool | None,
-                                 config_dir: str | None = None) -> None:
-    """``save_session_compaction``, off the event loop when one is running."""
-    _off_the_loop(save_session_compaction, session_id, compact_at, auto_compact,
-                  config_dir)
-
-
 # What a session was given for itself of its model, effort, thinking and bell
 # set (``state.OWN_SETTINGS``) is kept by session id, as its compaction is, so
 # that it runs on them again when reopened without what gave them: from the
@@ -1506,12 +1490,6 @@ def save_session_settings(session_id: str, settings: dict[str, str],
     _save_session_record("settings", session_id, dict(settings), config_dir)
 
 
-def save_session_settings_soon(session_id: str, settings: dict[str, str],
-                               config_dir: str | None = None) -> None:
-    """``save_session_settings``, off the event loop when one is running."""
-    _off_the_loop(save_session_settings, session_id, dict(settings), config_dir)
-
-
 def keep_own_settings(state: Any, config_dir: str | None) -> None:
     """Keep what *state*'s session was given for itself of its model, effort,
     thinking and bell set by its id, in its account *config_dir*, for when it is
@@ -1519,7 +1497,7 @@ def keep_own_settings(state: Any, config_dir: str | None) -> None:
     (``state.settings_merged_for``); until then that merge keeps it."""
     sid = settings_merged_for(state)
     if sid:
-        save_session_settings_soon(sid, own_settings(state), config_dir)
+        save_session_settings(sid, own_settings(state), config_dir)
 
 
 def keep_own_compaction(state: Any, config_dir: str | None) -> None:
@@ -1527,71 +1505,27 @@ def keep_own_compaction(state: Any, config_dir: str | None) -> None:
     ``/autocompact`` set on it."""
     sid = settings_merged_for(state)
     if sid:
-        save_session_compaction_soon(sid, getattr(state, "_compact_at", None),
-                                     getattr(state, "_auto_compact", None), config_dir)
-
-
-#: For each record ``_off_the_loop`` writes, the last request for it and a
-#: lock it is written under, so one record is written by one thread at a
-#: time, and others are not held up by it: worker threads can run two writes
-#: out of the order they were asked in, and a ``/model`` then an ``/effort``
-#: a moment later must not leave the record without the effort.  One entry
-#: per record the hub writes for, made and read under ``_RECORD_REQUESTS``,
-#: held briefly, as the event loop takes it.
-_RECORD_REQUESTS = threading.Lock()
-_record_requests = itertools.count()
-_last_record_request: dict[tuple, int] = {}
-_record_locks: dict[tuple, threading.Lock] = {}
-
-
-def _off_the_loop(save: Callable[..., None], session_id: str, *args: Any) -> None:
-    """Call ``save(session_id, *args)`` -- *args* ending with the session's
-    config dir -- in a worker thread when an event loop is running here, and
-    not waited for: a refused rename sleeps between tries, and the loop
-    serves every tab.  At once, where no loop runs.  Of the writes asked for
-    one record, the last asked for is the one it is left with: an earlier
-    one that has not run by then is skipped."""
-    key = (save, session_id, args[-1])
-    with _RECORD_REQUESTS:
-        asked = next(_record_requests)
-        _last_record_request[key] = asked
-        lock = _record_locks.setdefault(key, threading.Lock())
-
-    def write() -> None:
-        with lock:
-            with _RECORD_REQUESTS:
-                if _last_record_request[key] != asked:
-                    return          # a later one writes it
-            save(session_id, *args)
-
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        write()
-        return
-    loop.run_in_executor(None, write)
+        save_session_compaction(sid, getattr(state, "_compact_at", None),
+                                getattr(state, "_auto_compact", None), config_dir)
 
 
 def _save_session_record(kind: str, session_id: str, record: dict[str, Any],
                          config_dir: str | None) -> None:
     """Keep *record* as the hub's *kind* record of *session_id*.
 
-    Written whole and replaced atomically, through a temporary file of the
-    writer's own (file_replace.temp_beside): two writes at once (threads, or
-    two hubs on one session) must not write into one file.  A rename refused while a reader has the file open
-    (Windows) is tried again, as a refused read is (``_load_session_record``).
-    Failures are swallowed: keeping a record must never break a turn.
+    Written whole and replaced atomically, through the record's lane
+    (file_replace.write_whole): in the order asked -- a ``/model`` then an
+    ``/effort`` a moment later leave the record with both -- and with a
+    removal of it (``forget_moved``), a refusal waited out, and on an event
+    loop not waited for, as the loop serves every tab.  Failures are logged
+    there and swallowed: keeping a record must never break a turn.
     """
-    path = _session_record_file(kind, session_id, config_dir)
-    tmp = temp_beside(path)
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({**record, "session_id": session_id,
-                       "saved_at": time.time()}, f)
-        replace_retrying(tmp, path)
+        write_whole(_session_record_file(kind, session_id, config_dir),
+                    json.dumps({**record, "session_id": session_id,
+                                "saved_at": time.time()}).encode("utf-8"))
     except OSError:
-        discard(tmp)
+        pass
 
 
 # --- A session /move copied elsewhere and left in place ---------------------
@@ -1621,12 +1555,11 @@ def save_moved_record(session_id: str, to: dict[str, Any],
 
 def forget_moved(session_id: str, config_dir: str | None = None) -> bool:
     """Drop the record that *session_id* of account *config_dir* was moved:
-    it is being worked in again.  Whether there was one."""
-    try:
-        _session_record_file("moved", session_id, config_dir).unlink()
-        return True
-    except FileNotFoundError:
-        return False
+    it is being worked in again.  Through the record's lane, in order with
+    its writes (file_replace.remove).  Whether there was one, called off an
+    event loop; False on one, not yet known.  Raises OSError if it could
+    neither be removed nor emptied."""
+    return bool(remove(_session_record_file("moved", session_id, config_dir)))
 
 
 def moved_ids(config_dir: str | None = None) -> set[str]:
@@ -1681,7 +1614,7 @@ def note_copy(new_id: str, src_id: str, src_account: str | None,
     else:
         # Kept, a record must never break the copy (_save_session_record).
         try:
-            _session_record_file("arrived", new_id, dest_account).unlink(missing_ok=True)
+            remove(_session_record_file("arrived", new_id, dest_account))
         except OSError:
             log.warning("could not remove the account record left for %s",
                         new_id[:8], exc_info=True)

@@ -32,6 +32,7 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import file_replace                                      # noqa: E402
 import sdk_bridge                                        # noqa: E402
 from config import parse_args                            # noqa: E402
 from session import (_sanitize_cwd, load_session_cost,   # noqa: E402
@@ -626,9 +627,9 @@ def test_an_id_that_changes_inside_one_cli_keeps_the_figure(tmp_path, monkeypatc
 
 def test_two_writes_at_once_never_share_a_file(tmp_path, monkeypatch):
     sources = []
-    real = os.replace
-    monkeypatch.setattr(os, "replace", lambda src, dst: (sources.append(str(src)),
-                                                         real(src, dst)))
+    real = file_replace._rename
+    monkeypatch.setattr(file_replace, "_rename", lambda src, dst: (sources.append(str(src)),
+                                                                   real(src, dst)))
     save_session_cost(SID, {"reported": 0.1}, str(tmp_path))
     save_session_cost(SID, {"reported": 0.2}, str(tmp_path))
     assert len(set(sources)) == 2

@@ -1,21 +1,27 @@
-"""A file written beside another is put in its place, and read back, while
-Windows refuses for a moment (file_replace.replace_retrying, open_retrying):
-tried again while another process holds it open, given up on when that does
-not pass, and never waited on where an event loop runs, which the wait would
-stall.
+"""A file written beside another is put in its place, removed, and read
+back, as Windows allows (file_replace): the hub's own reads refuse nobody's
+rename or removal; a refusal that passes -- another process holding the file
+for a moment, a rename over it under way -- is tried again, given up on when
+it does not pass, and never waited on where an event loop runs, which the
+wait would stall; and a file the hub also removes is written and removed
+through a lane of its own, in the order asked, off the loop.
 
-Windows' refusals are made up -- os.replace and open() raise what Windows
-raises -- or, where it says so, made for real: the file held open without
-sharing.
+Windows' refusals are made up -- file_replace's rename and open raise what
+Windows raises -- or, where it says so, made for real: the file held open,
+sharing what a virus scanner, a hub of older code or one of this hub's own
+reads shares.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import errno
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -26,8 +32,8 @@ import copy_session                                  # noqa: E402
 import file_replace                                  # noqa: E402
 import record_store                                  # noqa: E402
 import session                                       # noqa: E402
-from refusals import (WINDOWS_ONLY, held_for_a_moment, held_open_error,  # noqa: E402
-                      refuse_open, refuse_replace)
+from refusals import (AS_OPEN_SHARES, WINDOWS_ONLY, held, held_for_a_moment,  # noqa: E402
+                      held_open_error, refuse_open, refuse_replace)
 
 
 def _files(tmp_path):
@@ -110,22 +116,17 @@ def test_elsewhere_no_refusal_is_one_that_passes(monkeypatch):
     assert not file_replace.held_open(held)
 
 
-def test_what_open_says_of_a_file_held_open_is_taken_for_one(tmp_path, monkeypatch):
-    """open() carries no Windows error: the C runtime says a file held open
-    as EACCES (checked 2026-12-18), as it does a folder, which is refused
-    for good.  Elsewhere EACCES is always for good."""
-    import errno
-    kept = tmp_path / "kept"
-    kept.write_text("old", encoding="utf-8")
-    held = PermissionError(errno.EACCES, "Permission denied", str(kept))
-    monkeypatch.setattr(file_replace.sys, "platform", "win32")
-    assert file_replace.held_open(held)
-    assert not file_replace.held_open(
-        PermissionError(errno.EACCES, "Permission denied", str(tmp_path)))
-    assert not file_replace.held_open(PermissionError(errno.EPERM, "Not permitted",
-                                                      str(kept)))
-    monkeypatch.setattr(file_replace.sys, "platform", "linux")
-    assert not file_replace.held_open(held)
+@WINDOWS_ONLY
+def test_our_reads_say_what_windows_says_of_a_file_held_open(tmp_path):
+    """For real: a refusal of file_replace's open names the file and carries
+    Windows' error, as a rename's does, for held_open to look at -- open()'s
+    C runtime said EACCES alone, of a file held open and a folder alike."""
+    _new, kept = _files(tmp_path)
+    with held(kept, share=0):
+        with pytest.raises(PermissionError) as raised:
+            file_replace._open_shared(kept, "rb")
+    assert raised.value.winerror == 32 and raised.value.filename == str(kept)
+    assert file_replace.held_open(raised.value)
 
 
 def test_where_an_event_loop_runs_it_is_tried_once(tmp_path, monkeypatch):
@@ -194,8 +195,8 @@ def test_a_read_held_open_for_good_is_given_up_on(tmp_path, monkeypatch):
 
 @WINDOWS_ONLY
 def test_a_folder_is_not_waited_for_to_be_read(tmp_path, monkeypatch):
-    """For real: open() refuses a folder with the EACCES it says of a file
-    held open, but for good."""
+    """For real: Windows refuses to open a folder with the
+    ERROR_ACCESS_DENIED it says of a file held open, but for good."""
     slept = []
     monkeypatch.setattr(file_replace.time, "sleep", slept.append)
     with pytest.raises(PermissionError):
@@ -211,7 +212,9 @@ def test_a_read_only_file_refused_is_not_waited_for(tmp_path, monkeypatch):
     _new, kept = _files(tmp_path)
     os.chmod(kept, stat.S_IREAD)
     try:
-        refused, slept = refuse_open(monkeypatch, 10 ** 6, suffix="kept")
+        refused, slept = refuse_open(monkeypatch, 10 ** 6,
+                                     lambda f: OSError(None, "Access is denied", str(f), 5),
+                                     suffix="kept")
         with pytest.raises(PermissionError):
             _read(kept)
         assert len(refused) == 1 and slept == []
@@ -335,27 +338,37 @@ def test_every_file_the_hub_keeps_whole_waits_a_refusal_out(tmp_path, monkeypatc
     assert len(refused) == 2 and saved(), keeper
 
 
+#: The files written through a lane (file_replace.write_whole), which this
+#: hub writes one write at a time: another writer at once is another hub.
+_IN_A_LANE = {"the queue", "background tasks", "a session record",
+              "a record store's record"}
+
+
 @pytest.mark.parametrize("keeper", list(_KEEPERS))
 def test_two_writes_at_once_each_put_their_own_file_in_place(tmp_path, monkeypatch,
                                                              keeper):
     """Another writer -- another hub, another thread -- writing the same
     file between this write's writing and its rename: each writes a
     temporary file of its own (file_replace.temp_beside), so neither renames
-    the other's, which could be half-written, nor finds its own gone."""
+    the other's, which could be half-written, nor finds its own gone.  Of a
+    file written through a lane, the other writer is another hub's lane."""
     save, saved = _KEEPERS[keeper](tmp_path, monkeypatch)
-    real, failed, between = os.replace, [], []
+    real, failed, between = file_replace._rename, [], []
 
-    def replace(src, dst):
+    def rename(src, dst):
         if not between:
             between.append(dst)
-            save()                      # the other writer, start to finish
+            if keeper in _IN_A_LANE:    # the other writer, start to finish
+                file_replace._make(file_replace._Op(Path(dst), b"{}"))
+            else:
+                save()
         try:
             real(src, dst)
         except OSError as exc:
             failed.append(exc)
             raise
 
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(file_replace, "_rename", rename)
     save()
     assert between and failed == [] and saved(), keeper
     assert not list(Path(between[0]).parent.glob("*.tmp")), keeper
@@ -503,11 +516,510 @@ def test_a_record_store_read_on_the_event_loop_waits_nothing(tmp_path, monkeypat
 
 @WINDOWS_ONLY
 def test_a_folder_where_a_record_should_be_is_not_waited_for(tmp_path, monkeypatch):
-    """For real: open() refuses a folder with the EACCES of a file held
-    open, but for good."""
+    """For real: Windows refuses to open a folder with the
+    ERROR_ACCESS_DENIED of a file held open, but for good."""
     store, cwd, path = _store(tmp_path)
     path.unlink()
     path.mkdir()
     slept = []
     monkeypatch.setattr(file_replace.time, "sleep", slept.append)
     assert store.load(cwd, SID) is None and store.records() == [] and slept == []
+
+
+# ---------------------------------------------------------------------------
+# The hub's reads refuse nobody: file_replace._open_shared and _rename
+# ---------------------------------------------------------------------------
+
+def _no_waits(monkeypatch):
+    """file_replace's waits, recorded and made instant."""
+    slept: list[float] = []
+    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    return slept
+
+
+@WINDOWS_ONLY
+def test_a_rename_over_a_file_one_of_our_reads_holds_is_made_at_once(tmp_path, monkeypatch):
+    """For real: another hub reading the file as this one renames over it.
+    A rename with POSIX semantics passes a handle that shares deletion, and
+    the reader reads on in the file it had.  os.replace is refused by any
+    handle on the file, and open() shares no deletion."""
+    new, kept = _files(tmp_path)
+    slept = _no_waits(monkeypatch)
+    with file_replace.open_retrying(kept, "r", encoding="utf-8") as ours:
+        file_replace.replace_retrying(new, kept)
+        assert kept.read_text(encoding="utf-8") == "new" and slept == []
+        assert ours.read() == "old"
+
+
+@WINDOWS_ONLY
+def test_a_removal_of_a_file_one_of_our_reads_holds_is_made_at_once(tmp_path, monkeypatch):
+    """For real: the name goes at once, and the reader reads on."""
+    _new, kept = _files(tmp_path)
+    slept = _no_waits(monkeypatch)
+    with file_replace.open_retrying(kept, "r", encoding="utf-8") as ours:
+        assert file_replace.remove(kept) is True
+        assert not kept.exists() and slept == []
+        assert ours.read() == "old"
+
+
+@WINDOWS_ONLY
+def test_a_holder_sharing_as_open_does_still_refuses_and_is_waited_out(tmp_path,
+                                                                      monkeypatch):
+    """For real: a virus scanner, or a hub of older code, holds the file as
+    open() does -- sharing reading and writing, not deletion -- for a
+    moment: the rename is refused until it lets go."""
+    new, kept = _files(tmp_path)
+    with held_for_a_moment(monkeypatch, kept, AS_OPEN_SHARES) as slept:
+        file_replace.replace_retrying(new, kept)
+    assert slept == [file_replace._WAIT_S] and kept.read_text(encoding="utf-8") == "new"
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("code", [1, 50, 87])
+def test_a_file_system_that_cannot_rename_so_is_renamed_by_os_replace(tmp_path, monkeypatch,
+                                                                      code):
+    """FAT and some network shares do not know a rename with POSIX
+    semantics, and say so (ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
+    ERROR_INVALID_PARAMETER): renamed as before."""
+    new, kept = _files(tmp_path)
+    monkeypatch.setattr(file_replace, "_set_info", lambda *a: False)
+    monkeypatch.setattr(file_replace.ctypes, "get_last_error", lambda: code)
+    real, replaced = os.replace, []
+
+    def replace(src, dst):
+        replaced.append(dst)
+        real(src, dst)
+
+    monkeypatch.setattr(os, "replace", replace)
+    file_replace._rename(new, kept)
+    assert replaced == [kept] and kept.read_text(encoding="utf-8") == "new"
+
+
+@WINDOWS_ONLY
+def test_any_other_refusal_of_the_rename_is_raised_naming_both_files(tmp_path, monkeypatch):
+    """As os.replace's is: held_open looks at both."""
+    new, kept = _files(tmp_path)
+    monkeypatch.setattr(file_replace, "_set_info", lambda *a: False)
+    monkeypatch.setattr(file_replace.ctypes, "get_last_error", lambda: 32)
+    with pytest.raises(PermissionError) as raised:
+        file_replace._rename(new, kept)
+    assert (raised.value.winerror, raised.value.filename, raised.value.filename2) == (
+        32, str(new), str(kept))
+    assert new.exists()
+
+
+@WINDOWS_ONLY
+def test_a_file_is_read_as_open_reads_it(tmp_path):
+    """Its bytes as they are; as text, decoded, its line ends made "\\n": the
+    C runtime's descriptor on the handle is a binary one, and Python's own
+    layer decodes, as for open()."""
+    path = tmp_path / "f.json"
+    raw = '{"a":\r\n"é"}\r\n'.encode("utf-8")
+    path.write_bytes(raw)
+    with file_replace.open_retrying(path, "rb") as f:
+        assert f.read() == raw
+    with file_replace.open_retrying(path, "r", encoding="utf-8") as f:
+        assert f.read() == '{"a":\n"é"}\n'
+
+
+def test_it_only_reads(tmp_path):
+    with pytest.raises(ValueError):
+        file_replace.open_retrying(tmp_path / "f.json", "w")
+
+
+# ---------------------------------------------------------------------------
+# A rename under way: the file missing, the write's temporary file beside it
+# ---------------------------------------------------------------------------
+
+def _being_replaced(tmp_path, tmp_name=None):
+    """A file as it is while a rename over it is under way -- measured
+    2026-12-18: missing, under either rename semantics, and the write's
+    temporary file beside it.  (the file, the temporary file)."""
+    kept = tmp_path / "kept.json"
+    tmp = kept.with_name(tmp_name) if tmp_name else file_replace.temp_beside(kept)
+    tmp.write_text('{"new": 1}', encoding="utf-8")
+    return kept, tmp
+
+
+def _the_rename_ends_at_the_first_wait(monkeypatch, tmp, kept):
+    """file_replace's waits, recorded and made instant; the first ends the
+    rename under way.  The waits."""
+    slept: list[float] = []
+
+    def rename_done(secs):
+        slept.append(secs)
+        if tmp.exists():
+            os.replace(tmp, kept)
+
+    monkeypatch.setattr(file_replace.time, "sleep", rename_done)
+    return slept
+
+
+def test_a_file_missing_while_a_rename_over_it_is_under_way_is_read_once_done(tmp_path,
+                                                                             monkeypatch):
+    """Read as none, a record is acted on as absent: a wakeup dropped, a
+    table saved over with one entry.  The rename takes milliseconds (up to
+    30 on a busy machine): waited out like a refusal."""
+    kept, tmp = _being_replaced(tmp_path)
+    slept = _the_rename_ends_at_the_first_wait(monkeypatch, tmp, kept)
+    assert json.loads(_read(kept)) == {"new": 1}
+    assert slept == [file_replace._WAIT_S]
+
+
+def test_a_temporary_file_as_older_hubs_name_theirs_is_a_rename_under_way(tmp_path,
+                                                                         monkeypatch):
+    """``<name>.tmp``: a hub of code from before 2026-12-18 renaming over a
+    file every hub of the user's shares, the rename pins say."""
+    kept, tmp = _being_replaced(tmp_path, "kept.json.tmp")
+    slept = _the_rename_ends_at_the_first_wait(monkeypatch, tmp, kept)
+    assert json.loads(_read(kept)) == {"new": 1} and slept == [file_replace._WAIT_S]
+
+
+def test_on_the_event_loop_a_rename_under_way_is_a_refusal_not_no_file(tmp_path,
+                                                                      monkeypatch):
+    """Tried once there, as any refusal, and raised as one -- BeingReplaced,
+    which a reader takes for a file it cannot read -- never as
+    FileNotFoundError, a file that is not there."""
+    kept, _tmp = _being_replaced(tmp_path)
+    slept = _no_waits(monkeypatch)
+
+    async def on_the_loop():
+        with pytest.raises(file_replace.BeingReplaced) as raised:
+            _read(kept)
+        assert not isinstance(raised.value, FileNotFoundError)
+
+    asyncio.run(on_the_loop())
+    assert slept == []
+
+
+def test_a_rename_under_way_that_does_not_end_is_given_up_on(tmp_path, monkeypatch):
+    """After about a second, as a refusal."""
+    kept, _tmp = _being_replaced(tmp_path)
+    slept = _no_waits(monkeypatch)
+    with pytest.raises(file_replace.BeingReplaced):
+        _read(kept)
+    assert len(slept) == file_replace._TRIES - 1
+
+
+@pytest.mark.parametrize("beside", ["nothing", "a write that died long ago",
+                                    "another file's write"])
+def test_a_file_that_is_not_there_is_none_at_once(tmp_path, monkeypatch, beside):
+    """A miss is looked into only as far as a listing of its folder: with no
+    temporary file of a write of the last few seconds beside it, the file
+    is not there, and no second is spent finding that out."""
+    kept = tmp_path / "kept.json"
+    if beside != "nothing":
+        tmp = file_replace.temp_beside(kept if "died" in beside else tmp_path / "other.json")
+        tmp.write_text("{}", encoding="utf-8")
+        if "died" in beside:
+            long_ago = time.time() - 2 * file_replace._FRESH_TMP_S
+            os.utime(tmp, (long_ago, long_ago))
+    slept = _no_waits(monkeypatch)
+    with pytest.raises(FileNotFoundError):
+        _read(kept)
+    assert slept == []
+
+
+def test_a_rename_that_ends_before_its_temporary_file_is_looked_for_is_read(tmp_path,
+                                                                           monkeypatch):
+    """The open missed the file, and by the look beside it the rename was
+    done: read then, rather than taken for no file."""
+    kept = tmp_path / "kept.json"
+    kept.write_text("old", encoding="utf-8")
+    real, missed = file_replace._open_shared, []
+
+    def open_during_the_rename(file, *a, **k):
+        if not missed:
+            missed.append(file)
+            raise FileNotFoundError(errno.ENOENT, "missing", str(file))
+        return real(file, *a, **k)
+
+    monkeypatch.setattr(file_replace, "_open_shared", open_during_the_rename)
+    slept = _no_waits(monkeypatch)
+    assert _read(kept) == "old" and missed and slept == []
+
+
+def test_the_rename_pins_read_on_the_loop_as_another_hub_renames_over_them(tmp_path,
+                                                                          monkeypatch):
+    """The one file every hub of the user's writes, read on the event loop
+    while another hub's rename over it is under way: taken for no file, a
+    rename would be pinned in an empty table and saved over every other pin
+    (session._read_rename_pins).  It cannot be read, and is not."""
+    path = tmp_path / "renames.json"
+    monkeypatch.setattr(session, "_RENAME_PIN_PATH", path)
+    file_replace.temp_beside(path).write_text('{"k": {"title": "t"}}', encoding="utf-8")
+
+    async def on_the_loop():
+        return session._read_rename_pins()
+
+    assert asyncio.run(on_the_loop()) is None
+
+
+# ---------------------------------------------------------------------------
+# Lanes: a file the hub also removes is written and removed in the order
+# asked, off the event loop (file_replace.write_whole, file_replace.remove)
+# ---------------------------------------------------------------------------
+
+def _ask(store, cwd, asked):
+    """Save the record with ``x`` each number in *asked* says, or clear it."""
+    for what in asked:
+        if what == "clear":
+            store.clear(cwd, SID)
+        else:
+            store.save(cwd, SID, {"x": what})
+
+
+def _on_disk(path):
+    """The record's ``x`` as its file has it; None for none there."""
+    return _read_json(path)["x"] if path.exists() else None
+
+
+@WINDOWS_ONLY
+def test_a_record_one_of_our_reads_holds_is_written_and_cleared(tmp_path, monkeypatch):
+    """For real: another hub of the user's reading the record as this one
+    writes it, then clears it.  Neither is refused: the record is replaced,
+    then gone, at once, and the reader reads on in what it had.  Until
+    2026-12-18 the hub's reads shared no deletion: the clear was refused and
+    swallowed, and the record outlived it."""
+    store, cwd, path = _store(tmp_path)
+    slept = _no_waits(monkeypatch)
+    with file_replace.open_retrying(path, "r", encoding="utf-8") as ours:
+        store.save(cwd, SID, {"x": 2})
+        assert _on_disk(path) == 2
+        store.clear(cwd, SID)
+        assert not path.exists() and slept == []
+        assert json.loads(ours.read())["x"] == 1
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("asked", [[2, "clear"], ["clear", 2], [2, "clear", 3],
+                                   [2, 3, "clear"]])
+def test_a_records_writes_and_clears_are_made_in_the_order_asked(tmp_path, monkeypatch,
+                                                                asked):
+    """On the event loop, while a virus scanner holds the record for a
+    moment: each returns at once and is made off the loop in the order
+    asked -- a clear never overtaken by an earlier write, nor overtaking a
+    later one -- and this hub reads each as made from the moment it asks."""
+    store, cwd, path = _store(tmp_path)
+    left = None if asked[-1] == "clear" else asked[-1]
+
+    async def on_the_loop():
+        _ask(store, cwd, asked)
+        return (store.load(cwd, SID) or {}).get("x")
+
+    with held_for_a_moment(monkeypatch, path, AS_OPEN_SHARES) as slept:
+        assert asyncio.run(on_the_loop()) == left
+        assert file_replace.drain(10)
+    assert slept and _on_disk(path) == left
+
+
+def _queue_cleared(tmp_path):
+    cwd, cfg = str(tmp_path / "project"), str(tmp_path)
+    return (session.queue_file_for_cwd(cwd, SID, cfg),
+            lambda n: session.save_persisted_queue(cwd, [f"prompt {n}"], SID, cfg),
+            lambda: session.save_persisted_queue(cwd, [], SID, cfg))
+
+
+def _bg_tasks_cleared(tmp_path):
+    cwd, cfg = str(tmp_path / "project"), str(tmp_path)
+    return (session.bg_tasks_file_for_cwd(cwd, SID, cfg),
+            lambda n: session.save_persisted_bg_tasks(cwd, {f"t{n}": {"name": "build"}},
+                                                      SID, cfg),
+            lambda: session.save_persisted_bg_tasks(cwd, {}, SID, cfg))
+
+
+def _moved_cleared(tmp_path):
+    cfg = str(tmp_path)
+    return (session._session_record_file("moved", SID, cfg),
+            lambda n: session.save_moved_record(SID, {"session_id": f"copy-{n}",
+                                                      "account": cfg}, cfg),
+            lambda: session.forget_moved(SID, cfg))
+
+
+def _record_cleared(tmp_path):
+    store = record_store.RecordStore(lambda: tmp_path / "records", lambda rec: True)
+    cwd = str(tmp_path / "project")
+    return (store.path_for(cwd, SID), lambda n: store.save(cwd, SID, {"x": n}),
+            lambda: store.clear(cwd, SID))
+
+
+#: Each file the hub removes as well as writes: (its file, a write of it, its
+#: removal), made for a test.
+_CLEARED = {"a record store's record": _record_cleared, "the queue": _queue_cleared,
+            "background tasks": _bg_tasks_cleared, "a moved record": _moved_cleared}
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("cleared", list(_CLEARED))
+@pytest.mark.parametrize("order", ["written, then cleared", "cleared, then written"])
+def test_every_file_the_hub_clears_is_cleared_in_order_with_its_writes(tmp_path, monkeypatch,
+                                                                      cleared, order):
+    """On the event loop, while another process holds the file for a moment
+    as open() holds it: the clear waits its turn behind the write asked
+    before it, and the write asked after it waits for the clear.  Until
+    2026-12-18 the clear was made there and then, once: refused, and
+    swallowed -- a wakeup's record left to run its turn again, a queue to
+    be sent again."""
+    path, write, clear = _CLEARED[cleared](tmp_path)
+    write(1)
+
+    async def on_the_loop():
+        if order.startswith("written"):
+            write(2)
+            clear()
+        else:
+            clear()
+            write(2)
+
+    with held_for_a_moment(monkeypatch, path, AS_OPEN_SHARES) as slept:
+        asyncio.run(on_the_loop())
+        assert file_replace.drain(10)
+    assert slept and path.exists() == order.startswith("cleared"), cleared
+
+
+@WINDOWS_ONLY
+def test_a_clear_asked_on_the_event_loop_waits_nothing_there(tmp_path, monkeypatch):
+    """Its refusals are waited out on its lane's thread, never the loop's,
+    which serves every tab."""
+    store, cwd, path = _store(tmp_path)
+    waited_on: list[str] = []
+    monkeypatch.setattr(file_replace.time, "sleep",
+                        lambda secs: waited_on.append(threading.current_thread().name))
+
+    async def on_the_loop():
+        store.clear(cwd, SID)
+        return threading.current_thread().name
+
+    with held(path):
+        loop_thread = asyncio.run(on_the_loop())
+        assert file_replace.drain(10)
+    assert waited_on and loop_thread not in waited_on
+    assert all(name.startswith("file-lane") for name in waited_on)
+
+
+@WINDOWS_ONLY
+def test_a_clear_refused_for_good_empties_the_record_and_says_so(tmp_path, monkeypatch,
+                                                                caplog):
+    """Held past the lane's second, as open() holds it -- sharing writing:
+    emptied in place, which no reader takes for a record -- not this hub,
+    not its next start, not another hub, which read the disk -- and logged."""
+    store, cwd, path = _store(tmp_path)
+    _no_waits(monkeypatch)
+    with held(path):
+        store.clear(cwd, SID)
+        assert path.exists() and path.stat().st_size == 0
+    assert file_replace._lanes.staged(path) is None          # the disk says so
+    assert store.load(cwd, SID) is None and store.records() == []
+    assert [r.levelname for r in caplog.records
+            if "could not remove" in r.getMessage()] == ["WARNING"]
+
+
+@WINDOWS_ONLY
+def test_a_clear_neither_removed_nor_emptied_is_taken_for_made_and_tried_again(
+        tmp_path, monkeypatch, caplog):
+    """Held past the lane's second, sharing reading alone: neither removed
+    nor emptied, which is logged as an error.  This hub takes it for
+    cleared all the same, and asks again as it exits (drain)."""
+    store, cwd, path = _store(tmp_path)
+    _no_waits(monkeypatch)
+    with held(path, share=1):
+        store.clear(cwd, SID)
+        assert _on_disk(path) == 1
+        assert store.load(cwd, SID) is None and store.records() == []
+    assert [r.levelname for r in caplog.records
+            if "nor empty it" in r.getMessage()] == ["ERROR"]
+    assert file_replace.drain(10) and not path.exists()
+    assert file_replace._lanes.staged(path) is None
+
+
+def test_a_write_after_a_clear_that_failed_is_read(tmp_path, monkeypatch):
+    """The record taken for cleared is the hub's again once written."""
+    store, cwd, path = _store(tmp_path)
+    real = os.unlink
+
+    def refused(p, *a, **k):
+        if Path(p) == path:
+            raise OSError(None, "Access is denied", str(p), 5)
+        return real(p, *a, **k)
+
+    monkeypatch.setattr(file_replace.os, "unlink", refused)
+    monkeypatch.setattr(file_replace, "_emptied", lambda p: False)
+    _no_waits(monkeypatch)
+    store.clear(cwd, SID)
+    assert store.load(cwd, SID) is None
+    store.save(cwd, SID, {"x": 2})
+    assert (store.load(cwd, SID) or {}).get("x") == 2
+
+
+def test_one_files_lane_does_not_hold_up_anothers(tmp_path, monkeypatch):
+    """A file whose write waits -- held by another process -- is written
+    once it is let go, its writes in order; another file's write is made
+    meanwhile."""
+    a, b = tmp_path / "a.json", tmp_path / "b.json"
+    real, let_go = file_replace._rename, threading.Event()
+
+    def rename(src, dst):
+        if Path(dst) == a:
+            assert let_go.wait(10)
+        real(src, dst)
+
+    monkeypatch.setattr(file_replace, "_rename", rename)
+
+    async def on_the_loop():
+        file_replace.write_whole(a, b"1")
+        file_replace.write_whole(a, b"2")
+        file_replace.write_whole(b, b"3")
+        for _ in range(1000):
+            if b.exists():
+                return
+            await asyncio.sleep(0.01)
+
+    asyncio.run(on_the_loop())
+    assert b.read_bytes() == b"3" and not a.exists()
+    let_go.set()
+    assert file_replace.drain(10) and a.read_bytes() == b"2"
+
+
+def test_a_write_asked_on_a_lanes_own_thread_is_not_waited_for(tmp_path, monkeypatch):
+    """It would wait for itself: made after what that lane is making."""
+    a = tmp_path / "a.json"
+    real = file_replace._rename
+
+    def rename(src, dst):
+        real(src, dst)
+        if Path(dst) == a and a.read_bytes() == b"1":
+            file_replace.write_whole(a, b"2")           # on the lane's thread
+
+    monkeypatch.setattr(file_replace, "_rename", rename)
+    writer = threading.Thread(target=file_replace.write_whole, args=(a, b"1"), daemon=True)
+    writer.start()
+    writer.join(10)
+    assert not writer.is_alive(), "a lane waited for itself"
+    assert file_replace.drain(10) and a.read_bytes() == b"2"
+
+
+def test_off_the_event_loop_a_write_or_removal_is_done_on_return(tmp_path):
+    """And says how it went: a removal, whether there was a file."""
+    path = tmp_path / "sub" / "f.json"
+    file_replace.write_whole(path, b"{}")
+    assert path.read_bytes() == b"{}"
+    assert file_replace.remove(path) is True and not path.exists()
+    assert file_replace.remove(path) is False
+
+
+def test_a_write_that_fails_is_raised_off_the_loop_and_logged_on_it(tmp_path, monkeypatch,
+                                                                   caplog):
+    path = tmp_path / "f.json"
+    refuse_replace(monkeypatch, 10 ** 6, lambda: OSError(None, "Incorrect function", None, 1))
+    with pytest.raises(OSError):
+        file_replace.write_whole(path, b"{}")
+
+    async def on_the_loop():
+        file_replace.write_whole(path, b"{}")
+
+    caplog.clear()
+    asyncio.run(on_the_loop())
+    assert file_replace.drain(10)
+    assert [r.levelname for r in caplog.records
+            if "could not write" in r.getMessage()] == ["WARNING"]
+    assert not path.exists() and not list(tmp_path.glob("*.tmp"))

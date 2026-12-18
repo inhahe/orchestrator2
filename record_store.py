@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from file_replace import discard, open_retrying, replace_retrying, temp_beside
+from file_replace import open_retrying, remove, write_whole
 
 
 def _sanitize(s: str) -> str:
@@ -29,10 +29,12 @@ def _sanitize(s: str) -> str:
 
 def _read(path: Path) -> Any:
     """What the record file *path* holds, parsed; None when there is none
-    there or it is not JSON.  A read Windows refuses for a moment -- the
-    record being renamed over by another hub, a virus scanner holding it --
-    is tried again (open_retrying), off an event loop only: read as none,
-    a wakeup or a resume is dropped."""
+    there or it is not JSON -- an empty file, which a removal Windows
+    refused leaves (file_replace.remove), among them.  A read Windows
+    refuses for a moment -- a virus scanner holding the record, a rename
+    over it under way -- is tried again (open_retrying), off an event loop
+    only: read as none, a wakeup or a resume is dropped.  A write or a
+    clear this hub has asked for is read as made, landed or not."""
     try:
         with open_retrying(path, "r", encoding="utf-8") as f:
             return json.load(f)
@@ -63,18 +65,17 @@ class RecordStore:
 
     def save(self, cwd: str, session_id: str, fields: dict[str, Any]) -> None:
         """Write *fields* as the record for *session_id* in *cwd*, replacing
-        any.  ``cwd``, ``session_id`` and ``saved_at`` are added.  Failures
-        are swallowed: keeping a record must never break what it records."""
-        path = self.path_for(cwd, session_id)
-        tmp = temp_beside(path)
+        any.  ``cwd``, ``session_id`` and ``saved_at`` are added.  Through
+        the record's lane (file_replace.write_whole): in order with its
+        clears, and on an event loop, not waited for.  Failures are logged
+        there and swallowed: keeping a record must never break what it
+        records."""
+        data = json.dumps({**fields, "cwd": cwd, "session_id": session_id,
+                           "saved_at": time.time()})
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({**fields, "cwd": cwd, "session_id": session_id,
-                           "saved_at": time.time()}, f)
-            replace_retrying(tmp, path)
+            write_whole(self.path_for(cwd, session_id), data.encode("utf-8"))
         except OSError:
-            discard(tmp)
+            pass
 
     def load(self, cwd: str, session_id: str | None) -> dict | None:
         """The record for *session_id* in *cwd*, if there is a valid one.
@@ -87,18 +88,24 @@ class RecordStore:
         return rec if rec is not None and self._valid(rec) else None
 
     def clear(self, cwd: str, session_id: str | None) -> None:
-        """Forget the record for *session_id* in *cwd*, if there is one."""
+        """Forget the record for *session_id* in *cwd*, if there is one:
+        through its lane (file_replace.remove), in order with its writes,
+        a refusal waited out off the event loop, and -- refused for good --
+        emptied in place, which no reader takes for a record.  Never acted
+        on again by this hub from the moment it is asked."""
         if not session_id:
             return
         try:
-            self.path_for(cwd, session_id).unlink()
+            remove(self.path_for(cwd, session_id))
         except OSError:
             pass
 
     def records(self) -> list[dict]:
         """Every valid record that sits in its own slot.  One unreadable file
         costs only itself; one Windows refuses for a moment is waited for
-        off an event loop only, as by ``load``."""
+        off an event loop only, as by ``load``.  For the hub's start: a
+        record this hub has asked to write and that has not landed yet is
+        not among them (a clear is: ``_read``)."""
         try:
             paths = sorted(self._dir_fn().glob("*.json"))
         except OSError:

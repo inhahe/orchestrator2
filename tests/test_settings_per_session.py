@@ -25,6 +25,7 @@ import os
 import sys
 import threading
 import types
+from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -147,29 +148,38 @@ def test_nor_an_autocompact_before_the_merge():
     assert load_session_compaction(SID) == (None, False)
 
 
-def test_of_writes_asked_for_one_record_the_last_is_what_it_keeps():
-    """Each goes to a worker thread, which can run them out of the order
-    they were asked in; one that a later request has overtaken is skipped."""
-    written: list[tuple] = []
+def test_of_writes_asked_for_one_record_the_last_is_what_it_keeps(monkeypatch):
+    """A ``/model`` then an ``/effort`` a moment later, on the event loop:
+    written off it, in the order asked (the record's lane,
+    file_replace.write_whole), so the record is left with both -- and a
+    write of another session's record is not held up meanwhile."""
+    import file_replace
+    s1 = session._session_record_file("settings", "S1", None)
+    s2 = session._session_record_file("settings", "S2", None)
+    real, let_go = file_replace._rename, threading.Event()
 
-    def save(sid, settings, config_dir):
-        written.append((sid, settings))
+    def rename(src, dst):
+        if Path(dst) == s1:
+            assert let_go.wait(10)              # S1's writes cannot land yet
+        real(src, dst)
+
+    monkeypatch.setattr(file_replace, "_rename", rename)
 
     async def go():
-        held = session._record_locks.setdefault((save, "S1", None), threading.Lock())
-        with held:                              # S1's writes cannot run yet
-            session._off_the_loop(save, "S1", {"model": FABLE}, None)
-            session._off_the_loop(save, "S1", {"model": FABLE, "effort": "max"}, None)
-            session._off_the_loop(save, "S2", {"model": HUB}, None)
-            for _ in range(200):
-                if written:
-                    break
-                await asyncio.sleep(0.01)
-            assert written == [("S2", {"model": HUB})], "held up by another record"
+        save_session_settings("S1", {"model": FABLE})
+        save_session_settings("S1", {"model": FABLE, "effort": "max"})
+        save_session_settings("S2", {"model": HUB})
+        for _ in range(1000):
+            if s2.exists():
+                break
+            await asyncio.sleep(0.01)
+        assert load_session_settings("S2") == {"model": HUB}, "held up by another record"
+        assert not s1.exists()
 
     asyncio.run(go())
-
-    assert written == [("S2", {"model": HUB}), ("S1", {"model": FABLE, "effort": "max"})]
+    let_go.set()
+    assert file_replace.drain(10)
+    assert load_session_settings("S1") == {"model": FABLE, "effort": "max"}
 
 
 def test_nothing_is_written_before_the_merge():

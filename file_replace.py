@@ -1,57 +1,91 @@
-"""Putting a file written beside another into its place, and reading it back,
-as Windows allows.
+"""Putting a file written beside another into its place, removing one, and
+reading one back, as Windows allows.
 
 Every file the hub keeps whole -- a secret, a record, the queue, an index, a
 copied transcript -- is written to a temporary file beside it, of that
 write's own (``temp_beside``), and renamed over it, so that a reader finds
-the old file or the new one, never half of one.  Windows refuses that rename while another process holds either file
-open without sharing its deletion: a virus scanner reading the file just
-written, another hub reading the record, a CLI reading a transcript.  The
-refusal passes once that process lets go, a moment later; ``os.replace``
-alone takes it for a failure, and the write is dropped, or the hub goes on
-with a secret of its own.  ``replace_retrying`` waits it out.
+the old file or the new one, never half of one.  Three things Windows does
+shape how:
 
-Windows refuses the read too while the file is being renamed over, by
-another hub or a worker thread of this one, or while another process holds
-it without sharing it.  Read as nothing, a record is acted on as if there
-were none -- a schedule dropped, a table saved over with only what this
-hub knows.  ``open_retrying`` waits that out.
+* **A rename or a removal is refused while another handle holds the file
+  without sharing its deletion,** and Python's ``open()`` never shares it.
+  ``open_retrying`` opens sharing reading, writing and deletion, so the hub's
+  reads -- of every hub of the user's -- never refuse a rename or a removal.
+  ``os.replace`` (``MoveFileExW``) is refused by any handle at all on the
+  file it renames over, however it shares it; ``_rename`` renames with POSIX
+  semantics, which only a handle not sharing deletion refuses -- a reader
+  holding the old file reads on in it.  ``os.unlink`` already removes so.
+  What is left -- a virus scanner, a hub of older code -- lets go a moment
+  later, and ``_retrying`` waits it out: about a second, off an event loop.
+* **While a rename over the file is under way the file is missing** --
+  measured 2026-12-18, build 26300: one read in about 80,000 under a writer
+  renaming over it without pause, for up to 30 ms on a busy machine, with
+  ``MoveFileExW`` and with a POSIX rename alike -- and the write's temporary
+  file is beside it until the rename is done.  ``open_retrying`` takes a
+  miss with a fresh temporary file beside it for the rename under way
+  (``BeingReplaced``), waited out like a refusal, not for no file: read as
+  none, a record is acted on as absent -- a schedule dropped, a table saved
+  over with only what this hub knows.
+* **A refusal on the event loop cannot be waited out** without stalling all
+  it serves.  So a file the hub also removes -- a record store's record, the
+  queue, background tasks, a session's records -- is written and removed
+  through its **lane** (``write_whole``, ``remove``): off the loop, one
+  thing at a time in the order asked, so a removal is never overtaken by an
+  earlier write nor overtakes a later one; each waited out; and what is
+  asked and not yet done is what this hub's reads find (``open_retrying``).
+  A removal refused for good empties the file in place instead, which every
+  reader of these files takes for none.  The lanes run on threads that end
+  with the process: the hub waits for them before it exits (``drain``).
 """
 
 from __future__ import annotations
 
 import asyncio
+import collections
+import concurrent.futures
 import contextlib
 import errno
+import io
+import logging
 import os
 import stat
 import sys
+import threading
 import time
 import uuid
 from pathlib import Path
 from typing import IO, Any, Callable, TypeVar
 
-#: How often, and how far apart, a refused rename or read is tried while
-#: another process holds the file open: about a second in all.
+log = logging.getLogger(__name__)
+
+#: How often, and how far apart, a refused rename, removal or read is tried
+#: while another process holds the file open: about a second in all.
 _TRIES = 20
 _WAIT_S = 0.05
 
+#: How recently a write's temporary file beside a missing file was written for
+#: a rename over it to be taken as under way.  The rename follows the write at
+#: once and takes milliseconds; an older one is a write that died before its
+#: rename, and the file is missing.
+_FRESH_TMP_S = 10.0
+
 _T = TypeVar("_T")
+
+
+class BeingReplaced(OSError):
+    """A file kept whole that is missing because a rename over it is under
+    way: a refusal that passes, never "no file"."""
 
 
 def held_open(exc: OSError) -> bool:
     """Whether *exc* is Windows refusing a file another process holds open,
     which passes once that process lets go: ERROR_SHARING_VIOLATION, or
     ERROR_ACCESS_DENIED unless a file it names is a folder or read-only,
-    for which Windows says the same for good.  ``open()`` carries no
-    Windows error at all: the C runtime it opens through says both as
-    EACCES, which is taken as ERROR_ACCESS_DENIED.  Elsewhere a refusal is
-    the file's for good."""
+    for which Windows says the same for good.  Elsewhere a refusal is the
+    file's for good."""
     if sys.platform != "win32":
         return False
     code = getattr(exc, "winerror", None)
-    if code is None and exc.errno == errno.EACCES:
-        code = 5
     if code == 5:
         return not any(_denied_for_good(path) for path in (exc.filename, exc.filename2)
                        if path is not None)
@@ -80,20 +114,23 @@ def _on_event_loop() -> bool:
 
 
 def _retrying(op: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
-    """``op(*args, **kwargs)`` -- a rename or an open of a file the hub
+    """``op(*args, **kwargs)`` -- a rename, removal or open of a file the hub
     keeps whole -- tried again for about a second while Windows refuses
-    because another process holds the file open (held_open).  On a thread
-    that runs an event loop it tries once, since a wait would stall all the
-    loop serves: code there that wants the wait calls from a worker thread
-    (``asyncio.to_thread``).  Raises what the last try raised -- any other
+    because another process holds the file open (held_open), or a rename
+    over it is under way (BeingReplaced).  On a thread that runs an event
+    loop it tries once, since a wait would stall all the loop serves: code
+    there that wants the wait calls from a worker thread (a lane,
+    ``asyncio.to_thread``).  Raises what the last try raised -- any other
     refusal at once."""
     for _ in range(_TRIES - 1 if not _on_event_loop() else 0):
         try:
             return op(*args, **kwargs)
+        except BeingReplaced:
+            pass
         except PermissionError as exc:
             if not held_open(exc):
                 raise
-            time.sleep(_WAIT_S)
+        time.sleep(_WAIT_S)
     return op(*args, **kwargs)          # the last try: what it raises is raised
 
 
@@ -112,16 +149,370 @@ def discard(tmp: Path) -> None:
         tmp.unlink(missing_ok=True)
 
 
+# ---------------------------------------------------------------------------
+# The two Windows calls: a rename with POSIX semantics, an open sharing
+# deletion.  Module attributes, so that a test can stand in a refusal.
+# ---------------------------------------------------------------------------
+
+if sys.platform == "win32":
+    import _winapi
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    _DELETE = 0x00010000
+    _SYNCHRONIZE = 0x00100000
+    _SHARE_ALL = 0x1 | 0x2 | 0x4       # FILE_SHARE_READ | _WRITE | _DELETE
+    _OPEN_REPARSE_POINT = 0x00200000   # FILE_FLAG_OPEN_REPARSE_POINT: a link, not its target
+    _FILE_RENAME_INFO_EX = 22
+    _REPLACE_IF_EXISTS = 0x1
+    _POSIX_SEMANTICS = 0x2
+    #: What a file system that cannot rename with POSIX semantics answers
+    #: (FAT, some network shares): ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED,
+    #: ERROR_INVALID_PARAMETER.  Renamed by ``os.replace`` instead.
+    _NO_POSIX_RENAME = (1, 50, 87)
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _set_info = _kernel32.SetFileInformationByHandle
+    _set_info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+    _set_info.restype = wintypes.BOOL
+
+    def _create(path: str, access: int, flags: int, other: str | None = None) -> int:
+        """A handle on the existing file *path*, sharing reading, writing and
+        deletion.  Raises OSError naming *path* (and *other*), as Python's
+        own calls do: ``held_open`` looks at the files a refusal names."""
+        try:
+            return _winapi.CreateFile(path, access, _SHARE_ALL, 0,
+                                      _winapi.OPEN_EXISTING, flags, 0)
+        except OSError as exc:
+            raise OSError(None, exc.strerror, path, exc.winerror, other) from None
+
+    def _rename(src: str | os.PathLike, dst: str | os.PathLike) -> None:
+        """Rename the file *src* over *dst*, as ``os.replace`` does, but with
+        POSIX semantics: a handle on *dst* that shares deletion -- every
+        reader of the hub's (``_open_shared``) -- does not refuse it, and
+        reads on in the file it had."""
+        src_s, dst_s = os.fsdecode(src), os.fsdecode(dst)
+        handle = _create(src_s, _DELETE | _SYNCHRONIZE, _OPEN_REPARSE_POINT, dst_s)
+        try:
+            name = os.path.abspath(dst_s)
+
+            class _Info(ctypes.Structure):          # FILE_RENAME_INFO, its name inline
+                _fields_ = [("Flags", wintypes.DWORD), ("RootDirectory", wintypes.HANDLE),
+                            ("FileNameLength", wintypes.DWORD),
+                            ("FileName", ctypes.c_wchar * (len(name) + 1))]
+
+            info = _Info(_REPLACE_IF_EXISTS | _POSIX_SEMANTICS, None, len(name) * 2, name)
+            if _set_info(handle, _FILE_RENAME_INFO_EX, ctypes.byref(info),
+                         ctypes.sizeof(info)):
+                return
+            code = ctypes.get_last_error()
+        finally:
+            _winapi.CloseHandle(handle)
+        if code not in _NO_POSIX_RENAME:
+            raise OSError(None, ctypes.FormatError(code), src_s, code, dst_s)
+        os.replace(src, dst)
+
+    def _open_shared(file: str | os.PathLike, mode: str = "r", **kwargs: Any) -> IO[Any]:
+        """``open(file, mode, **kwargs)`` for reading, but sharing deletion as
+        well as reading and writing, which ``open()`` never does: this
+        handle does not refuse another's rename over the file, or its
+        removal."""
+        handle = _create(os.fsdecode(file), _winapi.GENERIC_READ, 0)
+        try:
+            fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+        except BaseException:
+            _winapi.CloseHandle(handle)
+            raise
+        try:
+            return open(fd, mode, **kwargs)
+        except BaseException:
+            os.close(fd)
+            raise
+else:
+    _rename = os.replace
+    _open_shared = open
+
+
 def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     """Rename the file *src* over *dst*, as ``os.replace`` does, waiting out
     another process holding one of them open (``_retrying``: about a
     second, and only off an event loop)."""
-    _retrying(os.replace, src, dst)
+    _retrying(_rename, src, dst)
+
+
+def _replace_under_way(path: str | os.PathLike) -> bool:
+    """Whether a write's temporary file sits beside the file *path*, written
+    in the last ``_FRESH_TMP_S`` seconds: a rename over *path* under way.
+    Named as ``temp_beside`` names it, or ``<name>.tmp``, as hubs of older
+    code name theirs."""
+    p = Path(path)
+    name = os.path.normcase(p.name)
+    now = time.time()
+    try:
+        with os.scandir(p.parent) as entries:
+            for entry in entries:
+                other = os.path.normcase(entry.name)
+                if not other.endswith(".tmp") or not other.startswith(name + "."):
+                    continue
+                with contextlib.suppress(OSError):
+                    if now - entry.stat().st_mtime < _FRESH_TMP_S:
+                        return True
+    except OSError:
+        pass
+    return False
+
+
+def _open_whole(file: str | os.PathLike, mode: str, **kwargs: Any) -> IO[Any]:
+    """Open *file* to read (``_open_shared``); raises BeingReplaced if it is
+    missing while a rename over it is under way."""
+    try:
+        return _open_shared(file, mode, **kwargs)
+    except FileNotFoundError:
+        if _replace_under_way(file):
+            raise BeingReplaced(errno.EBUSY, "missing while a rename over it is under way",
+                                os.fsdecode(file)) from None
+    # A rename under way when the open missed may have ended before the look
+    # beside it: once more, which raises FileNotFoundError if there is none.
+    return _open_shared(file, mode, **kwargs)
 
 
 def open_retrying(file: str | os.PathLike, mode: str = "r", **kwargs: Any) -> IO[Any]:
-    """Open *file*, a file the hub keeps whole, as ``open(file, mode,
-    **kwargs)`` does, waiting out a refusal that passes: the file being
-    renamed over, or held by another process without sharing it
-    (``_retrying``: about a second, and only off an event loop)."""
-    return _retrying(open, file, mode, **kwargs)
+    """Open *file*, a file the hub keeps whole, to read, as ``open(file,
+    mode, **kwargs)`` does -- but sharing its deletion, so that this read
+    refuses nobody's rename or removal -- waiting out a refusal that passes:
+    the file being renamed over, or held by another process without sharing
+    it (``_retrying``: about a second, and only off an event loop).  On a
+    loop such a refusal raises at once, a rename under way as BeingReplaced,
+    never as FileNotFoundError.  A write or removal of *file* this hub has
+    asked its lane for and that has not landed yet is what is read: the
+    file as it will be (an in-memory file), or FileNotFoundError."""
+    if any(c in mode for c in "wax+"):
+        raise ValueError(f"open_retrying only reads, not mode {mode!r}")
+    staged = _lanes.staged(file)
+    if staged is _REMOVED:
+        raise FileNotFoundError(errno.ENOENT, "removed by this hub", os.fsdecode(file))
+    if staged is not None:
+        data = io.BytesIO(staged)
+        if "b" in mode:
+            return data
+        return io.TextIOWrapper(data, encoding=kwargs.get("encoding"),
+                                errors=kwargs.get("errors"), newline=kwargs.get("newline"))
+    return _retrying(_open_whole, file, mode, **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# Lanes: the writes and removals of one file, in order, off the event loop
+# ---------------------------------------------------------------------------
+
+#: What a lane leaves of a file it removes, as ``_Lanes.staged`` says it.
+_REMOVED = object()
+
+
+class _Op:
+    """One write (*data*, the file's whole) or removal (*data* None) of
+    *path* asked of its lane; *done* says when it has been made."""
+
+    __slots__ = ("path", "data", "done")
+
+    def __init__(self, path: Path, data: bytes | None) -> None:
+        self.path = path
+        self.data = data
+        self.done: concurrent.futures.Future = concurrent.futures.Future()
+
+
+def _key(path: str | os.PathLike) -> str:
+    """Which lane *path* is in: one per file, however it is spelt."""
+    return os.path.normcase(os.path.abspath(os.fsdecode(path)))
+
+
+def _emptied(path: Path) -> bool:
+    """Empty the file *path* in place, which a holder sharing writing allows
+    when it refuses a removal: every reader of a file removed through a lane
+    takes an empty one for none (it is not JSON).  Whether it is empty or
+    gone now."""
+    try:
+        with open(path, "r+b") as f:        # never makes one
+            f.truncate(0)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+class _Lanes:
+    """For each file, the writes and removals asked of it and not yet made,
+    in order, made one at a time by a thread of that lane's own while there
+    are any; and the files whose removal failed for good, which this hub
+    takes for removed all the same.
+
+    The op being made stays first in its lane until it has been, so what the
+    lane will leave -- its last op -- is known throughout (``staged``).  The
+    threads are daemons: one stuck on a file that does not answer (a network
+    share) must not keep the process from exiting, and the hub waits for
+    them, for a while, before it exits (``drain``)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._settled = threading.Condition(self._lock)
+        self._lanes: dict[str, collections.deque[_Op]] = {}
+        self._unremoved: dict[str, Path] = {}
+
+    def submit(self, path: str | os.PathLike, data: bytes | None) -> concurrent.futures.Future:
+        """Ask *path*'s lane to write *data* as its whole, or remove it (None)."""
+        op = _Op(Path(path), data)
+        key = _key(path)
+        with self._lock:
+            lane = self._lanes.get(key)
+            start = lane is None
+            if start:
+                lane = self._lanes[key] = collections.deque()
+            lane.append(op)
+        if start:
+            try:
+                threading.Thread(target=self._run, args=(key,), name="file-lane",
+                                 daemon=True).start()
+            except RuntimeError:            # the interpreter is shutting down
+                self._run(key)
+        return op.done
+
+    def staged(self, path: str | os.PathLike) -> bytes | object | None:
+        """What *path*'s lane will leave of it: its bytes, or ``_REMOVED`` --
+        also for a file whose removal failed for good -- or None when there
+        is nothing pending, and the file on disk is as this hub left it."""
+        key = _key(path)
+        with self._lock:
+            lane = self._lanes.get(key)
+            if lane:
+                data = lane[-1].data
+                return _REMOVED if data is None else data
+            return _REMOVED if key in self._unremoved else None
+
+    def _run(self, key: str) -> None:
+        """Make the ops of lane *key*, oldest first, until it is empty."""
+        was, _on_a_lane.flag = getattr(_on_a_lane, "flag", False), True
+        try:
+            self._make_all(key)
+        finally:
+            _on_a_lane.flag = was
+
+    def _make_all(self, key: str) -> None:
+        while True:
+            with self._lock:
+                op = self._lanes[key][0]
+            try:
+                result, unremoved = _make(op), False
+                error = None
+            except BaseException as exc:            # the lane goes on, whatever it was
+                if not isinstance(exc, OSError):        # _make logs those
+                    log.exception("could not make what was asked of %s", op.path)
+                result, error = None, exc
+                unremoved = op.data is None
+            with self._lock:
+                lane = self._lanes[key]
+                lane.popleft()
+                if unremoved:
+                    self._unremoved[key] = op.path
+                elif error is None:
+                    self._unremoved.pop(key, None)
+                if not lane:
+                    del self._lanes[key]
+                    self._settled.notify_all()
+            if error is None:
+                op.done.set_result(result)
+            else:
+                op.done.set_exception(error)
+            if not lane:
+                return
+
+    def drain(self, timeout: float | None) -> bool:
+        """Wait, at most *timeout* seconds, until every lane is empty, having
+        asked once more for each removal that failed for good; whether every
+        lane is."""
+        with self._lock:
+            again = [path for key, path in self._unremoved.items() if key not in self._lanes]
+        for path in again:
+            self.submit(path, None)
+        with self._settled:
+            return self._settled.wait_for(lambda: not self._lanes, timeout)
+
+
+def _make(op: _Op) -> bool:
+    """Make *op*: write its file whole, beside it and renamed over it, or
+    remove it, each refusal waited out (``_retrying``: a lane's thread runs no
+    event loop).  A removal refused for good empties the file instead.  True,
+    or False for a removal that found no file; raises OSError, after logging
+    it, when it could not be made."""
+    path = op.path
+    if op.data is not None:
+        tmp = temp_beside(path)
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(tmp, "wb") as f:
+                f.write(op.data)
+            _retrying(_rename, tmp, path)
+        except OSError as exc:
+            discard(tmp)
+            log.warning("could not write %s: %s", path, exc)
+            raise
+        return True
+    try:
+        _retrying(os.unlink, path)
+    except FileNotFoundError:
+        return False
+    except OSError as exc:
+        if _emptied(path):
+            log.warning("could not remove %s (%s): emptied it instead, which reads "
+                        "as none", path, exc)
+            return True
+        log.error("could not remove %s, nor empty it (%s): this hub takes it for "
+                  "removed, but another hub, or this one's next start, may act on "
+                  "it again", path, exc)
+        raise
+    return True
+
+
+_lanes = _Lanes()
+_on_a_lane = threading.local()
+
+
+def _may_wait() -> bool:
+    """Whether what a lane is asked here may be waited for: not on a thread
+    running an event loop, which the wait would stall, nor on a lane's own,
+    which would wait for itself."""
+    return not _on_event_loop() and not getattr(_on_a_lane, "flag", False)
+
+
+def write_whole(path: str | os.PathLike, data: bytes) -> None:
+    """Make *data* the whole of the file *path* -- written beside it and
+    renamed over it, its folder made if need be -- through *path*'s lane:
+    after whatever was asked of it before, off the event loop, a refusal
+    waited out.  Off an event loop this returns once it is done, raising
+    OSError if it could not be; on one (or a lane's own thread) it returns
+    at once, and a failure is only logged.  This hub's reads of *path* find
+    *data* from now on."""
+    done = _lanes.submit(path, data)
+    if _may_wait():
+        done.result()
+
+
+def remove(path: str | os.PathLike) -> bool | None:
+    """Remove the file *path* through its lane, as ``write_whole`` writes
+    one: in order with its writes, a refusal waited out, and -- refused for
+    good -- the file emptied in place instead, which its readers take for
+    none.  Off an event loop, whether there was one, once it is done
+    (raising OSError if it could neither be removed nor emptied); None on
+    one, or on a lane's own thread.  This hub's reads of *path* find none
+    from now on."""
+    done = _lanes.submit(path, None)
+    return done.result() if _may_wait() else None
+
+
+def drain(timeout: float | None = None) -> bool:
+    """Wait, at most *timeout* seconds, for every lane to make what was
+    asked of it -- a removal that failed for good tried once more -- and
+    say whether they all have.  For a hub about to exit: ``os._exit`` ends
+    the lanes' threads where they are, and a wakeup's record cleared and not
+    yet removed would run its turn again at the next start."""
+    return _lanes.drain(timeout)

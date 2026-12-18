@@ -1,12 +1,11 @@
 """Windows refusing a file another process holds open, made up, for the tests
-of what waits it out (file_replace.replace_retrying, file_replace.open_retrying)."""
+of what waits it out (file_replace.replace_retrying, file_replace.open_retrying,
+file_replace's lanes); and held for real, as a virus scanner or a hub of older
+code holds it."""
 
 from __future__ import annotations
 
-import builtins
 import contextlib
-import errno
-import os
 import sys
 
 import pytest
@@ -25,36 +24,35 @@ def held_open_error(winerror: int = 5) -> OSError:
 
 
 def refuse_replace(monkeypatch, refusals: int, error=held_open_error, *, each=False):
-    """os.replace, refused with *error()* the first *refusals* times -- of
-    each destination, with *each* -- then done; and file_replace's waits
-    between tries, recorded and made instant.  (the destinations refused,
-    the waits)."""
-    real, refused, slept = os.replace, [], []
+    """file_replace's rename, refused with *error()* the first *refusals*
+    times -- of each destination, with *each* -- then done; and
+    file_replace's waits between tries, recorded and made instant.  (the
+    destinations refused, the waits)."""
+    real, refused, slept = file_replace._rename, [], []
 
-    def replace(src, dst):
+    def rename(src, dst):
         if (refused.count(dst) if each else len(refused)) < refusals:
             refused.append(dst)
             raise error()
         real(src, dst)
 
-    monkeypatch.setattr(os, "replace", replace)
+    monkeypatch.setattr(file_replace, "_rename", rename)
     monkeypatch.setattr(file_replace.time, "sleep", slept.append)
     return refused, slept
 
 
 def refused_open(path) -> OSError:
-    """What open() raises on Windows for a file another process holds open
-    -- and for a folder, for good: EACCES naming it, with no Windows error,
-    the C runtime's (file_replace.held_open)."""
-    return PermissionError(errno.EACCES, "Permission denied", str(path))
+    """What file_replace's open raises on Windows for a file another process
+    holds without sharing it: ERROR_SHARING_VIOLATION, naming it."""
+    return OSError(None, "in use", str(path), 32)
 
 
 def refuse_open(monkeypatch, refusals: int, error=refused_open, *, suffix: str = ".json"):
-    """open() of a file whose name ends in *suffix*, refused with
-    *error(file)* the first *refusals* times, then done; and file_replace's
-    waits between tries, recorded and made instant.  (the files refused,
-    the waits)."""
-    real, refused, slept = builtins.open, [], []
+    """file_replace's open of a file whose name ends in *suffix*, refused
+    with *error(file)* the first *refusals* times, then done; and
+    file_replace's waits between tries, recorded and made instant.  (the
+    files refused, the waits)."""
+    real, refused, slept = file_replace._open_shared, [], []
 
     def flaky_open(file, *args, **kwargs):
         if str(file).endswith(suffix) and len(refused) < refusals:
@@ -62,31 +60,57 @@ def refuse_open(monkeypatch, refusals: int, error=refused_open, *, suffix: str =
             raise error(file)
         return real(file, *args, **kwargs)
 
-    monkeypatch.setattr(builtins, "open", flaky_open)
+    monkeypatch.setattr(file_replace, "_open_shared", flaky_open)
     monkeypatch.setattr(file_replace.time, "sleep", slept.append)
     return refused, slept
 
 
+def _hold(path, share: int):
+    """A real handle on *path*, reading, sharing what *share* says
+    (FILE_SHARE_READ 1, _WRITE 2, _DELETE 4)."""
+    import _winapi
+    return _winapi.CreateFile(str(path), _winapi.GENERIC_READ, share, 0,
+                              _winapi.OPEN_EXISTING, 0, 0)
+
+
+#: How Python's open() shares a file it reads: reading and writing, never
+#: deletion -- a virus scanner's or a hub's of older code, for these tests.
+AS_OPEN_SHARES = 0x1 | 0x2
+
+
 @contextlib.contextmanager
-def held_for_a_moment(monkeypatch, path):
-    """For real: *path* held open without sharing until file_replace first
-    waits, which lets it go.  Windows refuses another opener as it does
-    while another process holds the file -- sharing is a handle's, not a
-    process's -- whatever it opens with: open(), Path.open, read_text.
+def held(path, share: int = AS_OPEN_SHARES):
+    """For real: *path* held open, sharing what *share* says -- as open()
+    does, by default -- until the block ends.  Sharing is a handle's, not a
+    process's: Windows refuses this process's own rename or removal as it
+    would another's."""
+    import _winapi
+    handle = _hold(path, share)
+    try:
+        yield
+    finally:
+        _winapi.CloseHandle(handle)
+
+
+@contextlib.contextmanager
+def held_for_a_moment(monkeypatch, path, share: int = 0):
+    """For real: *path* held open, sharing what *share* says -- nothing, by
+    default -- until file_replace first waits, which lets it go.  Windows
+    refuses another opener as it does while another process holds the file
+    -- sharing is a handle's, not a process's -- whatever it opens with.
     Yields the waits."""
     import _winapi
-    held = [_winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0,
-                               _winapi.OPEN_EXISTING, 0, 0)]
+    handles = [_hold(path, share)]
     slept: list[float] = []
 
     def let_go(secs):
         slept.append(secs)
-        if held:
-            _winapi.CloseHandle(held.pop())
+        if handles:
+            _winapi.CloseHandle(handles.pop())
 
     monkeypatch.setattr(file_replace.time, "sleep", let_go)
     try:
         yield slept
     finally:
-        if held:
-            _winapi.CloseHandle(held.pop())
+        if handles:
+            _winapi.CloseHandle(handles.pop())

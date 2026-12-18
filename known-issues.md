@@ -1,6 +1,6 @@
 # Known issues / tech debt — orchestrator2
 
-## A record cleared while another process reads it outlives its clear — OPEN, needs a design decision (2026-12-18)
+## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
 Found with the reads below. `RecordStore.clear` (a wakeup's record when it
 fires or is cancelled, a usage-limit resume's when it resumes),
@@ -19,6 +19,43 @@ of one file's writes to its clears; or make the hub's own reads share
 deletion -- `open_retrying` opening through `CreateFile` with
 `FILE_SHARE_DELETE` on Windows -- so that no hub's read ever refuses
 another hub's rename or delete (a virus scanner's still can).
+
+**Fixed, both ways, and the renames too.** Measured first (build 26300):
+`os.unlink` removes with POSIX semantics, so a reader sharing deletion does
+not refuse it, but `os.replace` (`MoveFileExW`) is refused by *any* handle
+on the file it renames over, sharing deletion or not -- the reads' sharing
+alone would have left every write refused by every read. So:
+
+- **The hub's reads share deletion** (`file_replace._open_shared`:
+  `CreateFileW`, `msvcrt.open_osfhandle`, a file object), and **its renames
+  have POSIX semantics** (`file_replace._rename`:
+  `SetFileInformationByHandle(FileRenameInfoEx)`, `os.replace` where the
+  file system does not know it). A reader and a writer renaming without
+  pause, 320,000 reads: with `open()` and `os.replace`, a quarter of the
+  reads and two thirds of the renames refused; with both changed, none.
+- **A clear is made through the record's lane** (`file_replace.remove`; the
+  writes through `write_whole`): off the event loop, one at a time in the
+  order asked, so a clear is never overtaken by an earlier write nor
+  overtakes a later one, and a refusal -- a virus scanner, a hub of older
+  code, holding the file as `open()` does -- is waited out. This hub's reads
+  find what it asked, landed or not. A clear still refused after the
+  second empties the record in place, which every reader takes for none, so
+  the next start runs nothing; it is logged. One that can be neither removed
+  nor emptied is logged as an error, taken for made by this hub, and asked
+  again as it exits. Every exit of the hub waits for its lanes
+  (`server._settle_files`).
+- `session._off_the_loop`, which ordered a session's settings and
+  compaction writes, is gone: those go through their lanes as well.
+
+design.md §3 `file_replace.py`. Tests (`tests/test_file_replace.py`, real
+handles): a clear and a write while one of the hub's own reads holds the
+record; a record's writes and clears in order through a hold, on the loop,
+for each file cleared (record store, queue, background tasks, moved record);
+the loop never waits; a clear refused for good empties and logs, one that
+can be neither is taken for made and asked again; `tests/test_wakeup_store.py`:
+a wakeup cleared through such a hold is not run again at the next start;
+`tests/test_loops_survive_restart.py`: every hub exit waits for its lanes.
+Each fails with its fix undone.
 
 ## A launch with no hub to join waits a second on Windows before it starts one — OPEN (found 2026-12-18)
 
@@ -287,7 +324,7 @@ design.md §9, "A restart never changes the port", §4 "A busy port", §10;
 `tests/test_session_cost.py`, `tests/test_file_replace.py`,
 `tests/test_launch_errors.py`.
 
-## A read racing a rename finds the file missing for as long as the rename takes — OPEN, reproduced (2026-12-18)
+## A read racing a rename finds the file missing for as long as the rename takes — FIXED (2026-12-18)
 
 Checking the session-record retry above, a probe that read a file in a
 loop while another thread renamed over it (`os.replace`) saw, besides the
@@ -315,6 +352,27 @@ waiting out a missing file only while a rename over it is under way, which
 `<name>.<hex>.tmp`) sits beside the file until its rename is done -- at the
 cost of a directory listing on a miss alone, never on a file that is
 simply absent.
+
+**Why the file is missing, measured 2026-12-18:** the rename takes the old
+file's name away before it gives it to the new one, and a lookup between
+the two finds neither -- under `MoveFileExW`'s classic semantics and a
+POSIX rename alike, and whether the reader shares deletion or not. Of
+320,000 reads in each of five arrangements (one writer, idle priority):
+2 to 5 misses, each with the file missing from a listing taken at once and
+the writer's temporary file still in it. Holding a handle changes nothing
+but whether the rename is refused. So the gap is not ours to close, and
+readers handle it: **a miss with a write's temporary file of the last ten
+seconds beside it is a rename under way** (`file_replace.BeingReplaced`):
+waited out off the event loop like a refusal, raised as one on it -- the
+rename pins are then not saved over -- never as no file. A miss with none
+beside it opens once more, in case the rename ended before the look, and is
+no file at once. Older hubs' `<name>.tmp` counts too. 600,000 reads through
+`open_retrying` against a writer renaming without pause: none missed (nine
+misses waited out), and no rename refused. design.md §3 `file_replace.py`;
+`tests/test_file_replace.py` (the file missing with a temporary file beside
+it is read once the rename ends; on the loop it is a refusal; a stale one,
+or another file's, is no file at once; the rename pins read on the loop
+mid-rename are not saved over), each failing with the fix undone.
 
 ## The restart's hand-over had seven holes of its own — FIXED (2026-12-18)
 

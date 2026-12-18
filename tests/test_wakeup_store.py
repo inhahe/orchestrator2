@@ -35,8 +35,9 @@ import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+import file_replace                                        # noqa: E402
 import wakeup_store                                        # noqa: E402
-from refusals import WINDOWS_ONLY, held_for_a_moment       # noqa: E402
+from refusals import WINDOWS_ONLY, held, held_for_a_moment  # noqa: E402
 from wakeup_store import (                                 # noqa: E402
     ARM,
     DISCARD,
@@ -532,6 +533,26 @@ def test_a_wakeup_held_open_for_a_moment_still_reopens_its_session(monkeypatch):
     with held_for_a_moment(monkeypatch, wakeup_file_for(CWD, SID)):
         created, _rts = _revive(monkeypatch)
     assert [kw["resume"] for kw in created] == [SID]
+
+
+@WINDOWS_ONLY
+def test_a_wakeup_cleared_while_another_process_holds_its_record_is_not_run_again(
+        monkeypatch, caplog):
+    """It fired, and its record is cleared while a virus scanner or a hub of
+    older code holds it, as open() holds a file -- longer than the second
+    the clear waits: the record is emptied instead, which says so in the
+    log, and the next start brings nothing back.  Until 2026-12-18 the clear
+    was refused and swallowed, and the next start ran the turn again."""
+    save_wakeup(CWD, SID, due_at=time.time() + 300, prompt="Resume work now",
+                armed_at=time.time())
+    monkeypatch.setattr(file_replace.time, "sleep", lambda secs: None)
+    with held(wakeup_file_for(CWD, SID)):
+        clear_wakeup(CWD, SID)
+    # The next start: a process that knows only what the disk says.
+    monkeypatch.setattr(file_replace, "_lanes", file_replace._Lanes())
+    created, _rts = _revive(monkeypatch)
+    assert created == []
+    assert any("could not remove" in r.getMessage() for r in caplog.records)
 
 
 def test_an_overdue_wakeup_waits_for_the_hub_to_settle():
