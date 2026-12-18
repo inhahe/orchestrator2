@@ -779,6 +779,29 @@ def test_a_replacement_whose_old_hub_went_before_go_takes_the_port(monkeypatch):
         takeover.control.close()
 
 
+def test_a_replacement_whose_old_hub_went_before_it_was_ready_takes_the_port(monkeypatch):
+    """Gone before this one could even say it is ready -- on POSIX its end of
+    the channel then refuses the send (EPIPE) -- the old hub crashed as
+    surely as one that goes before go: taken over, not ended in a
+    traceback that leaves no hub."""
+    monkeypatch.setattr(server, "_bind_port",
+                        lambda host, port, wait_secs=0.0: (types.SimpleNamespace(), port))
+    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
+    takeover, old, waited = _takeover(monkeypatch, go=False)
+    takeover.port = 8431
+
+    def refused(**message):
+        raise BrokenPipeError(32, "made up: the other end has gone")
+
+    monkeypatch.setattr(takeover.control, "send", refused)
+    try:
+        takeover.prepare()
+        takeover.take()
+        assert waited == [5.0] and len(takeover.sockets) == 1
+    finally:
+        takeover.control.close()
+
+
 def test_a_replacement_told_nothing_says_so_and_stops(monkeypatch):
     monkeypatch.setattr(server, "_TAKEOVER_GO_WAIT", 0.2)
     import psutil

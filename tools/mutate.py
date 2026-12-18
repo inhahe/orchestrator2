@@ -14759,6 +14759,10 @@ RESTART_HANDOVER_MUTATIONS = [
      "            _await_old_hub(*self.old, wait_secs=5.0)\n"
      "            log.warning(\"the old hub went before it said go; taking port %d\", self.port)\n",
      "            raise OSError(\"the old hub went\")\n"),
+    ("a replacement whose old hub went before it could say it is ready stops",
+     "        except OSError:                 # gone before it could be told this one is ready\n"
+     "            said = None\n",
+     ""),
     ("the replacement's control channel is handed on to what it starts",
      "        sock.set_inheritable(False)     # nothing this hub starts speaks on it\n",
      ""),

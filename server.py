@@ -11495,12 +11495,14 @@ class _TakeOver:
         from the port, having told the old hub, which then calls the
         restart off."""
         global _listening, _browser_host
-        self.control.send(ready="bind" if self.bind else "handed")
         try:
+            self.control.send(ready="bind" if self.bind else "handed")
             said = self.control.receive(_TAKEOVER_GO_WAIT)
         except TimeoutError:
             self.failed(f"the old hub did not say go within {_TAKEOVER_GO_WAIT:.0f} s")
             raise
+        except OSError:                 # gone before it could be told this one is ready
+            said = None
         if said is None:
             # The old hub went without saying go -- it crashed, or was
             # killed: nobody serves the port, and this hub may.
