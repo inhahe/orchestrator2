@@ -8295,7 +8295,13 @@ stuck, and the parent says so, with the address at `127.0.0.1`, opening
 nothing. Tests: `tests/test_detach_identity.py` (two real processes: the
 parent hands, the child serves, and a probe binding the port as another
 program would never can; the parent's side and the child's, and a held port
-ridden out); mutation target `detach-identity`. Once the
+ridden out); mutation target `detach-identity`. Until the child serves,
+its stdout is that file, line-buffered (so a notice lands before the
+traceback that follows it) and in the code page's encoding, so a character
+the code page lacks -- a session's title in another script, a
+`--config-dir` -- is written escaped (`errors="backslashreplace"`, as
+stderr does) rather than raised (Opus review: it ended the child before it
+served). Once the
 port answers, which the splash pre-server makes happen right after the
 pre-flight, the parent has gone and nothing reads the file. So the child, told the file's
 path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the

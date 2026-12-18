@@ -136,6 +136,18 @@ Now a refused rename is tried again for about a second (`_REPLACE_TRIES`), as
 the sign-in key's file; `tests/test_signin_cookie.py`; mutation target
 `signin-server`.
 
+## A --detach child died printing a character its code page lacks — FIXED (2026-12-18)
+
+Found by the Opus review of 87b1ea4. A `--detach` child's stdout is the file
+its launch relays if it dies starting, and a file's encoding is the code
+page's (cp1252 here, cp932 in Japan) with Python's strict errors: printing a
+character outside it -- a session title in another script in the note
+`_settle_launch_resume` prints, a `--config-dir` in the "starting on" line,
+an em dash under cp932 -- raised `UnicodeEncodeError` and ended the child
+before it served. Its stderr already escapes such characters. Now `main`
+gives the child's stdout `errors="backslashreplace"` too. design.md §10a;
+`tests/test_detach_identity.py`; mutation target `detach-identity`.
+
 ## A --detach launch's child could end up on a port its launch never knew — FIXED: the launch hands it the port (2026-12-18)
 
 Left over from the entry below, which made a `--detach` launch open only a

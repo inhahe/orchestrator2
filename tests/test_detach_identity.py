@@ -682,6 +682,26 @@ def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
     assert said.read_text(encoding="utf-8") == ("2" if host == "localhost" else "1")
 
 
+def test_the_child_prints_what_its_code_page_lacks_escaped(monkeypatch, tmp_path):
+    """Its stdout is a file, in the code page's encoding (cp1252 here): a
+    session's title it prints in another script is escaped, as stderr
+    escapes it, rather than end the child before it serves (Opus review)."""
+    import io
+    out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+    monkeypatch.setattr(sys, "stdout", out)
+    monkeypatch.setenv(server.DETACH_OUTPUT_ENV, str(tmp_path / "out.log"))
+    monkeypatch.setattr(server, "_launch_key", None)
+    monkeypatch.setattr(server, "_parse_args_or_report",
+                        lambda: (_ for _ in ()).throw(SystemExit(0)))
+    with pytest.raises(SystemExit):
+        server.main()
+    print("Resuming the session titled 日本語の会話 — as it was.")
+    assert out.line_buffering
+    assert out.buffer.getvalue().replace(b"\r\n", b"\n") == (
+        b"Resuming the session titled \\u65e5\\u672c\\u8a9e\\u306e\\u4f1a\\u8a71 "
+        b"\x97 as it was.\n")
+
+
 def test_the_child_takes_the_key_out_of_its_environment(monkeypatch):
     """Nothing the child starts -- a CLI, a hook, a command an agent runs --
     inherits it."""

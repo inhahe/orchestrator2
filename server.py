@@ -11655,9 +11655,12 @@ def main() -> None:
     # A --detach child's stdout and stderr share the file its parent relays
     # if it dies starting.  Block-buffered, stdout would land after the
     # traceback that ended it, so a notice would read as coming after it.
+    # A file's encoding is the code page's, which may lack a character the
+    # child prints -- a session's title, a --config-dir: escaped, as stderr
+    # escapes it, rather than end the child.
     if os.environ.get(DETACH_OUTPUT_ENV):
         try:
-            sys.stdout.reconfigure(line_buffering=True)
+            sys.stdout.reconfigure(line_buffering=True, errors="backslashreplace")
         except (AttributeError, ValueError):
             pass
 

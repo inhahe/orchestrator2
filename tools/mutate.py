@@ -14259,6 +14259,9 @@ DETACH_IDENTITY_MUTATIONS = [
      "        _file_log(logging.WARNING, \"launch: port %d is busy, so the hub serves on \"\n"
      "                  \"port %d instead\", config.port, actual_port)\n",
      ""),
+    ("a --detach child dies printing a character its code page lacks",
+     '            sys.stdout.reconfigure(line_buffering=True, errors="backslashreplace")\n',
+     '            sys.stdout.reconfigure(line_buffering=True)\n'),
     ("the child keeps the key in its environment, for all it starts",
      "        _launch_key = bytes.fromhex(os.environ.pop(LAUNCH_KEY_ENV, \"\") or \"\") or None\n",
      "        _launch_key = bytes.fromhex(os.environ.get(LAUNCH_KEY_ENV, \"\") or \"\") or None\n"),
