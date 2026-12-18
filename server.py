@@ -11648,7 +11648,9 @@ class _TakeOver:
                 _await_old_hub(*self.old, wait_secs=_OLD_HUB_EXIT_WAIT)
             except Exception as exc:
                 log.warning("%s; this hub starts its sessions all the same", exc)
-            loop.call_soon_threadsafe(then)
+            # Its loop closed meanwhile, this hub has stopped: nothing to start.
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(then)
 
         _threading.Thread(target=wait, name="old-hub-exit", daemon=True).start()
 

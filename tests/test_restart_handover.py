@@ -833,6 +833,32 @@ def test_a_replacement_starts_its_sessions_once_the_old_hub_has_gone(monkeypatch
     assert "starts its sessions all the same" in caplog.text
 
 
+def test_a_replacement_stopped_before_its_old_hub_has_gone_raises_nothing_then(monkeypatch):
+    """Its loop closed by the time the old hub has gone -- it was shut down
+    meanwhile: there is nothing left to start, and nothing is raised in the
+    watcher's thread, which the log would keep as a traceback."""
+    import threading
+    raised, gone = [], threading.Event()
+    monkeypatch.setattr(threading, "excepthook", lambda args: raised.append(args.exc_value))
+    monkeypatch.setattr(server, "_await_old_hub",
+                        lambda pid, started, wait_secs: gone.wait(5))
+    mine, theirs = socket.socketpair()
+    takeover = server._TakeOver({"sockets": [], "control": theirs.detach(), "from": 1,
+                                 "started": 0.0}, 8431)
+    loop = asyncio.new_event_loop()
+    try:
+        takeover.watch_the_old_hub(loop, lambda: pytest.fail("started"))
+    finally:
+        loop.close()
+        gone.set()
+        for thread in threading.enumerate():
+            if thread.name == "old-hub-exit":
+                thread.join(5)
+        takeover.control.close()
+        mine.close()
+    assert raised == []
+
+
 def test_a_session_the_old_hub_is_still_stopping_is_not_held_elsewhere(monkeypatch):
     """A tab reloaded onto the replacement opens a session whose CLI the old
     hub is still stopping -- for up to half a minute after the replacement

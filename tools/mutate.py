@@ -6138,8 +6138,8 @@ LAUNCHRESUME_SERVER_MUTATIONS = [
      "        pass\n"),
 
     ("an unsettled launch leaves no log",
-     "    _report_launch_failure(message, dialog=dialog)\n    sys.exit(code)\n",
-     "    sys.exit(code)\n"),
+     "        _report_launch_failure(message, dialog=dialog)\n    sys.exit(code)\n",
+     "        pass\n    sys.exit(code)\n"),
 
     ("the note is not printed",
      "    if _note:\n        print(_note)\n",
@@ -6439,8 +6439,8 @@ RESUMEPICKER_SERVER_MUTATIONS = [
      "    if cfg.resume == _PICKER_SENTINEL and not cfg.wait_port:\n"),
 
     ("a restart carries the marker",
-     '                 "--browser-picker",\n',
-     ""),
+     '                 "--browser-picker", "--take-over",\n',
+     '                 "--take-over",\n'),
 
     ("the picker's message is lost on its way back",
      '            "message": message if isinstance(message, str) and message else None,\n',
@@ -14261,8 +14261,8 @@ DETACH_IDENTITY_MUTATIONS = [
     # The launch binds the port, riding out one held as any launch does, and
     # hands it to its child, which serves it: never let go, and never another.
     ("the launch lets the port go for its child to bind",
-     "            child_argv, child_env_vars, socks,\n",
-     "            child_argv, child_env_vars, (),\n"),
+     "                child_argv, child_env_vars, socks,\n",
+     "                child_argv, child_env_vars, (),\n"),
     ("the child waits for its launch to exit before it serves",
      "                                **_inherit_sockets(env, socks, exiting=False))\n",
      "                                **_inherit_sockets(env, socks, exiting=True))\n"),
@@ -14890,8 +14890,13 @@ RESTART_HANDOVER_MUTATIONS = [
      "    if _takeover is not None:\n        _previous_hub_gone = asyncio.Event()\n",
      ""),
     ("the replacement never stops waiting for the old hub",
-     "            loop.call_soon_threadsafe(then)\n",
-     ""),
+     "            with contextlib.suppress(RuntimeError):\n"
+     "                loop.call_soon_threadsafe(then)\n",
+     "            pass\n"),
+    ("a replacement stopped before its old hub has gone raises in the watcher's thread",
+     "            with contextlib.suppress(RuntimeError):\n"
+     "                loop.call_soon_threadsafe(then)\n",
+     "            loop.call_soon_threadsafe(then)\n"),
     ("the replacement, once the old hub has gone, restores no queue",
      "        _takeover.watch_the_old_hub(asyncio.get_running_loop(), _the_old_hub_left)\n",
      "        _takeover.watch_the_old_hub(asyncio.get_running_loop(), _previous_hub_gone.set)\n"),
