@@ -1,5 +1,25 @@
 # Known issues / tech debt — orchestrator2
 
+## A record cleared while another process reads it outlives its clear — OPEN, needs a design decision (2026-12-18)
+
+Found with the reads below. `RecordStore.clear` (a wakeup's record when it
+fires or is cancelled, a usage-limit resume's when it resumes),
+`forget_moved`, and the queue's and background tasks' removal when emptied
+delete the file with `unlink`, and Windows refuses to delete a file another
+process holds open without sharing its deletion -- which Python's `open()`
+never shares: another hub of the account reading its records at that
+moment (`records()` at its start), say. The refusal is swallowed, and the
+record outlives what it recorded; a wakeup's record left behind is a turn
+the next start runs again (`wakeup_store`'s warning). Not fixed with the
+reads: those clears run on the event loop, ordered there with the saves and
+re-keys of the same file (design.md §3 `file_replace.py`), so a retry would
+try once, as the loop's saves do. **Fix, two ways to choose from:** wait
+the clears out off the loop, extending `session._off_the_loop`'s ordering
+of one file's writes to its clears; or make the hub's own reads share
+deletion -- `open_retrying` opening through `CreateFile` with
+`FILE_SHARE_DELETE` on Windows -- so that no hub's read ever refuses
+another hub's rename or delete (a virus scanner's still can).
+
 ## The rename pins were saved over by a hub that could not read them, or had read them before another hub pinned — FIXED (2026-12-18)
 
 Found with the entry below. `~/.orchestrator2_renames.json` -- the only
