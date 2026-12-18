@@ -14,11 +14,14 @@ const Switch = (() => {
     const cancel = document.getElementById('switch-cancel');
     const error = document.getElementById('switch-error');
 
-    // A line break, a control character or a direction override would make
-    // what is shown say something else than what the address asks.
+    // A line break, a control character, a direction override or a run of
+    // other spaces would make what is shown say something else than what
+    // the address asks: shown as ?, as the hub's own questions show them
+    // (server._said).
     function show(id, value) {
       const el = document.getElementById(id);
-      el.querySelector('code').textContent = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?');
+      el.querySelector('code').textContent =
+        value.replace(/[\p{C}\p{Z}]/gu, (c) => (c === ' ' ? c : '?'));
       el.hidden = !value;
     }
     show('switch-session', resume);

@@ -120,9 +120,58 @@ def test_the_launch_takes_its_child_for_serving(splash):
 
 def test_nor_another_launchs_child(splash):
     """Two launches let the same free port go at once: one child takes it,
-    the other a random one.  The first child is the user's too, but not the
-    second launch's."""
+    and the other's child joins that hub instead.  The first child is the
+    user's too, but not the second launch's."""
     assert not server._detached_child_serving(splash, b"\x0a" * 32)
+
+
+def test_a_child_that_joined_the_hub_instead_is_no_failure(monkeypatch, capsys):
+    """The second launch's child found the first's hub on the port and
+    opened its session there: its launch says so, and opens that session."""
+    opened = []
+    monkeypatch.setattr(server.webbrowser, "open", opened.append)
+    said = ("orchestrator2 x\nJoined running orchestrator2 hub on port 8420: session s4 "
+            "at http://localhost:8420/?rid=s4\n(Not opened in a tab; --open does that.)")
+    server._detached_child_joined(said, 4242, open_browser=True)
+    assert "session s4 at http://localhost:8420/?rid=s4" in capsys.readouterr().out
+    assert len(opened) == 1 and opened[0].startswith("http://localhost:8420/?rid=s4&t=")
+    server._detached_child_joined(said, 4242, open_browser=False)
+    assert len(opened) == 1
+
+
+def test_the_browser_goes_to_127_when_another_program_holds_ipv6s_loopback(
+        child, monkeypatch):
+    """A browser opening localhost tries [::1] first: if what answers there
+    is not the child, the launch opens 127.0.0.1, where the child proved
+    itself."""
+    answers = {}
+    monkeypatch.setattr(server, "_launch_answers",
+                        lambda port, key, host="127.0.0.1": answers[host])
+    for v6, where in ((True, "localhost"), (None, "localhost"), (False, "127.0.0.1")):
+        answers["::1"] = v6
+        assert server._browser_address(8420, KEY) == where, v6
+
+
+def test_what_answers_on_ipv6s_loopback(child):
+    """Nothing there: None.  The child there: True.  Something else: False."""
+    six = socket.socket(socket.AF_INET6, socket.SOCK_STREAM) if socket.has_ipv6 else None
+    try:
+        six.bind(("::1", 0))
+    except (OSError, AttributeError):
+        if six:
+            six.close()
+        pytest.skip("no IPv6 loopback here")
+    port = six.getsockname()[1]
+    six.close()
+    assert server._launch_answers(port, KEY, host="::1") is None
+    six = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    six.bind(("::1", port))
+    four, stop = _splash(more=(six,))
+    try:
+        assert server._launch_answers(port, KEY, host="::1") is True
+        assert server._launch_answers(port, b"\x0b" * 32, host="::1") is False
+    finally:
+        stop()
 
 
 def test_nor_a_program_that_took_the_port(monkeypatch):
@@ -156,6 +205,19 @@ def test_nor_a_port_nothing_listens_on(monkeypatch):
     port = sock.getsockname()[1]
     sock.close()
     assert not server._detached_child_serving(port, KEY)
+    # Nobody there, not something silent: Windows refuses only after ~2 s.
+    assert server._launch_answers(port, KEY) is None
+
+
+def test_nor_a_program_that_accepts_and_says_nothing(monkeypatch):
+    monkeypatch.setattr(server, "_local_urlopen", _REAL_LOCAL_URLOPEN)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(4)
+    try:
+        assert server._launch_answers(sock.getsockname()[1], KEY) is False
+    finally:
+        sock.close()
 
 
 def _challenged(mw, client="127.0.0.1"):

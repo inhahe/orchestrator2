@@ -867,12 +867,14 @@ def host_name_given(value: str) -> str | None:
     """The host name or address *value* gives, as a browser sends it in
     ``Host`` and the hub compares it (server._HostNames): lower case (as
     ``urlsplit`` gives it), an IPv6 address without its brackets, and any
-    scheme, port and trailing dot left off.  None when it names no host:
-    with a path or a user in it, or a pattern (``*``, ``*.example.org``) --
-    names are let in one by one, as each one let in is a name another
-    site's page could be served from were its DNS someone else's -- or an
-    international name not in its ASCII (``xn--``) form: browsers make that
-    by IDNA 2008, which Python's own codec does not."""
+    scheme, port and trailing dot left off, and an international name in
+    the ASCII (``xn--``) form browsers send, by UTS #46 (the ``idna``
+    package; Python's own codec is IDNA 2003, which makes ``faß`` another
+    name).  None when it names no host: with a path or a user in it, or a
+    pattern (``*``, ``*.example.org``) -- names are let in one by one, as
+    each one let in is a name another site's page could be served from were
+    its DNS someone else's -- or an international name the ``idna`` package
+    is not there to convert."""
     text = value.strip()
     with contextlib.suppress(ValueError):    # an address, bracketed or not
         return str(ipaddress.ip_address(text.strip("[]")))
@@ -884,6 +886,12 @@ def host_name_given(value: str) -> str | None:
     if not host or parts.username is not None or parts.path not in ("", "/"):
         return None
     host = host.rstrip(".")
+    if not host.isascii():
+        try:
+            import idna
+            host = idna.encode(host, uts46=True).decode("ascii")
+        except Exception:                     # no idna, or no such name
+            return None
     return host if re.fullmatch(r"[a-z0-9._:-]+", host) else None
 
 
@@ -894,8 +902,7 @@ def _allowed_host_arg(value: str) -> str:
     if host is None:
         raise argparse.ArgumentTypeError(
             f"{value!r} is no host name: give the name a browser reaches the "
-            "hub by, such as hub.example.org (an international one in its "
-            "xn-- form), once per --allowed-host")
+            "hub by, such as hub.example.org, once per --allowed-host")
     return host
 
 

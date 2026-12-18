@@ -1574,6 +1574,18 @@ html, body {
   background: none; border: none; color: var(--text);
   font-size: 20px; cursor: pointer; padding: 0 4px;
 }
+/* The hub's question about what the page's address asked (app.js
+   _askAboutLink): a short one, so a box its size rather than the page's. */
+#link-modal .modal-content { top: 20%; bottom: auto; max-height: 60%; }
+#link-body { padding: 16px; overflow-y: auto; }
+.link-question { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
+.link-buttons { display: flex; gap: 12px; margin-top: 16px; }
+.link-buttons button {
+  flex: 1; padding: 8px 16px; border: none; border-radius: 4px;
+  cursor: pointer; font-size: 14px; color: #fff;
+}
+#link-yes { background: var(--green-dim); }
+#link-no { background: var(--red-dim); }
 #modal-body {
   flex: 1;
   overflow-y: auto;

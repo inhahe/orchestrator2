@@ -96,10 +96,15 @@ until something accepted a TCP connection on the port and opened the browser
 there. If another program took the port in between, the child fell back to a
 random port (`_bind_port`), and the parent, seeing the port answer, opened
 the browser at the other program. Now the parent waits until what answers
-proves it holds the user's local token (`_detached_child_serving`), which
-the child's startup splash does as the hub does (`_splash_proof`), and
-otherwise prints the address without opening it. design.md §10a;
-`tests/test_detach_identity.py`; mutation target `detach-identity`.
+proves it holds a key the parent handed this child alone
+(`ORCH2_LAUNCH_KEY`, `_detached_child_serving`), which the child's startup
+splash (`_splash_proof`) and then its hub (`_proofs_for`) do, and otherwise
+prints the address without opening it. It opens `127.0.0.1` rather than
+`localhost` when something other than the child answers on `[::1]`
+(`_browser_address`), and a child that joined a hub a second launch started
+at once is no failure: its session's address is opened
+(`_detached_child_joined`). design.md §10a; `tests/test_detach_identity.py`;
+mutation target `detach-identity`.
 
 ## DNS rebinding can make another site's page the hub's own — FIXED: a request sent to a name the hub does not answer to is refused, the user's choice (2026-12-17)
 

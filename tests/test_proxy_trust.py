@@ -561,13 +561,13 @@ def test_a_hub_that_lets_this_machine_in_proves_itself_first(monkeypatch, acct):
 
 
 def test_a_proved_hub_that_fails_otherwise_is_not_asked_again(monkeypatch, acct):
-    """A hub still starting (a 503) that proves itself: the challenge's
-    answer is the answer, not a reason to send the token."""
+    """A hub that proves itself and fails otherwise (an error of its own):
+    the challenge's answer is the answer, not a reason to send the token."""
     server._write_secret(session.local_token_path(), TOKEN, replace=False)
-    seen = _open_hub(monkeypatch, answer=b'{"ready": false}', status=503)
+    seen = _open_hub(monkeypatch, answer=b"Internal Server Error", status=500)
     with pytest.raises(urllib.error.HTTPError) as caught:
         server._hub_urlopen(8420, "/api/whoami", timeout=5)
-    assert caught.value.code == 503 and len(seen) == 1
+    assert caught.value.code == 500 and len(seen) == 1
     assert server._probe_hub(8420) is None
     assert all("x-orch2-local-token" not in h for h, _ in seen)
 
@@ -575,12 +575,16 @@ def test_a_proved_hub_that_fails_otherwise_is_not_asked_again(monkeypatch, acct)
 def test_a_hub_of_another_path_namespace_is_no_hub_to_join(monkeypatch, acct, capsys):
     """A WSL launch reaching the Windows hub over shared loopback holds its
     own home's token, so the hub proves nothing to it; it says it is of
-    another namespace, and the launch starts a server of its own, as before
-    hubs proved themselves."""
+    another namespace, and the launch starts a server of its own.  It says
+    so once, however often the launch asks while the port is busy."""
+    monkeypatch.setattr(server, "_other_namespace_ports", set())
     server._write_secret(session.local_token_path(), b"\1" * 32, replace=False)
     _open_hub(monkeypatch, answer={**ANSWER, "namespace": "wsl:Made-up"})
     assert server._probe_hub(8420) is None
-    assert "A different orchestrator2 (wsl:Made-up)" in capsys.readouterr().out
+    assert server._probe_hub(8420) is None
+    said = capsys.readouterr().out
+    assert said.count("A different orchestrator2 (wsl:Made-up)") == 1, said
+    assert 8420 in server._other_namespace_ports, "the launch would wait on it"
     # Of the same namespace, or saying none, it stops the launch.
     _open_hub(monkeypatch, answer={**ANSWER, "namespace": server._path_namespace()})
     with pytest.raises(server.LaunchRefused):
@@ -679,9 +683,10 @@ def test_nor_beside_it_on_ipv6s_loopback(caplog):
     """The hub serves IPv4, and a browser opening localhost tries [::1]
     first: the hub holds that too, for its own use."""
     import socket
-    sock6 = server._bind_loopback_v6(_free_port())
+    sock6, held = server._bind_loopback_v6(_free_port())
     if sock6 is None:
         pytest.skip("no IPv6 loopback here")
+    assert not held
     sock6.listen(1)
     port = sock6.getsockname()[1]
     beside = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
@@ -695,8 +700,9 @@ def test_nor_beside_it_on_ipv6s_loopback(caplog):
 
 
 def test_another_program_on_ipv6s_loopback_is_said(caplog):
-    """Taken before the hub started: the hub cannot have it, and says that
-    a browser at localhost may reach that program."""
+    """Taken before the hub started: the hub cannot have it, says that a
+    browser at localhost may reach that program, and is opened at
+    127.0.0.1 (main, on *held*)."""
     import socket
     if not socket.has_ipv6:
         pytest.skip("no IPv6")
@@ -709,7 +715,7 @@ def test_another_program_on_ipv6s_loopback_is_said(caplog):
     other.listen(1)
     caplog.set_level(logging.WARNING, logger="orchestrator2")
     try:
-        assert server._bind_loopback_v6(other.getsockname()[1]) is None
+        assert server._bind_loopback_v6(other.getsockname()[1]) == (None, True)
     finally:
         other.close()
     assert any(r.getMessage().startswith("SECURITY: another program listens on [::1]")

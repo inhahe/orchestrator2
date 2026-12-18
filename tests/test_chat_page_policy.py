@@ -108,4 +108,4 @@ def test_the_page_that_asks_before_switching_writes_none_of_the_urls_text(param)
     tags = re.findall(r"<script\b[^>]*>", body, re.I)
     assert tags and all("src=" in t for t in tags), tags
     script = (STATIC / "switch.js").read_text(encoding="utf-8")
-    assert "innerHTML" not in script and ".textContent = value" in script
+    assert "innerHTML" not in script and re.search(r"\.textContent =\s*value\b", script)

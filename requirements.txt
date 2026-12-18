@@ -8,6 +8,10 @@ claude-agent-sdk>=0.2.151
 agent-comms @ git+https://github.com/inhahe/agent-comms@v1.0.0
 fastapi>=0.115
 graphifyy>=0.9.13
+# An international --allowed-host name made the xn-- form browsers send, by
+# UTS #46 (config.host_name_given).  fastapi's anyio brings it already; without
+# it such a name is refused, and nothing else is lost.
+idna>=3.0
 psutil>=5.9
 # /move's "delete the original afterwards" sends it to the Recycle Bin, so a
 # deletion can be undone.  Imported only when a deletion runs: without it,

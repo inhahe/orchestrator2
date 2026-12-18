@@ -303,8 +303,9 @@ one you don't trust: add it with `--allowed-host` if you use it. A name the
 machine takes later (Tailscale started after the hub) is let in on a reload
 half a minute after its first use; while the hub is still looking its names
 up, a page waits a moment and tries again by itself. The port doesn't
-matter: `ssh -L 9001:localhost:8420` reaches it as `localhost:9001`. Give an
-international name in its `xn--` form.
+matter: `ssh -L 9001:localhost:8420` reaches it as `localhost:9001`. An
+international name may be given as it is written (`bücher.example`) or in
+its `xn--` form.
 
 **External access is off by default, and there is no built-in password.** To
 reach the hub from outside the LAN you must set *both* the switch and a
@@ -423,8 +424,11 @@ make a new one. The hub also binds its port for its own use alone, on
 `127.0.0.1` and on IPv6's `[::1]`, which a browser opening `localhost` tries
 first, so no other program can listen there beside it; if one already does
 when the hub starts, the hub warns you to open `http://127.0.0.1:8420`
-instead. (The hub's own requests to a hub on this machine never go through
-a proxy your system or environment names.)
+instead, and opens the browser there itself. A `--detach` launch, likewise,
+opens the browser only once the hub it started has proved it is that one,
+and at `127.0.0.1` if something else holds `[::1]`. (The hub's own requests
+to a hub on this machine never go through a proxy your system or
+environment names.)
 
 `--trust-tailscale` applies whatever `--lan-trust` says: a connection over
 your tailnet is no proxied one. uvicorn, which serves the hub, takes the

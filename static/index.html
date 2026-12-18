@@ -196,6 +196,25 @@
     </div>
   </div>
 
+  <!-- The hub's question about what this page's address asked (app.js
+       _askAboutLink): a modal of its own, which no other dialog replaces. -->
+  <div id="link-modal" class="modal hidden">
+    <div class="modal-backdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <span>Open what this address asks?</span>
+        <button id="link-close">&times;</button>
+      </div>
+      <div id="link-body">
+        <p id="link-question" class="link-question"></p>
+        <div class="link-buttons">
+          <button id="link-yes" type="button">Do it</button>
+          <button id="link-no" type="button">No</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- JS modules -->
   <script src="/static/util.js"></script>
   <script src="/static/favicon.js"></script>

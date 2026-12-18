@@ -92,9 +92,18 @@ const App = (() => {
 
     // Modal.
     document.getElementById('modal-close').addEventListener('click', closeModal);
-    document.querySelector('.modal-backdrop').addEventListener('click', closeModal);
+    document.querySelector('#detail-modal .modal-backdrop').addEventListener('click', closeModal);
+    // The hub's question about a link: closing it, however, is a no.
+    document.getElementById('link-yes').addEventListener('click', () => _answerLink(true));
+    for (const el of [document.getElementById('link-no'),
+                      document.getElementById('link-close'),
+                      document.querySelector('#link-modal .modal-backdrop')]) {
+      el.addEventListener('click', () => _answerLink(false));
+    }
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeModal();
+      if (e.key !== 'Escape') return;
+      if (_linkQuestion) _answerLink(false);
+      else closeModal();
     });
 
     // Sidebar resize.
@@ -1061,47 +1070,34 @@ const App = (() => {
 
   // The hub's question about what this page's address asked (link_confirm):
   // in the page, not window.confirm, which a browser may answer no to unseen
-  // in a background tab.  Yes sends the request again, confirmed -- at once,
-  // or, the socket being down, when the hub next answers; no, or closing
-  // the question, leaves the address without it and shows the lobby.
+  // in a background tab, and in a modal of its own (index.html #link-modal),
+  // which no other dialog replaces or closes.  Yes sends the request again,
+  // confirmed -- at once, or, the socket being down, when the hub next
+  // answers, a reconnect being asked for; no, or closing the question,
+  // leaves the address without it and shows the lobby.
   let _linkQuestion = null;      // the request the open question is about
   let _linkAnswer = null;        // a yes waiting for a socket
 
   function _askAboutLink(msg) {
     _linkQuestion = Object.assign({}, msg.request || {});
-    document.getElementById('modal-title').textContent = 'Open what this address asks?';
-    const body = document.getElementById('modal-body');
-    body.textContent = '';
-    const text = document.createElement('p');
-    text.className = 'link-question';
-    text.style.whiteSpace = 'pre-wrap';
-    text.textContent = msg.message || 'This page’s address asks the hub to open a session.';
-    const row = document.createElement('div');
-    row.style.cssText = 'display:flex; gap:12px; margin-top:16px;';
-    for (const [id, label, yes] of [['link-yes', 'Do it', true], ['link-no', 'No', false]]) {
-      const b = document.createElement('button');
-      b.id = id;
-      b.textContent = label;
-      b.style.cssText = 'flex:1; padding:8px 16px; border:none; border-radius:4px; '
-        + 'cursor:pointer; font-size:14px; color:#fff; background:var(--'
-        + (yes ? 'green-dim' : 'red-dim') + ');';
-      b.addEventListener('click', () => _answerLink(yes));
-      row.appendChild(b);
-    }
-    body.appendChild(text);
-    body.appendChild(row);
-    document.getElementById('detail-modal').classList.remove('hidden');
+    document.getElementById('link-question').textContent =
+      msg.message || 'This page’s address asks the hub to open a session.';
+    document.getElementById('link-modal').classList.remove('hidden');
   }
 
   function _answerLink(yes) {
     const request = _linkQuestion;
     if (!request) return;
     _linkQuestion = null;
-    closeModal();
+    document.getElementById('link-modal').classList.add('hidden');
     if (yes) {
       request.confirmed = true;
-      if (ws && ws.readyState === WebSocket.OPEN) send(request);
-      else _linkAnswer = request;
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        send(request);
+      } else {
+        _linkAnswer = request;
+        reconnect();
+      }
       return;
     }
     try {
@@ -1123,8 +1119,6 @@ const App = (() => {
 
   function closeModal() {
     document.getElementById('detail-modal').classList.add('hidden');
-    // Closed with the hub's question about a link still open: that is a no.
-    if (_linkQuestion) _answerLink(false);
   }
 
   function _esc(s) {

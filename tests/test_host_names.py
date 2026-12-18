@@ -326,15 +326,44 @@ def test_a_lookup_that_hangs_is_given_up_and_another_started(monkeypatch):
         first = await names.misaddressed({b"host": b"mypc.lan"})
         names._looked_at -= server._HOST_NAMES_RESCAN       # it hangs that long
         second = await names.misaddressed({b"host": b"mypc.lan"})
+        for _ in range(100):                                 # the new one ends
+            if names._lookup is None:
+                break
+            await asyncio.sleep(0.01)
+        third = await names.misaddressed({b"host": b"mypc.lan"})
         release.set()
         await asyncio.sleep(0.1)
-        return first, second
+        return first, second, third
 
     try:
-        first, second = asyncio.run(go())
+        first, second, third = asyncio.run(go())
     finally:
         release.set()
-    assert first.pending and second is None and len(calls) == 2
+    assert first.pending
+    assert second == ("Host: mypc.lan", False), "left pending, not refused"
+    assert third is None and len(calls) == 2, "the lookup beside it counted"
+
+
+def test_while_tailscale_cannot_be_asked_a_name_is_tried_again(monkeypatch):
+    """A hub just restarted whose Tailscale CLI was slow: a tab by the
+    tailnet name is told to try again, and the hub asks again soon, rather
+    than refuse it for good (4421, which app.js never retries).  For the
+    half-minute; after it, an unknown name is refused."""
+    answers = [(FOUND[0], None)]
+    monkeypatch.setattr(server, "_machine_host_names", lambda **_kw: answers[0])
+    mw = _mw()
+    names = mw.host_names
+    code, ran, _ = _request(mw, b"mypc.tail1234.ts.net", kind="websocket")
+    assert (code, ran) == (1013, False)
+    names._looked_at -= server._HOST_LOOKUP_RETRY        # soon: asked again
+    answers[0] = FOUND
+    assert _request(mw, b"mypc.tail1234.ts.net")[1]
+    # A CLI that keeps failing: refused once the half-minute is up.
+    answers[0] = (FOUND[0], None)
+    mw = _mw()
+    assert _request(mw, b"evil.example")[0] == 503
+    mw.host_names._tailscale_unknown_since -= server._HOST_NAMES_RESCAN
+    assert _request(mw, b"evil.example")[0] == 403
 
 
 def test_a_request_while_the_names_are_looked_up_is_told_to_try_again(monkeypatch):
@@ -502,9 +531,10 @@ def test_the_tailscale_cli_is_never_the_working_directorys(monkeypatch, tmp_path
     ("[fe80::1]:8420", "fe80::1"),
     ("10.0.0.2", "10.0.0.2"),
     ("xn--fa-hia.example", "xn--fa-hia.example"),
-    # IDNA 2008, which browsers use, makes faß xn--fa-hia; Python's codec
-    # would make it fass.  The ASCII form is asked for instead.
-    ("faß.example", None),
+    # As browsers make it (UTS #46): faß is xn--fa-hia, where Python's own
+    # codec (IDNA 2003) would make it fass.
+    ("faß.example", "xn--fa-hia.example"),
+    ("bücher.example", "xn--bcher-kva.example"),
     ("*", None), ("*.example.org", None), ("", None), ("a b", None),
     ("user@hub.example.org", None), ("hub.example.org/path", None),
 ])

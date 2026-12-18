@@ -123,11 +123,11 @@ test("a refusal of the hub's, which is no JSON, is shown as it says", async () =
          + "site's page made this request (Origin: http://x).", error.textContent);
 });
 
-test('a line break or a direction override in the address is shown as ?', async () => {
-  const p = await page('cwd=C%3A%5Cx%0A%0AIt%20is%20safe.%E2%80%AEexe.txt',
+test('a line break, a direction override or another space is shown as ?', async () => {
+  const p = await page('cwd=C%3A%5Cx%0A%0AIt%20is%20safe.%E2%80%AEexe.txt%C2%A0%E3%80%80',
                        () => ({ ok: true, url: '/?rid=default' }));
   const shown = p.doc.querySelector('#switch-cwd code').textContent;
-  assert(shown === 'C:\\x??It is safe.?exe.txt', JSON.stringify(shown));
+  assert(shown === 'C:\\x??It is safe.?exe.txt??', JSON.stringify(shown));
 });
 
 test('a hub that does not answer is said so', async () => {

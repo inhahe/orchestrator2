@@ -2508,14 +2508,14 @@ test('and one whose link carried none sends it empty, which the hub asks about',
 }, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
 
 // The hub's question, asked in the page (never window.confirm, which a
-// browser may answer no to unseen in a background tab): its text, and its
-// two buttons.
+// browser may answer no to unseen in a background tab), in a modal of its
+// own: its text, and its buttons.
 function linkQuestion(h) {
-  const modal = h.win.document.getElementById('detail-modal');
-  const yes = h.win.document.getElementById('link-yes');
-  return { open: !modal.classList.contains('hidden') && !!yes,
-           text: (h.win.document.querySelector('#modal-body .link-question') || {}).textContent,
-           yes, no: h.win.document.getElementById('link-no') };
+  const d = h.win.document;
+  return { open: !d.getElementById('link-modal').classList.contains('hidden'),
+           text: d.getElementById('link-question').textContent,
+           yes: d.getElementById('link-yes'), no: d.getElementById('link-no'),
+           close: d.getElementById('link-close') };
 }
 
 function askAboutNew(h) {
@@ -2561,11 +2561,26 @@ test('closing the question is a no', (h) => {
   hubSpeaks(h);
   const before = h.live.sent.length;
   askAboutNew(h);
-  h.win.document.getElementById('modal-close').click();
+  linkQuestion(h).close.click();
   const after = h.live.sent.slice(before).map((d) => JSON.parse(d));
   assert(!after.some((m) => m.type === 'new'), 'sent: ' + JSON.stringify(after));
   const notice = h.win.document.getElementById('lobby-notice-text').textContent;
   assert(/Nothing was opened/.test(notice), notice);
+  assert(!linkQuestion(h).open, 'the question stayed up');
+}, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
+
+test('another dialog neither replaces the question nor answers it', (h) => {
+  // A tool's permission request, say, which the detail modal shows.
+  h.live.accept();
+  hubSpeaks(h);
+  askAboutNew(h);
+  h.win.__mods.App.openModal('Detail', 'something else');
+  h.win.document.getElementById('modal-close').click();
+  const q = linkQuestion(h);
+  assert(q.open && /start a new session/.test(q.text), 'the question went with it');
+  assert(!sentOfType(h.live, 'new').some((m) => m.confirmed), 'answered for the user');
+  const notice = h.win.document.getElementById('lobby-notice-text').textContent;
+  assert(!/Nothing was opened/.test(notice), 'answered no for the user');
 }, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
 
 test('a yes given while the socket is down goes when the hub answers again', (h) => {
@@ -2575,6 +2590,20 @@ test('a yes given while the socket is down goes when the hub answers again', (h)
   h.live.drop();                         // the phone locked meanwhile
   linkQuestion(h).yes.click();
   h.advance(1500);                       // the reconnect
+  h.live.accept();
+  hubSpeaks(h);
+  const sent = sentOfType(h.live, 'new');
+  assert(sent.length === 1 && sent[0].confirmed === true, JSON.stringify(sent));
+}, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
+
+test('and asks for a socket, though reconnecting had given up', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  askAboutNew(h);
+  h.exhaustRetries();
+  const before = h.sockets.length;
+  linkQuestion(h).yes.click();
+  assert(h.sockets.length === before + 1, 'no reconnect was asked for');
   h.live.accept();
   hubSpeaks(h);
   const sent = sentOfType(h.live, 'new');
