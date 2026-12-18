@@ -52,6 +52,9 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "_push_session_list", nothing)
     exits = []
     monkeypatch.setattr(os, "_exit", lambda code: exits.append(code))
+    # api_shutdown marks the hub exiting, which refuses every restart after:
+    # for this test's hub alone, not every later test's.
+    monkeypatch.setattr(server, "_exiting", False)
 
     def session(sid, prompt="Resume work now", due_in=900.0):
         from sdk_bridge import SDKBridge

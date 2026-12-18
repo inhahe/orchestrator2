@@ -2063,10 +2063,11 @@ def _attach_queue_persistence(st, cwd: str, config_dir: str | None = None) -> in
     moment it has an identity to restore it into.  Returns the number of
     prompts restored.
 
-    **In a ⟳ Restart's replacement, neither before the old hub has gone**
-    (_previous_hub_gone): it serves the session until then -- its turn may
-    end and send the next prompt, a tab may queue another -- and writes the
-    same file.  Read now, a prompt would be sent twice, or one queued later
+    **In a ⟳ Restart's replacement the queue is neither read nor written
+    before the old hub has gone** (_previous_hub_gone), which serves the
+    session until then -- its turn may end and send the next prompt, a tab
+    may queue another -- and writes the same file.  Read now, a prompt would
+    be sent twice, or one queued later
     lost; written now, the old hub's would be overwritten.  The attach is
     kept for then (_the_old_hub_left), and 0 returned; what was queued here
     meanwhile goes after what the old hub left.
