@@ -2260,8 +2260,12 @@ async def lifespan(app: FastAPI):
 
     # A ⟳ Restart's replacement, everything of its start that can fail now
     # done, takes the port from the old hub, which has served it until now;
-    # uvicorn serves it once this yields (_TakeOver).
+    # uvicorn serves it once this yields (_TakeOver).  Its bridge is built
+    # first: the sdk_bridge import, the heaviest part of a start, runs on
+    # this loop, and run once the old hub had stopped accepting it would
+    # keep this one from accepting, against _RESTART_SERVE_WAIT.
     if _takeover is not None:
+        await _bridge_ready.wait()
         await asyncio.to_thread(_takeover.take)
         _takeover.watch_the_old_hub(asyncio.get_running_loop(), _previous_hub_gone)
 

@@ -994,9 +994,10 @@ def test_only_a_replacement_holding_the_key_is_no_detach_child(monkeypatch):
 
 def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old_hub(
         monkeypatch):
-    """Everything of its start that can fail done, the lifespan takes the
-    port, and only once the old hub has gone are its loops, limit resumes
-    and cut-short deletions restored."""
+    """Everything of its start that can fail done -- its bridge built, the
+    heaviest import of all, which would otherwise hold up its first accept
+    -- the lifespan takes the port, and only once the old hub has gone are
+    its loops, limit resumes and cut-short deletions restored."""
     import proc_guard
     order = []
 
@@ -1008,9 +1009,15 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
             order.append(name)
         return restore
 
-    for name in ("_status_ticker", "_model_cache_loop", "_deferred_bridge_startup",
-                 "_broadcast_shutdown"):
+    async def build_the_bridge(*, start):
+        await asyncio.sleep(0.2)                # the sdk_bridge import
+        order.append("bridge")
+        server._bridge_ready.set()
+
+    for name in ("_status_ticker", "_model_cache_loop", "_broadcast_shutdown"):
         monkeypatch.setattr(server, name, inert)
+    monkeypatch.setattr(server, "_deferred_bridge_startup", build_the_bridge)
+    monkeypatch.setattr(server, "_bridge_ready", asyncio.Event())
     for name in ("_resurrect_scheduled_wakeups", "_restore_limit_resumes",
                  "_finish_interrupted_deletions"):
         monkeypatch.setattr(server, name, restoring(name))
@@ -1042,17 +1049,18 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
         async with server.lifespan(server.app):
             gone = server._previous_hub_gone
             assert isinstance(gone, asyncio.Event) and not gone.is_set()
-            assert order == ["take"] and watched == [(asyncio.get_running_loop(), gone)]
+            assert order == ["bridge", "take"], order
+            assert watched == [(asyncio.get_running_loop(), gone)]
             await asyncio.sleep(0.05)
-            assert order == ["take"], "restored with the old hub still there"
+            assert order == ["bridge", "take"], "restored with the old hub still there"
             gone.set()
             for _ in range(50):
                 await asyncio.sleep(0.01)
-                if len(order) == 5:
+                if len(order) == 6:
                     break
 
     asyncio.run(asyncio.wait_for(go(), 10))
-    assert sorted(order[1:]) == sorted(["_resurrect_scheduled_wakeups", "_restore_limit_resumes",
+    assert sorted(order[2:]) == sorted(["_resurrect_scheduled_wakeups", "_restore_limit_resumes",
                                         "_finish_interrupted_deletions", "clean"])
 
 
