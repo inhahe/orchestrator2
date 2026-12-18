@@ -5715,11 +5715,12 @@ targets `lobbydot`, `lobbydot-util`, `lobbydot-runtime` and `lobbydot-server`.
 `attach {rid}`, `open {session_id, cwd, account, link?, confirmed?}`,
 `new {cwd, link?, confirmed?}`, `close {rid}`,
 `move_list`, `move_do {config_dir, new_name, cwd, delete_original}`,
-`lift_halt {id}` (§9a). An `open` or `new` with `link` is one the tab's
+`lift_halt {id}` (§9a), `dismiss_restart_notice {id}` (§9, "A restart
+never changes the port", *Every lobby is told*). An `open` or `new` with `link` is one the tab's
 address asked for, done at once only with the hub's link token or once
 `confirmed` (§9, "Nothing an address asks is done by a GET").
 Server → client:
-`session_list {running, recent, recent_pending, stale, halts, link}`,
+`session_list {running, restart, recent, recent_pending, stale, halts, link}`,
 `attached {session}`,
 `session_closed {rid, message}`, `lobby_notice {message}`,
 `session_elsewhere {session_id, holder_pid, started, port, cwd, account}`,
@@ -7296,9 +7297,7 @@ the copies it kept, freed of whatever completion port the replacement
 tied them to), and answers the tab that asked
 with why (`_restart_called_off`: "Restart called off: <why>. This server
 goes on serving port N.", with where the new server's own record is),
-which the lobby shows in its notice bar (`_say`, which only says, unlike
-`showNotice`, whose other effects are for a tab that lost its session:
-it renamed a tab still on its session `orch2-lobby`; Fable review); the
+which every lobby is told (*Every lobby is told*, below); the
 log has it too. Where the new server's record cannot say more -- a hub
 changed while it started -- the answer does not send the user there
 (`_CalledOff.logged`). What a replacement says is read before its exit
@@ -7319,9 +7318,77 @@ dropped, a phone that suspended the tab -- or a proxy that gave up
 waiting (502, 504, Cloudflare's 524) is said as such: no answer came, so
 the tab cannot tell how it went; one that goes through tells every tab
 (`server_restart`), which then reloads, and one called off leaves the old
-hub serving, its log saying why. It used to be read as done, and the
+hub serving, every lobby saying why (below; a hub of before: its log
+alone). It used to be read as done, and the
 "restarting..." page's poll, which the old hub answers at once, reloaded
 the tab onto it mid-restart (Fable review).
+
+*Every lobby is told.* Until 2026-12-18 why a restart was called off
+reached only the tab whose request got the answer, and the log: a tab
+whose request was lost, and every other tab -- a second user, the same
+user on a phone -- never heard, nor that one was under way. The hub that
+serves on is the one that knows, so it keeps the notice of its last
+restart in memory (`_restart_notice`: `id`, `state`, `at`, `message`,
+`detail`; `_new_restart_notice` makes one, replacing the one before) and
+every `session_list` carries it (`restart`, `_restart_notice_payload`,
+which adds `when`, the time of day by the hub's clock, worded as it is
+sent -- `state.fmt_reset_time`, so one of yesterday says its date -- as
+a halt's age is): pushed to every lobby when it changes
+(`_tell_lobbies_of_restart`, the session list's own push, whose failure
+is logged and stops nothing), and so in the first list of every lobby
+that opens or reconnects after, the quick landing one included. It is
+read as the payload is made, after the scans it waits on: a tick's list
+begun before a change and sent after the change's own push would put the
+old notice back in every lobby for two seconds. Each `message` and
+`detail` is cut to `_RESTART_NOTICE_CHARS` (1000): the list goes to
+every lobby every two seconds, and a replacement's reason is its
+`_stop_launch` message, of any length.
+- **Under way** (`starting`, `_RESTART_STARTING`): `api_restart` sets it
+  once it holds `_restart_lock`, before it waits for its own old hub or
+  starts the replacement, and pushes it -- why a second restart is
+  refused. A restart that goes through leaves it so until the hub leaves:
+  its tabs reload (`server_restart`) onto the new one. One refused inside
+  the lock (the hub exiting) or one that raised puts back the notice of
+  before it.
+- **Called off** (`called_off`): `_restart_called_off` sets it, the answer's
+  `error` and `detail` as its message and detail, and the answer carries
+  it (`restart`), as lobbies are sent it; `api_restart` pushes it. It stays
+  until a lobby dismisses it (`dismiss_restart_notice {id}`,
+  `_dismiss_restart_notice`, which clears it and pushes, so every lobby
+  drops it) or the next restart replaces it. A dismissal naming another
+  notice -- a newer one given since the lobby drew it -- leaves the newer
+  one, and one under way cannot be dismissed: it ends by itself.
+- **Restarted** (`restarted`): a replacement, once it has taken the port
+  (lifespan, after `_TakeOver.take`), says it is the new server, so that
+  the old hub's tabs, reloaded onto it, see the restart happened; sent
+  for `_RESTARTED_NOTICE_SECS` (60 s), and dismissable. The old hub's
+  notices are not handed over.
+
+The page (`lobby.js`, `_reflectRestart`) draws it in a band of its own
+above the session lists (`lobby-restart-notice`, beside the stale-code,
+halt and connection bands; amber called off, the accent otherwise),
+updated in place so that a click on its Dismiss is not lost, with
+Dismiss withheld while one is under way. Under way, Restart is disabled
+and reads "Restarting…" in every lobby. The tab that asked draws its own
+restart as under way at once (`_restartAsked`), the hub's push being on
+its way, and called off, the notice its answer carries, saying nothing in
+its notice bar: the band says both, as in every other lobby. A refusal
+(`Not restarted: …`), an error status, or a lost answer is still said in
+the tab's notice bar (`_say`, which only says, unlike `showNotice`, whose
+other effects are for a tab that lost its session: it renamed a tab still
+on its session `orch2-lobby`; Fable review), the lost answer saying that
+the reason comes "here". **A hub of before** sends no `restart`: the page
+(`_restartNotice` undefined, as `_restartNoticeFrom` reads a missing key)
+draws no band, sends no dismissal -- such a hub would answer the type in
+the chat -- and says its own restart in its notice bar as before; a
+`session_list` without the key drops the band, as when such a hub has
+taken over. A notice it cannot read is none. **Session tabs** carry
+nothing of it: Restart lives in the lobby, a session tab opens the lobby
+over its chat to reach it (and so gets the notice with the list), a
+restart that goes through reloads it anyway, and one called off changes
+nothing for its session. Pinned by `tests/test_restart_notice.py` and
+`tests/lobby_restart_notice.test.js`; mutation targets `restart-notice`
+and `restart-notice-lobby`.
 
 *A hub shut down meanwhile.* A replacement reads any end of its old hub
 before go as a crash and takes the port, so that a hub that dies

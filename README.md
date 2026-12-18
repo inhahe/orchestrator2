@@ -130,14 +130,22 @@ silent.
 **A restart never changes the port**, so a phone or laptop reaching the hub
 from outside (through your router's port forward, or over Tailscale) finds it
 again where it was. The old server goes on serving while the new one starts
--- the lobby says so -- and hands it the port only once it is ready; the new
-one starts its sessions once the old one has stopped theirs. If the new
+and hands it the port only once it is ready; the new
+one starts its sessions once the old one has stopped theirs. Meanwhile
+**every lobby says a restart is under way** -- in a band above the session
+lists, "Starting the new server… this one serves until it is ready.", with
+the time it began -- and its Restart button waits, in every tab and on every
+device: a second restart would be refused. If the new
 server fails to start (it has two minutes), can't take the port, or doesn't
 prove it is serving it within 20 seconds of being handed it, the restart is
 **called off**: the new server is
-stopped, the old one goes on serving the same port, and the lobby's notice
-bar says why ("Restart called off: the new server could not start: … This
-server goes on serving port 8420."), as does the log. It is called off too
+stopped, the old one goes on serving the same port, and **every lobby says
+why** in that band ("Restart called off: the new server could not start: …
+This server goes on serving port 8420."), as does the log -- not only the
+tab that asked, but every other tab, and any lobby opened later, until
+someone clicks **Dismiss**, which clears it in all of them. The next restart
+replaces it; the server keeps it in memory, so shutting it down forgets it.
+It is called off too
 if what the new server was started to take over changed while it started
 -- the old server's own session (a new conversation's first prompt, say,
 or `/clear`), the name it goes by, or a session's API key: restart again.
@@ -148,7 +156,11 @@ that code cannot take the port over: shut the server down and launch it
 instead. If the tab that asked loses the
 restart's answer -- its connection drops, or a proxy stops waiting -- the
 notice bar says it cannot tell how the restart went: if the new server
-takes over, the tab reloads onto it.
+takes over, the tab reloads onto it, and if the restart is called off, the
+band says why. Once a restart goes through, the new server's lobbies say
+"Restarted: this is the new server." for a minute. (A server from before
+2026-12-18 says none of this: only the tab that asked hears how its restart
+went, in its notice bar.)
 
 A launch only reuses a hub with the **same account** (`CLAUDE_CONFIG_DIR`) on
 the same port. Notes:

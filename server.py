@@ -34,6 +34,7 @@ import functools
 import inspect
 import io
 import ipaddress
+import itertools
 import json
 import logging
 import logging.handlers
@@ -122,6 +123,7 @@ from state import (
     apply_api_key_source,
     billed_to_api_key,
     detect_account_info,
+    fmt_reset_time,
     give_setting,
     init_state_from_config,
     is_rate_limited,
@@ -1202,7 +1204,8 @@ _LINK_TOKEN = secrets.token_urlsafe(24)
 
 async def _session_list_payload(include_recent: bool = True) -> dict[str, Any]:
     """The ``session_list`` message: running runtimes + recent disk sessions,
-    and the link token (_LINK_TOKEN).
+    the link token (_LINK_TOKEN), and what the hub says of its last
+    ⟳ Restart (_restart_notice_payload).
 
     The recent-disk scan now walks every Claude account on the machine, which
     can touch many JSONL files, so it's run in a thread to avoid blocking the
@@ -1223,10 +1226,14 @@ async def _session_list_payload(include_recent: bool = True) -> dict[str, Any]:
     stale = await asyncio.to_thread(stale_sources)
     # The same goes for a halt: it is why the sessions listed are idle.
     halts = await asyncio.to_thread(_halts_payload)
+    # The restart's notice (_restart_notice_payload) is read as the payload
+    # is made, after the scans: one begun before the notice changed must
+    # not send it as it was, after the change's own push.
     if not include_recent:
         return {
             "type": "session_list",
             "running": running,
+            "restart": _restart_notice_payload(),
             "recent": [],
             "recent_pending": True,
             "stale": stale,
@@ -1269,6 +1276,7 @@ async def _session_list_payload(include_recent: bool = True) -> dict[str, Any]:
     return {
         "type": "session_list",
         "running": running,
+        "restart": _restart_notice_payload(),
         "recent": recent,
         "stale": stale,
         "halts": halts,
@@ -2285,6 +2293,8 @@ async def lifespan(app: FastAPI):
         await _bridge_ready.wait()
         await asyncio.to_thread(_takeover.take)
         _takeover.watch_the_old_hub(asyncio.get_running_loop(), _the_old_hub_left)
+        # The old hub's tabs, reloaded onto this one, see that it is new.
+        _new_restart_notice("restarted", "Restarted: this is the new server.")
 
     _server_ready.set()
     yield
@@ -6279,9 +6289,11 @@ async def api_restart() -> dict[str, Any]:
     picks up any code changes) and resumes the current primary session, and
     hands it this hub's port (_restart_in_place): this hub serves until the
     new one is ready, and leaves once it serves the same port -- or, if it
-    does not, stops it and serves on, the answer saying why.  A restart
-    never moves the hub to another port.
+    does not, stops it and serves on, the answer saying why, as every lobby
+    is told (_restart_notice).  A restart never moves the hub to another
+    port.
     """
+    global _restart_notice
     import subprocess
 
     port = config.port if config is not None else 8420
@@ -6332,13 +6344,31 @@ async def api_restart() -> dict[str, Any]:
     if _restart_lock.locked():
         return {"ok": False, "error": "Not restarted: a restart is already under way."}
     async with _restart_lock:
-        # This hub a restart's replacement whose old hub is still stopping
-        # its CLIs: the next replacement waits only for this one to exit,
-        # and would start its own on sessions that hub still runs.
-        await _the_old_hub_gone()
-        child, env = _replacement_launch(port, base)
-        return await _restart_in_place(child, env, port, kwargs,
-                                       again=lambda: _replacement_launch(port, base))
+        # Every lobby is told that one is under way -- why Restart is
+        # refused meanwhile -- and then, if it is called off, why
+        # (_restart_called_off); one that goes through reloads every tab
+        # (_leave_for_the_replacement), and is left under way until then.
+        before = _restart_notice
+        starting = _new_restart_notice("starting", _RESTART_STARTING)
+        await _tell_lobbies_of_restart()
+        answer: dict[str, Any] | None = None
+        try:
+            # This hub a restart's replacement whose old hub is still
+            # stopping its CLIs: the next replacement waits only for this
+            # one to exit, and would start its own on sessions that hub
+            # still runs.
+            await _the_old_hub_gone()
+            child, env = _replacement_launch(port, base)
+            answer = await _restart_in_place(child, env, port, kwargs,
+                                             again=lambda: _replacement_launch(port, base))
+        finally:
+            # Neither called off nor going -- refused, or raised: what every
+            # lobby is told is what it was.
+            if _restart_notice is starting and not (answer or {}).get("ok"):
+                _restart_notice = before
+        if not answer.get("ok"):
+            await _tell_lobbies_of_restart()
+        return answer
 
 
 @_route("get", "/api/status")
@@ -8964,6 +8994,12 @@ async def _handle_lobby_message(ws: WebSocket, msg: dict[str, Any]) -> bool:
         await _lift_halt_from_lobby(ws, msg.get("id"))
         return True
 
+    # Sent only for a notice the hub gave (session_list's ``restart``): an
+    # older hub sends none, and would answer the type in the chat.
+    if msg_type == "dismiss_restart_notice":
+        await _dismiss_restart_notice(msg.get("id"))
+        return True
+
     if msg_type == "attach":
         rt = _runtime_by_rid(msg.get("rid"))
         if rt is None:
@@ -11487,7 +11523,7 @@ def _let_go_of_completion_port(sock: _socket.socket) -> None:
 # Anything else -- the replacement exits, says it cannot, or neither says
 # nor proves it in time -- calls the restart off: the old hub stops the
 # replacement by its pid, accepts again if it had stopped (_accept_again),
-# and tells the tab that asked why.
+# and tells the tab that asked why, and every lobby (_restart_notice).
 
 #: Seconds a ⟳ Restart's replacement has to say it is ready, the old hub
 #: serving meanwhile: it starts as any hub does, imports and all, on a
@@ -11506,6 +11542,24 @@ _TAKEOVER_GO_WAIT = 60.0
 _OLD_HUB_EXIT_WAIT = 120.0
 #: One restart at a time: a second, asked while one is under way, is refused.
 _restart_lock = asyncio.Lock()
+#: What every lobby is told of this hub's last ⟳ Restart, until a lobby
+#: dismisses it (_dismiss_restart_notice): None, or a dict -- ``id``, its
+#: own, which the dismissal names; ``state``, "starting" while one is under
+#: way (api_restart), "called_off" once one has been (_restart_called_off),
+#: or "restarted" in the replacement one made (lifespan); ``at``, when, in
+#: epoch seconds; ``message`` and ``detail``, what it says.  In memory: the
+#: hub that serves on is the one that knows, and a replacement knows nothing
+#: of its old hub's.  Lobbies read it through _restart_notice_payload.
+_restart_notice: dict[str, Any] | None = None
+_restart_notice_ids = itertools.count(1)
+#: The longest a notice's message, or its detail, may be: it rides every
+#: session_list, which every lobby is sent every two seconds.
+_RESTART_NOTICE_CHARS = 1000
+#: Seconds a replacement's lobbies say it is the new server: the old hub's
+#: tabs, reloaded onto it, see it; a lobby opened later has no need to.
+_RESTARTED_NOTICE_SECS = 60.0
+#: What every lobby says while a restart is under way.
+_RESTART_STARTING = "Starting the new server… this one serves until it is ready."
 #: The old hub's leaving (_leave_for_the_replacement), kept from the
 #: garbage collector while it runs.
 _leaving: set[asyncio.Task] = set()
@@ -11516,6 +11570,59 @@ _handing_over_to: "_Replacement | None" = None
 #: Set once this hub exits at the user's word: a restart is refused, or
 #: called off without accepting again.
 _exiting = False
+
+
+def _new_restart_notice(state: str, message: str, detail: str = "") -> dict[str, Any]:
+    """Make the notice every lobby is told (_restart_notice) one of *state*,
+    saying *message* and *detail*, cut to _RESTART_NOTICE_CHARS each; the
+    notice before it, if any, goes.  Returns it."""
+    global _restart_notice
+
+    def bounded(text: str) -> str:
+        if len(text) <= _RESTART_NOTICE_CHARS:
+            return text
+        return text[:_RESTART_NOTICE_CHARS - 1] + "…"
+
+    _restart_notice = {"id": next(_restart_notice_ids), "state": state,
+                       "at": time.time(), "message": bounded(message),
+                       "detail": bounded(detail)}
+    return _restart_notice
+
+
+def _restart_notice_payload() -> dict[str, Any] | None:
+    """The restart's notice as every lobby is sent it (session_list's
+    ``restart``): _restart_notice, with ``when``, its time of day by the
+    hub's clock, worded as it is sent so that a notice of yesterday says
+    so; None for none, and for a replacement's "restarted" once
+    _RESTARTED_NOTICE_SECS have passed."""
+    notice = _restart_notice
+    if notice is None:
+        return None
+    if (notice["state"] == "restarted"
+            and time.time() - notice["at"] > _RESTARTED_NOTICE_SECS):
+        return None
+    return dict(notice, when=fmt_reset_time(int(notice["at"])))
+
+
+async def _tell_lobbies_of_restart() -> None:
+    """Show every lobby the restart's notice now, rather than at the next
+    tick; a failure to is logged, and the restart goes on."""
+    try:
+        await _push_session_list()
+    except Exception:
+        log.exception("could not tell the lobbies of the restart")
+
+
+async def _dismiss_restart_notice(notice_id: Any) -> None:
+    """A lobby's Dismiss of the restart's notice *notice_id*: gone, for
+    every lobby -- unless a newer one has replaced it, which stays to be
+    dismissed in turn, or it is one under way, which ends by itself."""
+    global _restart_notice
+    notice = _restart_notice
+    if notice is None or notice["id"] != notice_id or notice["state"] == "starting":
+        return
+    _restart_notice = None
+    await _tell_lobbies_of_restart()
 
 
 def _stop_the_restart_with_the_hub() -> None:
@@ -11859,8 +11966,10 @@ def _restart_called_off(port: int, why: str, *, trouble: str | None = None,
                         started: bool = False) -> dict[str, Any]:
     """The answer for the tab that asked for a ⟳ Restart called off for
     *why* -- *trouble*: why this hub then could not accept on *port* again
-    -- and the log's record of it.  *started*: the replacement got as far
-    as starting, whose own record of why it stopped is in the log files."""
+    -- the log's record of it, and the notice every lobby is told
+    (_restart_notice), which the answer carries as lobbies are sent it
+    (``restart``).  *started*: the replacement got as far as starting,
+    whose own record of why it stopped is in the log files."""
     if trouble:
         error = (f"Restart called off: {why}. And this server could not accept on "
                  f"port {port} again: {trouble}. It goes on running, its open tabs "
@@ -11874,6 +11983,8 @@ def _restart_called_off(port: int, why: str, *, trouble: str | None = None,
         logs = " and ".join(str(p) for p in (getattr(config, "log_file", None),
                                              LAUNCH_ERROR_LOG) if p)
         answer["detail"] = f"What the new server said of it is in {logs}."
+    _new_restart_notice("called_off", error, answer.get("detail", ""))
+    answer["restart"] = _restart_notice_payload()
     return answer
 
 

@@ -2135,10 +2135,12 @@ html, body {
    and next to the Restart button, which is the entire remedy.  Warning-
    coloured rather than error-coloured: nothing is broken, but what you are
    looking at may not be what is on disk. */
-/* The warning bands above the session lists: stale code, and each halt. */
+/* The warning bands above the session lists: stale code, each halt, the
+   hub's connection, and the hub's last restart. */
 .lobby-stale,
 .lobby-halt,
-.lobby-conn {
+.lobby-conn,
+.lobby-restart-notice {
   margin: 0 0 14px;
   padding: 10px 14px;
   border: 1px solid var(--system-warning, #e0af68);
@@ -2160,16 +2162,35 @@ html, body {
   word-break: break-word;
 }
 
-/* A halt in force, with its Lift button (lobby.js, _renderHalts), and the
-   hub's connection while it is down, with Retry or Reload (showConnection). */
+/* A halt in force, with its Lift button (lobby.js, _renderHalts), the
+   hub's connection while it is down, with Retry or Reload (showConnection),
+   and its last restart, with Dismiss (_reflectRestart). */
 .lobby-halt,
-.lobby-conn {
+.lobby-conn,
+.lobby-restart-notice {
   display: flex;
   align-items: flex-start;
   gap: 12px;
 }
 .lobby-halt-text,
-.lobby-conn-text { flex: 1 1 auto; min-width: 0; }
+.lobby-conn-text,
+.lobby-restart-notice-text { flex: 1 1 auto; min-width: 0; }
+/* It can name log files by their whole paths. */
+.lobby-restart-notice-text { word-break: break-word; }
+/* Amber, as a warning, for a restart called off; the accent for one under
+   way, and in the new server for a moment after one. */
+.lobby-restart-notice[data-state="starting"],
+.lobby-restart-notice[data-state="restarted"] {
+  border-color: var(--accent, #7aa2f7);
+  background: rgba(122, 162, 247, 0.08);
+}
+.lobby-restart-notice-when {
+  margin-right: 8px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.lobby-restart-notice-when:empty { display: none; }
 .lobby-halt-reason {
   display: block;
   margin-top: 4px;
@@ -2177,7 +2198,8 @@ html, body {
   word-break: break-word;
 }
 .lobby-halt-lift,
-.lobby-conn-act {
+.lobby-conn-act,
+.lobby-restart-notice-dismiss {
   flex: 0 0 auto;
   font-family: var(--font-mono);
   font-size: 12px;
@@ -2193,7 +2215,8 @@ html, body {
 }
 /* Dark on the amber: white on it is about 1.9:1. */
 .lobby-halt-lift:hover:not(:disabled),
-.lobby-conn-act:hover {
+.lobby-conn-act:hover,
+.lobby-restart-notice-dismiss:hover {
   background: var(--system-warning, #e0af68);
   color: var(--bg, #1a1a2e);
 }

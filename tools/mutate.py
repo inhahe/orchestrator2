@@ -74,8 +74,15 @@ Targets:
              while the replacement started, or failed in any way; a hub
              shut down meanwhile takes the replacement with it; the
              replacement starts no CLI, and restores no queue, before
-             the old hub has gone; the lobby says a restart called off
-             in its notice bar, and an answer lost as such
+             the old hub has gone, and tells its lobbies it is new; the
+             lobby says a restart called off in its notice bar, and an
+             answer lost as such
+  restart-   server.py x tests/test_restart_notice.py; lobby.js x
+   notice/   tests/lobby_restart_notice.test.js
+   notice-   every lobby is told of the hub's last restart, pushed when
+   lobby     it changes and in every list after: one under way, which
+             keeps Restart from a second; one called off, and why, till
+             a lobby dismisses it for all; nothing from a hub of before
   busy-port/ server.py, config.py x tests/test_busy_port.py    (pytest)
    busy-     a launch whose port is busy joins the user's hub there,
    port-     refuses to start (external access, --trust-tailscale,
@@ -14700,11 +14707,11 @@ RESTART_HANDOVER_MUTATIONS = [
      "                 \"--browser-picker\", \"--take-over\",\n",
      "                 \"--browser-picker\",\n"),
     ("a replacement restarts with its own old hub still there",
-     "        await _the_old_hub_gone()\n        child, env = _replacement_launch(port, base)\n",
-     "        child, env = _replacement_launch(port, base)\n"),
+     "            await _the_old_hub_gone()\n            child, env = _replacement_launch(port, base)\n",
+     "            child, env = _replacement_launch(port, base)\n"),
     ("a restart asks the hub afresh no more",
-     "                                       again=lambda: _replacement_launch(port, base))\n",
-     "                                       again=lambda: (child, env))\n"),
+     "                                             again=lambda: _replacement_launch(port, base))\n",
+     "                                             again=lambda: (child, env))\n"),
     ("what a restart starts its replacement with is made from the environment as it is then",
      "        getattr(config, \"config_dir\", None) if config is not None else None, base=base)\n",
      "        getattr(config, \"config_dir\", None) if config is not None else None)\n"),
@@ -14970,6 +14977,9 @@ RESTART_HANDOVER_MUTATIONS = [
     ("a replacement handed a control channel takes the port as a replacement of before",
      "    if config.wait_port and handed_to_me and \"control\" in handed_to_me:\n",
      "    if False:\n"),
+    ("a replacement's lobbies are not told it is the new server",
+     "        _new_restart_notice(\"restarted\", \"Restarted: this is the new server.\")\n",
+     ""),
 ]
 
 # A restart's replacement is started with --take-over, which code of
@@ -14992,17 +15002,17 @@ RESTART_HANDOVER_BRIDGE_MUTATIONS = [
 # tests/lobby_restart.test.js.
 RESTART_LOBBY_MUTATIONS = [
     ("a restart called off is alerted, not said in the notice bar",
-     "      _say(why + detail);\n",
-     "      window.alert(why + detail);\n"),
+     "        _say(why + detail);\n",
+     "        window.alert(why + detail);\n"),
     ("a restart called off is said as a lost session's notice, renaming the tab",
-     "      _say(why + detail);\n",
-     "      showNotice(why + detail);\n"),
+     "        _say(why + detail);\n",
+     "        showNotice(why + detail);\n"),
     ("the hub's own reason is not said",
-     "      const why = (data && typeof data.error === 'string' && data.error)\n",
-     "      const why = (false)\n"),
+     "        const why = (data && typeof data.error === 'string' && data.error)\n",
+     "        const why = (false)\n"),
     ("nothing is said while the new server starts",
-     "    _say('Starting the new server\\u2026 this one serves until it is ready.');\n",
-     ""),
+     "    _say(_restartNotice === undefined ? RESTART_STARTING : '');\n",
+     "    _say('');\n"),
     ("a restart request lost reads as done (the old hub answers the reload poll)",
      "      // suspended the tab -- while it serves on: neither done nor called off.\n"
      "      _restartNotKnown();\n",
@@ -15012,8 +15022,134 @@ RESTART_LOBBY_MUTATIONS = [
      "    if (GATEWAY_GAVE_UP.includes(resp.status)) {\n",
      "    if (false) {\n"),
     ("a restart whose answer never came leaves its buttons disabled",
-     "         + 'server goes on, and its log says why.');\n    _restartButtonsBack();\n",
-     "         + 'server goes on, and its log says why.');\n"),
+     "                                         : 'server goes on, and says why here.'));\n"
+     "    _restartButtonsBack();\n",
+     "                                         : 'server goes on, and says why here.'));\n"),
+]
+
+# Every lobby says what the hub says of its last restart (session_list's
+# `restart`): one under way, keeping Restart disabled; one called off, and
+# why, until a lobby dismisses it for all; and nothing from a hub of before.
+# tests/lobby_restart_notice.test.js.
+RESTART_NOTICE_LOBBY_MUTATIONS = [
+    ("the hub's notice is never read",
+     "    _restartNotice = _restartNoticeFrom(msg.restart);\n    _reflectRestart();\n",
+     ""),
+    ("a restart called off is shown without where the new server's own record is",
+     "               [shown.message, shown.detail].filter(",
+     "               [shown.message].filter("),
+    ("a notice says nothing of when",
+     "               typeof shown.when === 'string' ? shown.when : '');\n",
+     "               '');\n"),
+    ("one under way offers Dismiss",
+     "        shown.state === 'starting' || shown.id == null;\n",
+     "        shown.id == null;\n"),
+    ("one under way leaves Restart enabled in the lobbies that did not ask",
+     "      const busy = _restartAsked || underWay;\n",
+     "      const busy = _restartAsked;\n"),
+    ("Restart says it is restarting once nothing is",
+     "      _setText(elRestart, busy ? 'Restarting\\u2026' : '\\u21bb Restart server');\n",
+     "      _setText(elRestart, 'Restarting\\u2026');\n"),
+    ("Dismiss does not tell the hub, so the other lobbies keep it",
+     "    App.send({ type: 'dismiss_restart_notice', id: notice.id });\n",
+     ""),
+    ("Dismiss leaves the band up until the hub's next list",
+     "    App.send({ type: 'dismiss_restart_notice', id: notice.id });\n"
+     "    _restartNotice = null;\n",
+     "    App.send({ type: 'dismiss_restart_notice', id: notice.id });\n"),
+    ("the band is made afresh by every list, losing a click on it",
+     "      if (!box) {\n        box = _bannerBox('lobby-restart-notice', 'lobby-restart-notice');\n",
+     "      if (box) { box.remove(); box = null; }\n"
+     "      if (!box) {\n        box = _bannerBox('lobby-restart-notice', 'lobby-restart-notice');\n"),
+    ("the tab that asked says a restart called off twice, in its notice bar too",
+     "        _restartNotice = told;\n",
+     "        _restartNotice = told;\n        _say(data.error);\n"),
+    ("the tab that asked ignores the notice its answer carries",
+     "      const told = data ? _restartNoticeFrom(data.restart) : null;\n",
+     "      const told = null;\n"),
+    ("the tab that asked shows nothing while its answer is awaited",
+     "    const shown = _restartAsked && notice !== undefined && !underWay\n",
+     "    const shown = false && notice !== undefined && !underWay\n"),
+    ("a hub of before is given a band it will never end, while the answer is awaited",
+     "    const shown = _restartAsked && notice !== undefined && !underWay\n",
+     "    const shown = _restartAsked && !underWay\n"),
+    ("the tab that asked says one under way in its notice bar too",
+     "    _say(_restartNotice === undefined ? RESTART_STARTING : '');\n",
+     "    _say(RESTART_STARTING);\n"),
+    ("a hub of before that took over is shown the notice of the hub before it",
+     "    if (notice === undefined) return undefined;\n",
+     "    if (notice === undefined) return _restartNotice;\n"),
+    ("a notice the page cannot read is drawn",
+     "    return notice && typeof notice === 'object' && typeof notice.message === 'string'\n",
+     "    return notice && typeof notice === 'object'\n"),
+    ("an answer lost sends the user to the log, though every lobby will say why",
+     "         + (_restartNotice === undefined ? 'server goes on, and its log says why.'\n",
+     "         + (true ? 'server goes on, and its log says why.'\n"),
+]
+
+# The hub keeps its last restart's notice, and tells every lobby: pushed
+# when it changes, and in every session_list a lobby is sent after.
+# tests/test_restart_notice.py.
+RESTART_NOTICE_MUTATIONS = [
+    ("a restart under way is not pushed, the lobbies learning it at the next tick",
+     "        starting = _new_restart_notice(\"starting\", _RESTART_STARTING)\n"
+     "        await _tell_lobbies_of_restart()\n",
+     "        starting = _new_restart_notice(\"starting\", _RESTART_STARTING)\n"),
+    ("a restart under way is no notice at all",
+     "        starting = _new_restart_notice(\"starting\", _RESTART_STARTING)\n",
+     "        starting = _restart_notice\n"),
+    ("a restart called off is not pushed, the lobbies learning it at the next tick",
+     "        if not answer.get(\"ok\"):\n            await _tell_lobbies_of_restart()\n",
+     ""),
+    ("a restart called off keeps no notice",
+     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"))\n",
+     ""),
+    ("a restart called off keeps no detail",
+     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"))\n",
+     "    _new_restart_notice(\"called_off\", error)\n"),
+    ("the answer carries no notice for the tab that asked",
+     "    answer[\"restart\"] = _restart_notice_payload()\n",
+     ""),
+    ("the quick list a landing tab is painted with carries no notice",
+     "            \"running\": running,\n            \"restart\": _restart_notice_payload(),\n",
+     "            \"running\": running,\n"),
+    ("the full list carries no notice",
+     "        \"running\": running,\n        \"restart\": _restart_notice_payload(),\n"
+     "        \"recent\": recent,\n",
+     "        \"running\": running,\n        \"recent\": recent,\n"),
+    ("a dismissal is not heard",
+     "    if msg_type == \"dismiss_restart_notice\":\n",
+     "    if False:\n"),
+    ("a dismissal clears a notice newer than the one dismissed",
+     "    if notice is None or notice[\"id\"] != notice_id or notice[\"state\"] == \"starting\":\n",
+     "    if notice is None or notice[\"state\"] == \"starting\":\n"),
+    ("one under way can be dismissed",
+     "    if notice is None or notice[\"id\"] != notice_id or notice[\"state\"] == \"starting\":\n",
+     "    if notice is None or notice[\"id\"] != notice_id:\n"),
+    ("a dismissal is not pushed, the other lobbies keeping it until the next tick",
+     "    _restart_notice = None\n    await _tell_lobbies_of_restart()\n",
+     "    _restart_notice = None\n"),
+    ("a restart refused, or one that raised, is left under way in every lobby, "
+     "its Restart disabled for good",
+     "            if _restart_notice is starting and not (answer or {}).get(\"ok\"):\n"
+     "                _restart_notice = before\n",
+     "            if _restart_notice is starting and not (answer or {}).get(\"ok\"):\n"
+     "                pass\n"),
+    ("a restart that goes through is said no longer under way before the tabs reload",
+     "            if _restart_notice is starting and not (answer or {}).get(\"ok\"):\n",
+     "            if _restart_notice is starting:\n"),
+    ("a notice is not cut, however long",
+     "        if len(text) <= _RESTART_NOTICE_CHARS:\n",
+     "        if True:\n"),
+    ("a replacement says it is new for ever",
+     "            and time.time() - notice[\"at\"] > _RESTARTED_NOTICE_SECS):\n",
+     "            and False):\n"),
+    ("a restart called off is forgotten as soon as \"restarted\" is",
+     "    if (notice[\"state\"] == \"restarted\"\n",
+     "    if (True\n"),
+    ("a notice says nothing of when",
+     "    return dict(notice, when=fmt_reset_time(int(notice[\"at\"])))\n",
+     "    return dict(notice)\n"),
 ]
 
 HOSTNAMES_APP_MUTATIONS = [
@@ -16790,6 +16926,10 @@ TARGETS = {
                                 RESTART_HANDOVER_BRIDGE_MUTATIONS, "pytest"),
     "restart-lobby": ("static/lobby.js", "tests/lobby_restart.test.js",
                       RESTART_LOBBY_MUTATIONS, "node"),
+    "restart-notice": ("server.py", "tests/test_restart_notice.py",
+                       RESTART_NOTICE_MUTATIONS, "pytest"),
+    "restart-notice-lobby": ("static/lobby.js", "tests/lobby_restart_notice.test.js",
+                             RESTART_NOTICE_LOBBY_MUTATIONS, "node"),
     "busy-port": ("server.py", "tests/test_busy_port.py", BUSY_PORT_MUTATIONS, "pytest"),
     "busy-port-config": ("config.py", "tests/test_busy_port.py",
                          BUSY_PORT_CONFIG_MUTATIONS, "pytest"),

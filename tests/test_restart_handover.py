@@ -165,6 +165,24 @@ def _restart(tmp_path, how="hand over"):
 # The old hub's side: api_restart
 # ---------------------------------------------------------------------------
 
+@pytest.fixture(autouse=True)
+def _no_restart_notice(monkeypatch):
+    """The notice every lobby is told of the last restart
+    (tests/test_restart_notice.py), which a restart called off here sets:
+    none before each test, and none left for the next."""
+    monkeypatch.setattr(server, "_restart_notice", None)
+
+
+def _as_said(answer):
+    """*answer* less the notice every lobby is told of it (``restart``),
+    which says what its ``error`` says."""
+    answer = dict(answer)
+    notice = answer.pop("restart", None)
+    if notice is not None:
+        assert notice["state"] == "called_off" and notice["message"] == answer["error"]
+    return answer
+
+
 def _restart_hub(monkeypatch, popen):
     """Run api_restart in a made-up hub, its replacement started by *popen*."""
     from state import State
@@ -232,7 +250,7 @@ def test_a_replacement_that_cannot_be_started_with_the_sockets_is_not_started(
     caplog.set_level(logging.WARNING, logger="orchestrator2")
     answer = _restart_hub(monkeypatch, popen)
     assert [handed["sockets"] for handed in started] == [[listening.fileno()]]
-    assert answer == {"ok": False, "error": (
+    assert _as_said(answer) == {"ok": False, "error": (
         f"Restart called off: the new server could not be started ({why}). This server "
         "goes on serving port 8420.")}
     assert "unguarded" not in caplog.text
@@ -260,7 +278,7 @@ def test_a_child_whose_sockets_were_refused_is_not_told_it_has_them(monkeypatch,
 def test_a_hub_with_no_sockets_to_hand_over_starts_no_replacement(monkeypatch):
     monkeypatch.setattr(server, "_listening", ())
     answer = _restart_hub(monkeypatch, lambda args, **kw: pytest.fail("started"))
-    assert answer == {"ok": False, "error": (
+    assert _as_said(answer) == {"ok": False, "error": (
         "Restart called off: the new server could not be started (no listening socket "
         "to hand over). This server goes on serving port 8420.")}
 
@@ -656,7 +674,7 @@ def test_a_restart_whose_hub_changed_while_the_new_server_started_is_called_off(
     stops accepting -- and the new server's own record says nothing of it."""
     answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}),
                                again=lambda: (["new", "--resume", "made-up-id"], {}))
-    assert answer == {"ok": False, "error": (
+    assert _as_said(answer) == {"ok": False, "error": (
         "Restart called off: what the new server was started to take over changed while "
         "it started -- this server's own session, the name or labels it goes by, or a "
         "session's API key -- so restart again. This server goes on serving port 8431.")}
@@ -1221,6 +1239,9 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
             assert isinstance(gone, asyncio.Event) and not gone.is_set()
             assert order == ["bridge", "take"], order
             assert watched == [(asyncio.get_running_loop(), server._the_old_hub_left)]
+            # Its lobbies -- the old hub's tabs, reloaded -- say it is new.
+            told = server._restart_notice_payload()
+            assert told["state"] == "restarted", told
             await asyncio.sleep(0.05)
             assert order == ["bridge", "take"], "restored with the old hub still there"
             watched[0][1]()                     # the old hub has gone

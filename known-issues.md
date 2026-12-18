@@ -1,5 +1,27 @@
 # Known issues / tech debt — orchestrator2
 
+## The reason a restart was called off reached only the tab whose request got the answer — FIXED: every lobby is told, the user's choice (2026-12-18)
+
+A tab whose request to `/api/restart` was lost (its connection dropped, a
+phone suspended it, a proxy gave up) said it could not tell how the
+restart went, and reloaded if the new server took over (every tab is told
+`server_restart`). But when the restart was called off, why was said only
+in the answer that never reached it, and in the hub's log; and no other
+tab -- a second user, the same user on a phone -- knew one was under way,
+nor why a second was refused.
+
+Now the hub keeps its last restart's notice in memory and every
+`session_list` carries it (`restart`): pushed to every lobby when it
+changes, and so in the first list of any lobby that opens or reconnects
+after. One under way says so, with its time, and keeps Restart disabled
+in every lobby; one called off says why until a lobby dismisses it, which
+clears it for all of them, or the next restart replaces it; and the new
+server's lobbies say for a minute that it is the new one. The tab that
+asked shows what every lobby is told rather than a notice of its own. A
+page against a hub of before shows none of it, as before. design.md §9,
+"A restart never changes the port", *Every lobby is told*;
+`tests/test_restart_notice.py`, `tests/lobby_restart_notice.test.js`.
+
 ## The restart's hand-over, reviewed again: eight more holes, and a fallback gone — FIXED (2026-12-18)
 
 Found by an Opus `max` review of the hand-over (`e0d2174..d6364fe`),
@@ -120,18 +142,6 @@ accepted on it is open -- checked on Windows 11, it does not (design.md
 §9); the two-process tests now hold such a connection. design.md §9, "A
 restart never changes the port"; `tests/test_restart_handover.py`,
 `tests/lobby_restart.test.js`.
-
-## The reason a restart was called off reaches only the tab whose request got the answer — OPEN, needs a decision (2026-12-18)
-
-A tab whose request to `/api/restart` was lost (its connection dropped, a
-phone suspended it, a proxy gave up) now says it cannot tell how the
-restart went, and reloads if the new server takes over (every tab is told
-`server_restart`). But when the restart is called off, why is said only
-in the answer that never reached it, and in the hub's log. **Fix:** the
-hub keeps its last restart's outcome and puts it in what every lobby is
-sent (`session_list`), or broadcasts a `restart_called_off` that lobbies
-show in their notice bar -- a new message and state, so it is the
-user's call.
 
 ## A launch waiting for its hub never took the port when it was let go — FIXED (2026-12-18)
 

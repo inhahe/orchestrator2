@@ -56,6 +56,14 @@ const Lobby = (() => {
   // on any link.
   let _linkToken = '';
 
+  // What the hub says of its last ⟳ Restart, for every lobby: session_list's
+  // `restart` (server._restart_notice_payload), or a restart's answer.  Null
+  // when it says nothing; undefined from a hub that predates it, of whose
+  // restarts only the tab that asked hears, in its notice bar.
+  let _restartNotice = undefined;
+  // True while this tab's own POST /api/restart awaits its answer.
+  let _restartAsked = false;
+
   // *url*, one of the links above, with the token the hub gave.
   function _withLink(url) {
     return _linkToken ? url + '&link=' + encodeURIComponent(_linkToken) : url;
@@ -464,7 +472,10 @@ const Lobby = (() => {
    *  changes), resumes the primary session, and reloads this tab once the
    *  new server is serving.  This server serves until the new one is ready
    *  -- which can take a while -- and the hub answers only then: restarting,
-   *  or called off, saying why, this server going on. */
+   *  or called off, saying why, this server going on.  A hub that tells
+   *  every lobby of its restarts (_restartNotice) is left to say both, in
+   *  the restart's band; of one before, this tab says them itself, in its
+   *  notice bar. */
   async function _restartServer() {
     const n = (elRunning && elRunning.children.length) || 0;
     const extra = n > 1
@@ -472,9 +483,10 @@ const Lobby = (() => {
       : '';
     if (!window.confirm('Restart the server?\n\nThis kills the process and starts '
         + 'a fresh one (loading any code changes). Any in-flight turn is lost.' + extra)) return;
-    if (elRestart) { elRestart.disabled = true; elRestart.textContent = 'Restarting\u2026'; }
+    _restartAsked = true;
     if (elShutdown) elShutdown.disabled = true;
-    _say('Starting the new server\u2026 this one serves until it is ready.');
+    _say(_restartNotice === undefined ? RESTART_STARTING : '');
+    _reflectRestart();
     let resp;
     try {
       resp = await fetch('/api/restart', { method: 'POST' });
@@ -497,15 +509,21 @@ const Lobby = (() => {
     // and a hub that stayed up answers the poll at once, which reads as done.
     if (!resp.ok || !data || data.ok !== true) {
       // Called off -- the new server never proved it serves this port --
-      // refused, or never reached; this server goes on.  Said where the
-      // hub's other notices go.  The hub's own error is a sentence that
-      // says so; anything else did not get that far.
-      const detail = data && data.detail
-        ? ' ' + (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail))
-        : '';
-      const why = (data && typeof data.error === 'string' && data.error)
-        || ('Restart failed: ' + (resp.ok ? 'unknown error' : 'HTTP ' + resp.status) + '.');
-      _say(why + detail);
+      // refused, or never reached; this server goes on.  Called off, the
+      // answer carries what every lobby is told, this one at once.
+      const told = data ? _restartNoticeFrom(data.restart) : null;
+      if (told) {
+        _restartNotice = told;
+      } else {
+        // Said where the hub's other notices go.  The hub's own error is a
+        // sentence that says so; anything else did not get that far.
+        const detail = data && data.detail
+          ? ' ' + (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail))
+          : '';
+        const why = (data && typeof data.error === 'string' && data.error)
+          || ('Restart failed: ' + (resp.ok ? 'unknown error' : 'HTTP ' + resp.status) + '.');
+        _say(why + detail);
+      }
       _restartButtonsBack();
       return;
     }
@@ -519,17 +537,87 @@ const Lobby = (() => {
   /** The restart's answer never came: say so, rather than take it for one
    *  that went through (the old hub, serving on, would answer the reload
    *  poll at once) or failed.  One that goes through tells every tab, this
-   *  one too (server_restart), which then reloads onto the new server. */
+   *  one too (server_restart), which then reloads onto the new server; one
+   *  called off, a hub that tells every lobby says why in the restart's
+   *  band, and one of before in its log alone. */
   function _restartNotKnown() {
     _say('No answer came from the restart, so this tab cannot tell how it went. '
          + 'If the new server takes over, this tab reloads onto it; if not, this '
-         + 'server goes on, and its log says why.');
+         + (_restartNotice === undefined ? 'server goes on, and its log says why.'
+                                         : 'server goes on, and says why here.'));
     _restartButtonsBack();
   }
 
   function _restartButtonsBack() {
-    if (elRestart) { elRestart.disabled = false; elRestart.textContent = '\u21bb Restart server'; }
+    _restartAsked = false;
     if (elShutdown) elShutdown.disabled = false;
+    _reflectRestart();
+  }
+
+  /** What every lobby says while a restart is under way: the hub's own
+   *  words for it (server._RESTART_STARTING). */
+  const RESTART_STARTING = 'Starting the new server\u2026 this one serves until it is ready.';
+
+  /** *notice*, from the hub, as _restartNotice holds it: undefined for none
+   *  given (a hub of before), null for nothing to say or one it cannot read. */
+  function _restartNoticeFrom(notice) {
+    if (notice === undefined) return undefined;
+    return notice && typeof notice === 'object' && typeof notice.message === 'string'
+      ? notice : null;
+  }
+
+  // The restart's band, above the session lists, and the Restart button, as
+  // the hub's notice and this tab's own request say.  One under way is
+  // shown, and keeps the button disabled: the hub's in every lobby, as a
+  // second would be refused; this tab's own here at once, when asked of a
+  // hub that will say it.  The band is updated in place: a button replaced
+  // between mousedown and mouseup loses the click.
+  function _reflectRestart() {
+    const notice = _restartNotice;
+    const underWay = !!notice && notice.state === 'starting';
+    const shown = _restartAsked && notice !== undefined && !underWay
+      ? { state: 'starting', message: RESTART_STARTING } : notice;
+    let box = document.getElementById('lobby-restart-notice');
+    if (!shown) {
+      if (box) box.remove();
+    } else {
+      if (!box) {
+        box = _bannerBox('lobby-restart-notice', 'lobby-restart-notice');
+        box.setAttribute('role', 'status');
+        box.innerHTML = '<span class="lobby-restart-notice-text">'
+          + '<span class="lobby-restart-notice-when"></span>'
+          + '<span class="lobby-restart-notice-msg"></span></span>'
+          + '<button type="button" class="lobby-restart-notice-dismiss">Dismiss</button>';
+        box.querySelector('.lobby-restart-notice-dismiss')
+          .addEventListener('click', () => _dismissRestartNotice(box._notice));
+      }
+      box._notice = shown;
+      box.dataset.state = String(shown.state || '');
+      _setText(box.querySelector('.lobby-restart-notice-when'),
+               typeof shown.when === 'string' ? shown.when : '');
+      _setText(box.querySelector('.lobby-restart-notice-msg'),
+               [shown.message, shown.detail].filter((t) => typeof t === 'string' && t)
+                 .join(' '));
+      // One under way ends by itself, and one the hub did not number cannot
+      // be named to it.
+      box.querySelector('.lobby-restart-notice-dismiss').hidden =
+        shown.state === 'starting' || shown.id == null;
+    }
+    if (elRestart) {
+      const busy = _restartAsked || underWay;
+      elRestart.disabled = busy;
+      _setText(elRestart, busy ? 'Restarting\u2026' : '\u21bb Restart server');
+    }
+  }
+
+  // Dismiss: the hub forgets *notice*, so that every lobby drops it -- this
+  // one at once.  The hub keeps a newer one it has given since, which the
+  // next session_list shows.
+  function _dismissRestartNotice(notice) {
+    if (!notice || notice.id == null) return;
+    App.send({ type: 'dismiss_restart_notice', id: notice.id });
+    _restartNotice = null;
+    _reflectRestart();
   }
 
   /** Put *text* in the notice bar, for what this tab itself is doing: unlike
@@ -660,6 +748,8 @@ const Lobby = (() => {
     // placeholder.
     _renderStale(msg.stale);
     _renderHalts(msg.halts);
+    _restartNotice = _restartNoticeFrom(msg.restart);
+    _reflectRestart();
     _renderMobileHint();
     _renderRunning(msg.running || []);
     if (msg.recent_pending) {
