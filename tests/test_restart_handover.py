@@ -498,15 +498,19 @@ def test_two_restarts_called_off_in_a_row_each_accept_again(monkeypatch):
     current.close()
 
 
-def _in_place(monkeypatch, replacement, *, proves=True):
+def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None):
     """Run _restart_in_place with a made-up replacement: *replacement*(its
     _Control, events) speaks for it on a real control channel, in a thread,
-    and its launch proof answers if *proves*.  What the hub did goes in
+    and its launch proof answers if *proves* -- or as *asking*(port, key)
+    answers, if given -- and *during*(), if given, awaited a moment after
+    the restart starts.  What the hub did goes in
     events, in order -- "stopped (let go)" or "stopped (kept)", "go" as it
     says it, "accepting again", "killed", "leaving" -- and what the
     replacement records.  (The answer, the events.)"""
     import threading
     events = []
+    monkeypatch.setattr(server, "_exiting", False)
+    monkeypatch.setattr(server, "_handing_over_to", None)
     proc = _Proc()
     proc.kill = lambda: (events.append("killed"), setattr(proc, "rc", -9))
 
@@ -536,13 +540,17 @@ def _in_place(monkeypatch, replacement, *, proves=True):
     monkeypatch.setattr(server, "_stop_accepting", stop_accepting)
     monkeypatch.setattr(server, "_accept_again", accept_again)
     monkeypatch.setattr(server, "_leave_for_the_replacement", leave)
-    monkeypatch.setattr(server, "_detached_child_serving",
-                        lambda port, key: "localhost" if proves and "go" in events else None)
+    monkeypatch.setattr(server, "_detached_child_serving", asking or (
+        lambda port, key: "localhost" if proves and "go" in events else None))
     monkeypatch.setattr(server, "_RESTART_SERVE_WAIT", 1.0)
     monkeypatch.setattr(server, "_RESTART_READY_WAIT", 5.0)
 
     async def go():
-        answer = await server._restart_in_place(["new"], {}, 8431, {})
+        restart = asyncio.create_task(server._restart_in_place(["new"], {}, 8431, {}))
+        if during is not None:
+            await asyncio.sleep(0.2)
+            await during()
+        answer = await restart
         await asyncio.sleep(0.05)               # the leaving, started
         return answer
 
@@ -604,6 +612,73 @@ def test_a_replacement_that_cannot_take_the_port_says_why_and_the_hub_accepts_ag
                                "on serving port 8431.")
     assert [e for e in events if e != "killed"] == [
         "stopped (let go)", "go", "accepting again"], events
+
+
+def test_a_hand_over_that_fails_unforeseen_is_called_off_like_any_other(monkeypatch, caplog):
+    """Not one of the ways it is called off -- something nobody foresaw,
+    after the hub stopped accepting: the replacement is stopped and the
+    hub accepts again, rather than neither leave nor accept."""
+    def broken(port, key):
+        raise RuntimeError("made up: nobody foresaw this")
+
+    caplog.set_level(logging.ERROR, logger="orchestrator2")
+    answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}),
+                               asking=broken)
+    assert answer["error"] == (
+        "Restart called off: the hand-over failed (RuntimeError('made up: nobody foresaw "
+        "this')). This server goes on serving port 8431."), answer
+    assert events == ["stopped (kept)", "go", "killed", "accepting again"], events
+    assert "restart: the hand-over failed" in caplog.text
+
+
+@pytest.mark.parametrize("when", ["starting", "told go"])
+@pytest.mark.parametrize("how", ["Shut down server", "auto-shutdown", "Ctrl+C"])
+def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypatch, how,
+                                                                        when):
+    """The replacement, still starting, would read the old hub's exit as a
+    crash and take the port: the hub the user shut down, back.  It is
+    stopped with the hub, there and then, and the restart called off
+    without accepting again -- had the hub stopped accepting already."""
+    exits, handled = [], []
+
+    async def quiet(*_a, **_k):
+        pass
+
+    monkeypatch.setattr(server.os, "_exit", exits.append)
+    monkeypatch.setattr(server, "runtimes", {})
+    monkeypatch.setattr(server, "_broadcast_shutdown", quiet)
+    monkeypatch.setattr(server, "_ws_clients", set())
+    monkeypatch.setattr(server, "_SHUTDOWN_GRACE_SECONDS", 0)
+
+    async def during():
+        rep = server._handing_over_to
+        if how == "Shut down server":
+            await server.api_shutdown()
+        elif how == "auto-shutdown":
+            await server._shutdown_after_grace()
+        else:
+            uvicorn_server = types.SimpleNamespace(
+                handle_exit=lambda sig, frame: handled.append(sig))
+            server._stop_the_restart_on_exit_signal(uvicorn_server)
+            uvicorn_server.handle_exit(2, None)
+        assert rep is not None and rep.proc.poll() is not None, "the replacement was left"
+
+    said = () if when == "starting" else ({"ready": "handed"},)
+    answer, events = _in_place(monkeypatch, _says_then_waits(*said), proves=False,
+                               during=during)
+    assert answer == {"ok": False, "error": "Restart called off: this server is shutting down."}
+    assert events == ([] if when == "starting" else ["stopped (kept)", "go"]) + ["killed"], \
+        events
+    assert handled == ([2] if how == "Ctrl+C" else []), "uvicorn was not told"
+    assert server._handing_over_to is None
+
+
+def test_a_restart_asked_of_a_hub_shutting_down_is_refused(monkeypatch):
+    """Its replacement would outlive it, and take the port as from a crash."""
+    monkeypatch.setattr(server, "_exiting", True)
+    monkeypatch.setattr(server, "_start_handing_over", lambda *a, **k: pytest.fail("started"))
+    assert asyncio.run(server._restart_in_place(["new"], {}, 8431, {})) == {
+        "ok": False, "error": "Not restarted: this server is shutting down."}
 
 
 def test_the_old_hub_leaves_telling_its_tabs_and_keeping_its_loops(monkeypatch):
@@ -1216,17 +1291,26 @@ def test_the_replacement_serves_what_it_was_handed(monkeypatch, six):
     monkeypatch.setattr(server, "build_app", lambda: object())
     served = []
 
+    signalled = []
+    monkeypatch.setattr(server, "_exiting", False)
+
     class Server:
         def __init__(self, cfg):
             pass
 
+        def handle_exit(self, sig, frame):
+            signalled.append(sig)
+
         def run(self, sockets):
             served.append(sockets)
+            self.handle_exit(2, None)           # Ctrl+C, as uvicorn's handler is called
             raise _Bound()
 
     monkeypatch.setattr(uvicorn, "Server", Server)
     with pytest.raises(_Bound):
         server.main()
+    # A restart under way would go with the hub (_stop_the_restart_on_exit_signal).
+    assert signalled == [2] and server._exiting
     assert taken == [({"sockets": [1]}, 8299)]
     assert server.HANDED_SOCKETS_ENV not in os.environ
     assert bound6 == ([] if six else [8299])

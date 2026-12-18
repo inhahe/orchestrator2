@@ -6046,6 +6046,7 @@ async def api_shutdown() -> dict[str, Any]:
     server is going down, then hard-exits.
     """
     log.info("shutdown requested via /api/shutdown (%d runtimes)", len(runtimes))
+    _stop_the_restart_with_the_hub()
     try:
         await _broadcast_shutdown("Server shut down from the lobby.")
     except Exception:
@@ -7537,6 +7538,7 @@ async def _shutdown_after_grace() -> None:
             "no browser tabs connected for %ds — shutting down",
             _SHUTDOWN_GRACE_SECONDS,
         )
+        _stop_the_restart_with_the_hub()
         # Let every runtime's bridge clean up, then hard-exit.  os._exit
         # avoids blocking on uvicorn's graceful-shutdown timeout.
         for rt in list(runtimes.values()):
@@ -11403,6 +11405,42 @@ _restart_lock = asyncio.Lock()
 #: The old hub's leaving (_leave_for_the_replacement), kept from the
 #: garbage collector while it runs.
 _leaving: set[asyncio.Task] = set()
+#: The replacement a ⟳ Restart is handing the port to, until it serves or
+#: the restart is called off: stopped with this hub should it exit at the
+#: user's word meanwhile (_stop_the_restart_with_the_hub).
+_handing_over_to: "_Replacement | None" = None
+#: Set once this hub exits at the user's word: a restart is refused, or
+#: called off without accepting again.
+_exiting = False
+
+
+def _stop_the_restart_with_the_hub() -> None:
+    """This hub exits at the user's word -- Shut down server, auto-shutdown,
+    Ctrl+C or a stop signal: a ⟳ Restart under way goes with it.  Its
+    replacement is stopped by its pid, as it would otherwise take the port
+    as from a hub that crashed (_TakeOver.take), and be the hub the user
+    shut down, back; and the restart is called off without accepting again
+    (_restart_in_place).  Safe in a signal handler."""
+    global _exiting
+    _exiting = True
+    rep = _handing_over_to
+    if rep is not None and rep.proc.poll() is None:
+        with contextlib.suppress(OSError):
+            rep.proc.kill()
+
+
+def _stop_the_restart_on_exit_signal(server: Any) -> None:
+    """Have uvicorn *server*'s handler of an exit signal (Ctrl+C, a stop
+    signal) first stop a ⟳ Restart under way (_stop_the_restart_with_the_hub):
+    uvicorn's shutdown waits for the restart's request, which would let the
+    hand-over finish, or, forced, ends the old hub before it says go."""
+    handle_exit = server.handle_exit
+
+    def handle(sig: int, frame: Any) -> None:
+        _stop_the_restart_with_the_hub()
+        handle_exit(sig, frame)
+
+    server.handle_exit = handle
 
 
 class _Control:
@@ -11755,6 +11793,9 @@ async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
     *args*, its environment *env* and Popen's other arguments *popen*:
     start it, handed this hub's port, and hand the port over (the protocol
     above), or call the restart off.  The answer for the tab that asked."""
+    global _handing_over_to
+    if _exiting:
+        return {"ok": False, "error": "Not restarted: this server is shutting down."}
     key = secrets.token_bytes(_SECRET_BYTES)
     env[LAUNCH_KEY_ENV] = key.hex()     # what it proves it holds once it serves
     mine, theirs = _socket.socketpair()
@@ -11768,18 +11809,28 @@ async def _restart_in_place(args: list[str], env: dict[str, str], port: int,
         return _restart_called_off(port, f"the new server could not be started ({exc})")
     finally:
         theirs.close()                  # the replacement's own, if it started
-    rep = _Replacement(proc, _Control(mine))
+    rep = _handing_over_to = _Replacement(proc, _Control(mine))
     stopped = None
     try:
         how = await rep.ready(_RESTART_READY_WAIT)
         stopped = _stop_accepting(let_go=how == "bind")
         rep.go()
         await rep.serves(port, key, _RESTART_SERVE_WAIT)
-    except _CalledOff as off:
+    except Exception as exc:
+        # Whatever stops the hand-over calls it off: this hub neither
+        # leaving nor accepting would leave nobody to accept on the port.
+        if not isinstance(exc, _CalledOff):
+            log.exception("restart: the hand-over failed")
+        why = str(exc) if isinstance(exc, _CalledOff) else f"the hand-over failed ({exc!r})"
         await rep.stop()
         rep.control.close()
+        if _exiting:
+            log.info("restart: called off, as this hub is shutting down")
+            return {"ok": False, "error": "Restart called off: this server is shutting down."}
         trouble = await _accept_again(stopped, port) if stopped is not None else None
-        return _restart_called_off(port, str(off), trouble=trouble, started=True)
+        return _restart_called_off(port, why, trouble=trouble, started=True)
+    finally:
+        _handing_over_to = None
     log.info("restart: the replacement (pid %s) serves port %s; this hub leaves",
              proc.pid, port)
     task = asyncio.create_task(_leave_for_the_replacement(), name="restart-leave")
@@ -12825,6 +12876,7 @@ def _serve_with_uvicorn(serving: list[_socket.socket], port: int,
             uvicorn_log.addHandler(handler)
     logging.getLogger("uvicorn.access").addFilter(_hide_passwords)
     server = uvicorn.Server(uvi_config)
+    _stop_the_restart_on_exit_signal(server)
     # What a ⟳ Restart stops accepting on, and accepts on again if it is
     # called off (_stop_accepting, _accept_again).
     _uvicorn_server = server
