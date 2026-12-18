@@ -78,6 +78,20 @@ def _no_external_access_settings(monkeypatch):
         monkeypatch.delenv(var, raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_hub_built_before(monkeypatch):
+    """What build_app keeps and hands commands.py -- the policy, the
+    middleware, /sign-out-all's hook -- is the test's that built it: left
+    for the next, a test would sign out, or report on, another test's hub."""
+    import commands
+    monkeypatch.setattr(commands, "hub_external_access", None)
+    monkeypatch.setattr(commands, "sign_everyone_out", None)
+    server = sys.modules.get("server")
+    if server is not None:
+        monkeypatch.setattr(server, "_external_auth", None)
+        monkeypatch.setattr(server, "_auth_middleware", None)
+
+
 _SUITE_ACCOUNT = os.environ.get("CLAUDE_CONFIG_DIR")
 
 

@@ -6985,7 +6985,11 @@ own, with a warning that a restart will sign browsers out. The key is never
 logged. `_write_secret` writes a temporary file with `O_EXCL` and mode 0600,
 then `os.link`s it into place, which fails rather than replaces if another
 hub of the account made one meanwhile (the loser takes the winner's key), or
-`os.replace`s it for a replacement: a reader finds a whole file or none. On
+`os.replace`s it for a replacement: a reader finds a whole file or none.
+Where hard links are not to be had (FAT, exFAT, some network shares) it is
+made in place with `O_EXCL` instead (`_write_new`; review), where a hub
+reading between the making and the writing finds it empty and replaces it,
+signing out the other's browsers at its next start. On
 POSIX a key file others can read or change is made 0600 again, with a warning
 (`_keep_to_owner`); on Windows the file is in the user's profile, which other
 users cannot read, and its ACL is not checked. A `--detach` child and a
@@ -6998,10 +7002,13 @@ password's hash, so a new password signs every browser out; under a key
 nobody else has, the cookie says nothing of the password. It is compared in
 constant time (`_secret_matches`). It carries no time and no device: the
 server keeps no list of sign-ins, and every browser gets the same value. Its
-name is `orch2_signin_<port>`, the port of the local address the request
-reached (`scope["server"]`), because browsers keep cookies by host: two hubs
-reached at one host (8420 and 8421, or two behind one proxy) would overwrite
-each other's under one name. Attributes:
+name is `orch2_signin_<port>`, because browsers keep cookies by host: two
+hubs reached at one host would overwrite each other's under one name. The
+port is the one the browser asked for, its `Host`'s, which a forwarded port
+or a tunnel keeps (two machines' hubs, both on 8420, reached as
+`home:8420` and `home:8421`, or through `ssh -L 9001` and `9002`; review),
+else, for a `Host` with none (a proxy's default port), the one the hub
+listens on (`scope["server"]`; `cookie_name`). Attributes:
 
 - `Max-Age` of 400 days, the most Chrome keeps one, and **renewed** on every
   HTTP request it signs in, so a browser in use never reaches the end of it.
@@ -7031,7 +7038,17 @@ device signs in once more after the upgrade.
 **Sign out everywhere: `/sign-out-all`** (`commands._cmd_sign_out_all`,
 through `commands.sign_everyone_out`, which `build_app` sets, for the reason
 `hub_external_access` is handed over). `_sign_everyone_out` makes a new key,
-puts it in the running middleware (`replace_signin_key`) and in the file. If
+puts it in the running middleware (`replace_signin_key`) and in the file, and
+closes the sockets browsers signed in to open (review: a lost phone's open
+tab kept its socket, admitted before, for as long as it stayed open). The
+middleware marks such a socket in its ASGI scope (`SIGNED_IN_SCOPE_KEY`), when
+a cookie or the password let it in; `_close_signed_in_sockets` closes those of
+`_ws_clients` with `WS_CLOSE_SIGN_IN`, so the page says to sign in again, and
+the socket's handler tears it down as any other. A LAN socket, which signed in
+to nothing, stays. What the hub cannot reach is a browser that remembers the
+password itself -- Basic credentials, kept until the browser closes, or a
+saved password -- which signs straight back in on its next page load; the
+command says so, and that only a new password locks such a device out. If
 the file cannot be written, the running hub has signed everyone out and says
 that the old key comes back at the next start. Another hub of the account
 keeps the old key in memory until it restarts; it says so. Deleting the file

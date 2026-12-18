@@ -654,6 +654,8 @@ EXTAUTH_MUTATIONS = [
      "                if cookie_ok:\n"
      "                    if scope[\"type\"] == \"http\":\n"
      "                        send = self._send_with_cookie(scope, headers, send)\n"
+     "                    else:\n"
+     "                        scope[SIGNED_IN_SCOPE_KEY] = True\n"
      "                    await self.app(scope, receive, send)\n"
      "                    return\n",
      ""),
@@ -13223,7 +13225,7 @@ SIGNIN_SERVER_MUTATIONS = [
      '    except ImportError as exc:\n'
      '        log.warning("%s: could not keep it in %s (%s); this run uses one of its "\n'),
     ("the old cookie is left in the browser, sent with every request",
-     '            if scope["type"] == "http" and _has_cookie(cookies, _OLD_AUTH_COOKIE):\n',
+     '            if scope["type"] == "http" and _cookie_values(cookies, _OLD_AUTH_COOKIE):\n',
      "            if False:\n"),
     ("one cookie name for every hub at a host",
      '        return f"{_SIGNIN_COOKIE}_{port}" if isinstance(port, int) else _SIGNIN_COOKIE\n',
@@ -13257,6 +13259,34 @@ SIGNIN_SERVER_MUTATIONS = [
     ("/sign-out-all signs out the running hub's browsers only until it restarts",
      "        _write_secret(path, key, replace=True)\n",
      "        pass\n"),
+    ("/sign-out-all leaves signed-in sockets open",
+     "    closed = _close_signed_in_sockets()\n",
+     "    closed = 0\n"),
+    ("/sign-out-all closes every socket, the LAN's too",
+     "    signed_in = [ws for ws in _ws_clients if ws.scope.get(SIGNED_IN_SCOPE_KEY)]\n",
+     "    signed_in = list(_ws_clients)\n"),
+    ("a socket a cookie let in is not marked as signed in",
+     "                    else:\n"
+     "                        scope[SIGNED_IN_SCOPE_KEY] = True\n"
+     "                    await self.app(scope, receive, send)\n",
+     "                    await self.app(scope, receive, send)\n"),
+    ("a socket the password let in is not marked as signed in",
+     "                else:\n"
+     "                    scope[SIGNED_IN_SCOPE_KEY] = True\n"
+     "        await self.app(scope, receive, send)\n",
+     "        await self.app(scope, receive, send)\n"),
+    ("/sign-out-all does not say a browser that remembers the password is back in",
+     '    remembers = (" A browser that still remembers the password (until it is "\n',
+     '    remembers = ("" and " A browser that still remembers the password (until it is "\n'),
+    ("the cookie is named for the port the hub listens on, not the browser's",
+     '                    port = urlsplit("//" + value.decode("latin-1")).port\n',
+     "                    port = None\n"),
+    ("a file system without hard links never keeps a key",
+     "            try:\n"
+     "                _write_new(path, data)\n"
+     "            except FileExistsError:\n"
+     "                return False\n",
+     "            raise\n"),
     ("/sign-out-all changes the file, not the running hub",
      "    key = secrets.token_bytes(_SECRET_BYTES)\n    mw.replace_signin_key(key)\n",
      "    key = secrets.token_bytes(_SECRET_BYTES)\n"),

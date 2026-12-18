@@ -401,14 +401,19 @@ account's hubs have a key of their own; `--detach` and ⟳ Restart use the same
 one, so they sign nobody out.
 
 To **sign every device out** — a lost phone, a borrowed computer — run
-`/sign-out-all` in any session: the hub makes a new key, and every browser
-signs in again with the password. Changing the password does the same at the
+`/sign-out-all` in any session: the hub makes a new key and closes the
+connections signed-in browsers have open, and every browser signs in again
+with the password. A browser that still remembers the password itself signs
+straight back in, though: browsers keep it until they are closed, or for
+good if you let them save it. To lock out a device that may still have it,
+**change the password**. Changing the password signs everyone out at the
 next start, and so does deleting the key file before one. Another hub on the
 same account takes the new key when it next starts. The cookie is `HttpOnly`
 (scripts on the page can't read it) and `SameSite=Lax` (another site's page
 can't send it), and `Secure` when the browser reaches the hub over HTTPS
 through a proxy that says so (`X-Forwarded-Proto` or `Forwarded`). Its name
-carries the hub's port, so hubs reached at one address keep apart.
+carries the port the browser asked for, so hubs reached at one address, on
+different ports, keep apart.
 
 Until December 2026 the cookie was a plain hash of the password, which
 someone who copied it could have cracked for the password itself. Those
@@ -797,7 +802,7 @@ Type these in the input box. Commands starting with `/` are processed by the orc
 | `/login [force\|console]` | Show sign-in status, or launch the Claude login flow. Automatically re-authenticates when the last turn failed with a 401; `/login force` re-authenticates even when it thinks you're already signed in (use this if you hit auth errors but it insists you're logged in). `/login console` signs the session's account in to an Anthropic Console account instead, billed per token to an API key the Claude CLI creates for it; see [Using an Anthropic API key](#using-an-anthropic-api-key). After you finish signing in the browser, it confirms the signed-in account by email and updates the status bar's **account** field, then prompts you to `/connect`. |
 | `/logout` | Sign the active account out |
 | `/apikey [off]` | Say whether this session has an API key of its own: the `ANTHROPIC_API_KEY` of the launch that opened it. `/apikey off` drops the key and reconnects the session on its account's own login. A key is never typed here; see [Using an Anthropic API key](#using-an-anthropic-api-key). |
-| `/sign-out-all` | Sign out every browser that signed in to the hub with its external password (a lost phone, a borrowed computer): each signs in again with the password. Devices on your LAN need no password and are not affected. See [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan) |
+| `/sign-out-all` | Sign out every browser that signed in to the hub with its external password (a lost phone, a borrowed computer), closing the connections they have open: each signs in again with the password. A browser that still remembers the password signs straight back in; to lock a device out for sure, change the password. Devices on your LAN need no password and are not affected. See [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan) |
 | `/connect` | Reconnect. If the browser↔server WebSocket has dropped (e.g. server restart), revives it client-side even after auto-reconnect has given up; if the socket is alive, reconnects the SDK bridge. Prompts typed while disconnected are queued and sent once reconnected. |
 | `/resume [id\|title]` | Resume a session from any tab: an id anywhere on this machine, a title in this directory first and then in every directory and account (several sharing it are listed, to pick one by id). In the hub's own session, a session on its account switches in place; otherwise it opens beside, as the session list does, or goes to it if it is open. Without an argument, open the session picker |
 | `/quit`, `/exit`, `/q` | Graceful exit |

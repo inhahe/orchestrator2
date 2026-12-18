@@ -1,18 +1,15 @@
 """The sign-in cookie: an HMAC under a key the hub's account keeps in a file.
 
-Until 2026-12-17 the cookie a browser got for the external password was
-``sha256("orch2-auth:" + password)``: unsalted, never expiring, valid across
-restarts, and -- the hub serving plain HTTP -- one copy of it off the network
-could be cracked offline, outside the throttle, for the password itself.
-
-Now it is an HMAC, under a random key of 32 bytes kept in
-``<account>/orchestrator2/sign-in-key``, of the password's hash.  It tells
-nothing of the password to whoever copies it.  Changing the password signs
-every device out, and so does replacing the key (``/sign-out-all``, or
-deleting the file before a start).  A restart, a ``--detach`` child and a
-⟳ Restart's replacement read the same file, so none of them signs anyone
+It is an HMAC, under a random key of 32 bytes kept in
+``<account>/orchestrator2/sign-in-key``, of the password's hash, so it tells
+nothing of the password to whoever copies it, and cannot be cracked for it.
+Changing the password signs every device out, and so does replacing the key
+(``/sign-out-all``, which also closes the sockets signed-in browsers hold,
+or deleting the file before a start).  A restart, a ``--detach`` child and
+a ⟳ Restart's replacement read the same file, so none of them signs anyone
 out; a hub of another account has a key of its own.  A cookie of the old
-kind is refused, and deleted from the browser that sends it.
+kind, a plain SHA-256 of the password, is refused, and deleted from the
+browser that sends it.
 
 All passwords here are made up.
 """
@@ -182,6 +179,20 @@ def test_a_cookie_is_its_hubs_alone():
     assert not _lets_in(mw, cookie, port=8421)
 
 
+def test_a_cookie_is_named_for_the_port_the_browser_asked_for():
+    """Two hubs on two machines, both listening on 8420, reached at one host
+    through forwarded ports or tunnels (ssh -L 9001, 9002): the port that
+    tells them apart is the one in the browser's Host."""
+    mw = _ExternalAuthMiddleware(_inner_app, password=PW, signin_key=b"\3" * 32)
+    for host, name in ((b"localhost:9001", "orch2_signin_9001="),
+                       (b"hub.example", "orch2_signin_8420="),     # no port: the hub's
+                       (b"h:notaport", "orch2_signin_8420=")):
+        status, headers, _ = _request(mw, headers=_basic(PW) + [(b"host", host)])
+        (cookie,) = _set_cookies(headers)
+        assert cookie.startswith(name), (host, cookie)
+        assert _lets_in(mw, cookie.split(";")[0], port=8420) is (name.endswith("8420="))
+
+
 # ---------------------------------------------------------------------------
 # The key's file
 # ---------------------------------------------------------------------------
@@ -229,6 +240,22 @@ def test_a_key_made_meanwhile_is_not_overwritten(acct):
     assert server._write_secret(session.signin_key_path(), b"\x09" * 32,
                                 replace=False) is False
     assert server._signin_key() == key
+
+
+def test_a_file_system_without_hard_links_keeps_the_key_too(acct, monkeypatch):
+    """FAT, exFAT, some network shares: os.link fails there, and the key
+    must still be kept, or every restart signs everyone out."""
+    def no_links(src, dst):
+        raise OSError(1, "Incorrect function")
+
+    monkeypatch.setattr(server.os, "link", no_links)
+    key = server._signin_key()
+    assert server._read_secret(session.signin_key_path()) == key
+    assert [p.name for p in session.signin_key_path().parent.iterdir()] == [
+        "sign-in-key"], "a temporary file was left behind"
+    assert server._signin_key() == key
+    assert server._write_secret(session.signin_key_path(), b"\x09" * 32,
+                                replace=False) is False
 
 
 def test_a_key_that_cannot_be_kept_lasts_the_run(acct, caplog):
@@ -386,6 +413,64 @@ def test_sign_out_all_signs_every_device_out(acct, monkeypatch):
     assert session.signin_key_path().read_bytes() != before
     assert not _lets_in(_mw(), cookie), "the next start took it again"
     assert _lets_in(app, _signed_in(app)), "nobody can sign in again"
+    # And it says what it cannot do: a browser that remembers the password.
+    assert "change the password" in said, said
+
+
+def _socket_scope(mw, headers=(), ip="8.8.8.8", query=b""):
+    """The scope of a socket *mw* let in, as its handler sees it; None if it
+    was refused."""
+    seen = {}
+
+    async def app(s, receive, send):
+        seen["scope"] = s
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(_message):
+        pass
+
+    mw.app = app
+    asyncio.run(mw({"type": "websocket", "path": "/ws", "client": (ip, 5),
+                    "server": ("192.168.1.10", 8420), "headers": list(headers),
+                    "query_string": query, "scheme": "ws"}, receive, send))
+    return seen.get("scope")
+
+
+class _Socket:
+    """A socket of the hub's, as _ws_clients holds one."""
+
+    def __init__(self, scope):
+        self.scope = scope
+        self.closed = None
+
+    async def close(self, code=1000, reason=""):
+        self.closed = (code, reason)
+
+
+def test_sign_out_all_closes_the_sockets_signed_in_browsers_hold(acct, monkeypatch):
+    """A lost phone's open tab keeps the socket it was admitted on when it
+    signed in, until something closes it: /sign-out-all does, telling the
+    page to sign in again.  A LAN socket, which signed in to nothing, stays."""
+    app = _hub(monkeypatch)
+    by_cookie = _Socket(_socket_scope(app, _with(_signed_in(app))))
+    by_password = _Socket(_socket_scope(app, query=b"password=" + PW.encode()))
+    lan = _Socket(_socket_scope(app, ip="192.168.1.5"))
+    assert by_cookie.scope and by_password.scope and lan.scope
+    monkeypatch.setattr(server, "_ws_clients", {by_cookie, by_password, lan})
+
+    async def run():
+        said = _sign_out_all()
+        await asyncio.sleep(0)              # the closes it scheduled
+        return said
+
+    said = asyncio.run(run())
+    for signed_in in (by_cookie, by_password):
+        assert signed_in.closed == (server.WS_CLOSE_SIGN_IN,
+                                    "Signed out: sign in again with the password.")
+    assert lan.closed is None
+    assert "closed the 2 connection(s)" in said, said
 
 
 def test_sign_out_all_says_when_there_is_nothing_to_sign_out(acct, monkeypatch):
