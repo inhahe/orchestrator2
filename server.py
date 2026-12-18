@@ -6297,7 +6297,6 @@ async def api_restart() -> dict[str, Any]:
                              "without --external-access on."}
 
     base = dict(os.environ)
-    child, env = _replacement_launch(port, base)
 
     # Give the replacement its OWN visible console rather than running it
     # headless.  Two reasons, both learned the hard way:
@@ -6328,6 +6327,11 @@ async def api_restart() -> dict[str, Any]:
     if _restart_lock.locked():
         return {"ok": False, "error": "Not restarted: a restart is already under way."}
     async with _restart_lock:
+        # This hub a restart's replacement whose old hub is still stopping
+        # its CLIs: the next replacement waits only for this one to exit,
+        # and would start its own on sessions that hub still runs.
+        await _the_old_hub_gone()
+        child, env = _replacement_launch(port, base)
         return await _restart_in_place(child, env, port, kwargs,
                                        again=lambda: _replacement_launch(port, base))
 

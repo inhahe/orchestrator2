@@ -292,6 +292,38 @@ def test_a_second_restart_asked_while_one_is_under_way_is_refused(monkeypatch, l
     assert second == {"ok": False, "error": "Not restarted: a restart is already under way."}
 
 
+def test_a_replacement_restarts_only_once_its_own_old_hub_has_gone(monkeypatch):
+    """Restarted again while the hub before it still stops its CLIs: the
+    next replacement would wait only for this one to exit, and start its
+    CLIs on sessions that hub still runs.  The restart waits for it, then
+    goes ahead as any does."""
+    from state import State
+    started = []
+
+    async def restart(args, env, port, popen, *, again):
+        started.append(args)
+        return {"ok": True}
+
+    monkeypatch.setattr(server, "_restart_in_place", restart)
+    monkeypatch.setattr(sys, "argv", ["server.py"])
+    monkeypatch.setattr(server, "config", parse_args([]))
+    st = State()
+    st.session_id = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "_picker_mode", False)
+
+    async def go():
+        gone = asyncio.Event()
+        monkeypatch.setattr(server, "_previous_hub_gone", gone)
+        asked = asyncio.create_task(server.api_restart())
+        await asyncio.sleep(0.1)
+        assert started == [], "started with the hub before still there"
+        gone.set()
+        return await asyncio.wait_for(asked, 5)
+
+    assert asyncio.run(go()) == {"ok": True} and len(started) == 1
+
+
 class _Proc:
     """A replacement, made up: running until killed."""
 

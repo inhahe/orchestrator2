@@ -7280,6 +7280,11 @@ Whatever else is raised in the hand-over calls it off the same way,
 logged: no trigger is known, but the old hub neither accepting nor
 leaving would leave nobody to accept on the port (Fable review). A
 second restart asked while one is under way is refused (`_restart_lock`).
+One asked of a replacement whose own old hub has not yet gone waits for
+it (`_the_old_hub_gone`, in `api_restart`, before the launch is made),
+then goes ahead: the next replacement waits only for the hub that started
+it (`handed["from"]`), and would start its CLIs on sessions the hub
+before that still runs (Opus review).
 
 *The tab that asked* gets the answer only at the end, which can be two
 minutes away and more; a request lost before then -- a connection
