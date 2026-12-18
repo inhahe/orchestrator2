@@ -176,7 +176,9 @@ character outside it -- a session title in another script in the note
 `_settle_launch_resume` prints, a `--config-dir` in the "starting on" line,
 an em dash under cp932 -- raised `UnicodeEncodeError` and ended the child
 before it served. Its stderr already escapes such characters. Now `main`
-gives the child's stdout `errors="backslashreplace"` too. design.md §10a;
+gives the child's stdout `errors="backslashreplace"` too -- and, since the
+Opus review of that fix, every launch's: one whose stdout is redirected to
+a file or a pipe died the same way. design.md §10a;
 `tests/test_detach_identity.py`; mutation target `detach-identity`.
 
 ## On Linux a program could bind beside a hub's port until the hub listened — FIXED (2026-12-18)

@@ -8327,7 +8327,9 @@ traceback that follows it) and in the code page's encoding, so a character
 the code page lacks -- a session's title in another script, a
 `--config-dir` -- is written escaped (`errors="backslashreplace"`, as
 stderr does) rather than raised (Opus review: it ended the child before it
-served). Once the
+served). Every launch's stdout escapes so, not only the child's (`main`,
+first thing): any launch's written to a file, a pipe or the null device is
+in the code page's encoding too (Opus review of that fix). Once the
 port answers, which the splash pre-server makes happen right after the
 pre-flight, the parent has gone and nothing reads the file. So the child, told the file's
 path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the

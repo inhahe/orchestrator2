@@ -11663,17 +11663,20 @@ def main() -> None:
         _launch_key = bytes.fromhex(os.environ.pop(LAUNCH_KEY_ENV, "") or "") or None
     handed_over = _handed_sockets_in_env()
 
-    # A --detach child's stdout and stderr share the file its parent relays
-    # if it dies starting.  Block-buffered, stdout would land after the
-    # traceback that ended it, so a notice would read as coming after it.
-    # A file's encoding is the code page's, which may lack a character the
-    # child prints -- a session's title, a --config-dir: escaped, as stderr
-    # escapes it, rather than end the child.
-    if os.environ.get(DETACH_OUTPUT_ENV):
-        try:
-            sys.stdout.reconfigure(line_buffering=True, errors="backslashreplace")
-        except (AttributeError, ValueError):
-            pass
+    # Written to a file, the null device or a pipe -- a --detach child's
+    # output, a launch's redirected -- stdout's encoding is the code page's
+    # (on Windows), which may lack a character printed (a session's title,
+    # a --config-dir): escaped, as stderr escapes it, rather than end the
+    # launch.  A --detach child's stdout and stderr share the file its
+    # parent relays if it dies starting: block-buffered, stdout would land
+    # after the traceback that ended it, so a notice would read as coming
+    # after it.
+    try:
+        sys.stdout.reconfigure(errors="backslashreplace")
+        if os.environ.get(DETACH_OUTPUT_ENV):
+            sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
 
     # Parse args early so we can get the port and store for startup().
     # Via _parse_args_or_report so a bad flag cannot fail silently under the
