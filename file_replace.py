@@ -1,4 +1,5 @@
-"""Putting a file written beside another into its place, as Windows allows.
+"""Putting a file written beside another into its place, and reading it back,
+as Windows allows.
 
 Every file the hub keeps whole -- a secret, a record, the queue, an index, a
 copied transcript -- is written to a temporary file beside it and renamed
@@ -9,6 +10,12 @@ written, another hub reading the record, a CLI reading a transcript.  The
 refusal passes once that process lets go, a moment later; ``os.replace``
 alone takes it for a failure, and the write is dropped, or the hub goes on
 with a secret of its own.  ``replace_retrying`` waits it out.
+
+Windows refuses the read too while the file is being renamed over, by
+another hub or a worker thread of this one, or while another process holds
+it without sharing it.  Read as nothing, a record is acted on as if there
+were none -- a schedule dropped, a table saved over with only what this
+hub knows.  ``open_retrying`` waits that out.
 """
 
 from __future__ import annotations
@@ -19,11 +26,14 @@ import os
 import stat
 import sys
 import time
+from typing import IO, Any, Callable, TypeVar
 
-#: How often, and how far apart, a refused rename is tried while another
-#: process holds the file open: about a second in all.
+#: How often, and how far apart, a refused rename or read is tried while
+#: another process holds the file open: about a second in all.
 _TRIES = 20
 _WAIT_S = 0.05
+
+_T = TypeVar("_T")
 
 
 def held_open(exc: OSError) -> bool:
@@ -66,20 +76,34 @@ def _on_event_loop() -> bool:
     return True
 
 
-def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
-    """Rename the file *src* over *dst*, as ``os.replace`` does, trying again
-    for about a second while Windows refuses because another process holds
-    one of them open (held_open).  On a thread that runs an event loop it
-    tries once, as ``os.replace`` does, since a wait would stall all the
-    loop serves: code there that wants the wait renames in a worker thread
+def _retrying(op: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
+    """``op(*args, **kwargs)`` -- a rename or an open of a file the hub
+    keeps whole -- tried again for about a second while Windows refuses
+    because another process holds the file open (held_open).  On a thread
+    that runs an event loop it tries once, since a wait would stall all the
+    loop serves: code there that wants the wait calls from a worker thread
     (``asyncio.to_thread``).  Raises what the last try raised -- any other
     refusal at once."""
     for _ in range(_TRIES - 1 if not _on_event_loop() else 0):
         try:
-            os.replace(src, dst)
-            return
+            return op(*args, **kwargs)
         except PermissionError as exc:
             if not held_open(exc):
                 raise
             time.sleep(_WAIT_S)
-    os.replace(src, dst)                # the last try: what it raises is raised
+    return op(*args, **kwargs)          # the last try: what it raises is raised
+
+
+def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
+    """Rename the file *src* over *dst*, as ``os.replace`` does, waiting out
+    another process holding one of them open (``_retrying``: about a
+    second, and only off an event loop)."""
+    _retrying(os.replace, src, dst)
+
+
+def open_retrying(file: str | os.PathLike, mode: str = "r", **kwargs: Any) -> IO[Any]:
+    """Open *file*, a file the hub keeps whole, as ``open(file, mode,
+    **kwargs)`` does, waiting out a refusal that passes: the file being
+    renamed over, or held by another process without sharing it
+    (``_retrying``: about a second, and only off an event loop)."""
+    return _retrying(open, file, mode, **kwargs)

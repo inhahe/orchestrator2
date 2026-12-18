@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import held_open, replace_retrying
+from file_replace import open_retrying, replace_retrying
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -1358,11 +1358,6 @@ def _saved_total(line: bytes, session_id: str) -> float | None:
 # would be lost with the hub.  So it is kept per session, in the session's
 # account, like its queued prompts.
 
-#: How often, and how far apart, a refused read of a session record is tried
-#: (a refused rename: replace_retrying).
-_COST_READ_TRIES = 5
-_COST_READ_WAIT_S = 0.05
-
 
 def _session_record_file(kind: str, session_id: str, config_dir: str | None) -> Path:
     """Where the hub keeps its *kind* record (``costs``, ``compaction``) of
@@ -1382,22 +1377,17 @@ def _load_session_record(kind: str, session_id: str,
     if nothing usable.
 
     A read refused while another writer replaces the file (Windows refuses
-    access to a file being renamed over) is tried again: read as nothing, the
-    record would be saved over with the figures of a session starting afresh.
-    Any other refusal is the file's for good (file_replace.held_open).
+    access to a file being renamed over) is tried again, off an event loop
+    (file_replace.open_retrying), where the hub reads these: read as nothing,
+    the record would be saved over with the figures of a session starting
+    afresh.
     """
     path = _session_record_file(kind, session_id, config_dir)
-    for attempt in range(_COST_READ_TRIES):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            break
-        except PermissionError as exc:
-            if attempt == _COST_READ_TRIES - 1 or not held_open(exc):
-                return None
-            time.sleep(_COST_READ_WAIT_S)
-        except (OSError, ValueError):
-            return None
+    try:
+        with open_retrying(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return None
     if not isinstance(data, dict) or data.get("session_id") != session_id:
         return None
     return data

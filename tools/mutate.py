@@ -93,10 +93,10 @@ Targets:
   file-      file_replace.py, session.py, record_store.py,
    replace/  copy_session.py, copy_session_tui.py x test_file_replace.py;
    session/  the repair tool x test_repair_session_jsonl.py
-   store/    a file kept whole is put in its place while Windows
-   copy/     refuses for a moment (another process holds it open):
-   picker/   tried again off the event loop, once on it, given up on,
-   repair    and a folder or read-only file in the way raised at once
+   store/    a file kept whole is put in its place, and read back,
+   copy/     while Windows refuses for a moment (another process holds
+   picker/   it open): tried again off the event loop, once on it,
+   repair    given up on, and a folder or read-only file raised at once
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -3550,8 +3550,8 @@ RECSTORE_MUTATIONS = [
      ""),
 
     ("one corrupt file costs every other session its schedule",
-     "            except (OSError, ValueError):\n                continue",
-     "            except OSError:\n                continue"),
+     "    except (OSError, ValueError):\n        return None\n",
+     "    except OSError:\n        return None\n"),
 
     ("clearing a record does nothing, leaving one that runs the same turn "
      "again on the next start",
@@ -9356,14 +9356,16 @@ COST_SESSION_MUTATIONS = [
      "        os.replace(tmp, path)\n"),
 
     ("a record being replaced is read as none, and saved over",
-     "        except PermissionError as exc:\n"
-     "            if attempt == _COST_READ_TRIES - 1 or not held_open(exc):\n"
-     "                return None\n"
-     "            time.sleep(_COST_READ_WAIT_S)\n",
-     ""),
-    ("a record refused for good is waited on, every load",
-     "            if attempt == _COST_READ_TRIES - 1 or not held_open(exc):\n",
-     "            if attempt == _COST_READ_TRIES - 1:\n"),
+     '        with open_retrying(path, "r", encoding="utf-8") as f:\n'
+     "            data = json.load(f)\n"
+     "    except (OSError, ValueError):\n"
+     "        return None\n"
+     '    if not isinstance(data, dict) or data.get("session_id") != session_id:\n',
+     '        with open(path, "r", encoding="utf-8") as f:\n'
+     "            data = json.load(f)\n"
+     "    except (OSError, ValueError):\n"
+     "        return None\n"
+     '    if not isinstance(data, dict) or data.get("session_id") != session_id:\n'),
 
     ("two writes at once share one temporary file",
      '    tmp = path.with_name(f"{path.name}.{uuid_mod.uuid4().hex}.tmp")\n',
@@ -14347,9 +14349,10 @@ DETACH_IDENTITY_MUTATIONS = [
      "    listening = [sock]\n"),
 ]
 
-# A file kept whole is put in its place while Windows refuses for a moment:
-# tried again off the event loop, once on it, and given up on in the end.
-# tests/test_file_replace.py, and test_repair_session_jsonl.py for the tool.
+# A file kept whole is put in its place, and read back, while Windows refuses
+# for a moment: tried again off the event loop, once on it, and given up on in
+# the end.  tests/test_file_replace.py, and test_repair_session_jsonl.py for
+# the tool.
 FILE_REPLACE_MUTATIONS = [
     ("a refusal is not tried again",
      "    for _ in range(_TRIES - 1 if not _on_event_loop() else 0):\n",
@@ -14395,8 +14398,14 @@ FILE_REPLACE_MUTATIONS = [
      "            time.sleep(_WAIT_S)\n",
      "            pass\n"),
     ("the last try's refusal is swallowed",
-     "    os.replace(src, dst)                # the last try: what it raises is raised\n",
-     "    try:\n        os.replace(src, dst)\n    except OSError:\n        pass\n"),
+     "    return op(*args, **kwargs)          # the last try: what it raises is raised\n",
+     "    try:\n        return op(*args, **kwargs)\n    except OSError:\n        return None\n"),
+    ("a refused rename is not tried again",
+     "    _retrying(os.replace, src, dst)\n",
+     "    os.replace(src, dst)\n"),
+    ("a refused read is not tried again",
+     "    return _retrying(open, file, mode, **kwargs)\n",
+     "    return open(file, mode, **kwargs)\n"),
 ]
 
 FILE_REPLACE_SESSION_MUTATIONS = [
@@ -14425,6 +14434,10 @@ FILE_REPLACE_STORE_MUTATIONS = [
     ("a record store's rename is not tried again",
      "            replace_retrying(tmp, path)\n",
      "            __import__(\"os\").replace(tmp, path)\n"),
+    ("a record store's read is not tried again, and a wakeup or a resume is "
+     "dropped",
+     '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
+     '        with open(path, "r", encoding="utf-8") as f:\n'),
 ]
 
 FILE_REPLACE_COPY_MUTATIONS = [

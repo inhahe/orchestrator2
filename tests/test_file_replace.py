@@ -1,9 +1,12 @@
-"""A file written beside another is put in its place while Windows refuses
-for a moment (file_replace.replace_retrying): tried again while another
-process holds it open, given up on when that does not pass, and never
-waited on where an event loop runs, which the wait would stall.
+"""A file written beside another is put in its place, and read back, while
+Windows refuses for a moment (file_replace.replace_retrying, open_retrying):
+tried again while another process holds it open, given up on when that does
+not pass, and never waited on where an event loop runs, which the wait would
+stall.
 
-Windows' refusals are made up: os.replace raises what Windows raises.
+Windows' refusals are made up -- os.replace and open() raise what Windows
+raises -- or, where it says so, made for real: the file held open without
+sharing.
 """
 
 from __future__ import annotations
@@ -21,7 +24,8 @@ import copy_session                                  # noqa: E402
 import file_replace                                  # noqa: E402
 import record_store                                  # noqa: E402
 import session                                       # noqa: E402
-from refusals import WINDOWS_ONLY, held_open_error, refuse_replace  # noqa: E402
+from refusals import (WINDOWS_ONLY, held_for_a_moment, held_open_error,  # noqa: E402
+                      refuse_open, refuse_replace)
 
 
 def _files(tmp_path):
@@ -158,6 +162,81 @@ def test_a_file_nobody_holds_is_put_in_place_at_once(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
+# Reading a file kept whole: file_replace.open_retrying
+# ---------------------------------------------------------------------------
+
+def _read(path):
+    with file_replace.open_retrying(path, "r", encoding="utf-8") as f:
+        return f.read()
+
+
+@WINDOWS_ONLY
+def test_a_file_held_open_for_a_moment_is_read(tmp_path, monkeypatch):
+    """For real: read once whoever held it lets go, not refused."""
+    _new, kept = _files(tmp_path)
+    with held_for_a_moment(monkeypatch, kept) as slept:
+        assert _read(kept) == "old"
+    assert slept == [file_replace._WAIT_S]
+
+
+@WINDOWS_ONLY
+def test_a_read_held_open_for_good_is_given_up_on(tmp_path, monkeypatch):
+    """After about a second, raising what Windows said."""
+    _new, kept = _files(tmp_path)
+    refused, slept = refuse_open(monkeypatch, 10 ** 6, suffix="kept")
+    with pytest.raises(PermissionError):
+        _read(kept)
+    assert len(refused) == file_replace._TRIES
+    assert sum(slept) == pytest.approx((file_replace._TRIES - 1) * file_replace._WAIT_S)
+
+
+@WINDOWS_ONLY
+def test_a_folder_is_not_waited_for_to_be_read(tmp_path, monkeypatch):
+    """For real: open() refuses a folder with the EACCES it says of a file
+    held open, but for good."""
+    slept = []
+    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    with pytest.raises(PermissionError):
+        _read(tmp_path)
+    assert slept == []
+
+
+@WINDOWS_ONLY
+def test_a_read_only_file_refused_is_not_waited_for(tmp_path, monkeypatch):
+    """A refusal naming a read-only file is taken for good, as for a
+    rename (file_replace.held_open)."""
+    import stat
+    _new, kept = _files(tmp_path)
+    os.chmod(kept, stat.S_IREAD)
+    try:
+        refused, slept = refuse_open(monkeypatch, 10 ** 6, suffix="kept")
+        with pytest.raises(PermissionError):
+            _read(kept)
+        assert len(refused) == 1 and slept == []
+    finally:
+        os.chmod(kept, stat.S_IWRITE | stat.S_IREAD)
+
+
+def test_a_read_refused_where_an_event_loop_runs_is_tried_once(tmp_path, monkeypatch):
+    """A wait there would stall every session on the hub."""
+    _new, kept = _files(tmp_path)
+    refused, slept = refuse_open(monkeypatch, 10 ** 6, suffix="kept")
+
+    async def on_the_loop():
+        with pytest.raises(PermissionError):
+            _read(kept)
+
+    asyncio.run(on_the_loop())
+    assert len(refused) == 1 and slept == []
+
+
+def test_a_file_nobody_holds_is_read_at_once(tmp_path, monkeypatch):
+    _new, kept = _files(tmp_path)
+    refused, slept = refuse_open(monkeypatch, 0, suffix="kept")
+    assert _read(kept) == "old" and slept == []
+
+
+# ---------------------------------------------------------------------------
 # Every file the hub keeps whole waits the refusal out
 # ---------------------------------------------------------------------------
 
@@ -267,3 +346,78 @@ def test_the_session_pickers_copy_waits_a_refusal_out(tmp_path, monkeypatch):
     assert len(refused) == 2
     assert f'"sessionId": "{new_id}"' in dest.read_text(encoding="utf-8")
     assert session._load_session_record("arrived", new_id, str(b))["stints"]
+
+
+# ---------------------------------------------------------------------------
+# Every file the hub keeps whole is read through a moment's refusal
+# ---------------------------------------------------------------------------
+
+def _session_record_read(tmp_path, monkeypatch):
+    session.save_session_cost(SID, {"key_spent": 2.5}, str(tmp_path))
+    return (session._session_record_file("costs", SID, str(tmp_path)),
+            lambda: (session.load_session_cost(SID, str(tmp_path)) or {}).get(
+                "key_spent") == 2.5)
+
+
+def _store(tmp_path):
+    """(a record store, the directory its record is kept for, that record's
+    file): a record saved."""
+    store = record_store.RecordStore(lambda: tmp_path / "records",
+                                     lambda rec: isinstance(rec, dict))
+    cwd = str(tmp_path / "project")
+    store.save(cwd, SID, {"x": 1})
+    return store, cwd, store.path_for(cwd, SID)
+
+
+def _record_store_load(tmp_path, monkeypatch):
+    store, cwd, path = _store(tmp_path)
+    return path, lambda: (store.load(cwd, SID) or {}).get("x") == 1
+
+
+def _record_store_records(tmp_path, monkeypatch):
+    store, _cwd, path = _store(tmp_path)
+    return path, lambda: [rec.get("x") for rec in store.records()] == [1]
+
+
+_READERS = {"a session record": _session_record_read,
+            "a record store's record": _record_store_load,
+            "a record store's records, every one": _record_store_records}
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("reader", list(_READERS))
+def test_every_file_the_hub_keeps_whole_is_read_through_a_refusal(tmp_path, monkeypatch,
+                                                                  reader):
+    """For real, off the event loop: the file held open for a moment -- as
+    while another hub renames over it, or a virus scanner reads it -- is
+    read once let go, rather than taken for none."""
+    path, read = _READERS[reader](tmp_path, monkeypatch)
+    with held_for_a_moment(monkeypatch, path) as slept:
+        assert read(), reader
+    assert slept == [file_replace._WAIT_S], reader
+
+
+@WINDOWS_ONLY
+def test_a_record_store_read_on_the_event_loop_waits_nothing(tmp_path, monkeypatch):
+    """The hub's loop reads a record once, as before: a wait there would
+    stall every session on it."""
+    store, cwd, path = _store(tmp_path)
+
+    async def on_the_loop():
+        return store.load(cwd, SID), store.records()
+
+    with held_for_a_moment(monkeypatch, path) as slept:
+        assert asyncio.run(on_the_loop()) == (None, [])
+    assert slept == []
+
+
+@WINDOWS_ONLY
+def test_a_folder_where_a_record_should_be_is_not_waited_for(tmp_path, monkeypatch):
+    """For real: open() refuses a folder with the EACCES of a file held
+    open, but for good."""
+    store, cwd, path = _store(tmp_path)
+    path.unlink()
+    path.mkdir()
+    slept = []
+    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    assert store.load(cwd, SID) is None and store.records() == [] and slept == []

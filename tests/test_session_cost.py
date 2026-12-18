@@ -38,7 +38,8 @@ from session import (_sanitize_cwd, load_session_cost,   # noqa: E402
                      save_session_cost, saved_cost)
 from state import (State, apply_api_key_source, carry_cost,  # noqa: E402
                    init_state_from_config, restores_saved_cost, take_cost)
-from refusals import WINDOWS_ONLY, held_open_error, refuse_replace  # noqa: E402
+from refusals import (WINDOWS_ONLY, held_for_a_moment,  # noqa: E402
+                      held_open_error, refuse_open, refuse_replace)
 
 SID = "c0570000-0000-0000-0000-000000000001"
 OLD, NEW = "2.1.259", "2.1.280"
@@ -445,25 +446,6 @@ def test_key_spend_is_kept_across_the_hub(tmp_path):
     assert kept["cli_on_key"] is True
 
 
-def _refuse_reads(monkeypatch, refusals, error):
-    """open() of a record, refused with *error()* the first *refusals*
-    times; the waits between tries, recorded and made instant.  (the
-    refusals made, the waits)."""
-    import builtins
-    import session as session_mod
-    real_open, refused, slept = builtins.open, [], []
-
-    def flaky_open(path, *a, **k):
-        if str(path).endswith(".json") and len(refused) < refusals:
-            refused.append(path)
-            raise error()
-        return real_open(path, *a, **k)
-
-    monkeypatch.setattr(builtins, "open", flaky_open)
-    monkeypatch.setattr(session_mod.time, "sleep", slept.append)
-    return refused, slept
-
-
 @WINDOWS_ONLY
 def test_a_cost_record_held_open_for_a_moment_is_read_again(tmp_path, monkeypatch):
     """For real: Windows refuses a read while another process holds the
@@ -471,36 +453,24 @@ def test_a_cost_record_held_open_for_a_moment_is_read_again(tmp_path, monkeypatc
     scanner -- and open() says so as EACCES, with no Windows error (the C
     runtime's); read once it has let go, rather than taken for none and
     saved over with the figures of a session starting afresh."""
-    import _winapi
+    import file_replace
     import session
     save_session_cost(SID, {"key_spent": 37.2}, str(tmp_path))
     path = session._session_record_file("costs", SID, str(tmp_path))
-    held = [_winapi.CreateFile(str(path), _winapi.GENERIC_READ, 0, 0,
-                               _winapi.OPEN_EXISTING, 0, 0)]
-    slept = []
-
-    def let_go(secs):
-        slept.append(secs)
-        if held:
-            _winapi.CloseHandle(held.pop())
-
-    monkeypatch.setattr(session.time, "sleep", let_go)
-    try:
+    with held_for_a_moment(monkeypatch, path) as slept:
         kept = load_session_cost(SID, str(tmp_path))
-    finally:
-        if held:
-            _winapi.CloseHandle(held.pop())
-    assert slept == [session._COST_READ_WAIT_S] and kept["key_spent"] == 37.2
+    assert slept == [file_replace._WAIT_S] and kept["key_spent"] == 37.2
 
 
 @WINDOWS_ONLY
 def test_a_folder_where_a_cost_record_should_be_is_not_waited_for(tmp_path, monkeypatch):
     """For real: open() refuses a folder with the same EACCES as a file
     held open, but for good (file_replace.held_open)."""
+    import file_replace
     import session
     session._session_record_file("costs", SID, str(tmp_path)).mkdir(parents=True)
     slept = []
-    monkeypatch.setattr(session.time, "sleep", slept.append)
+    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
     assert load_session_cost(SID, str(tmp_path)) is None and slept == []
 
 
@@ -509,8 +479,7 @@ def test_a_cost_record_refused_for_good_is_not_waited_for(tmp_path, monkeypatch)
     (file_replace.held_open), on every load."""
     import file_replace
     save_session_cost(SID, {"key_spent": 37.2}, str(tmp_path))
-    refused, slept = _refuse_reads(monkeypatch, 10 ** 6,
-                                   lambda: PermissionError(13, "Permission denied"))
+    refused, slept = refuse_open(monkeypatch, 10 ** 6)
     monkeypatch.setattr(file_replace.sys, "platform", "linux")
     assert load_session_cost(SID, str(tmp_path)) is None
     assert len(refused) == 1 and slept == []

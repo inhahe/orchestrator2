@@ -20,11 +20,24 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from file_replace import replace_retrying
+from file_replace import open_retrying, replace_retrying
 
 
 def _sanitize(s: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]", "-", s)
+
+
+def _read(path: Path) -> Any:
+    """What the record file *path* holds, parsed; None when there is none
+    there or it is not JSON.  A read Windows refuses for a moment -- the
+    record being renamed over by another hub, a virus scanner holding it --
+    is tried again (open_retrying), off an event loop only: read as none,
+    a wakeup or a resume is dropped."""
+    try:
+        with open_retrying(path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
 
 
 class RecordStore:
@@ -64,14 +77,14 @@ class RecordStore:
             pass
 
     def load(self, cwd: str, session_id: str | None) -> dict | None:
-        """The record for *session_id* in *cwd*, if there is a valid one."""
+        """The record for *session_id* in *cwd*, if there is a valid one.
+        Called on an event loop, a read Windows refuses for a moment is not
+        waited out (``_read``): the hub reads in a worker thread where it
+        can."""
         if not session_id:
             return None
-        try:
-            rec = json.loads(self.path_for(cwd, session_id).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return rec if self._valid(rec) else None
+        rec = _read(self.path_for(cwd, session_id))
+        return rec if rec is not None and self._valid(rec) else None
 
     def clear(self, cwd: str, session_id: str | None) -> None:
         """Forget the record for *session_id* in *cwd*, if there is one."""
@@ -84,19 +97,16 @@ class RecordStore:
 
     def records(self) -> list[dict]:
         """Every valid record that sits in its own slot.  One unreadable file
-        costs only itself."""
+        costs only itself; one Windows refuses for a moment is waited for
+        off an event loop only, as by ``load``."""
         try:
             paths = sorted(self._dir_fn().glob("*.json"))
         except OSError:
             return []
         out = []
         for path in paths:
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    rec = json.load(f)
-            except (OSError, ValueError):
-                continue
-            if not self._valid(rec):
+            rec = _read(path)
+            if rec is None or not self._valid(rec):
                 continue
             if self.path_for(rec["cwd"], rec["session_id"]).name != path.name:
                 continue
