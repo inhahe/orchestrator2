@@ -7084,9 +7084,9 @@ make its refusal one the log keeps quiet about.
 
 **A restart never lets the port go.** ⟳ Restart (`api_restart`, the one
 in-place restart) hands its replacement the hub's listening sockets, the
-port's and `[::1]`'s (`_socket_handover`, from `_listening`, which `main`
-sets as it serves; `_inherit_sockets` does the handing): inherited by their
-handles alone on Windows
+port's and `[::1]`'s (from `_listening`, which `main` sets as it serves;
+`_start_handing_over` starts the replacement, and `_inherit_sockets` does
+the handing): inherited by their handles alone on Windows
 (`STARTUPINFO.lpAttributeList["handle_list"]`, so no other handle goes
 with them) or their descriptors on POSIX (`pass_fds`), and named in
 `ORCH2_HANDED_SOCKETS` with the old hub's pid and start time, which the
@@ -7094,10 +7094,14 @@ replacement takes out of its environment first thing (`main`), as it does
 `ORCH2_LAUNCH_KEY`. A `--detach` launch hands its headless child the port
 it bound the same way, without the pid: the child serves at once (§10a).
 Only these two take what they were handed (`main`'s `handed_to_me`: the
-replacement's `--wait-port`, the child's launch key); a launch that a
-variable left in its environment names sockets for binds its port as
-ever. The replacement (`--wait-port`) checks they are
-listening sockets on its port (`_take_handed_sockets`), waits up to 20 s
+replacement's `--wait-port`, the child's launch key, `detach_child`); a
+launch that a variable left in its environment names sockets for binds its
+port as ever. The replacement (`--wait-port`) checks they are
+listening sockets on its port (`_take_handed_sockets`, which wraps and
+checks every one handed, and when any fails closes every one listening on
+the port, so that none is left holding it with nothing to accept on it --
+Opus review: it stopped at the first that failed, leaving the rest open,
+and the hub's own bind of the port then failed), waits up to 20 s
 for the old hub to exit, as it waited for the port before, so that one hub
 serves it at a time (`_await_old_hub`: on POSIX until this process's
 parent is no longer it, which changes as it exits, not when it is reaped,
@@ -7116,7 +7120,11 @@ that arrive meanwhile wait in the socket's backlog. Whatever fails -- the
 old hub holds no socket, the spawn refuses the handle list, the sockets
 are not the port's, the old hub has not exited, the association stays --
 falls back to exiting and binding again, as before, with a warning that the
-port is unguarded until then. The replacement holds the same secrets as
+port is unguarded until then (`_start_handing_over` starts the new hub
+without the sockets when they cannot be made inheritable or the spawn
+refuses them, for a restart and a `--detach` launch alike; a spawn that
+fails without them too is reported as it failed, and nothing is said
+unguarded). The replacement holds the same secrets as
 before: it reads the token and the sign-in key from their files, and is
 handed the access settings and the sessions' API keys in its environment
 (`_hand_access_over`, `HANDOVER_KEYS_ENV`), which it empties; nothing new
@@ -8257,7 +8265,17 @@ replacement or a child holding a launch key does, never a launch a stray
 variable names sockets for), asks no hub on the port -- what answers there
 is itself -- binds nothing, and serves them. Connections that arrive before
 it serves wait in the backlog. So no other program can take the port in
-between, and the child never ends up on another port. Until 2026-12-18 the
+between, and the child never ends up on another port. Where the sockets
+cannot be handed over (not made inheritable, or a spawn that refuses the
+handle list), the parent starts the child without them, as a restart does
+(`_start_handing_over`), with the warning that the port is unguarded until
+the child binds it. A child that was handed nothing, or could not take
+what it was handed, binds that port again itself -- and only that port:
+held by then, it stops, saying why (`main`, `detach_child`), which the
+parent relays as a failed start. It never moves to another port, nor joins
+a hub there: its launch opens that port alone, and a child elsewhere was a
+hub at an address nothing served, and one that joined a hub and exited 0
+was reported as a failed start (Opus and Fable reviews). Until 2026-12-18 the
 parent bound the port, let it go, and the child bound it again: another
 program could take it in that moment, the child then went on to a random
 port, which the parent could not follow (for a day it did, by reading the
@@ -8296,8 +8314,9 @@ answered by then, the child alive and the port its own, it is slow or
 stuck, and the parent says so, with the address at `127.0.0.1`, opening
 nothing. Tests: `tests/test_detach_identity.py` (two real processes: the
 parent hands, the child serves, and a probe binding the port as another
-program would never can; the parent's side and the child's, and a held port
-ridden out); mutation target `detach-identity`. Until the child serves,
+program would never can; the parent's side and the child's, a held port
+ridden out, a hand-over refused, and a child without its sockets binding
+the port again or stopping); mutation target `detach-identity`. Until the child serves,
 its stdout is that file, line-buffered (so a notice lands before the
 traceback that follows it) and in the code page's encoding, so a character
 the code page lacks -- a session's title in another script, a

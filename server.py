@@ -6059,7 +6059,7 @@ async def api_restart() -> dict[str, Any]:
 
     Spawns a fresh headless server that inherits this process's launch
     command (so it picks up any code changes) and this hub's listening
-    sockets (_socket_handover), which it serves once we have exited
+    sockets (_start_handing_over), which it serves once we have exited
     (``--wait-port``), and resumes the current primary session.  We
     verify the replacement didn't immediately crash *before* exiting — if it
     did, we stay alive and report the error rather than leaving no server at
@@ -6245,28 +6245,16 @@ async def api_restart() -> dict[str, Any]:
         kwargs["start_new_session"] = True
 
     # This hub's listening sockets go to the replacement, which serves them
-    # once we have exited: the port is never let go (_socket_handover).
-    handover = _socket_handover(env)
+    # once we have exited: the port is never let go (_start_handing_over).
+    # Stdio is inherited, so the server's (and claude's) output shows in the
+    # new console -- that's what makes a failed restart debuggable.
     try:
-        # Inherit stdio so the server's (and claude's) output shows in the new
-        # console — that's what makes a failed restart debuggable.
-        proc = subprocess.Popen(child, env=env, **kwargs, **handover)
+        proc = _start_handing_over(child, env, [s for s in _listening if s.fileno() != -1],
+                                   exiting=True, what="restart: the replacement",
+                                   **kwargs)
     except Exception as e:
-        if not handover:
-            log.exception("restart: failed to spawn replacement")
-            return {"ok": False, "error": f"spawn failed: {e}"}
-        # Perhaps for the hand-over (a handle list refused), perhaps not:
-        # without it, the spawn says which.
-        log.warning("restart: the replacement could not be started with the "
-                    "port's sockets (%s); starting it without them", e)
-        env.pop(HANDED_SOCKETS_ENV, None)
-        try:
-            proc = subprocess.Popen(child, env=env, **kwargs)
-        except Exception as e2:
-            log.exception("restart: failed to spawn replacement")
-            return {"ok": False, "error": f"spawn failed: {e2}"}
-        log.warning("restart: the replacement binds the port again once this hub "
-                    "has exited, and until then the port is unguarded")
+        log.exception("restart: failed to spawn replacement")
+        return {"ok": False, "error": f"spawn failed: {e}"}
 
     # Crash-check window: the child does not serve until we exit, so we
     # can't poll for "serving" — but we CAN catch an immediate crash (bad
@@ -10979,20 +10967,35 @@ def _inherit_sockets(env: dict[str, str], socks: tuple[_socket.socket, ...] | li
     return args
 
 
-def _socket_handover(env: dict[str, str]) -> dict[str, Any]:
-    """The ``Popen`` arguments that hand a ⟳ Restart's replacement, whose
-    environment is *env*, this hub's listening sockets (_listening), to
-    serve once this hub has exited (_inherit_sockets).  ``{}`` when they
-    cannot be handed over: the replacement then binds the port again once
-    this hub has gone, as before, and the gap is said in the log."""
+def _start_handing_over(args: list[str], env: dict[str, str],
+                        socks: tuple[_socket.socket, ...] | list, *, exiting: bool,
+                        what: str, **popen: Any) -> Any:
+    """Start a new hub -- ``subprocess.Popen(args, env=env, **popen)``, named
+    *what* in the log ("restart: the replacement") -- handed the listening
+    sockets *socks* to serve (_inherit_sockets; *exiting* as there).  When
+    they cannot be handed over -- not made inheritable, or a spawn that
+    refuses them (a handle list) -- it is started without them, to bind the
+    port again itself, and the log says the port is unguarded until it has.
+    Returns the process; raises what Popen raises without them, having
+    started nothing and so said nothing is unguarded."""
+    import subprocess
     try:
-        return _inherit_sockets(env, [s for s in _listening if s.fileno() != -1],
-                                exiting=True)
+        handover = _inherit_sockets(env, socks, exiting=exiting)
     except Exception as exc:
-        log.warning("restart: the port's sockets cannot be handed to the "
-                    "replacement (%s): it binds the port again once this hub has "
-                    "exited, and until then the port is unguarded", exc)
-        return {}
+        log.warning("%s cannot be handed the port's sockets (%s)", what, exc)
+    else:
+        try:
+            return subprocess.Popen(args, env=env, **popen, **handover)
+        except Exception as exc:
+            # Perhaps for the hand-over, perhaps not: without it, the spawn
+            # says which.
+            log.warning("%s could not be started with the port's sockets (%s); "
+                        "starting it without them", what, exc)
+            env.pop(HANDED_SOCKETS_ENV, None)
+    proc = subprocess.Popen(args, env=env, **popen)
+    log.warning("%s binds the port again itself, and until it has, the port is "
+                "unguarded", what)
+    return proc
 
 
 def _handed_sockets_in_env() -> dict | None:
@@ -11018,22 +11021,32 @@ def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0
     would wait for its port (*wait_secs*), so that one hub serves it at a
     time.  None when they cannot be served -- not this port's listening
     sockets, the old hub not gone, or, on Windows, their completion port not
-    let go of -- each closed, and the gap said in the log: this hub binds
-    the port again."""
+    let go of -- and then every one of them listening on *port* is closed,
+    whichever failed, so that none is left holding the port with nothing to
+    accept on it, and the gap is said in the log: this hub binds the port
+    again."""
     socks: list[_socket.socket] = []
     try:
+        failed = None
         for number in handed.get("sockets") or ():
-            sock = _socket.socket(fileno=int(number))
+            try:
+                sock = _socket.socket(fileno=int(number))
+            except (OSError, ValueError, TypeError) as exc:     # no socket here
+                failed = failed or f"{number!r} is no socket: {exc}"
+                continue
             try:
                 ours = (sock.type == _socket.SOCK_STREAM
                         and sock.getsockname()[1] == port
                         and sock.getsockopt(_socket.SOL_SOCKET, _socket.SO_ACCEPTCONN))
             except (OSError, IndexError, TypeError):    # unbound, not IP
                 ours = False
-            if not ours:
+            if ours:
+                socks.append(sock)
+            else:
                 sock.detach()               # someone else's: not to be closed
-                raise OSError(f"{number} is no socket listening on port {port}")
-            socks.append(sock)
+                failed = failed or f"{number} is no socket listening on port {port}"
+        if failed:
+            raise OSError(failed)
         four = [s for s in socks if s.family == _socket.AF_INET]
         six = [s for s in socks if s.family == _socket.AF_INET6]
         if len(four) != 1 or len(six) > 1 or len(socks) != len(four) + len(six):
@@ -11053,6 +11066,7 @@ def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0
         return None
     log.info("serving port %d on the sockets handed over", port)
     return four[0], (six[0] if six else None)
+
 
 def _await_old_hub(pid: int, started: float, wait_secs: float) -> None:
     """Wait up to *wait_secs* for the hub that handed this replacement its
@@ -11661,10 +11675,13 @@ def main() -> None:
     config = _parse_args_or_report()
     if config.cwd_given:
         sys.argv[:] = _with_launch_cwd(sys.argv, config.cwd)
+    # A --detach launch's child (it holds its launch's key) serves the port
+    # its launch bound, and no other: that is the port the launch opens.
+    detach_child = _launch_key is not None
     # Served only by the processes they are handed to, which say so: a
-    # restart's replacement (--wait-port) and a --detach launch's child (its
-    # key) -- not a launch whose environment a variable was left in.
-    handed_to_me = handed_over if config.wait_port or _launch_key is not None else None
+    # restart's replacement (--wait-port) and a --detach launch's child --
+    # not a launch whose environment a variable was left in.
+    handed_to_me = handed_over if config.wait_port or detach_child else None
 
     # This launch's API key is the session's it opens (see HANDOVER_KEYS_ENV),
     # and a restarting hub's are the sessions' it handed over.
@@ -11792,11 +11809,12 @@ def main() -> None:
     # we probed and joined it as a hub session here, we'd exit(0) instead of
     # binding the port — the parent's crash-check then sees the child gone and
     # aborts the restart, leaving the stale process in place.  And by a
-    # --detach launch's child handed its port: what answers there is itself.
+    # --detach launch's child: its launch asked, found no hub, and bound the
+    # port for it -- what answers there now is itself.
     hub = None
     if (not config.standalone
             and not config.wait_port
-            and not handed_to_me
+            and not detach_child
             and config.resume != _PICKER_SENTINEL
             and (hub := _hub_on(config.port, config.open_browser))):
         try:
@@ -11855,9 +11873,10 @@ def main() -> None:
     # sockets they were handed, so the port is never free for another
     # program to take (_take_handed_sockets) -- a restart's once the old hub
     # has exited; failing that, a restart child retries the same port while
-    # the old instance finishes exiting, so the browser can reload in place.
-    # It has pre-flighted already, before anything slow (see after the log
-    # setup).
+    # the old instance finishes exiting, so the browser can reload in place,
+    # and a --detach launch's child binds that port again or stops.  A
+    # restart child has pre-flighted already, before anything slow (see
+    # after the log setup).
     handed = (_take_handed_sockets(handed_to_me, config.port)
               if handed_to_me else None)
     if handed:
@@ -11866,6 +11885,15 @@ def main() -> None:
         sock, actual_port = _bind_port(
             "0.0.0.0", config.port, wait_secs=20.0 if config.wait_port else 0.0
         )
+    if detach_child and actual_port != config.port:
+        # Not handed the port, or unable to take it, and it is held: a hub
+        # here on another port, or one joined, is one its launch never
+        # opens, and says it failed to start.
+        sock.close()
+        _stop_launch(f"Port {config.port}, which this server's --detach launch bound "
+                     "for it, is held by something else now, so it does not start: the "
+                     "launch opens that port and no other. Run the launch again.",
+                     dialog=False, code=1)
 
     if actual_port != config.port:
         # The requested port is occupied — definitive proof another server
@@ -11961,20 +11989,20 @@ def main() -> None:
         child_env_vars[LAUNCH_KEY_ENV] = launch_key.hex()
         # The port is never let go: the child inherits this launch's sockets
         # and serves them at once, binding none of its own, so no other
-        # program can take the port between the two (_inherit_sockets).
-        kwargs.update(_inherit_sockets(child_env_vars, socks, exiting=False))
-        proc = subprocess.Popen(
-            child_argv,
+        # program can take the port between the two -- or, where they cannot
+        # be handed over, binds that port itself (_start_handing_over).
+        proc = _start_handing_over(
+            child_argv, child_env_vars, socks, exiting=False,
+            what="launch: the headless server",
             stdin=subprocess.DEVNULL,
             stdout=err_file,
             stderr=subprocess.STDOUT,
             close_fds=True,
-            env=child_env_vars,
             **kwargs,
         )
         err_file.close()
         for s in socks:
-            s.close()       # the child's now
+            s.close()       # the child's now, or its to bind again
 
         # Poll until the child is actually serving HTTP, then open the browser
         # immediately — rather than sleeping a fixed 2s and hoping.  This opens
@@ -12127,7 +12155,7 @@ def main() -> None:
     _splash_stop.set()
     _splash_thread.join(timeout=5)
 
-    # What a ⟳ Restart hands its replacement (_socket_handover).
+    # What a ⟳ Restart hands its replacement (_start_handing_over).
     _listening = (sock, *more_socks)
     server.run(sockets=[sock, *more_socks])
 

@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import socket
 import subprocess
@@ -383,21 +384,23 @@ def _free_port():
 
 
 def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
-            held=False, started=None, logged=None):
+            held=False, started=None, logged=None, refused=False):
     """Run main() as a --detach launch for port 8421, which it binds -- a
     real socket, on a port of the system's, said to be 8421 -- with no
     [::1] to be had.  With *held*, something that is no hub holds 8421 the
     whole time, and the port the system picks instead is 8555.  The child,
     made up, ends with *rc* at *exits_at* seconds having said *said*, or
     never ends (None); and proves itself serving on the port it was handed,
-    saying to be opened at *serves*, or never (None).  Time is made up too:
-    each wait of the launch's is 0.1 s.  Each child started goes in the
-    list *started*, if given, as a dict: its command line (``argv``),
-    Popen's arguments (``kw``), the launch's socket's handle (``handle``),
-    whether it listened (``listening``), and whether the launch had let go
-    of its own copy by the child's first look (``let_go``); and each
-    record the launch wrote to its --log-file in *logged*.  (exit code, the
-    addresses it opened)."""
+    saying to be opened at *serves*, or never (None).  With *refused*, the
+    spawn refuses to start a child handed sockets, as one refusing the
+    handle list does.  Time is made up too: each wait of the launch's is
+    0.1 s.  Each child started goes in the list *started*, if given, as a
+    dict: its command line (``argv``), Popen's arguments (``kw``), the
+    launch's socket's handle (``handle``), whether it listened
+    (``listening``), and whether the launch had let go of its own copy by
+    the child's first look (``let_go``); a spawn refused, as ``{"refused":
+    Popen's arguments}``; and each record the launch wrote to its
+    --log-file in *logged*.  (exit code, the addresses it opened)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     monkeypatch.setattr(server, "config", None)
@@ -429,6 +432,10 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
         pid = 4242
 
         def __init__(self, argv, **kw):
+            if refused and server.HANDED_SOCKETS_ENV in kw["env"]:
+                if started is not None:         # as it was then
+                    started.append({"refused": {**kw, "env": dict(kw["env"])}})
+                raise OSError("made up: the handle list refused")
             kw["stdout"].write(said)
             files.append(kw["stdout"].name)
             handle = sock.fileno()          # -1: let go of before the child started
@@ -480,6 +487,44 @@ def test_the_launch_hands_its_child_the_port_it_bound(monkeypatch, tmp_path):
         assert child["kw"]["pass_fds"] == (child["handle"],)
     argv = child["argv"]
     assert argv[argv.index("--port") + 1] == "8421"
+
+
+def _not_handed(child):
+    """Whether *child* (one _detach started) was handed no socket."""
+    kw = child["kw"]
+    return (server.HANDED_SOCKETS_ENV not in kw["env"] and "pass_fds" not in kw
+            and "startupinfo" not in kw)
+
+
+def test_a_launch_whose_spawn_refuses_the_hand_over_starts_its_child_without_it(
+        monkeypatch, tmp_path, caplog):
+    """As a restart does: the child binds the port itself (it never moves
+    off it, below), and the log says the port is unguarded until then."""
+    started = []
+    caplog.set_level(logging.WARNING, logger="orchestrator2")
+    code, opened = _detach(monkeypatch, tmp_path, serves="127.0.0.1", started=started,
+                           refused=True)
+    refused, child = started
+    assert code == 0 and len(opened) == 1
+    assert server.HANDED_SOCKETS_ENV in refused["refused"]["env"]
+    assert _not_handed(child) and child["let_go"]
+    assert "could not be started with the port's sockets" in caplog.text
+    assert "the port is unguarded" in caplog.text
+
+
+def test_a_launch_that_cannot_hand_its_sockets_over_starts_its_child_without_them(
+        monkeypatch, tmp_path, caplog):
+    def cannot(env, socks, *, exiting):
+        raise OSError("made up: not inheritable")
+
+    monkeypatch.setattr(server, "_inherit_sockets", cannot)
+    started = []
+    caplog.set_level(logging.WARNING, logger="orchestrator2")
+    code, opened = _detach(monkeypatch, tmp_path, serves="127.0.0.1", started=started)
+    (child,) = started
+    assert code == 0 and len(opened) == 1 and _not_handed(child)
+    assert "cannot be handed the port's sockets (made up: not inheritable)" in caplog.text
+    assert "the port is unguarded" in caplog.text
 
 
 @pytest.mark.parametrize("rc", [0, 1])
@@ -559,24 +604,34 @@ def test_a_detach_launch_whose_port_stays_held_hands_its_child_another(
     assert len(opened) == 1 and opened[0].startswith("http://127.0.0.1:8555/?rid=default&t=")
 
 
-def test_a_detach_child_serves_the_port_its_launch_handed_it(monkeypatch):
-    """main, as the child: it asks no hub on the port -- what answers there
-    is itself -- binds nothing, and serves what it was handed."""
-    four = types.SimpleNamespace(close=lambda: None)
+def _as_child(monkeypatch, tmp_path, *, handed, take=None, bound=None):
+    """Run main() as a --detach launch's child for port 8299: holding its
+    launch's key, and handed *handed* in its environment (None: nothing),
+    which _take_handed_sockets makes *take*.  _bind_port gives *bound*, a
+    (socket, port), or fails the test if None.  It asks for no hub on the
+    port, nor joins one, whatever happens.  (what it ended with: the
+    SystemExit, or None once it went on to build the hub; the sockets it
+    served; what it asked _take_handed_sockets)."""
     monkeypatch.setenv(server.LAUNCH_KEY_ENV, KEY.hex())
-    monkeypatch.setenv(server.HANDED_SOCKETS_ENV, json.dumps({"sockets": [1]}))
+    if handed is None:
+        monkeypatch.delenv(server.HANDED_SOCKETS_ENV, raising=False)
+    else:
+        monkeypatch.setenv(server.HANDED_SOCKETS_ENV, json.dumps(handed))
     monkeypatch.setattr(server, "config", None)
     monkeypatch.setattr(server, "_launch_key", None)
     monkeypatch.setattr(server, "_browser_host", "unset")
+    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.setattr(sys, "argv", ["server.py", "--skip-auto-login", "--port", "8299",
                                       "--no-continue"])
     taken = []
     monkeypatch.setattr(server, "_take_handed_sockets",
-                        lambda handed, port: taken.append((handed, port)) or (four, None))
+                        lambda handed, port: taken.append((handed, port)) or take)
     monkeypatch.setattr(server, "_probe_hub",
                         lambda port: pytest.fail("it asked for a hub on its own port"))
-    monkeypatch.setattr(server, "_bind_port", lambda *a, **kw: pytest.fail("it bound"))
+    monkeypatch.setattr(server, "_launch_into_hub",
+                        lambda *a, **kw: pytest.fail("it joined a hub"))
+    monkeypatch.setattr(server, "_bind_port", lambda *a, **kw: bound or pytest.fail("it bound"))
     monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
     monkeypatch.setattr(server, "_require_dependencies", lambda **kw: None)
     monkeypatch.setattr(server, "_prepare_agent_comms_env", lambda: None)
@@ -588,9 +643,50 @@ def test_a_detach_child_serves_the_port_its_launch_handed_it(monkeypatch):
         raise _Boom()
 
     monkeypatch.setattr(server, "build_app", boom)
-    with pytest.raises(_Boom):
+    try:
         server.main()
-    assert taken == [({"sockets": [1]}, 8299)] and served == [four]
+    except _Boom:
+        return None, served, taken
+    except SystemExit as exc:
+        return exc, served, taken
+    pytest.fail("main returned")
+
+
+def test_a_detach_child_serves_the_port_its_launch_handed_it(monkeypatch, tmp_path):
+    """main, as the child: it asks no hub on the port -- what answers there
+    is itself -- binds nothing, and serves what it was handed."""
+    four = types.SimpleNamespace(close=lambda: None)
+    ended, served, taken = _as_child(monkeypatch, tmp_path, handed={"sockets": [1]},
+                                     take=(four, None))
+    assert ended is None and taken == [({"sockets": [1]}, 8299)] and served == [four]
+
+
+@pytest.mark.parametrize("handed", [{"sockets": [1]}, None],
+                         ids=["handed what it cannot take", "handed nothing"])
+def test_a_detach_child_without_its_sockets_binds_the_port_again(monkeypatch, tmp_path,
+                                                                handed):
+    """Where its launch could not hand the port over, or it could not take
+    what was handed: it binds that port itself, joining no hub there."""
+    four = types.SimpleNamespace(close=lambda: None)
+    ended, served, _taken = _as_child(monkeypatch, tmp_path, handed=handed,
+                                      bound=(four, 8299))
+    assert ended is None and served == [four]
+
+
+@pytest.mark.parametrize("handed", [{"sockets": [1]}, None],
+                         ids=["handed what it cannot take", "handed nothing"])
+def test_a_detach_child_whose_port_is_held_stops(monkeypatch, tmp_path, capsys, handed):
+    """Held meanwhile: it serves no other port, nor joins the hub there --
+    its launch opens that port alone, and would say it failed to start, or
+    give an address nothing serves -- but stops, saying why, which its
+    launch relays."""
+    closed = []
+    elsewhere = types.SimpleNamespace(close=lambda: closed.append(True))
+    ended, served, _taken = _as_child(monkeypatch, tmp_path, handed=handed,
+                                      bound=(elsewhere, 8555))
+    assert ended is not None and ended.code == 1 and served == [] and closed
+    assert ("Port 8299, which this server's --detach launch bound for it, is held by "
+            "something else now, so it does not start") in capsys.readouterr().err
 
 
 #: A --detach launch's child, as far as serving goes: takes what its launch

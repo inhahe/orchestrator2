@@ -54,12 +54,13 @@ OLD = textwrap.dedent("""
         socks = [sock] + ([six] if six else [])
         for s in socks:
             await asyncio.start_server(answer, sock=s)
-        server._listening = tuple(socks)
-        env = dict(os.environ)
-        handover = server._socket_handover(env) if sys.argv[3] == "hand over" else {{}}
+        args = [sys.executable, sys.argv[1], str(port), sys.argv[2]]
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        child = subprocess.Popen([sys.executable, sys.argv[1], str(port), sys.argv[2]],
-                                 env=env, creationflags=flags, **handover)
+        if sys.argv[3] == "hand over":
+            child = server._start_handing_over(args, dict(os.environ), socks, exiting=True,
+                                               what="the replacement", creationflags=flags)
+        else:
+            child = subprocess.Popen(args, creationflags=flags)
         print(json.dumps({{"port": port, "child": child.pid, "six": six is not None}}),
               flush=True)
         await asyncio.sleep(1.0)
@@ -227,6 +228,7 @@ def test_a_hand_over_that_fails_falls_back_to_binding_again(monkeypatch, listeni
     answer = _restart_hub(monkeypatch, popen)
     assert len(started) == 2 and "crashed" in answer["error"]
     assert "startupinfo" not in started[1] and "pass_fds" not in started[1]
+    assert server.HANDED_SOCKETS_ENV not in started[1]["env"]
     assert "the port is unguarded" in caplog.text
 
 
@@ -249,9 +251,18 @@ def test_a_spawn_that_fails_either_way_is_reported_as_it_failed(monkeypatch, lis
 
 def test_a_hub_with_no_sockets_says_the_port_is_unguarded(monkeypatch, caplog):
     monkeypatch.setattr(server, "_listening", ())
+    started = []
+
+    def popen(args, **kw):
+        started.append(kw)
+        return types.SimpleNamespace(pid=1, poll=lambda: 1)
+
     caplog.set_level(logging.WARNING, logger="orchestrator2")
-    env = {}
-    assert server._socket_handover(env) == {} and env == {}
+    _restart_hub(monkeypatch, popen)
+    (kw,) = started
+    assert server.HANDED_SOCKETS_ENV not in kw["env"]
+    assert "startupinfo" not in kw and "pass_fds" not in kw
+    assert "cannot be handed the port's sockets" in caplog.text
     assert "the port is unguarded" in caplog.text
 
 
@@ -380,6 +391,29 @@ def test_what_is_not_the_ports_listening_socket_is_not_taken(monkeypatch, caplog
         sock.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE)   # left alone, not closed
     finally:
         sock.close()
+
+
+@pytest.mark.parametrize("first", ["no socket", "not the port's"])
+def test_a_take_that_fails_lets_go_of_every_socket_of_the_port(caplog, first):
+    """Whichever of those handed fails, and wherever it comes: none of the
+    port's listening sockets is left open, holding the port with nothing to
+    accept on it, so the port is this hub's to bind again."""
+    four, port = server._bind_port("127.0.0.1", 0)
+    four.listen(1)
+    stranger = socket.socket(socket.AF_INET, socket.SOCK_STREAM)    # bound, not listening
+    stranger.bind(("127.0.0.1", 0))
+    handle = four.detach()                  # the take's to close, or not
+    caplog.set_level(logging.WARNING, logger="orchestrator2")
+    try:
+        handed = {"sockets": [999999 if first == "no socket" else stranger.fileno(), handle]}
+        assert server._take_handed_sockets(handed, port) is None
+        assert "binding port" in caplog.text
+        assert _another_program_binds(port), "the port's socket was left open"
+        stranger.getsockopt(socket.SOL_SOCKET, socket.SO_TYPE)   # someone else's, left alone
+    finally:
+        if not _another_program_binds(port):
+            socket.socket(fileno=handle).close()
+        stranger.close()
 
 
 def test_on_posix_the_old_hub_is_waited_for_as_this_ones_parent(monkeypatch):

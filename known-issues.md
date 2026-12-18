@@ -179,6 +179,34 @@ before it served. Its stderr already escapes such characters. Now `main`
 gives the child's stdout `errors="backslashreplace"` too. design.md §10a;
 `tests/test_detach_identity.py`; mutation target `detach-identity`.
 
+## A --detach hand-over that failed left the launch stuck, or its child on a port it never knew — FIXED (2026-12-18)
+
+Found by the Opus and Fable reviews of the hand-over below. Three ways for
+it to fail had no way out:
+
+- **The launch could not hand the sockets over** -- not made inheritable, or
+  a spawn that refuses the handle list, which ⟳ Restart already falls back
+  from: the launch died with a traceback, having bound the port, and
+  started no hub.
+- **The child could not take them**, and bound the port again as any launch
+  does: held, it rode out the join loop and served a random port (the
+  launch then gave an address nothing served), or joined the hub there and
+  exited 0 (the launch said it failed to start, and opened no tab).
+- **`_take_handed_sockets` stopped at the first socket that failed** its
+  check, leaving those after it open and listening: the port held, with
+  nothing to accept on it, and the hub's own bind of it failing.
+
+Now `_start_handing_over` starts the new hub without the sockets when they
+cannot be handed over, for a restart and a `--detach` launch alike, saying
+the port is unguarded until it binds it; a `--detach` child (`detach_child`:
+it holds its launch's key) never asks for or joins a hub, and serves the
+port its launch bound or none -- bound again itself, or, held by then, it
+stops, saying why, which the launch relays; and the take wraps and checks
+every socket handed, and on any failure closes every one listening on the
+port. design.md §9 and §10a; `tests/test_detach_identity.py`,
+`tests/test_restart_handover.py`; mutation targets `detach-identity` and
+`restart-handover`.
+
 ## A --detach launch's child could end up on a port its launch never knew — FIXED: the launch hands it the port (2026-12-18)
 
 Left over from the entry below, which made a `--detach` launch open only a
