@@ -129,6 +129,34 @@ def test_no_console_is_not_the_tray_case():
     assert server._console_is_hidden() is False
 
 
+def test_no_test_shows_the_user_a_window(monkeypatch):
+    """The suite's guard (conftest._no_window_shown): ORCH2_NO_DIALOG is set
+    for every test; a launch failure that asks for a dialog with it taken
+    away fails the test instead of showing one, and so does a message box
+    asked of Windows itself, or a browser tab.  A mutant once put "launch
+    failed" dialogs on the desktop of whoever was at the machine."""
+    import os
+    import webbrowser
+    import conftest
+    assert os.environ.get("ORCH2_NO_DIALOG") == "1"
+    monkeypatch.delenv("ORCH2_NO_DIALOG")
+    before = len(conftest.WINDOWS_REFUSED)
+    try:
+        with pytest.raises(pytest.fail.Exception, match="a dialog"):
+            server._report_launch_failure("made up: a launch that failed", dialog=True)
+        with pytest.raises(pytest.fail.Exception, match="a browser tab"):
+            webbrowser.open("http://127.0.0.1:9/")
+        boxes = ["a message box"] if sys.platform == "win32" else []
+        if boxes:
+            import ctypes
+            with pytest.raises(pytest.fail.Exception, match="a message box"):
+                ctypes.windll.user32.MessageBoxW(None, "made up", "made up", 0)
+        assert [what for what, _args in conftest.WINDOWS_REFUSED[before:]] == [
+            "a dialog", "a browser tab", *boxes]
+    finally:
+        del conftest.WINDOWS_REFUSED[before:]
+
+
 def test_the_dialog_can_be_disabled_outright():
     """An escape hatch for automation, independent of console detection."""
     src = (ROOT / "server.py").read_text(encoding="utf-8")

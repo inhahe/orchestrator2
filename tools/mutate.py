@@ -6852,8 +6852,11 @@ MUTATE_TOOL_MUTATIONS = [
      "    if False:\n"),
 
     ("bytecode is written, so a same-size mutant can run the old code",
-     '    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")\n',
-     "    env = dict(os.environ)\n"),
+     '    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", ORCH2_NO_DIALOG="1")\n',
+     '    env = dict(os.environ, ORCH2_NO_DIALOG="1")\n'),
+    ("a sweep's runs may show the user a dialog",
+     '    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", ORCH2_NO_DIALOG="1")\n',
+     '    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")\n'),
 
     ("a failing baseline does not say why",
      "    if not run(runner, test_rel, root, show_failure=True):\n",
@@ -16987,8 +16990,13 @@ def run(runner: str, test_rel: str, root: Path, timeout: float = 300.0, *,
 
     *show_failure* prints the end of a failing run's output: a baseline that
     fails is something someone has to go and read.
+
+    And with ORCH2_NO_DIALOG: a mutant can send a launch down a path that
+    shows a dialog -- a "launch failed" message box on the desktop of
+    whoever is at the machine -- which nothing would close
+    (tests/conftest.py guards the suite too).
     """
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", ORCH2_NO_DIALOG="1")
     for cmd in _cmds(runner, test_rel, root):
         try:
             p = subprocess.run(cmd, cwd=str(root), capture_output=True,

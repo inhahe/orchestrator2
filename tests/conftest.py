@@ -32,6 +32,11 @@ wakeup filed there would be armed by the real hub, as a session waiting on a
 usage limit would be reopened by it.  Nor does the status ticker's peer mirror
 copy the machine's live sessions into one.  A test that names an account of
 its own (a ``tmp_path``) still gets that one.
+
+**No test shows the user a window** -- a launch's error dialog, a message
+box, a browser tab (``_no_window_shown``) -- however the suite is run: a
+mutation sweep's mutant sends launches down paths no test meant, and the
+dialog there waits on the desktop of whoever is at the machine.
 """
 
 from __future__ import annotations
@@ -91,6 +96,49 @@ def _no_hub_built_before(monkeypatch):
     if server is not None:
         monkeypatch.setattr(server, "_external_auth", None)
         monkeypatch.setattr(server, "_auth_middleware", None)
+
+
+#: What a test would have shown the user, had _no_window_shown not stopped
+#: it: (what, its arguments).  Its own test asserts on it.
+WINDOWS_REFUSED: list[tuple[str, tuple]] = []
+
+
+@pytest.fixture(autouse=True)
+def _no_window_shown(monkeypatch):
+    """**No test shows the user a window** -- a message box or a browser
+    tab -- whoever runs the suite and however: from a terminal, under
+    tools/lowprio.py, as a mutation sweep's run, where a launch that fails
+    shows a dialog (server._report_launch_failure, _tell_launch) that
+    nothing would close, and a mutant sends launches down paths no test
+    meant.  ORCH2_NO_DIALOG says so to the hub's code, and to every process
+    a test starts; and should a test take it away, or code not ask it,
+    the dialog itself (server._show_error_dialog), the message boxes
+    beneath it and webbrowser's opens fail the test, recorded in
+    WINDOWS_REFUSED.  A test of the dialog path stands in a
+    _show_error_dialog of its own, which it then asserts on."""
+    monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
+
+    def refused(what):
+        def show(*args, **_kwargs):
+            WINDOWS_REFUSED.append((what, args))
+            pytest.fail(f"a test would have shown the user {what}: {args!r}")
+        return show
+
+    import webbrowser
+    for name in ("open", "open_new", "open_new_tab"):
+        monkeypatch.setattr(webbrowser, name, refused("a browser tab"))
+    if sys.platform == "win32":
+        import ctypes
+        for name in ("MessageBoxW", "MessageBoxA", "MessageBoxTimeoutW"):
+            monkeypatch.setattr(ctypes.windll.user32, name, refused("a message box"))
+    server = sys.modules.get("server")
+    if server is not None:
+        monkeypatch.setattr(server, "_show_error_dialog", refused("a dialog"))
+    before = len(WINDOWS_REFUSED)
+    yield
+    # One refused in a thread of the test's fails nothing there.
+    assert len(WINDOWS_REFUSED) == before, \
+        f"a test would have shown the user {WINDOWS_REFUSED[before:]!r}"
 
 
 @pytest.fixture(autouse=True)

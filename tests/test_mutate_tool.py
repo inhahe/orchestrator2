@@ -381,6 +381,24 @@ def test_python_compiles_each_run_from_the_source(mutate, tmp_path, monkeypatch)
         "the run used the bytecode of the source before"
 
 
+def test_no_run_of_a_sweep_may_show_a_dialog(mutate, tmp_path, monkeypatch):
+    """A mutant can send a launch down a path that shows a dialog -- a
+    "launch failed" message box on the desktop of whoever is at the
+    machine -- which nothing would close: every run is told ORCH2_NO_DIALOG,
+    whatever the environment the sweep was started in (this suite's own
+    guard sets it, so it is taken away here)."""
+    monkeypatch.delenv("ORCH2_NO_DIALOG", raising=False)
+    envs = []
+
+    def ran(cmd, **kw):
+        envs.append(kw["env"])
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(mutate.subprocess, "run", ran)
+    assert mutate.run("pytest", "tests/test_calc.py", tmp_path)
+    assert envs and all(env.get("ORCH2_NO_DIALOG") == "1" for env in envs)
+
+
 # --- mutants that would fail wherever they ran -------------------------------------
 #
 # Their catch says nothing about what they claim to break: a SyntaxError or a
