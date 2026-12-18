@@ -2045,12 +2045,12 @@ FOREIGN_MUTATIONS = [
      "    result: dict[str, Any] | None = {}"),
 
     ("the probe has no timeout, so a hung peer hangs the session list",
-     "                timeout=_HUB_PROBE_TIMEOUT) as resp:",
-     "                timeout=None) as resp:"),
+     '        with _hub_urlopen(port, "/api/running", timeout=_HUB_PROBE_TIMEOUT) as resp:',
+     '        with _hub_urlopen(port, "/api/running", timeout=None) as resp:'),
 
     ("the probe leaves the machine",
-     '                urllib.request.Request(f"http://127.0.0.1:{port}/api/running",',
-     '                urllib.request.Request(f"http://0.0.0.0:{port}/api/running",'),
+     '    url = f"http://127.0.0.1:{port}{path}"',
+     '    url = f"http://0.0.0.0:{port}{path}"'),
 
     ("a promoted session is not flagged, so it looks locally attachable",
      '        "foreign": True,',
@@ -13234,7 +13234,9 @@ SIGNIN_SERVER_MUTATIONS = [
      '                if cookie_ok:\n'
      '                    if scope["type"] == "http":\n'
      '                        send = self._send_with_cookie(scope, headers, send)\n',
-     "                if cookie_ok:\n"),
+     '                if cookie_ok:\n'
+     '                    if scope["type"] == "http":\n'
+     '                        pass\n'),
     ("a cookie lasts until the browser closes",
      '            f"Max-Age={_SIGNIN_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax"\n',
      '            f"Path=/; HttpOnly; SameSite=Lax"\n'),
@@ -13343,25 +13345,47 @@ PROXY_SERVER_MUTATIONS = [
     ("every hub makes a token",
      '        local_token=_local_token() if _ext.lan_trust == "off" else None,\n',
      "        local_token=_local_token(),\n"),
-    ("the hub's own requests carry no token",
-     "    return {LOCAL_TOKEN_HEADER: token.hex()} if token else {}\n",
-     "    return {}\n"),
-    ("a launch's probe carries no token",
-     '                urllib.request.Request(f"http://127.0.0.1:{port}/api/whoami",\n'
-     "                                       headers=_local_headers()), timeout=2.0\n",
-     '                urllib.request.Request(f"http://127.0.0.1:{port}/api/whoami",\n'
-     "                                       headers={}), timeout=2.0\n"),
-    ("a peer's question carries no token",
-     "                                       headers=_local_headers()),\n"
-     "                timeout=_HUB_PROBE_TIMEOUT) as resp:\n",
-     "                                       headers={}),\n"
-     "                timeout=_HUB_PROBE_TIMEOUT) as resp:\n"),
-    ("a launch's session carries no token",
-     '            headers={"Content-Type": "application/json", **_local_headers()},\n',
-     '            headers={"Content-Type": "application/json"},\n'),
+    ("the token is shown to a listener that proved nothing",
+     "        if not (token and hmac.compare_digest(\n"
+     '                proof, _local_proof(token, nonce, port).encode("ascii"))):\n'
+     "            raise\n",
+     "        if not token:\n"
+     "            raise\n"),
+    ("the proof does not say for which port",
+     '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{port}".encode("ascii"),\n',
+     '    return hmac.new(token, f"orch2 local proof\\0{nonce}".encode("ascii"),\n'),
+    ("the hub proves nothing",
+     "        if self._local_token is None or not nonce or not server:\n"
+     "            return []\n",
+     "        return []\n"),
+    ("a launch's probe asks for no proof and shows no token",
+     '            with _hub_urlopen(port, "/api/whoami", timeout=2.0) as resp:\n',
+     '            with _local_urlopen(__import__("urllib.request").request.Request(\n'
+     '                    f"http://127.0.0.1:{port}/api/whoami"), timeout=2.0) as resp:\n'),
+    ("a peer's question asks for no proof and shows no token",
+     '        with _hub_urlopen(port, "/api/running", timeout=_HUB_PROBE_TIMEOUT) as resp:\n',
+     '        with _local_urlopen(__import__("urllib.request").request.Request(\n'
+     '                f"http://127.0.0.1:{port}/api/running"), timeout=_HUB_PROBE_TIMEOUT) as resp:\n'),
+    ("a launch's session asks for no proof and shows no token",
+     '        with _hub_urlopen(port, "/api/session/launch", data=payload, timeout=60,\n'
+     '                          headers={"Content-Type": "application/json"}) as resp:\n',
+     '        with _local_urlopen(__import__("urllib.request").request.Request(\n'
+     '                f"http://127.0.0.1:{port}/api/session/launch", data=payload,\n'
+     '                headers={"Content-Type": "application/json"}), timeout=60) as resp:\n'),
+    ("the hub's requests go through the proxy the system names",
+     "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+     "    return opener.open(req, timeout=timeout)\n",
+     "    return urllib.request.urlopen(req, timeout=timeout)\n"),
     ("a hub that refuses the launch leaves it to start one of its own",
-     "            if exc.code == 401 and 'realm=\"orchestrator2\"' in challenge:\n",
+     "            if _a_hub_refused(exc):\n",
      "            if False:\n"),
+    ("a refusal in the hub's own words is not taken for one",
+     "    return exc.code in (401, 429) and (\n",
+     "    return False and (\n"),
+    ("the next hub is not told why it trusts nothing",
+     '    if getattr(cfg, "lan_trust_problem", None):\n'
+     "        env[LAN_TRUST_PROBLEM_ENV] = cfg.lan_trust_problem\n",
+     ""),
     ("a launch a hub refused falls over with a traceback",
      "    except LaunchRefused as exc:\n        _stop_launch(str(exc), dialog=dialog)\n",
      "    except ImportError as exc:\n        _stop_launch(str(exc), dialog=dialog)\n"),
@@ -13421,6 +13445,9 @@ PROXY_CONFIG_MUTATIONS = [
     ("the flag never reaches the Config",
      "        lan_trust=lan_trust,\n",
      ""),
+    ("the problem a hub is handed is dropped",
+     '        return value, (handed_problem or None) if value == "off" else None\n',
+     "        return value, None\n"),
 ]
 
 PROXY_COMMANDS_MUTATIONS = [

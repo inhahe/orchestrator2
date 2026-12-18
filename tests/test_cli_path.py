@@ -151,7 +151,6 @@ def test_every_flag_the_hub_accepts_is_handed_over(tmp_path):
 
 def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
     import json
-    import urllib.request
     import server
     seen = {}
 
@@ -169,7 +168,7 @@ def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
         seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
 
     rid = server._launch_into_hub(8787, cwd="C:\\w", resume=None,
                                   no_continue=False, cli_path="C:\\x\\claude.exe")

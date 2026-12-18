@@ -332,7 +332,6 @@ def test_the_hand_over_includes_it():
 
 
 def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
-    import urllib.request
     seen = {}
 
     class _Resp:
@@ -349,7 +348,7 @@ def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
         seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
 
     server._launch_into_hub(8787, **server._hub_launch_kwargs(
         parse_args(["--cwd", "C:\\w", "--resume-interrupted-turn"]), None))

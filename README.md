@@ -366,11 +366,13 @@ with a password; the hub warns at startup if it isn't, as it would then let
 no browser in. The hub's own launches on this machine (a `python server.py`
 that joins the running hub, another hub asking which sessions it runs) prove
 they are yours with a token the hub keeps in
-`~/.claude/orchestrator2/local-token`, readable by your user alone, which
-they send in an `X-Orch2-Local-Token` header. A script of your own that calls
-the hub's HTTP API gives the password (`curl -u :<password> ...`) or that
-header. Delete the file and restart the hub to make a new one. `--detach` and
-⟳ Restart keep the setting.
+`~/.claude/orchestrator2/local-token`, readable by your user alone. They show
+it only to a hub that first proves it holds the same token, so another
+program holding the port can't take it. A script of your own that calls the
+hub's HTTP API gives the password (`curl -u :<password> ...`). Delete the file
+and restart the hub to make a new one. `--detach` and ⟳ Restart keep the
+setting. (The hub's own requests to a hub on this machine never go through a
+proxy your system or environment names.)
 
 `--trust-tailscale` applies whatever `--lan-trust` says: a connection over
 your tailnet is no proxied one. uvicorn, which serves the hub, takes the

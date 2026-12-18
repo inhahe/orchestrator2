@@ -128,8 +128,7 @@ def _fake_probe(monkeypatch, whoami: dict):
         def __enter__(self): return self
         def __exit__(self, *a): return False
 
-    import urllib.request
-    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: _Resp())
+    monkeypatch.setattr(server, "_local_urlopen", lambda *a, **k: _Resp())
 
 
 def test_a_foreign_namespace_hub_is_not_joined(monkeypatch, capsys):

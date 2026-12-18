@@ -564,7 +564,6 @@ def test_the_hand_over_says_only_what_the_launch_said():
 
 
 def test_it_goes_on_the_wire(monkeypatch):
-    import urllib.request
     seen = {}
 
     class _Resp:
@@ -581,7 +580,7 @@ def test_it_goes_on_the_wire(monkeypatch):
         seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
     server._launch_into_hub(8787, cwd="C:/w", resume=None, no_continue=False,
                             session_options={"bg_agent_messages": False})
 

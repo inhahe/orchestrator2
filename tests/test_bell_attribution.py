@@ -123,9 +123,9 @@ def test_the_hub_launch_payload_carries_the_bell_spec():
             captured.update(json.loads(data.decode()))
 
     import urllib.request
-    orig_req, orig_open = urllib.request.Request, urllib.request.urlopen
+    orig_req, orig_open = urllib.request.Request, server._local_urlopen
     urllib.request.Request = _FakeReq
-    urllib.request.urlopen = lambda req, timeout=None: _FakeResp()
+    server._local_urlopen = lambda req, timeout=None: _FakeResp()
     try:
         rid = server._launch_into_hub(
             8420, cwd="D:/x", resume=None, no_continue=False,
@@ -133,7 +133,7 @@ def test_the_hub_launch_payload_carries_the_bell_spec():
             bell_on="turn-done bg-done rate-hit",
         )
     finally:
-        urllib.request.Request, urllib.request.urlopen = orig_req, orig_open
+        urllib.request.Request, server._local_urlopen = orig_req, orig_open
 
     assert rid == "rid-1"
     assert captured.get("bell_on") == "turn-done bg-done rate-hit", \

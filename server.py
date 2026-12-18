@@ -97,6 +97,7 @@ from config import (
     EXTERNAL_PASSWORD_FILE_ENV,
     EXTERNAL_PASSWORD_PROBLEM_ENV,
     LAN_TRUST_ENV,
+    LAN_TRUST_PROBLEM_ENV,
     TRUST_TAILSCALE_ENV,
     WAKEUP_DEFAULT_DELAY,
     WAKEUP_MAX_DELAY,
@@ -323,6 +324,9 @@ def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
                      (TRUST_TAILSCALE_ENV, getattr(cfg, "trust_tailscale", False))):
         env[name] = "on" if on is True else "off"
     env[LAN_TRUST_ENV] = getattr(cfg, "lan_trust", "on")
+    env.pop(LAN_TRUST_PROBLEM_ENV, None)
+    if getattr(cfg, "lan_trust_problem", None):
+        env[LAN_TRUST_PROBLEM_ENV] = cfg.lan_trust_problem
     env.pop(EXTERNAL_PASSWORD_ENV, None)
     env.pop(EXTERNAL_PASSWORD_FILE_ENV, None)
     env.pop(EXTERNAL_PASSWORD_PROBLEM_ENV, None)
@@ -1072,9 +1076,9 @@ def _probe_hub_running(port: int) -> dict[str, Any] | None:
     distinguishable: the first is ignorance, the second is knowledge.
 
     Loopback only, which a hub lets in with no password unless it was
-    started with ``--lan-trust off``; for such a hub the request shows the
-    local token (_local_headers).  ``urllib`` rather than a new dependency:
-    one tiny GET against 127.0.0.1 does not justify pulling in an HTTP client.
+    started with ``--lan-trust off``; such a hub is shown the local token
+    (_hub_urlopen).  ``urllib`` rather than a new dependency: one tiny GET
+    against 127.0.0.1 does not justify pulling in an HTTP client.
     """
     now = time.monotonic()
     hit = _hub_probe_cache.get(port)
@@ -1085,11 +1089,7 @@ def _probe_hub_running(port: int) -> dict[str, Any] | None:
             return cached
     result: dict[str, Any] | None = None
     try:
-        import urllib.request
-        with urllib.request.urlopen(
-                urllib.request.Request(f"http://127.0.0.1:{port}/api/running",
-                                       headers=_local_headers()),
-                timeout=_HUB_PROBE_TIMEOUT) as resp:
+        with _hub_urlopen(port, "/api/running", timeout=_HUB_PROBE_TIMEOUT) as resp:
             body = json.loads(resp.read().decode("utf-8", "replace"))
         result = {m["session_id"]: m for m in body.get("running", [])
                   if isinstance(m, dict) and m.get("session_id")}
@@ -3355,10 +3355,14 @@ _FORWARDING_HEADERS = frozenset({
 #: the identity headers ``tailscale serve`` adds.
 _FORWARDING_PREFIXES = (b"x-forwarded", b"cf-", b"x-arr-", b"tailscale-")
 
-#: The header a hub's own launches show it the local token in
-#: (_local_headers), which a hub started with ``--lan-trust off`` asks for.
+#: The header a hub's own launches show it the local token in, which a hub
+#: started with ``--lan-trust off`` asks for (_hub_urlopen); the challenge
+#: they send first, and the proof such a hub answers it with (_local_proof).
 LOCAL_TOKEN_HEADER = "X-Orch2-Local-Token"
+LOCAL_CHALLENGE_HEADER = "X-Orch2-Local-Challenge"
+LOCAL_PROOF_HEADER = "X-Orch2-Local-Proof"
 _LOCAL_TOKEN_KEY = LOCAL_TOKEN_HEADER.lower().encode("ascii")
+_LOCAL_CHALLENGE_KEY = LOCAL_CHALLENGE_HEADER.lower().encode("ascii")
 
 
 def _forwarding_header(scope: dict) -> str | None:
@@ -3988,6 +3992,7 @@ class _ExternalAuthMiddleware:
         self.trust_tailscale = trust_tailscale
         self.lan_trust = lan_trust
         self._trusted_nets = _TRUSTED_NETS[lan_trust]
+        self._local_token = local_token
         self._local_token_hex = local_token.hex().encode("ascii") if local_token else None
         # Shown to a refused external client when no password is in force.
         # Carries EXTERNAL_HOWTO so someone who reaches the server from outside
@@ -4052,6 +4057,7 @@ class _ExternalAuthMiddleware:
                 # its address alone would not have made it one.
                 because = self._outside_because(client_ip, proxy)
                 why_too = f"; {because}" if because else ""
+                proof = self._proof_for(scope, headers)
                 if self.password is None:
                     # No password in force → external access is off (either the
                     # default, or "on" with no password, which is refused).
@@ -4063,7 +4069,7 @@ class _ExternalAuthMiddleware:
                         scope, receive, send,
                         (f"This connection counts as an outside one: {because}.\n\n"
                          if because else "") + self.disabled_message,
-                        challenge=False, ws_code=WS_CLOSE_DISABLED)
+                        challenge=False, ws_code=WS_CLOSE_DISABLED, more=proof)
                     return
                 auth = headers.get(b"authorization", b"").decode("utf-8", "replace")
                 qs = (scope.get("query_string") or b"").decode("utf-8", "replace")
@@ -4103,7 +4109,7 @@ class _ExternalAuthMiddleware:
                         f"Too many failed password attempts. Try again in "
                         f"{int(retry_after) + 1}s.",
                         challenge=False, status=429, retry_after=retry_after,
-                        ws_code=WS_CLOSE_LOCKED_OUT)
+                        ws_code=WS_CLOSE_LOCKED_OUT, more=proof)
                     return
 
                 header_ok = self._check_basic_auth(auth)
@@ -4133,7 +4139,7 @@ class _ExternalAuthMiddleware:
                     await self._reject(
                         scope, receive, send, "Authentication required."
                         + (f"\n\nThis connection counts as an outside one: {because}."
-                           if because else ""))
+                           if because else ""), more=proof)
                     return
                 # Authenticated — forgive all prior failures.
                 self._record_success()
@@ -4271,6 +4277,18 @@ class _ExternalAuthMiddleware:
                 and hmac.compare_digest(headers.get(_LOCAL_TOKEN_KEY, b""),
                                         self._local_token_hex))
 
+    def _proof_for(self, scope: dict, headers: dict) -> list:
+        """The header that answers a launch's challenge (_hub_urlopen), for a
+        refusal of the request *scope*, which carried *headers*: proof that
+        this hub holds the local token, for the port it listens on.  None to
+        give -- an empty list -- without a token or a challenge."""
+        nonce = headers.get(_LOCAL_CHALLENGE_KEY)
+        server = scope.get("server")
+        if self._local_token is None or not nonce or not server:
+            return []
+        proof = _local_proof(self._local_token, nonce.decode("latin-1")[:64], server[1])
+        return [[LOCAL_PROOF_HEADER.lower().encode("ascii"), proof.encode("ascii")]]
+
     def _cookie_ok(self, cookie_header: bytes, name: str) -> bool:
         """True when the request carries a valid sign-in cookie, *name*."""
         if self._signin_value is None:
@@ -4322,7 +4340,8 @@ class _ExternalAuthMiddleware:
     async def _reject(scope: dict, receive: Any, send: Any, message: str,
                       *, challenge: bool = True, status: int = 401,
                       retry_after: float | None = None,
-                      ws_code: int = WS_CLOSE_SIGN_IN) -> None:
+                      ws_code: int = WS_CLOSE_SIGN_IN,
+                      more: list | None = None) -> None:
         """Reject an unauthenticated external connection.
 
         *challenge* controls whether a ``WWW-Authenticate: Basic`` header is
@@ -4331,13 +4350,15 @@ class _ExternalAuthMiddleware:
         password that can never be accepted.  *status* / *retry_after* let the
         throttle emit a ``429`` with a ``Retry-After`` hint during a lockout.
         *ws_code* is the close code a socket gets instead, with *message*'s
-        first paragraph as the reason.
+        first paragraph as the reason.  *more*: headers for a request's
+        refusal besides (the local proof: _proof_for).
         """
         if scope["type"] == "http":
             body = message.encode("utf-8")
             resp_headers = [
                 [b"content-type", b"text/plain; charset=utf-8"],
                 [b"content-length", str(len(body)).encode()],
+                *(more or ()),
             ]
             if challenge:
                 resp_headers.append(
@@ -4427,16 +4448,56 @@ def _local_token() -> bytes:
     return _secret_in(local_token_path(), "the local token")
 
 
-def _local_headers() -> dict[str, str]:
-    """The header a request to a hub on this machine carries to show it
-    comes from this machine's user: the local token (_local_token), if one
-    has been made; else none.  Read afresh each time: a hub started with
-    ``--lan-trust off`` may have made it since."""
+def _local_proof(token: bytes, nonce: str, port: int) -> str:
+    """What a hub holding the local *token*, listening on *port*, answers a
+    launch's challenge *nonce* with (LOCAL_PROOF_HEADER): proof that it holds
+    the token, which tells nothing of it.  The port is in it so that whoever
+    holds the port a launch asked cannot pass on another hub's proof."""
+    return hmac.new(token, f"orch2 local proof\0{nonce}\0{port}".encode("ascii"),
+                    hashlib.sha256).hexdigest()
+
+
+def _local_urlopen(req: Any, timeout: float) -> Any:
+    """urllib's ``urlopen`` for a request to a hub on this machine, past any
+    proxy the environment or the system names (urllib would send
+    ``127.0.0.1`` to a system proxy, and the request's API key and local
+    token with it).  Raises what ``urlopen`` raises."""
+    import urllib.request
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    return opener.open(req, timeout=timeout)
+
+
+def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = None,
+                 headers: dict[str, str] | None = None) -> Any:
+    """Open *path* of the hub on this machine's *port* (_local_urlopen),
+    showing it the local token if, and only if, it asks for one and proves
+    it holds the same: a hub started with ``--lan-trust off`` refuses the
+    request without one, and answers the challenge it carried
+    (_local_proof).  So the token never goes to whatever holds the port
+    when that is not such a hub -- another user's program, say.  The token
+    is read afresh: a hub may have made it since.  Raises what
+    ``urlopen`` raises."""
+    import urllib.error
+    import urllib.request
+    url = f"http://127.0.0.1:{port}{path}"
+    nonce = secrets.token_hex(16)
+
+    def request(extra: dict[str, str]) -> Any:
+        return urllib.request.Request(url, data=data, method="POST" if data else "GET",
+                                      headers={**(headers or {}), **extra})
+
     try:
-        token = _read_secret(local_token_path())
-    except OSError:
-        token = None
-    return {LOCAL_TOKEN_HEADER: token.hex()} if token else {}
+        return _local_urlopen(request({LOCAL_CHALLENGE_HEADER: nonce}), timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        proof = ((exc.headers or {}).get(LOCAL_PROOF_HEADER) or "").encode("ascii", "replace")
+        try:
+            token = _read_secret(local_token_path())
+        except OSError:
+            token = None
+        if not (token and hmac.compare_digest(
+                proof, _local_proof(token, nonce, port).encode("ascii"))):
+            raise
+    return _local_urlopen(request({LOCAL_TOKEN_HEADER: token.hex()}), timeout=timeout)
 
 
 def _sign_everyone_out() -> str:
@@ -9065,14 +9126,13 @@ def _probe_hub(port: int) -> dict | None:
     burning three HTTP timeouts (a closed port can *time out* rather than refuse
     on some Windows firewall configurations).
 
-    The request shows the local token (_local_headers), which a hub started
-    with ``--lan-trust off`` asks of a launch.  Such a hub that refuses this
-    launch raises LaunchRefused: left to start a hub of its own, the launch
-    would ask for half a minute (main) and then serve the user's next
-    session on another port.
+    A hub started with ``--lan-trust off`` is shown the local token
+    (_hub_urlopen).  Such a hub that refuses this launch raises
+    LaunchRefused: left to start a hub of its own, the launch would ask for
+    half a minute (main) and then serve the user's next session on another
+    port.
     """
     import urllib.error
-    import urllib.request
 
     # Is anything listening at all?  (Loopback connect is instant for a live
     # server regardless of how busy its event loop is.)
@@ -9088,10 +9148,7 @@ def _probe_hub(port: int) -> dict | None:
     last_exc: Exception | None = None
     for _attempt in range(3):
         try:
-            with urllib.request.urlopen(
-                urllib.request.Request(f"http://127.0.0.1:{port}/api/whoami",
-                                       headers=_local_headers()), timeout=2.0
-            ) as resp:
+            with _hub_urlopen(port, "/api/whoami", timeout=2.0) as resp:
                 data = json.loads(resp.read().decode("utf-8", "replace"))
             if not isinstance(data, dict) or data.get("app") != "orchestrator2":
                 return None
@@ -9113,8 +9170,7 @@ def _probe_hub(port: int) -> dict | None:
                 return None
             return data
         except urllib.error.HTTPError as exc:
-            challenge = (exc.headers or {}).get("WWW-Authenticate") or ""
-            if exc.code == 401 and 'realm="orchestrator2"' in challenge:
+            if _a_hub_refused(exc):
                 raise LaunchRefused(
                     f"The orchestrator2 hub on port {port} asks this launch for "
                     "a password: it was started with --lan-trust off, and this "
@@ -9128,6 +9184,21 @@ def _probe_hub(port: int) -> dict | None:
     if last_exc is not None:
         log.info("hub probe on port %d gave up after retries: %s", port, last_exc)
     return None
+
+
+def _a_hub_refused(exc: Any) -> bool:
+    """Whether the HTTP error *exc* is a hub's refusal of a launch with no
+    credential: its password challenge, or, with no password in force or
+    during a lockout, a refusal that says so in the hub's own words."""
+    challenge = (exc.headers or {}).get("WWW-Authenticate") or ""
+    if exc.code == 401 and 'realm="orchestrator2"' in challenge:
+        return True
+    try:
+        body = exc.read(4096)
+    except Exception:
+        return False
+    return exc.code in (401, 429) and (
+        b"--lan-trust" in body or b"Too many failed password attempts" in body)
 
 
 def _hub_on(port: int, dialog: bool) -> bool:
@@ -9518,8 +9589,6 @@ def _launch_into_hub(
     ``--no-thinking``, which was dropped the same way until 2026-12-16; like
     the model and effort, it is the session's own.
     """
-    import urllib.request
-
     payload = json.dumps({
         "cwd": cwd,
         "resume": resume,
@@ -9542,12 +9611,8 @@ def _launch_into_hub(
         "confirm_close": bool(confirm_close),
     }).encode("utf-8")
     try:
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{port}/api/session/launch",
-            data=payload, method="POST",
-            headers={"Content-Type": "application/json", **_local_headers()},
-        )
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with _hub_urlopen(port, "/api/session/launch", data=payload, timeout=60,
+                          headers={"Content-Type": "application/json"}) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
     except Exception as exc:
         log.warning("hub session launch failed: %s", exc)

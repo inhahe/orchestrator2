@@ -151,7 +151,6 @@ def test_the_hand_over_includes_it():
 
 
 def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
-    import urllib.request
     seen = {}
 
     class _Resp:
@@ -168,7 +167,7 @@ def test_the_hand_over_puts_it_on_the_wire(monkeypatch):
         seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
 
     server._launch_into_hub(8787, cwd="C:\\w", resume=None, no_continue=False,
                             agent_name="Lane-D")
@@ -924,7 +923,6 @@ def test_the_launchs_session_starts_with_its_labels():
 
 
 def test_labels_are_handed_over(monkeypatch):
-    import urllib.request
     seen = {}
 
     class _Resp:
@@ -937,7 +935,7 @@ def test_labels_are_handed_over(monkeypatch):
         def read(self):
             return b'{"ok": true, "rid": "R9"}'
 
-    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: (
+    monkeypatch.setattr(server, "_local_urlopen", lambda req, timeout=None: (
         seen.update(json.loads(req.data.decode("utf-8"))), _Resp())[1])
     cfg = parse_args(["--agent-label", "lane=d", "--agent-label", "role=reviewer"])
 

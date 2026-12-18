@@ -208,6 +208,9 @@ EXTERNAL_ACCESS_CHOICES = ("on", "off")
 #: machine's, this machine's alone, or none.
 LAN_TRUST_CHOICES = ("on", "loopback", "off")
 LAN_TRUST_ENV = "ORCH2_LAN_TRUST"
+#: Set by a hub for the hub it starts, beside ORCH2_LAN_TRUST=off, when it
+#: read its own variable as off for naming no level (Config.lan_trust_problem).
+LAN_TRUST_PROBLEM_ENV = "ORCH2_LAN_TRUST_PROBLEM"
 EXTERNAL_PASSWORD_ENV = "ORCH2_EXTERNAL_PASSWORD"
 EXTERNAL_PASSWORD_FILE_ENV = "ORCH2_EXTERNAL_PASSWORD_FILE"
 #: Set by a hub for the hub it starts alone: its two variables disagreed
@@ -828,15 +831,17 @@ def _launch_lan_trust(flag: str | None) -> tuple[str, str | None]:
     trusting the LAN must not trust it for a typo.  Quotes around it are
     dropped, as cmd's ``set VAR="..."`` keeps them.  The variable is
     consumed, as the switches' are, and the next hub handed it
-    (server._hand_access_over)."""
+    (server._hand_access_over), with the problem, in
+    ``ORCH2_LAN_TRUST_PROBLEM``, when there was one."""
     env = os.environ.pop(LAN_TRUST_ENV, None)
+    handed_problem = os.environ.pop(LAN_TRUST_PROBLEM_ENV, None)
     if flag is not None:
         return flag, None
     value = (env or "").strip().strip("\"'").strip().lower()
     if not value:
         return "on", None
     if value in LAN_TRUST_CHOICES:
-        return value, None
+        return value, (handed_problem or None) if value == "off" else None
     return "off", (f"{LAN_TRUST_ENV} is {env.strip()!r}, which is none of "
                    f"{', '.join(LAN_TRUST_CHOICES)}: no address is trusted, "
                    "the safest reading")

@@ -6920,8 +6920,11 @@ wrong, and with the sign-in cookie lasting, a LAN device left out signs in
 once. A variable that names none of them is read as `off`, the safest, and
 the startup says so (`lan_trust_problem`): someone setting it meant to trust
 less. The variable is consumed and handed to the next hub, as the switches'
-are. `--trust-tailscale` applies whatever the level: a tailnet connection is
-no proxied one.
+are, and the problem with it, in `ORCH2_LAN_TRUST_PROBLEM` (as
+`ORCH2_EXTERNAL_PASSWORD_PROBLEM` is; review), so the next hub's startup says
+why it trusts nothing rather than "off" as though it were chosen.
+`--trust-tailscale` applies whatever the level: a tailnet connection is no
+proxied one.
 
 **Under `off` the hub itself still needs a way in.** The local browser signs
 in with the password like any other (once), so `off` needs external access on
@@ -6934,22 +6937,41 @@ the **local token**: 32 random bytes, kept like the sign-in key
 `orchestrator2` folder (`session.local_token_path`), not the hub's: a
 launch joining a hub knows its port, not its account, and several accounts'
 hubs serve one user. A hub started with `off` makes it at `build_app`
-(`_local_token`); every launch reads it afresh and sends it, if there is one,
-in `X-Orch2-Local-Token` (`_local_headers`), to any hub: only one started
-with `off` asks for it. It is taken only from loopback and with no
-forwarding header: it never leaves the machine, so one that came from
-elsewhere is no credential (`_local_token_ok`). A wrong one is not a failed
-password: it cannot be guessed, and is no guess at the password. What it
-proves is that the caller can read a file of this user's -- what a proxy's
-visitor cannot. (Another user of the machine who holds the port before the
-hub does could take it from a launch; such a user could use the hub under
-`on` or `loopback` anyway.)
+(`_local_token`). It is taken only from loopback and with no forwarding
+header: it never leaves the machine, so one that came from elsewhere is no
+credential (`_local_token_ok`). A wrong one is not a failed password: it
+cannot be guessed, and is no guess at the password. What it proves is that
+the caller can read a file of this user's -- what a proxy's visitor cannot.
+
+**It is shown only to a hub that proves it holds it** (`_hub_urlopen`; review,
+2026-12-17: a launch sent it to whatever held the port, and another user of
+the machine who took the port before the hub could have kept it and come in
+with it). Each request first carries `X-Orch2-Local-Challenge`, a fresh
+nonce, and no token. A hub that asks no token (`on`, `loopback`) answers it,
+and that is all. One started with `off` refuses it, and its refusal carries
+`X-Orch2-Local-Proof`, an HMAC under the token of the nonce and the port the
+hub listens on (`_local_proof`, `_proof_for`); the launch, reading the token
+afresh (a hub may have made it since), checks the proof against the port it
+asked and only then sends the request again with the token in
+`X-Orch2-Local-Token`. The port is in the proof so that whoever holds the
+port a launch asked cannot pass on the proof of a hub elsewhere. A request
+refused before its body is read costs nothing to send twice.
+
+**The hub's own requests go past any proxy** (`_local_urlopen`, an opener with
+no `ProxyHandler` proxies; review): urllib sends even `127.0.0.1` to a proxy
+the environment (`HTTP_PROXY`) or the Windows settings name (it bypasses only
+`<local>` names without a dot), and with it the launch's API key and the
+token -- and a local proxy that adds `Via` would make the launch an outside
+one. The suite stands in a refusing `_local_urlopen` for every test
+(conftest `_no_real_hub`), so no test can reach the developer's own hub.
 
 A launch that a hub under `off` refuses (no token, or one made after the hub
-started) is stopped, saying why (`_probe_hub` raises `LaunchRefused` on a 401
-whose challenge is the hub's; `_hub_on`), rather than left to retry for half
-a minute and then serve the session from a hub of its own on another port.
-A script calling the HTTP API gives the password, or the token's header.
+started) is stopped, saying why (`_probe_hub` raises `LaunchRefused`;
+`_hub_on`), rather than left to retry for half a minute and then serve the
+session from a hub of its own on another port. A refusal is the hub's when
+it carries the hub's Basic challenge, or, with no password in force or in a
+lockout, says so in the hub's words (`_a_hub_refused`). A script calling the
+HTTP API gives the password.
 
 **Said where it is refused.** When a connection is an outside one though its
 address is not (`_outside_because`), the page refused for want of a password

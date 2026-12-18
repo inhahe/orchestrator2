@@ -20,7 +20,6 @@ import json
 import os
 import sys
 import types
-import urllib.request
 
 import pytest
 
@@ -87,7 +86,7 @@ def test_both_go_on_the_wire(monkeypatch):
         seen.update(json.loads(req.data.decode("utf-8")))
         return _Resp()
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(server, "_local_urlopen", fake_urlopen)
 
     server._launch_into_hub(8787, cwd="C:/w", resume=None, no_continue=False,
                             compact_at=300000, auto_compact=True)

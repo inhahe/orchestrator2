@@ -306,7 +306,6 @@ def _fake_urlopen(monkeypatch, answer, *, fail=False):
     "the probe has a deadline" unverifiable, and that deadline is the only
     thing standing between one wedged peer and a stalled lobby.
     """
-    import urllib.request
     calls: list[tuple] = []
 
     def fake(req, timeout=None):
@@ -315,7 +314,7 @@ def _fake_urlopen(monkeypatch, answer, *, fail=False):
             raise OSError("connection refused")
         return _FakeResp(answer)
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    monkeypatch.setattr(server, "_local_urlopen", fake)
     return calls
 
 

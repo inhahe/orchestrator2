@@ -74,7 +74,8 @@ def _no_external_access_settings(monkeypatch):
     file, and the rest would find nothing."""
     for var in ("ORCH2_EXTERNAL_ACCESS", "ORCH2_EXTERNAL_PASSWORD",
                 "ORCH2_EXTERNAL_PASSWORD_FILE", "ORCH2_EXTERNAL_PASSWORD_PROBLEM",
-                "ORCH2_TRUST_TAILSCALE", "ORCH2_LAN_TRUST", "FORWARDED_ALLOW_IPS"):
+                "ORCH2_TRUST_TAILSCALE", "ORCH2_LAN_TRUST", "ORCH2_LAN_TRUST_PROBLEM",
+                "FORWARDED_ALLOW_IPS"):
         monkeypatch.delenv(var, raising=False)
 
 
@@ -90,6 +91,24 @@ def _no_hub_built_before(monkeypatch):
     if server is not None:
         monkeypatch.setattr(server, "_external_auth", None)
         monkeypatch.setattr(server, "_auth_middleware", None)
+
+
+@pytest.fixture(autouse=True)
+def _no_real_hub(monkeypatch):
+    """No test reaches a hub on this machine -- the developer's own, on
+    8420, among them -- unless it stands one in: the hub's requests to a
+    hub (_probe_hub, _launch_into_hub, _probe_hub_running) all go through
+    server._local_urlopen, which here refuses.  Test modules are imported at
+    collection, so server is loaded by now if any test uses it."""
+    server = sys.modules.get("server")
+    if server is None:
+        return
+    import urllib.error
+
+    def no_hub(req, timeout=None):
+        raise urllib.error.URLError("the suite reaches no hub on this machine")
+
+    monkeypatch.setattr(server, "_local_urlopen", no_hub)
 
 
 _SUITE_ACCOUNT = os.environ.get("CLAUDE_CONFIG_DIR")
@@ -179,7 +198,6 @@ def hub_answers(monkeypatch):
     """Make a launch's POST to a running hub get *answer*: call the fixture
     with the JSON object the hub would send back."""
     import json
-    import urllib.request
 
     def answer_with(answer: dict) -> None:
         class _Resp:
@@ -192,7 +210,8 @@ def hub_answers(monkeypatch):
             def read(self):
                 return json.dumps(answer).encode("utf-8")
 
-        monkeypatch.setattr(urllib.request, "urlopen",
+        import server
+        monkeypatch.setattr(server, "_local_urlopen",
                             lambda req, timeout=None: _Resp())
 
     return answer_with
