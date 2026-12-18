@@ -14290,7 +14290,7 @@ RESTART_HANDOVER_MUTATIONS = [
      ""),
     ("the old hub's completion port is not let go of",
      "            _let_go_of_completion_port(sock)\n",
-     ""),
+     "            pass\n"),
     ("a socket still bound to another completion port is taken",
      "        if not create_port(sock.fileno(), trial, 0, 0):\n",
      "        if False:\n"),
@@ -14310,8 +14310,8 @@ RESTART_HANDOVER_MUTATIONS = [
      "        for sock in socks:\n"
      "            with contextlib.suppress(OSError):\n"
      "                sock.close()\n"
-     '        log.warning("restart: the old hub\'s sockets could not be taken over (%s); "\n',
-     '        log.warning("restart: the old hub\'s sockets could not be taken over (%s); "\n'),
+     "        # As text:",
+     "        # As text:"),
     ("a hand-over that failed is not said",
      '        log.warning("restart: the old hub\'s sockets could not be taken over (%s); "\n',
      '        log.info("restart: the old hub\'s sockets could not be taken over (%s); "\n'),

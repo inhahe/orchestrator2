@@ -11041,8 +11041,10 @@ def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0
         for sock in socks:
             with contextlib.suppress(OSError):
                 sock.close()
+        # As text: the exception's frames would keep the sockets alive in any
+        # handler that keeps its records.
         log.warning("restart: the old hub's sockets could not be taken over (%s); "
-                    "binding port %d again, which no hub holds until then", exc, port)
+                    "binding port %d again, which no hub holds until then", str(exc), port)
         return None
     log.info("restart: serving port %d on the sockets the old hub handed over", port)
     return four[0], (six[0] if six else None)
