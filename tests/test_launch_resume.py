@@ -574,7 +574,7 @@ def test_joining_says_where_the_session_is(monkeypatch, capsys):
     opened = []
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
 
-    server._announce_joined(8420, "s12", False)
+    server._announce_joined(8420, "s12", False, {"browser_host": "localhost"})
 
     out = capsys.readouterr().out
     assert "http://localhost:8420/?rid=s12" in out
@@ -586,7 +586,7 @@ def test_and_opens_it_when_asked(monkeypatch, capsys):
     opened = []
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url))
 
-    server._announce_joined(8420, "s12", True)
+    server._announce_joined(8420, "s12", True, {"browser_host": "localhost"})
 
     assert len(opened) == 1 and opened[0].startswith("http://localhost:8420/?rid=s12")
     assert "--open" not in capsys.readouterr().out

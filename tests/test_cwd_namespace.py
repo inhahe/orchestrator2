@@ -142,11 +142,13 @@ def test_a_foreign_namespace_hub_is_not_joined(monkeypatch, capsys):
     monkeypatch.setattr(server, "_path_namespace", lambda: "wsl:Ubuntu")
     _fake_probe(monkeypatch, {"app": "orchestrator2", "namespace": "win32"})
 
-    assert server._probe_hub(8240) is None, \
-        "a WSL launch joined the Windows hub again"
-    out = capsys.readouterr().out
-    assert "win32" in out and "wsl:Ubuntu" in out, \
-        "the refusal must name both sides, or it looks like the hub is missing"
+    # Each look says it, whatever looked before: the launch looks no more.
+    for _ in range(2):
+        assert server._probe_hub(8240) is server.OTHER_NAMESPACE, \
+            "a WSL launch joined the Windows hub again"
+        out = capsys.readouterr().out
+        assert "win32" in out and "wsl:Ubuntu" in out, \
+            "the refusal must name both sides, or it looks like the hub is missing"
 
 
 def test_a_matching_namespace_hub_is_still_joined(monkeypatch):

@@ -37,6 +37,8 @@ import math
 import os
 import stat
 import sys
+import time
+import types
 import urllib.error
 import urllib.request
 
@@ -575,20 +577,63 @@ def test_a_proved_hub_that_fails_otherwise_is_not_asked_again(monkeypatch, acct)
 def test_a_hub_of_another_path_namespace_is_no_hub_to_join(monkeypatch, acct, capsys):
     """A WSL launch reaching the Windows hub over shared loopback holds its
     own home's token, so the hub proves nothing to it; it says it is of
-    another namespace, and the launch starts a server of its own.  It says
-    so once, however often the launch asks while the port is busy."""
-    monkeypatch.setattr(server, "_other_namespace_ports", set())
+    another namespace, and the launch starts a server of its own: no hub to
+    join however long it waits, which a hub not there yet is not."""
     server._write_secret(session.local_token_path(), b"\1" * 32, replace=False)
     _open_hub(monkeypatch, answer={**ANSWER, "namespace": "wsl:Made-up"})
-    assert server._probe_hub(8420) is None
-    assert server._probe_hub(8420) is None
-    said = capsys.readouterr().out
-    assert said.count("A different orchestrator2 (wsl:Made-up)") == 1, said
-    assert 8420 in server._other_namespace_ports, "the launch would wait on it"
+    assert server._probe_hub(8420) is server.OTHER_NAMESPACE
+    assert not server.OTHER_NAMESPACE, "taken for a hub to join"
+    assert "A different orchestrator2 (wsl:Made-up)" in capsys.readouterr().out
+    # Proved, it is no more one to join.
+    server._write_secret(session.local_token_path(), TOKEN, replace=True)
+    assert server._probe_hub(8420) is server.OTHER_NAMESPACE
     # Of the same namespace, or saying none, it stops the launch.
+    server._write_secret(session.local_token_path(), b"\1" * 32, replace=True)
     _open_hub(monkeypatch, answer={**ANSWER, "namespace": server._path_namespace()})
     with pytest.raises(server.LaunchRefused):
         server._probe_hub(8420)
+
+
+class _Served(Exception):
+    """main() went on to a port of its own."""
+
+
+@pytest.mark.parametrize("first", ["at the first look", "once the port is found held"])
+def test_a_launch_says_a_hub_of_another_namespace_once_and_waits_on_it_not(
+        monkeypatch, acct, capsys, first):
+    """main asks again and again while its port is held, for a hub that may
+    be in its splash: one of another namespace never comes to be one to
+    join, and is said once, and not waited for."""
+    server._write_secret(session.local_token_path(), b"\1" * 32, replace=False)
+    seen = _open_hub(monkeypatch, answer={**ANSWER, "namespace": "wsl:Made-up"})
+    if first == "once the port is found held":
+        real = server._probe_hub
+        looks = []
+        monkeypatch.setattr(server, "_probe_hub",
+                            lambda port: looks.append(port) or (real(port) if len(looks) > 1
+                                                               else None))
+    monkeypatch.setattr(server, "config", None)
+    cfg = parse_args(["--cwd", str(acct), "--no-continue", "--skip-auto-login"])
+    monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
+    monkeypatch.setattr(server, "_JOIN_WAIT", 3.0)
+    monkeypatch.setattr(server, "_launch_into_hub",
+                        lambda *a, **k: pytest.fail("joined it"))
+    binds = []
+
+    def bind(host, port, **kw):
+        binds.append(port)
+        if len(binds) > 1:
+            raise _Served()
+        return types.SimpleNamespace(close=lambda: None), port + 1    # held
+
+    monkeypatch.setattr(server, "_bind_port", bind)
+    started = time.monotonic()
+    with pytest.raises(_Served):
+        server.main()
+    assert time.monotonic() - started < 2.0, "it waited on that hub"
+    assert binds == [8420, 0]
+    assert capsys.readouterr().out.count("A different orchestrator2 (wsl:Made-up)") == 1
+    assert len([h for h, _ in seen if h.get("x-orch2-local-challenge")]) == 1
 
 
 @pytest.mark.parametrize("listener", ["no proof", "a proof under another token"])

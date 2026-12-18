@@ -307,8 +307,10 @@ def test_a_lookup_too_slow_asks_to_try_again_and_counts_when_done(monkeypatch):
 
 
 def test_a_lookup_that_hangs_is_given_up_and_another_started(monkeypatch):
-    """Under way for the half-minute: what it was asked about is refused,
-    not left pending for good, and a new lookup is made beside it."""
+    """Under way for the half-minute: a new lookup is made beside it, and
+    what the hung one was asked about waits on that one as on any other --
+    let in when it finds the name, not refused for good (4421, which app.js
+    never retries) by the lookup it replaced."""
     import threading
     release = threading.Event()
     calls = []
@@ -326,11 +328,35 @@ def test_a_lookup_that_hangs_is_given_up_and_another_started(monkeypatch):
     async def go():
         first = await names.misaddressed({b"host": b"mypc.lan"})
         names._looked_at -= server._HOST_NAMES_RESCAN       # it hangs that long
+        monkeypatch.setattr(server, "_HOST_LOOKUP_WAIT", 5.0)   # the new one is quick
         second = await names.misaddressed({b"host": b"mypc.lan"})
-        for _ in range(100):                                 # the new one ends
-            if names._lookup is None:
-                break
-            await asyncio.sleep(0.01)
+        release.set()
+        await asyncio.sleep(0.1)
+        return first, second
+
+    try:
+        first, second = asyncio.run(go())
+    finally:
+        release.set()
+    assert first.pending
+    assert second is None, "refused, though the lookup beside it found the name"
+    assert len(calls) == 2 and names.known("mypc.lan")
+
+
+def test_a_name_whose_new_lookup_hangs_too_is_refused(monkeypatch):
+    """Not told to try again: a page would wait on hung lookup after hung
+    lookup for good.  A request while that one is young is told to."""
+    import threading
+    release = threading.Event()
+    monkeypatch.setattr(server, "_machine_host_names",
+                        lambda **_kw: release.wait(5) and FOUND)
+    monkeypatch.setattr(server, "_HOST_LOOKUP_WAIT", 0.05)
+    names = _HostNames()
+
+    async def go():
+        first = await names.misaddressed({b"host": b"mypc.lan"})
+        names._looked_at -= server._HOST_NAMES_RESCAN       # it hangs that long
+        second = await names.misaddressed({b"host": b"mypc.lan"})
         third = await names.misaddressed({b"host": b"mypc.lan"})
         release.set()
         await asyncio.sleep(0.1)
@@ -342,7 +368,7 @@ def test_a_lookup_that_hangs_is_given_up_and_another_started(monkeypatch):
         release.set()
     assert first.pending
     assert second == ("Host: mypc.lan", False), "left pending, not refused"
-    assert third is None and len(calls) == 2, "the lookup beside it counted"
+    assert third.pending
 
 
 def test_while_tailscale_cannot_be_asked_a_name_is_tried_again(monkeypatch):
@@ -593,6 +619,13 @@ def test_the_tailscale_cli_is_never_the_working_directorys(monkeypatch, tmp_path
     # codec (IDNA 2003) would make it fass.
     ("faß.example", "xn--fa-hia.example"),
     ("bücher.example", "xn--bcher-kva.example"),
+    ("bücher.example.", "xn--bcher-kva.example"),
+    # Typed with an input method: UTS #46 makes an ideographic, a fullwidth
+    # or a halfwidth ideographic full stop a dot, which a browser leaves off.
+    ("bücher.example。", "xn--bcher-kva.example"),
+    ("bücher.example．", "xn--bcher-kva.example"),
+    ("bücher.example｡", "xn--bcher-kva.example"),
+    ("hub。example", "hub.example"),
     ("*", None), ("*.example.org", None), ("", None), ("a b", None),
     ("user@hub.example.org", None), ("hub.example.org/path", None),
 ])
@@ -606,6 +639,29 @@ def test_the_flag_takes_names_and_refuses_what_is_none(capsys):
     with pytest.raises(SystemExit):
         parse_args(["--allowed-host", "*"])
     assert "is no host name" in capsys.readouterr().err
+
+
+def test_an_international_name_without_idna_says_what_is_missing(monkeypatch, capsys):
+    """Not that it is no name: it is one, and the idna package, or its xn--
+    form, is what is wanted.  An ASCII name needs no idna."""
+    # With it there, an international pattern is no name, and said so.
+    with pytest.raises(SystemExit):
+        parse_args(["--allowed-host", "*.bücher.example"])
+    assert "is no host name" in capsys.readouterr().err
+    monkeypatch.setitem(sys.modules, "idna", None)
+    assert config.host_name_given("bücher.example") is None
+    assert config.host_name_given("xn--bcher-kva.example") == "xn--bcher-kva.example"
+    with pytest.raises(SystemExit):
+        parse_args(["--allowed-host", "bücher.example"])
+    err = capsys.readouterr().err
+    assert "idna" in err and "xn--" in err and "is no host name" not in err
+    with pytest.raises(SystemExit):
+        parse_args(["--allowed-host", "*"])
+    assert "is no host name" in capsys.readouterr().err
+    monkeypatch.setenv("ORCH2_ALLOWED_HOSTS", "bücher.example *")
+    problem = parse_args([]).allowed_hosts_problem
+    assert "'bücher.example' (an international name" in problem and "pip install idna" in problem
+    assert "'*'" in problem and problem.count("idna package") == 1
 
 
 def test_the_variable_gives_names_and_says_what_it_left_out(monkeypatch):

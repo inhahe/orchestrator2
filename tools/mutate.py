@@ -57,7 +57,8 @@ Targets:
              the page ?cwd= and ?resume= open asks, then POSTs
   detach-    server.py x tests/test_detach_identity.py        (pytest)
    identity  a --detach launch opens the browser only at a server that
-             proves it holds the user's local token
+             proves it is its child, and every launch opens it where
+             the hub says (localhost, or 127.0.0.1 if [::1] is held)
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -2070,8 +2071,8 @@ FOREIGN_MUTATIONS = [
      '        with _hub_urlopen(port, "/api/running", timeout=None) as resp:'),
 
     ("the probe leaves the machine",
-     '    shown = f"[{host}]" if ":" in host else host\n',
-     '    shown = "0.0.0.0"\n'),
+     '    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",\n',
+     '    req = urllib.request.Request(f"http://0.0.0.0:{port}{path}",\n'),
     ("a promoted session is not flagged, so it looks locally attachable",
      '        "foreign": True,',
      '        "foreign": False,'),
@@ -6118,9 +6119,10 @@ LAUNCHRESUME_SERVER_MUTATIONS = [
      ""),
 
     ("a joined launch prints no address",
-     "    print(f\"Joined running orchestrator2 hub on port {port}: session {rid} \"\n"
-     "          f\"at {url}\")\n",
-     "    print(f\"Joined running orchestrator2 hub on port {port}: session {rid}\")\n"),
+     "    _show_joined(f\"Joined running orchestrator2 hub on port {port}: session {rid} \"\n"
+     "                 f\"at {url}\", url, open_browser)\n",
+     "    _show_joined(f\"Joined running orchestrator2 hub on port {port}: session {rid}\",\n"
+     "                 url, open_browser)\n"),
 
     ("a joined launch opens a tab without --open",
      "    if open_browser:\n        webbrowser.open(f\"{url}&t={int(time.time())}\")\n",
@@ -13404,19 +13406,29 @@ PROXY_SERVER_MUTATIONS = [
      '        if (scope["type"] != "http" or not server or proxy\n',
      '        if (scope["type"] != "http" or not server\n'),
     ("a listener that answers as a hub and proves nothing is no hub, and the launch starts one beside it",
-     "            if exc.claims_hub and not _of_another_namespace(port, exc.whoami):\n"
-     "                raise LaunchRefused(_unproved_hub_message(port)) from exc\n",
-     "            if False:\n"
-     "                raise LaunchRefused(_unproved_hub_message(port)) from exc\n"),
+     "            if exc.claims_hub:\n"
+     "                raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
+     "            last_exc = exc",
+     "            last_exc = exc"),
     ("an unproved hub of another path namespace stops the launch (WSL)",
-     "            if exc.claims_hub and not _of_another_namespace(port, exc.whoami):\n",
-     "            if exc.claims_hub:\n"),
+     "            if exc.claims_hub and _of_another_namespace(port, exc.whoami):\n"
+     "                return OTHER_NAMESPACE\n",
+     ""),
     ("a namespace never differs",
      "    if theirs is None or theirs == ours:\n        return False\n",
      "    return False\n"),
-    ("a hub of another namespace is said again at every look",
-     "    if port not in _other_namespace_ports:      # once: main asks again and again\n",
-     "    if True:\n"),
+    ("a proved hub of another namespace is joined",
+     "            return OTHER_NAMESPACE if _of_another_namespace(port, data) else data\n",
+     "            return data\n"),
+    ("a hub of another namespace is taken for no hub yet, and waited on",
+     "            return OTHER_NAMESPACE if _of_another_namespace(port, data) else data\n",
+     "            return None if _of_another_namespace(port, data) else data\n"),
+    ("a hub of another namespace is taken for one to join",
+     "    def __bool__(self) -> bool:\n        return False\n",
+     "    def __bool__(self) -> bool:\n        return True\n"),
+    ("the launch waits on a hub of another namespace, saying it at every look",
+     "            while hub is not OTHER_NAMESPACE and _time.monotonic() < deadline:\n",
+     "            while _time.monotonic() < deadline:\n"),
     ("the session's request to a listener that proves nothing falls back to a hub beside it",
      "        if exc.claims_hub:\n"
      "            raise LaunchRefused(_unproved_hub_message(port)) from exc\n"
@@ -13466,9 +13478,9 @@ PROXY_SERVER_MUTATIONS = [
      '    return hmac.new(key, f"{label}\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
      '    return hmac.new(key, f"{label}\\0{nonce}\\0{port}".encode("ascii"),\n'),
     ("the hub proves nothing",
-     "            _proof_header(LOCAL_PROOF_HEADER, _local_proof, self._local_token,\n"
-     "                          nonce, server[0], server[1]),\n",
-     "            None,\n"),
+     "        local = _proof_header(LOCAL_PROOF_HEADER, _local_proof, self._local_token,\n"
+     "                              nonce, server[0], server[1])\n",
+     "        local = None\n"),
     ("any challenge is answered, and one not ASCII fails the request",
      "    if key is None or not _NONCE_RE.fullmatch(nonce):\n",
      "    if key is None or not nonce:\n"),
@@ -13742,8 +13754,14 @@ HOSTNAMES_SERVER_MUTATIONS = [
      "        _auth_middleware.host_names.start_lookup()\n",
      ""),
     ("a name not known while the lookup goes on is refused, never retried",
-     "            return self.known(name) or None\n",
+     "            return self.known(name) or (False if hung else None)\n",
      "            return self.known(name)\n"),
+    ("what a lookup that hangs was asked about waits on the next, and the next",
+     "            return self.known(name) or (False if hung else None)\n",
+     "            return self.known(name) or None\n"),
+    ("what a lookup that hangs was asked about is refused, not waited on the new one for",
+     "        if hung:\n            self.start_lookup()\n",
+     "        if hung:\n            self.start_lookup()\n            return self.known(name)\n"),
     ("a request told to try again is refused instead",
      "                if wrong and wrong.pending:\n",
      "                if False:\n"),
@@ -13781,11 +13799,8 @@ HOSTNAMES_SERVER_MUTATIONS = [
      "        self._looked_at = time.monotonic()\n        full_name = self.full_name\n",
      "        self._looked_at = math.inf\n        full_name = self.full_name\n"),
     ("a lookup that hangs is waited on for good",
-     "        if running and age >= _HOST_NAMES_RESCAN:\n",
-     "        if False:\n"),
-    ("what a lookup that hangs was asked about waits on the next",
-     "            self.start_lookup()\n            return self.known(name)\n",
-     "            self.start_lookup()\n            return self.known(name) or None\n"),
+     "        hung = running and age >= _HOST_NAMES_RESCAN\n",
+     "        hung = False\n"),
     ("a request waits on a slow lookup for as long as it takes",
      "            await asyncio.wait_for(asyncio.shield(self._lookup), _HOST_LOOKUP_WAIT)\n",
      "            await asyncio.shield(self._lookup)\n"),
@@ -13867,13 +13882,40 @@ HOSTNAMES_CONFIG_MUTATIONS = [
      ""),
     ("what the variable holds that names no host is not said",
      "    problem = (f\"{ALLOWED_HOSTS_ENV} holds what names no host, left out: \"\n"
-     "               + \", \".join(repr(b) for b in bad)) if bad else handed_problem or None\n",
+     "               + \", \".join(repr(b) + (f\" ({_IDNA_WANTED})\" if _without_idna(b) else \"\")\n"
+     "                           for b in bad)) if bad else handed_problem or None\n",
      "    problem = None\n"),
     ("what the last hub's variable left out is not said",
-     "    problem = (f\"{ALLOWED_HOSTS_ENV} holds what names no host, left out: \"\n"
-     "               + \", \".join(repr(b) for b in bad)) if bad else handed_problem or None\n",
-     "    problem = (f\"{ALLOWED_HOSTS_ENV} holds what names no host, left out: \"\n"
-     "               + \", \".join(repr(b) for b in bad)) if bad else None\n"),
+     "                           for b in bad)) if bad else handed_problem or None\n",
+     "                           for b in bad)) if bad else None\n"),
+    ("a variable's international name is not said to want idna",
+     "(f\" ({_IDNA_WANTED})\" if _without_idna(b) else \"\")",
+     "\"\""),
+    ("the flag's international name is said to be none, without idna",
+     "            f\"{value!r} is {_IDNA_WANTED}\" if _without_idna(value) else\n",
+     ""),
+    ("idna is taken for missing, there or not",
+     "    return not value.isascii() and importlib.util.find_spec(\"idna\") is None\n",
+     "    return not value.isascii()\n"),
+    ("an ASCII name is said to want idna",
+     "    return not value.isascii() and importlib.util.find_spec(\"idna\") is None\n",
+     "    return importlib.util.find_spec(\"idna\") is None\n"),
+    ("the trailing dot is left off before UTS #46, which makes a full stop one",
+     "    if not host.isascii():\n"
+     "        try:\n"
+     "            import idna\n"
+     "            host = idna.encode(host, uts46=True).decode(\"ascii\")\n"
+     "        except Exception:                     # no idna, or no such name\n"
+     "            return None\n"
+     "    # After UTS #46, which makes an ideographic or a fullwidth full stop one.\n"
+     "    host = host.rstrip(\".\")\n",
+     "    host = host.rstrip(\".\")\n"
+     "    if not host.isascii():\n"
+     "        try:\n"
+     "            import idna\n"
+     "            host = idna.encode(host, uts46=True).decode(\"ascii\")\n"
+     "        except Exception:                     # no idna, or no such name\n"
+     "            return None\n"),
     ("the problem handed over is left for everything the hub starts",
      "    handed_problem = os.environ.pop(ALLOWED_HOSTS_PROBLEM_ENV, None)\n",
      "    handed_problem = os.environ.get(ALLOWED_HOSTS_PROBLEM_ENV)\n"),
@@ -13972,10 +14014,16 @@ LINKACTIONS_SERVER_MUTATIONS = [
      '    return shown[:keep] + " ... " + shown[-(limit - keep):]\n',
      '    return shown[:limit] + "..."\n'),
     ("a directory is said as the link wrote it, ..s and all",
-     "                     else os.path.abspath(cwd))\n",
-     "                     else cwd)\n"),
+     "        return os.path.abspath(cwd)\n",
+     "        return cwd\n"),
+    ("a link's directory is resolved before the user answers (realpath on POSIX)",
+     "        return os.path.abspath(cwd)\n",
+     '        return os.path.realpath(cwd) if os.name == "posix" else os.path.abspath(cwd)\n'),
+    ("a yes is sent back with the directory as the link gave it, not as said",
+     '    if "cwd" in request:\n        request["cwd"] = _link_dir(request["cwd"])\n',
+     ""),
     ("the question does not say where the session would run",
-     '    if cwd:\n        what += f" in {_said_dir(cwd)}"\n',
+     '    if cwd:\n        what += f" in {_said(_link_dir(cwd))}"\n',
      ""),
     ("the question does not say whose account",
      '    if account:\n        what += f", of the account {_said(account)}"\n',
@@ -14090,32 +14138,77 @@ SWITCHPAGE_MUTATIONS = [
      ""),
 ]
 
-# A --detach launch opens the browser only at a server that proves it holds
-# the user's local token.  tests/test_detach_identity.py.
+# A --detach launch opens the browser only at a server that proves it is its
+# child, and every launch opens it where the hub says.
+# tests/test_detach_identity.py.
 DETACH_IDENTITY_MUTATIONS = [
     ("anything that answers on the port is taken for the child (the bug)",
-     '        return hmac.compare_digest(given, _launch_proof(key, nonce, host, port).encode("ascii"))\n',
-     "        return True\n"),
+     "        if not hmac.compare_digest(\n"
+     '                given, _launch_proof(key, nonce, "127.0.0.1", port).encode("ascii")):\n'
+     "            return None\n",
+     ""),
     ("another launch's child, or any hub of the user's, is taken for this one's",
-     "        given = str((getattr(answer, \"headers\", None) or {}).get(LAUNCH_PROOF_HEADER)\n",
-     "        given = str((getattr(answer, \"headers\", None) or {}).get(LOCAL_PROOF_HEADER)\n"),
-    ("the launch takes a proof for one address from another",
-     '        return hmac.compare_digest(given, _launch_proof(key, nonce, host, port).encode("ascii"))\n',
-     '        return hmac.compare_digest(given, _launch_proof(key, nonce, "127.0.0.1", port)'
-     '.encode("ascii"))\n'),
+     '        given = str(headers.get(LAUNCH_PROOF_HEADER) or "").encode("ascii", "replace")\n',
+     '        given = str(headers.get(LOCAL_PROOF_HEADER) or "").encode("ascii", "replace")\n'),
     ("the splash proves nothing",
      "                + _splash_proof(head[1:], conn, peer) +\n",
      "                + b\"\" +\n"),
     ("the splash proves it for another address",
-     "                                       value.strip(), *conn.getsockname()[:2])\n",
-     "                                       value.strip(), \"0.0.0.0\", 0)\n"),
+     "                headers = _launch_headers(value.strip(), *conn.getsockname()[:2])\n",
+     "                headers = _launch_headers(value.strip(), \"0.0.0.0\", 0)\n"),
     ("the splash proves it to anyone",
      "    if not (peer and _ip_in(str(peer[0]), _LOOPBACK_NETS)):\n        return b\"\"\n",
      ""),
     ("the hub proves nothing to its launch once the splash has handed over",
-     "            _proof_header(LAUNCH_PROOF_HEADER, _launch_proof, _launch_key,\n"
-     "                          nonce, server[0], server[1])) if header]\n",
-     "            None) if header]\n"),
+     "        return ([local] if local else []) + _launch_headers(nonce, server[0], server[1])\n",
+     "        return [local] if local else []\n"),
+    ("the child does not say where to open it",
+     "    return [proof, (BROWSER_HOST_HEADER.lower().encode(\"ascii\"),\n"
+     "                    _browser_host.encode(\"ascii\"))]\n",
+     "    return [proof]\n"),
+    ("the child says localhost whatever another program holds",
+     "                    _browser_host.encode(\"ascii\"))]\n",
+     "                    b\"localhost\")]\n"),
+    ("the launch opens whatever host a hub says",
+     '    return "localhost" if said == "localhost" else "127.0.0.1"\n',
+     '    return said or "127.0.0.1"\n'),
+    ("a hub that says nothing is opened at localhost",
+     '    return "localhost" if said == "localhost" else "127.0.0.1"\n',
+     '    return "127.0.0.1" if said == "127.0.0.1" else "localhost"\n'),
+    ("the hub's whoami does not say where to open it",
+     '        "browser_host": _browser_host,\n',
+     ""),
+    ("the hub opens itself at localhost whatever holds [::1]",
+     '    _browser_host = "127.0.0.1" if v6_held else "localhost"\n',
+     '    _browser_host = "localhost"\n'),
+    ("a launch that joins a hub opens localhost, whatever the hub says (the third review's)",
+     "    url = f\"http://{_browser_host_in(hub.get('browser_host'))}:{port}/?rid={rid}\"\n",
+     "    url = f\"http://localhost:{port}/?rid={rid}\"\n"),
+    ("main's first join opens where no hub said",
+     "        if rid:\n            _announce_joined(config.port, rid, config.open_browser, hub)\n",
+     "        if rid:\n            _announce_joined(config.port, rid, config.open_browser, {})\n"),
+    ("main's join once the port is found held opens where no hub said",
+     "                _announce_joined(config.port, rid, config.open_browser, hub)\n",
+     "                _announce_joined(config.port, rid, config.open_browser, {})\n"),
+    ("a --detach launch opens localhost, whatever its child says",
+     "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
+     "        url = f\"http://localhost:{actual_port}\"\n"),
+    ("a --detach launch that cannot tell gives an address another program may hold",
+     "        url = f\"http://{open_at or '127.0.0.1'}:{actual_port}\"\n",
+     "        url = f\"http://{open_at or 'localhost'}:{actual_port}\"\n"),
+    ("a --detach launch waits less than its child may wait to join",
+     "        waited = _DETACH_START_WAIT + _JOIN_WAIT\n",
+     "        waited = _DETACH_START_WAIT\n"),
+    ("any child that ends well is taken to have joined a hub",
+     "                if rc == 0 and _detached_child_joined(err, proc.pid, config.open_browser):\n",
+     "                if rc == 0:\n"
+     "                    _detached_child_joined(err, proc.pid, config.open_browser)\n"),
+    ("a child's join is said with all else it said",
+     "    _show_joined(joined.group(0), joined.group(1), open_browser)\n",
+     "    print(said)\n    _show_joined(joined.group(0), joined.group(1), open_browser)\n"),
+    ("a child's join opens whatever address its output names",
+     '                        r"at (http://(?:localhost|127\\.0\\.0\\.1):\\d+/\\?rid=\\S+)")\n',
+     '                        r"at (http://\\S+)")\n'),
     ("the child keeps the key in its environment, for all it starts",
      "        _launch_key = bytes.fromhex(os.environ.pop(LAUNCH_KEY_ENV, \"\") or \"\") or None\n",
      "        _launch_key = bytes.fromhex(os.environ.get(LAUNCH_KEY_ENV, \"\") or \"\") or None\n"),
@@ -14125,24 +14218,6 @@ DETACH_IDENTITY_MUTATIONS = [
     ("the splash does not serve [::1]",
      "    listening = [sock, *more]\n",
      "    listening = [sock]\n"),
-    ("nothing listening is taken for a program that says nothing",
-     "    except OSError:                 # refused, unreachable: no one there\n        return None\n",
-     "    except OSError:                 # refused, unreachable: no one there\n        return False\n"),
-    ("a refusal Windows is slow to say is taken for a program that says nothing",
-     "        _socket.create_connection((host, port), timeout=5.0).close()\n",
-     "        pass\n"),
-    ("the browser is sent to whatever holds [::1]",
-     '    return ("127.0.0.1" if _launch_answers(port, key, host="::1") is False\n',
-     '    return ("127.0.0.1" if False\n'),
-    ("the browser is sent to 127.0.0.1 where there is no IPv6, not localhost as ever",
-     '    return ("127.0.0.1" if _launch_answers(port, key, host="::1") is False\n',
-     '    return ("127.0.0.1" if _launch_answers(port, key, host="::1") is not True\n'),
-    ("a launch whose child joined a hub opens nothing",
-     "    if joined and open_browser:\n",
-     "    if False:\n"),
-    ("a launch whose child joined a hub opens it without --open",
-     "    if joined and open_browser:\n",
-     "    if joined:\n"),
 ]
 
 HOSTNAMES_APP_MUTATIONS = [

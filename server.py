@@ -3560,8 +3560,9 @@ _HOST_NAMES_RESCAN = 30.0
 #: Tailscale CLI) before it is told to try again (503; a socket, 1013), not
 #: refused: the name may be one the lookup will find.  The lookup goes on,
 #: and its names count from when it ends -- unless it has run for
-#: _HOST_NAMES_RESCAN, when it is taken for hung: what it was asked about is
-#: refused, and the next unknown name starts another.
+#: _HOST_NAMES_RESCAN, when it is taken for hung and another started, which
+#: the request that found it so waits on in its turn: refused, not told to
+#: try again, if that one has not ended either.
 _HOST_LOOKUP_WAIT = 3.0
 #: Seconds between lookups while Tailscale's names are not known, its CLI
 #: having failed to answer (_HostNames._unsure): soon, as a tab by the
@@ -3670,13 +3671,14 @@ class _HostNames:
         -- try again -- when the lookup has not ended after
         _HOST_LOOKUP_WAIT, or while Tailscale's names are not known yet
         (_unsure).  A lookup under way for _HOST_NAMES_RESCAN is taken for
-        hung: what it was asked about is refused, and another started."""
+        hung, and another started, which what it was asked about waits on as
+        on any other: refused only if that one has not ended either."""
         running = self._lookup is not None
         age = time.monotonic() - self._looked_at
-        if running and age >= _HOST_NAMES_RESCAN:
+        hung = running and age >= _HOST_NAMES_RESCAN
+        if hung:
             self.start_lookup()
-            return self.known(name)
-        if not running:
+        elif not running:
             again = _HOST_LOOKUP_RETRY if self._unsure() is None else _HOST_NAMES_RESCAN
             if age < again:
                 return self.known(name) or self._unsure()
@@ -3684,7 +3686,7 @@ class _HostNames:
         try:
             await asyncio.wait_for(asyncio.shield(self._lookup), _HOST_LOOKUP_WAIT)
         except asyncio.TimeoutError:
-            return self.known(name) or None
+            return self.known(name) or (False if hung else None)
         except Exception:                        # failed: logged, and not known
             pass
         return self.known(name) or self._unsure()
@@ -4712,8 +4714,9 @@ class _ExternalAuthMiddleware:
         ``--detach`` launch's challenge on the response to the request
         *scope*, which carried *headers*, from *client_ip*: proof that this
         hub holds the local token, and, in a ``--detach`` launch's child,
-        that it is that launch's (_launch_key), for the address the request
-        reached (_proof_header).  None -- an empty list -- for a socket, or a
+        that it is that launch's, with where to open it (_launch_headers),
+        for the address the request reached (_proof_header).  None -- an
+        empty list -- for a socket, or a
         challenge not of a launch's form; nor for a request from elsewhere
         than this machine, or a proxy's (*proxy*): every challenger is on
         this machine, and to an outside one the proof would only make its
@@ -4723,11 +4726,9 @@ class _ExternalAuthMiddleware:
                 or not _ip_in(client_ip, _LOOPBACK_NETS)):
             return []
         nonce = headers.get(_LOCAL_CHALLENGE_KEY, b"")
-        return [header for header in (
-            _proof_header(LOCAL_PROOF_HEADER, _local_proof, self._local_token,
-                          nonce, server[0], server[1]),
-            _proof_header(LAUNCH_PROOF_HEADER, _launch_proof, _launch_key,
-                          nonce, server[0], server[1])) if header]
+        local = _proof_header(LOCAL_PROOF_HEADER, _local_proof, self._local_token,
+                              nonce, server[0], server[1])
+        return ([local] if local else []) + _launch_headers(nonce, server[0], server[1])
 
     def _cookie_ok(self, cookie_header: bytes, name: str) -> bool:
         """True when the request carries a valid sign-in cookie, *name*."""
@@ -5018,6 +5019,40 @@ def _launch_proof(key: bytes, nonce: str, host: str, port: int) -> str:
     return _hmac_proof(key, "orch2 launch proof", nonce, host, port)
 
 
+#: The host a browser on this machine is to open this hub at: ``localhost``,
+#: unless another program holds ``[::1]:<port>``, where a browser opening
+#: ``localhost`` goes first (_bind_loopback_v6) -- then ``127.0.0.1``, which
+#: the hub always serves.  Set by main before the hub serves, and said to
+#: every launch that opens a browser at it: one that joins it (its
+#: ``/api/whoami``) and the ``--detach`` launch that started it
+#: (BROWSER_HOST_HEADER, beside its launch proof).
+_browser_host = "127.0.0.1"
+BROWSER_HOST_HEADER = "X-Orch2-Browser-Host"
+
+
+def _browser_host_in(said: Any) -> str:
+    """Where a launch opens the browser at a hub that said *said* of it
+    (_browser_host): ``localhost`` only when the hub says so, else
+    ``127.0.0.1``.  A hub that says nothing predates the question, and the
+    hub proved itself before anything it said is read."""
+    return "localhost" if said == "localhost" else "127.0.0.1"
+
+
+def _launch_headers(nonce: bytes, host: Any, port: int) -> list[tuple[bytes, bytes]]:
+    """The headers, (name, value), with which a ``--detach`` launch's child,
+    reached at *host*:*port*, answers that launch's challenge *nonce*: its
+    proof (LAUNCH_PROOF_HEADER) and where the launch is to open the browser
+    at it (BROWSER_HOST_HEADER) -- on whatever it answers, so that the
+    launch learns both from its startup splash and from a hub that refuses
+    it (``--lan-trust off``) alike.  None (an empty list) in any other hub,
+    or for a nonce not of a launch's form (_proof_header)."""
+    proof = _proof_header(LAUNCH_PROOF_HEADER, _launch_proof, _launch_key, nonce, host, port)
+    if proof is None:
+        return []
+    return [proof, (BROWSER_HOST_HEADER.lower().encode("ascii"),
+                    _browser_host.encode("ascii"))]
+
+
 def _local_urlopen(req: Any, timeout: float) -> Any:
     """urllib's ``urlopen`` for a request to a hub on this machine, past any
     proxy the environment or the system names (urllib would send
@@ -5056,19 +5091,17 @@ class HubNotProved(Exception):
 
 
 def _challenge(port: int, path: str, *, timeout: float,
-               headers: dict[str, str] | None = None,
-               host: str = "127.0.0.1") -> tuple[Any, bool, str]:
-    """GET *path* of this machine's *port* at *host* (a loopback address;
-    _local_urlopen) with a fresh challenge (LOCAL_CHALLENGE_HEADER) and
-    *headers*, and nothing more: ``(answer, failed, nonce)`` -- the
-    response, or the HTTPError when *failed*, and the challenge's nonce,
-    which the answer's proof is to be of (_proved_token, _launch_answers).
-    Raises what ``urlopen`` raises but an HTTPError."""
+               headers: dict[str, str] | None = None) -> tuple[Any, bool, str]:
+    """GET *path* of this machine's *port* at ``127.0.0.1`` (_local_urlopen)
+    with a fresh challenge (LOCAL_CHALLENGE_HEADER) and *headers*, and
+    nothing more: ``(answer, failed, nonce)`` -- the response, or the
+    HTTPError when *failed*, and the challenge's nonce, which the answer's
+    proof is to be of (_proved_token, _detached_child_serving).  Raises what
+    ``urlopen`` raises but an HTTPError."""
     import urllib.error
     import urllib.request
     nonce = secrets.token_hex(16)
-    shown = f"[{host}]" if ":" in host else host
-    req = urllib.request.Request(f"http://{shown}:{port}{path}",
+    req = urllib.request.Request(f"http://127.0.0.1:{port}{path}",
                                  headers={**(headers or {}), LOCAL_CHALLENGE_HEADER: nonce})
     try:
         answer, failed = _local_urlopen(req, timeout=timeout), False
@@ -6185,7 +6218,8 @@ async def api_whoami() -> dict[str, Any]:
     A launcher probes this before binding a port: if a live orchestrator2 is
     already serving, the launch joins it — even across accounts — instead of
     starting a second server. Accounts are shareable; *path namespaces* are not,
-    hence ``namespace``.
+    hence ``namespace``.  ``browser_host``: where that launch opens the
+    browser at this hub (_browser_host).
     """
     return {
         "app": "orchestrator2",
@@ -6194,6 +6228,7 @@ async def api_whoami() -> dict[str, Any]:
         "port": getattr(config, "port", None) if config else None,
         "sessions": len(runtimes),
         "namespace": _path_namespace(),
+        "browser_host": _browser_host,
     }
 
 
@@ -8782,7 +8817,7 @@ async def _handle_lobby_message(ws: WebSocket, msg: dict[str, Any]) -> bool:
         cwd = msg.get("cwd") or default_cwd
         if not _from_the_hubs_page(msg):
             await _ask_first(ws, msg, "start a new session in "
-                             + (_said_dir(cwd) if cwd else "?"))
+                             + (_said(_link_dir(cwd)) if cwd else "?"))
             return True
         try:
             rt = await _create_runtime(cwd=cwd, no_continue=True)
@@ -8858,20 +8893,21 @@ def _said(text: str, limit: int = 300) -> str:
     return shown[:keep] + " ... " + shown[-(limit - keep):]
 
 
-def _said_dir(cwd: str) -> str:
-    """The directory *cwd*, which a link gave, as the hub would work in it
-    (_create_runtime resolves it): made absolute and normal -- ``..`` taken
-    out, which a long run of spaces before it could hide -- then _said.  On
-    POSIX with its links followed first (``os.path.realpath``), as ``..``
-    there undoes a link's target, not its name.  On Windows by name alone
-    (``os.path.abspath``), as Windows itself takes ``..`` before any link:
-    a path made of the link's text there may be a UNC one, which the hub
-    must not reach before the user has answered (_what_opening_does)."""
+def _link_dir(cwd: str) -> str:
+    """The directory *cwd*, which a link gave, made absolute and normal by
+    its text alone (``os.path.abspath``): ``..`` taken out, which a long run
+    of spaces before it could hide.  Nothing is asked of the disk or the
+    network for it: a path a link made may be a UNC one, or under an
+    automounted ``/net``, which the hub must not reach before the user has
+    answered, nor wait on in its event loop (_what_opening_does).  On POSIX
+    a ``..`` after a link undoes the link's target, not its name, so a path
+    resolved later could be another directory than this one: the hub asks
+    about this form and is sent it back (_ask_first), and works where it
+    said."""
     try:
-        return _said(os.path.realpath(cwd) if os.name == "posix"
-                     else os.path.abspath(cwd))
+        return os.path.abspath(cwd)
     except (ValueError, OSError):           # a NUL in it: no path
-        return _said(cwd)
+        return cwd
 
 
 async def _what_opening_does(sid: str, account: str | None, cwd: str | None) -> str:
@@ -8888,7 +8924,7 @@ async def _what_opening_does(sid: str, account: str | None, cwd: str | None) -> 
     what = (f"open the session \"{_said(title, 120)}\" ({_said(sid, 60)})" if title
             else f"open the session {_said(sid, 60)}")
     if cwd:
-        what += f" in {_said_dir(cwd)}"
+        what += f" in {_said(_link_dir(cwd))}"
     if account:
         what += f", of the account {_said(account)}"
     return what
@@ -8901,9 +8937,12 @@ async def _ask_first(ws: WebSocket, msg: dict[str, Any], what: str) -> None:
     address no browser says which page sent it there, so a link on any
     page could otherwise start a session where it likes -- its CLI then
     running that directory's hooks and settings.  The page asks the user
-    (``link_confirm`` in app.js) and sends it again ``confirmed``."""
+    (``link_confirm`` in app.js) and sends it again ``confirmed``, its
+    directory as *what* says it (_link_dir)."""
     request = {k: msg[k] for k in ("type", "session_id", "cwd", "account")
                if isinstance(msg.get(k), str) and msg[k]}
+    if "cwd" in request:
+        request["cwd"] = _link_dir(request["cwd"])
     await send_to(ws, {
         "type": "link_confirm",
         "request": request,
@@ -9907,8 +9946,11 @@ def _require_dependencies(*, dialog: bool = False) -> None:
     _stop_launch("\n".join(lines), dialog=dialog, code=1)
 
 
-def _probe_hub(port: int) -> dict | None:
-    """Return a running orchestrator2 hub's ``/api/whoami`` on *port*, or None.
+def _probe_hub(port: int) -> "dict | _HubOfAnotherNamespace | None":
+    """Return a running orchestrator2 hub's ``/api/whoami`` on *port*, or
+    None when none is there to join -- yet: one may come up -- or
+    OTHER_NAMESPACE when a hub of another path namespace holds it, which this
+    launch can never join (_of_another_namespace).
 
     Any orchestrator2 hub on the port is eligible — different accounts share
     the same hub, with each session spawning its own bridge subprocess in
@@ -9962,14 +10004,14 @@ def _probe_hub(port: int) -> dict | None:
             # matching so a routine same-OS relaunch isn't split onto a second
             # port, and rely on the server-side cwd check in _create_runtime()
             # to reject the cross-namespace case.
-            return None if _of_another_namespace(port, data) else data
+            return OTHER_NAMESPACE if _of_another_namespace(port, data) else data
         except HubNotProved as exc:
             # A hub of another path namespace (WSL's) holds another home's
             # token, and is no hub to join, proved or not.
-            if exc.claims_hub and not _of_another_namespace(port, exc.whoami):
-                raise LaunchRefused(_unproved_hub_message(port)) from exc
+            if exc.claims_hub and _of_another_namespace(port, exc.whoami):
+                return OTHER_NAMESPACE
             if exc.claims_hub:
-                return None
+                raise LaunchRefused(_unproved_hub_message(port)) from exc
             last_exc = exc              # a hub's splash, or no hub at all
         except urllib.error.HTTPError as exc:
             if _a_hub_refused(exc):
@@ -9995,19 +10037,29 @@ def _of_another_namespace(port: int, whoami: dict) -> bool:
     ours = _path_namespace()
     if theirs is None or theirs == ours:
         return False
-    if port not in _other_namespace_ports:      # once: main asks again and again
-        _other_namespace_ports.add(port)
-        print(f"A different orchestrator2 ({theirs}) is on port {port}; "
-              f"this one is {ours} and can't share its paths — "
-              f"starting a separate server.")
-        log.info("hub on port %d is namespace %r, we are %r — not joining",
-                 port, theirs, ours)
+    print(f"A different orchestrator2 ({theirs}) is on port {port}; "
+          f"this one is {ours} and can't share its paths — "
+          f"starting a separate server.")
+    log.info("hub on port %d is namespace %r, we are %r — not joining",
+             port, theirs, ours)
     return True
 
 
-#: The ports a hub of another path namespace was found on (_of_another_namespace):
-#: no hub this launch can join, however long it waits.
-_other_namespace_ports: set[int] = set()
+class _HubOfAnotherNamespace:
+    """What _probe_hub finds on a port a hub of another path namespace holds
+    (_of_another_namespace): no hub this launch can join, however long it
+    waits -- so main, having said so once, asks no more.  False, as no hub
+    to join is."""
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "OTHER_NAMESPACE"
+
+
+#: The one such answer.
+OTHER_NAMESPACE = _HubOfAnotherNamespace()
 
 
 def _unproved_hub_message(port: int) -> str:
@@ -10031,12 +10083,14 @@ def _a_hub_refused(exc: Any) -> bool:
     return exc.code in (401, 429) and bool((exc.headers or {}).get(REFUSED_HEADER))
 
 
-def _hub_on(port: int, dialog: bool) -> bool:
-    """Whether a hub this launch may join serves *port* (_probe_hub).  One
-    that refuses the launch stops it, saying why (in a dialog too, with
-    *dialog*), rather than leave it to start a hub of its own beside."""
+def _hub_on(port: int, dialog: bool) -> "dict | _HubOfAnotherNamespace | None":
+    """What _probe_hub finds on *port*: the ``/api/whoami`` of a hub this
+    launch may join, or else something false -- OTHER_NAMESPACE for a hub
+    it never can.  One that refuses the launch stops it, saying why (in a
+    dialog too, with *dialog*), rather than leave it to start a hub of its
+    own beside."""
     try:
-        return _probe_hub(port) is not None
+        return _probe_hub(port)
     except LaunchRefused as exc:
         _stop_launch(str(exc), dialog=dialog)
 
@@ -10349,16 +10403,25 @@ def _detach_child_argv(argv: list[str], cfg: Config, actual_port: int) -> list[s
     return child_argv
 
 
-def _announce_joined(port: int, rid: str, open_browser: bool) -> None:
-    """Say where the joined session is, and open it if asked to.
+def _announce_joined(port: int, rid: str, open_browser: bool, hub: dict) -> None:
+    """Say where the joined session *rid* is, and open it if asked to: at
+    the host the hub said a browser is to open it at (*hub*, its
+    ``/api/whoami``; _browser_host_in), as ``localhost`` may be another
+    program's on ``[::1]``.
 
     The address is printed either way.  Without --open, "(session s12)" was
     all a launch said, and nothing on screen led to the session -- reported
     2026-09-27 as "nothing ever loaded in a new tab".
     """
-    url = f"http://localhost:{port}/?rid={rid}"
-    print(f"Joined running orchestrator2 hub on port {port}: session {rid} "
-          f"at {url}")
+    url = f"http://{_browser_host_in(hub.get('browser_host'))}:{port}/?rid={rid}"
+    _show_joined(f"Joined running orchestrator2 hub on port {port}: session {rid} "
+                 f"at {url}", url, open_browser)
+
+
+def _show_joined(said: str, url: str, open_browser: bool) -> None:
+    """Print *said*, which says a launch joined a hub, and open the session's
+    address *url* with *open_browser*, or say that it was not."""
+    print(said)
     if open_browser:
         webbrowser.open(f"{url}&t={int(time.time())}")
     else:
@@ -10474,6 +10537,16 @@ def _launch_into_hub(
               "already had it open as" if data.get("reused") else "opened it as",
               rid, cwd, resume, agent_name)
     return rid
+
+
+#: Seconds a launch that finds its port held waits for a hub of the user's
+#: to answer there, and joins it (main): one still in its startup splash
+#: cannot be joined yet.
+_JOIN_WAIT = 30.0
+#: Seconds a ``--detach`` launch waits for its headless child to start
+#: serving, beyond the _JOIN_WAIT the child may spend joining a hub that
+#: took the port meanwhile instead.
+_DETACH_START_WAIT = 20.0
 
 
 def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.socket, int]:
@@ -10629,96 +10702,74 @@ def _answer_as_splash(conn: _socket.socket, peer: Any) -> None:
 
 
 def _splash_proof(lines: list[bytes], conn: Any, peer: Any) -> bytes:
-    """The header line, CRLF-ended, with which the splash answers its
+    """The header lines, CRLF-ended, with which the splash answers its
     ``--detach`` launch's challenge among the request's header *lines*, as
     the hub's middleware does (_proofs_for): proof that this process is
-    that launch's child, for the address *conn* reached.  Nothing for a
-    request from elsewhere than this machine (*peer*), nor one with no
-    challenge of a launch's form."""
+    that launch's child, for the address *conn* reached, and where to open
+    it (_launch_headers).  Nothing for a request from elsewhere than this
+    machine (*peer*), nor one with no challenge of a launch's form."""
     if not (peer and _ip_in(str(peer[0]), _LOOPBACK_NETS)):
         return b""
     for line in lines:
         name, _, value = line.partition(b":")
         if name.strip().lower() == _LOCAL_CHALLENGE_KEY:
             with contextlib.suppress(OSError):
-                header = _proof_header(LAUNCH_PROOF_HEADER, _launch_proof, _launch_key,
-                                       value.strip(), *conn.getsockname()[:2])
-                if header:
-                    return header[0] + b": " + header[1] + b"\r\n"
+                headers = _launch_headers(value.strip(), *conn.getsockname()[:2])
+                return b"".join(h + b": " + v + b"\r\n" for h, v in headers)
             return b""
     return b""
 
 
-def _detached_child_serving(port: int, key: bytes) -> bool:
-    """Whether the headless child of a ``--detach`` launch serves this
-    machine's *port* -- its startup splash or the hub: what answers at
-    ``127.0.0.1`` there proves it holds the launch's own *key*, handed to
-    the child in its environment (_launch_answers).  The launch let the port
-    go for the child to bind, and what took it may be another program, or
-    another hub of this user's that a second launch started at once."""
-    return _launch_answers(port, key) is True
-
-
-def _launch_answers(port: int, key: bytes, host: str = "127.0.0.1") -> bool | None:
-    """Whether what answers on this machine's *port* at *host* is the
-    ``--detach`` launch's child holding *key*: True when it proves it, for
-    that address (_launch_proof), whatever it answers -- a refusal under
-    ``--lan-trust off`` too; None when nothing listens there, or it cannot
-    be reached (no IPv6); False when something took the connection but is
-    not the child: it answered otherwise, said nothing in 2 s (longer than
-    the splash gives a slow connection ahead of it), or did not even accept
-    in 5 s.
-
-    The connection is tried first, on its own: Windows says a loopback port
-    nothing listens on refuses only after about 2 s, which the answer's
-    2 s would take for silence."""
+def _detached_child_serving(port: int, key: bytes) -> str | None:
+    """Where the ``--detach`` launch holding *key* is to open the browser at
+    its headless child, once that serves this machine's *port* -- its
+    startup splash or the hub: the host the child says (_launch_headers,
+    _browser_host_in), when what answers at ``127.0.0.1`` there proves it
+    holds the launch's own *key*, handed to the child in its environment
+    (_launch_proof), whatever it answers -- a refusal under ``--lan-trust
+    off`` too.  None until then: nothing there yet, or what took the port is
+    another program, or another hub of this user's that a second launch
+    started at once (the launch let the port go for the child to bind).
+    Asked with a 2 s timeout, longer than the splash gives a slow connection
+    ahead of it."""
     try:
-        _socket.create_connection((host, port), timeout=5.0).close()
-    except TimeoutError:
-        return False
-    except OSError:                 # refused, unreachable: no one there
+        answer, _failed, nonce = _challenge(port, "/api/whoami", timeout=2.0)
+    except Exception:               # nothing there, not HTTP, or no answer in time
         return None
     try:
-        answer, _failed, nonce = _challenge(port, "/api/whoami", timeout=2.0, host=host)
-    except Exception:               # not HTTP, no answer in time, or gone since
-        return False
-    try:
-        given = str((getattr(answer, "headers", None) or {}).get(LAUNCH_PROOF_HEADER)
-                    or "").encode("ascii", "replace")
-        return hmac.compare_digest(given, _launch_proof(key, nonce, host, port).encode("ascii"))
+        headers = getattr(answer, "headers", None) or {}
+        given = str(headers.get(LAUNCH_PROOF_HEADER) or "").encode("ascii", "replace")
+        if not hmac.compare_digest(
+                given, _launch_proof(key, nonce, "127.0.0.1", port).encode("ascii")):
+            return None
+        return _browser_host_in(headers.get(BROWSER_HOST_HEADER))
     finally:
         with contextlib.suppress(Exception):
             answer.close()
 
 
-#: What a launch that joined a hub prints (_announce_joined): the session's
-#: address.
-_JOINED_RE = re.compile(r"Joined running orchestrator2 hub on port \d+: "
-                        r"session \S+ at (http://\S+)")
+#: What a launch that joined a hub prints (_announce_joined), and the
+#: session's address in it: only ever this machine's.
+_JOINED_RE = re.compile(r"Joined running orchestrator2 hub on port \d+: session \S+ "
+                        r"at (http://(?:localhost|127\.0\.0\.1):\d+/\?rid=\S+)")
 
 
-def _detached_child_joined(said: str, pid: int, open_browser: bool) -> None:
-    """A ``--detach`` launch's child, process *pid*, ended well before
-    serving: it found a hub of the user's on the port -- a second launch's,
-    started at once, took it -- and opened its session there.  Say what it
-    said (*said*, its output), and open the session's address, which it
-    printed, with *open_browser*."""
-    for line in said.splitlines()[-20:]:
-        print(line)
+def _detached_child_joined(said: str, pid: int, open_browser: bool) -> bool:
+    """Whether a ``--detach`` launch's child, process *pid*, which ended
+    well before serving having said *said* (its output), joined a hub of the
+    user's on the port instead -- a second launch's, started at once, took
+    it -- opening its session there: it said so (_JOINED_RE), and nothing
+    else is taken for it.  If so, that line is said again, and nothing else
+    the child said -- not its log, nor that it opened no tab, which it never
+    does -- and the session's address opened with *open_browser*, as a
+    launch that joins a hub itself does (_show_joined)."""
     joined = _JOINED_RE.search(said)
+    if joined is None:
+        return False
     _file_log(logging.INFO, "launch: the headless server (pid %d) joined the hub "
-              "on its port instead%s", pid, f", at {joined.group(1)}" if joined else "")
-    if joined and open_browser:
-        webbrowser.open(f"{joined.group(1)}&t={int(time.time())}")
-
-
-def _browser_address(port: int, key: bytes) -> str:
-    """Where a ``--detach`` launch opens the browser at its child, serving
-    *port* (_detached_child_serving): ``localhost``, as ever, unless what
-    answers on ``[::1]`` -- where a browser opening ``localhost`` goes first
-    -- is not the child, then ``127.0.0.1``."""
-    return ("127.0.0.1" if _launch_answers(port, key, host="::1") is False
-            else "localhost")
+              "on its port instead, at %s", pid, joined.group(1))
+    _show_joined(joined.group(0), joined.group(1), open_browser)
+    return True
 
 
 def _bind_loopback_v6(port: int, wait_secs: float = 0.0
@@ -11257,7 +11308,7 @@ class _Tee:
 
 def main() -> None:
     """Launch the server."""
-    global config, _launch_key
+    global config, _launch_key, _browser_host
 
     # A --detach launch's key, which this child proves it holds to it
     # (_launch_proof): taken out of the environment before anything
@@ -11409,10 +11460,11 @@ def main() -> None:
     # we probed and joined it as a hub session here, we'd exit(0) instead of
     # binding the port — the parent's crash-check then sees the child gone and
     # aborts the restart, leaving the stale process in place.
+    hub = None
     if (not config.standalone
             and not config.wait_port
             and config.resume != _PICKER_SENTINEL
-            and _hub_on(config.port, config.open_browser)):
+            and (hub := _hub_on(config.port, config.open_browser))):
         try:
             rid = _launch_into_hub(
                 config.port,
@@ -11421,7 +11473,7 @@ def main() -> None:
         except LaunchRefused as exc:
             _stop_launch(str(exc), dialog=config.open_browser)
         if rid:
-            _announce_joined(config.port, rid, config.open_browser)
+            _announce_joined(config.port, rid, config.open_browser, hub)
             sys.exit(0)
         # Hub was up but couldn't open the session — fall through and start
         # our own server on a free port.
@@ -11515,10 +11567,13 @@ def main() -> None:
         # a second once imports finish) and still catches an early crash.  The
         # SDK connect happens *after* the child starts serving, so the page
         # loads right away and shows a "connecting…" status while it finishes.
+        # For its start, and then for as long as it may wait to join a hub
+        # that took the port meanwhile -- a second launch's, started at once
+        # -- as any launch that finds its port held does (_JOIN_WAIT).
         import time as _time
-        url = f"http://localhost:{actual_port}"
-        deadline = _time.monotonic() + 20.0
-        serving = False
+        waited = _DETACH_START_WAIT + _JOIN_WAIT
+        deadline = _time.monotonic() + waited
+        open_at = None
         while _time.monotonic() < deadline:
             rc = proc.poll()
             if rc is not None:
@@ -11529,11 +11584,9 @@ def main() -> None:
                 # Its command line holds this one's flags: what it said of
                 # them is written down as _report_launch_failure writes them.
                 err = _shown_launch(sys.argv, err)[1]
-                if rc == 0:
+                if rc == 0 and _detached_child_joined(err, proc.pid, config.open_browser):
                     # It joined a hub of the user's that took the port
-                    # meanwhile -- a second launch's, started at once -- and
-                    # opened its session there: no failure; it says where.
-                    _detached_child_joined(err, proc.pid, config.open_browser)
+                    # meanwhile, and opened its session there: no failure.
                     with contextlib.suppress(OSError):
                         os.unlink(err_path)
                     sys.exit(0)
@@ -11552,31 +11605,33 @@ def main() -> None:
                 except OSError:
                     pass
                 sys.exit(rc or 1)
-            serving = _detached_child_serving(actual_port, launch_key)
-            if serving:
+            open_at = _detached_child_serving(actual_port, launch_key)
+            if open_at:
                 break
             _time.sleep(0.1)
 
         # Serving → open the browser from the parent (which has a visible
-        # console).  The child's CREATE_NO_WINDOW environment makes
-        # webbrowser.open() unreliable on Windows.  Not serving after 20 s,
-        # with the child alive -- slow, or another program on the port, the
-        # child then on one of its own -- the address is said, not opened.
-        _file_log(logging.INFO if serving else logging.WARNING,
+        # console), where the child says to (_browser_host).  The child's
+        # CREATE_NO_WINDOW environment makes webbrowser.open() unreliable on
+        # Windows.  Not serving by the deadline, with the child alive, it may
+        # be slow, or still joining a hub that took the port, or on a port of
+        # its own after another program took it: which, this launch cannot
+        # tell, and it says so, opening nothing.
+        _file_log(logging.INFO if open_at else logging.WARNING,
                   "launch: started a headless server, pid %d, on port %d%s",
                   proc.pid, actual_port,
-                  "" if serving else ", which was not serving after 20 s")
-        if serving:
-            url = f"http://{_browser_address(actual_port, launch_key)}:{actual_port}"
-        if not serving:
+                  "" if open_at else f", which was not serving after {waited:.0f} s")
+        url = f"http://{open_at or '127.0.0.1'}:{actual_port}"
+        if not open_at:
             print(f"orchestrator2 is starting (pid {proc.pid}), but nothing on port "
-                  f"{actual_port} has answered as it within 20 s, so no browser was "
-                  f"opened. If it is only slow, it will be at {url}; if another "
-                  "program took the port meanwhile, it is on a port of its own, "
-                  "which its --log-file names.")
+                  f"{actual_port} has proved to be it within {waited:.0f} s, so no "
+                  f"browser was opened. If it is only slow, it will be at {url}. If "
+                  "the port was taken meanwhile, it opens its session in the hub "
+                  "there if that is one of yours (in that hub's lobby), or else "
+                  "serves on a port of its own, which its --log-file names.")
         else:
             print(f"orchestrator2 launched on {url}")
-        if serving and config.open_browser:
+        if open_at and config.open_browser:
             # Attach straight to the just-launched primary session (bare URLs
             # now land in the lobby).  ``default`` resolves to the hub primary.
             webbrowser.open(f"{url}/?rid=default&t={int(time.time())}")
@@ -11614,11 +11669,13 @@ def main() -> None:
                 and config.resume != _PICKER_SENTINEL:
             sock.close()  # release the useless fallback port
             import time as _time
-            deadline = _time.monotonic() + 30.0
+            deadline = _time.monotonic() + _JOIN_WAIT
             rid = None
-            while (_time.monotonic() < deadline
-                   and config.port not in _other_namespace_ports):
-                if _hub_on(config.port, config.open_browser):
+            # Not for a hub of another path namespace, which comes to no hub
+            # to join however long it is waited on, and has been said.
+            while hub is not OTHER_NAMESPACE and _time.monotonic() < deadline:
+                hub = _hub_on(config.port, config.open_browser)
+                if hub:
                     try:
                         rid = _launch_into_hub(
                             config.port, **_hub_launch_kwargs(config, join_account))
@@ -11626,9 +11683,10 @@ def main() -> None:
                         _stop_launch(str(exc), dialog=config.open_browser)
                     if rid:
                         break
-                _time.sleep(0.5)
+                if hub is not OTHER_NAMESPACE:
+                    _time.sleep(0.5)
             if rid:
-                _announce_joined(config.port, rid, config.open_browser)
+                _announce_joined(config.port, rid, config.open_browser, hub)
                 sys.exit(0)
             # Couldn't join after retrying — fall back to a standalone server
             # on a fresh port so the user at least gets a working instance.
@@ -11655,11 +11713,13 @@ def main() -> None:
 
     # And [::1] beside it, where a browser opening localhost tries first;
     # another program holding it already, the hub is said and opened at
-    # 127.0.0.1 instead.
+    # 127.0.0.1 instead -- by this launch and every one that opens a browser
+    # at it (_browser_host).  Before the splash, which says it too.
     sock6, v6_held = _bind_loopback_v6(actual_port,
                                        wait_secs=20.0 if config.wait_port else 0.0)
     more_socks = (sock6,) if sock6 is not None else ()
-    url = f"http://{'127.0.0.1' if v6_held else 'localhost'}:{actual_port}"
+    _browser_host = "127.0.0.1" if v6_held else "localhost"
+    url = f"http://{_browser_host}:{actual_port}"
     msg = f"orchestrator2 starting on {url}"
     if config.config_dir:
         msg += f"  (config-dir: {config.config_dir})"

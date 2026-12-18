@@ -7001,10 +7001,15 @@ What answers but proves nothing is told apart by what it answers
 (`_a_hub_refused`), or a `/api/whoami` naming orchestrator2, answers as a
 hub does. One of another path namespace (`_of_another_namespace`: a WSL
 launch reaching the Windows hub, whose token is another home's) is no hub
-to join, and the launch starts its own, as before (Opus review), saying so
-once per port (`_other_namespace_ports`) and no longer waiting for that
-port's hub to come up (second Opus review: `main` asks again and again, and
-said it every time). Any other
+to join, and the launch starts its own, as before (Opus review): `_probe_hub`
+answers `OTHER_NAMESPACE` for it -- a third answer beside a hub's whoami and
+None (no hub yet), false like None -- and `main`, which otherwise asks again
+and again for up to `_JOIN_WAIT` (30 s) while the port is held, asks no more,
+having said it once (second Opus review: it said it every time; third: a
+module-wide set of such ports had done that, kept across launches and
+tests). A hub of another namespace that leaves inside that half-minute,
+the user's own taking its port, is not waited for: the launch has started
+on a port of its own. Any other
 -- a hub of the user's started by older code or before the token file was
 last replaced, or another user's hub or program -- stops the launch, saying so and how to
 run beside it (`LaunchRefused`, `_unproved_hub_message`): falling back to a
@@ -7034,7 +7039,16 @@ one), serves it from the splash on (`_serve_splash_until`'s *more*, served
 with `select`) and hands it to uvicorn beside the IPv4 socket. Where IPv6
 is not to be had it does without; one another program holds already is
 said at startup, as a `SECURITY:` warning naming `127.0.0.1:<port>` to use
-instead, and the browser the hub opens itself goes there (Opus review). The
+instead, and the browser the hub opens itself goes there (Opus review). So
+does every browser a launch opens at it (`_browser_host`, set by `main`
+before the splash: `localhost`, or `127.0.0.1` when `[::1]` is held; third
+Opus review: a launch that joined the hub still opened `localhost`, the
+commonest launch of all). The hub says it in its `/api/whoami`
+(`browser_host`), which a joining launch has from `_probe_hub` once the hub
+proved itself, and to the `--detach` launch that started it beside its
+launch proof (`X-Orch2-Browser-Host`, `_launch_headers`, below); a launch
+opens `localhost` only when told to, else `127.0.0.1`, which the hub
+always serves (`_browser_host_in`): a hub that says nothing predates it. The
 proofs answer only this machine's own requests, from
 loopback with no forwarding header (`_proofs_for`; Fable review): every
 challenger is on this machine, and to an outside one a proof would only
@@ -7331,12 +7345,17 @@ session "<title>" (<id>) in <dir>, of the account <dir>", or "start a new
 session in <dir>", each part the link gave quoted with control and format
 characters (a line break, a direction override) as `?`, cut in the middle
 past 300 characters so that a path's end shows (`_said`), and a directory
-made absolute and normal, as the hub would work in it, so that `..`s a run
-of spaces hid show where it goes (`_said_dir`; Fable review): on POSIX with
-its links followed first (`realpath`), as `..` there undoes a link's
-target, not its name (second Opus review); on Windows by name alone, as
-Windows itself takes `..` first, and as a path made of the link's text may
-be a UNC one -- and the request to send again. The title is read only for an id
+made absolute and normal, so that `..`s a run of spaces hid show where it
+goes (`_link_dir`; Fable review) -- by its text alone (`os.path.abspath`),
+asking nothing of the disk or the network before the user has answered, on
+every system: a path the link made may be a UNC one, or under macOS's
+automounted `/net/<host>`, which a lookup would reach, and a hung mount
+would stall the event loop (third Opus review: the second had it resolved
+with `realpath` on POSIX). As on POSIX a `..` after a link undoes the
+link's target, not its name, the link's own path resolved later could be
+another directory than the one said: so the request to send again carries
+the directory as said, not as the link gave it, and a yes opens or starts
+the session there (second and third Opus reviews). The title is read only for an id
 of a session id's shape on the hub's own account (`_what_opening_does`):
 the link gave both, and a path made of them -- a UNC one, on Windows --
 would have the hub reach a machine of the link's choosing, with the user's
@@ -7423,7 +7442,11 @@ A name is let in if it is (`_HostNames.known`):
   sends by `config.host_name_given` (a port, a scheme and a trailing dot left
   off, an IPv6 address bare, an international name made the `xn--` form a
   browser sends, by UTS #46 -- the `idna` package; Python's own codec is
-  IDNA 2003, which makes `faß` another name (Opus review); a pattern, a
+  IDNA 2003, which makes `faß` another name (Opus review) -- the trailing
+  dot left off after that, as UTS #46 makes an ideographic or fullwidth full
+  stop one (third Opus review). Without `idna`, an international name is
+  said to need it, or its `xn--` form (`_without_idna`), not to be no name.
+  A pattern, a
   path or a user is no name: the flag's is an argparse error, the
   variable's is left out and warned of at startup, since a variable left in
   the environment would otherwise stop every launch). Consumed at parse time
@@ -7442,10 +7465,13 @@ lookup if the last is that old, and waits for it up to `_HOST_LOOKUP_WAIT`
 together share it, and one that took longer counts from when it ends. Each
 lookup runs on a thread of its own, not behind the lobby's scans in the
 event loop's default executor, nor behind a lookup that hangs: one under
-way for `_HOST_NAMES_RESCAN` is taken for hung, another is started, and
-the name asked is refused rather than told to wait on it (Opus review: told
-to try again, a page would wait on lookup after hung lookup for good; only
-the latest lookup's names count). A name still unknown while a lookup is
+way for `_HOST_NAMES_RESCAN` is taken for hung, and another is started,
+which the request that found it so waits on as on any (`_HOST_LOOKUP_WAIT`;
+third Opus review: refused at once, a name the new lookup found in
+milliseconds was refused with 4421, for good); only if that one has not
+ended either is the name refused rather than told to try again (second Opus
+review: told to, a page would wait on lookup after hung lookup for good).
+Only the latest lookup's names count. A name still unknown while a lookup is
 under way is not refused but told to try again (`_Misaddressed.pending`,
 `_try_again_soon`): a 503 page that reloads itself after 2 s (browsers do
 not retry a 503 on their own), or a socket closed with 1013, which `app.js`
@@ -8157,19 +8183,30 @@ it answers -- a refusal under `--lan-trust off` too. A second launch's
 child, the user's too, that took the port is not this one's (Opus and
 Fable reviews: a pid compared did that, but a Windows venv's `python.exe`
 is a launcher whose pid is not the interpreter's). The parent asks with a
-2 s timeout, longer than the splash gives an idle connection ahead of it,
-after connecting on its own with a 5 s one (`_launch_answers`): Windows
-says a loopback port nothing listens on refuses only after about 2 s, which
-the answer's 2 s would take for something there saying nothing. Not
-answering so within 20 s, the address is printed, not opened, and said
-to be not yet answering. The address opened is `localhost`, as ever, unless
-what answers on `[::1]` -- where a browser opening `localhost` goes first
--- is something other than the child (`_browser_address`; Opus review):
-then `127.0.0.1`, where the child proved itself. A second launch's child
-that found the first's hub on the port joins it, as any launch does, and
-exits 0 before serving: no failure, but what it printed -- the session's
-address, which `--open` opens (`_detached_child_joined`; Opus review: it
-was reported as a failed start). Once the
+2 s timeout, longer than the splash gives an idle connection ahead of it.
+Beside its proof the child says where to open the browser at it
+(`X-Orch2-Browser-Host`, `_launch_headers`: `localhost`, or `127.0.0.1`
+when another program held `[::1]` as it started -- `_browser_host`, §9,
+"The port is the hub's alone"), and the parent opens it there (third Opus review: the parent had
+asked `[::1]` itself, `_browser_address`, while a launch that joined a hub
+opened `localhost` unasked; now every launch opens where the hub says, and
+that second probe, with its own reading of a timeout, is gone). A second
+launch's child that found the first's hub on the port joins it, as any
+launch does, and exits 0 before serving: no failure, but what it printed
+-- the "Joined ..." line, and only it (not its log, nor that it opened no
+tab, which it never does), and the session's address, which `--open`
+opens (`_detached_child_joined`; Opus review: it was reported as a failed
+start). Only a child that says so joined a hub: one that exits 0 without
+saying it failed to start, and is reported as any other (third Opus
+review). That child may wait up to `_JOIN_WAIT` (30 s), as any launch that
+finds its port held, for the first launch's hub to come up from its
+splash; so the parent waits `_DETACH_START_WAIT` (20 s) for its start and
+`_JOIN_WAIT` beyond (third Opus review: it waited 20 s in all, and said
+nothing had answered while its child was about to join). Not answered by
+then, the child alive, the parent cannot tell whether it is slow, still
+joining a hub that took the port, or serving on a port of its own after
+another program took it, and says all three, with the address at
+`127.0.0.1`, opening nothing. Once the
 port answers, which the splash pre-server makes happen right after the
 pre-flight, the parent has gone and nothing reads the file. So the child, told the file's
 path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the

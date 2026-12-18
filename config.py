@@ -885,14 +885,30 @@ def host_name_given(value: str) -> str | None:
         return None
     if not host or parts.username is not None or parts.path not in ("", "/"):
         return None
-    host = host.rstrip(".")
     if not host.isascii():
         try:
             import idna
             host = idna.encode(host, uts46=True).decode("ascii")
         except Exception:                     # no idna, or no such name
             return None
+    # After UTS #46, which makes an ideographic or a fullwidth full stop one.
+    host = host.rstrip(".")
     return host if re.fullmatch(r"[a-z0-9._:-]+", host) else None
+
+
+def _without_idna(value: str) -> bool:
+    """Whether *value*, which host_name_given took for no host name, may be
+    one all the same: an international name, which the ``idna`` package,
+    not installed, would have made the ``xn--`` form."""
+    import importlib.util
+    return not value.isascii() and importlib.util.find_spec("idna") is None
+
+
+#: What a launch says of an international name it could not take for want
+#: of the idna package (_without_idna).
+_IDNA_WANTED = ("an international name, which the idna package makes the "
+                "xn-- form a browser sends, and it is not installed: install it "
+                "(pip install idna), or give that form")
 
 
 def _allowed_host_arg(value: str) -> str:
@@ -901,6 +917,7 @@ def _allowed_host_arg(value: str) -> str:
     host = host_name_given(value)
     if host is None:
         raise argparse.ArgumentTypeError(
+            f"{value!r} is {_IDNA_WANTED}" if _without_idna(value) else
             f"{value!r} is no host name: give the name a browser reaches the "
             "hub by, such as hub.example.org, once per --allowed-host")
     return host
@@ -929,7 +946,8 @@ def _launch_allowed_hosts(flags: list[str] | None) -> tuple[tuple[str, ...], str
         host = host_name_given(item)
         (names if host else bad).append(host or item)
     problem = (f"{ALLOWED_HOSTS_ENV} holds what names no host, left out: "
-               + ", ".join(repr(b) for b in bad)) if bad else handed_problem or None
+               + ", ".join(repr(b) + (f" ({_IDNA_WANTED})" if _without_idna(b) else "")
+                           for b in bad)) if bad else handed_problem or None
     return tuple(dict.fromkeys(names)), problem
 
 

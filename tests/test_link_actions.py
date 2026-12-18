@@ -302,6 +302,35 @@ def test_the_directory_is_said_as_the_hub_would_work_in_it(lobby):
     assert ".." not in asked["message"] and "evil" in asked["message"]
 
 
+@pytest.mark.parametrize("kind", ["new", "open"])
+def test_the_directory_said_is_the_one_done_and_nothing_reaches_it_first(
+        lobby, monkeypatch, kind):
+    """Made absolute and normal by its text alone: on POSIX too, where links
+    followed (realpath) would have the hub reach the link's path -- an
+    automounted /net/<host> reaching a machine of the link's choosing, a
+    hung mount stalling every session's event loop -- before the user had
+    answered.  And what the user says yes to is the directory said: a .. after
+    a link undoes its target there, so the link's path, resolved after, may
+    be another one."""
+    import os
+    resolved = []
+    given = os.path.join(os.path.abspath("proj"), "link", "..", "elsewhere")
+    said = os.path.abspath(given)
+    assert ".." not in said
+    msg = {"type": kind, "cwd": given, "link": ""}
+    if kind == "open":
+        msg["session_id"] = "abc"
+    with monkeypatch.context() as posix:
+        posix.setattr(os.path, "realpath", lambda p, *a, **k: resolved.append(p) or p)
+        posix.setattr(os, "name", "posix")      # links were followed there
+        (asked,) = _asked(_send(msg))
+    assert resolved == [], "the link's path was resolved before the user answered"
+    assert asked["request"]["cwd"] == said and f" in {said}" in asked["message"]
+    # Said yes to: done there.
+    assert not _asked(_send({**asked["request"], "confirmed": True}))
+    assert [kw["cwd"] for kw in lobby.made] == [said]
+
+
 def test_the_lobby_is_given_the_token(monkeypatch):
     monkeypatch.setattr(server, "runtimes", {})
     monkeypatch.setattr(server, "_recent_disk_sessions", lambda *a, **k: [])

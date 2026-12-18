@@ -99,12 +99,17 @@ the browser at the other program. Now the parent waits until what answers
 proves it holds a key the parent handed this child alone
 (`ORCH2_LAUNCH_KEY`, `_detached_child_serving`), which the child's startup
 splash (`_splash_proof`) and then its hub (`_proofs_for`) do, and otherwise
-prints the address without opening it. It opens `127.0.0.1` rather than
-`localhost` when something other than the child answers on `[::1]`
-(`_browser_address`), and a child that joined a hub a second launch started
-at once is no failure: its session's address is opened
-(`_detached_child_joined`). design.md §10a; `tests/test_detach_identity.py`;
-mutation target `detach-identity`.
+prints the address without opening it. It opens it where the child says
+beside its proof (`X-Orch2-Browser-Host`): `127.0.0.1` rather than
+`localhost` when another program held `[::1]` as the child started, as
+every launch that joins a hub now does too (its `/api/whoami`'s
+`browser_host`; the third Opus review found such launches opening
+`localhost` regardless). A child that joined a hub a second launch started
+at once is no failure: its "Joined" line is said and its session's address
+opened (`_detached_child_joined`), and the parent waits for as long as the
+child may wait to join (`_JOIN_WAIT`); a child that ends well without
+saying it joined failed to start. design.md §9 and §10a;
+`tests/test_detach_identity.py`; mutation target `detach-identity`.
 
 ## DNS rebinding can make another site's page the hub's own — FIXED: a request sent to a name the hub does not answer to is refused, the user's choice (2026-12-17)
 
