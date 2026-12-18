@@ -22,7 +22,6 @@ import io
 import logging
 import os
 import sys
-import types
 
 import pytest
 
@@ -133,14 +132,20 @@ def test_a_launch_that_joined_the_hub_says_which_session(hub_answers, log_file):
 def test_a_headless_server_that_died_starting_is_in_the_log_file(
         monkeypatch, tmp_path, log_file):
     """--detach: the child may die before it has opened the log itself."""
+    import socket
     import subprocess
     monkeypatch.setattr(server, "config", None)
-    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue"])
+    cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--no-continue",
+                      "--port", "8421"])
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
     monkeypatch.setattr(server, "_probe_hub", lambda port: None)
     monkeypatch.setattr(server, "_ensure_logged_in", lambda **kw: None)
-    monkeypatch.setattr(server, "_bind_port", lambda host, port, **kw: (
-        types.SimpleNamespace(close=lambda: None), 8421))
+    # The port the launch binds and hands its child: a real socket, on a
+    # port of the system's, said to be 8421; and no [::1] to be had.
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.bind(("127.0.0.1", 0))
+    monkeypatch.setattr(server, "_bind_port", lambda host, port, **kw: (sock, 8421))
+    monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
 
     class _Child:
         pid = 4242
@@ -154,8 +159,11 @@ def test_a_headless_server_that_died_starting_is_in_the_log_file(
 
     monkeypatch.setattr(subprocess, "Popen", _Child)
 
-    with pytest.raises(SystemExit) as ei:
-        server.main()
+    try:
+        with pytest.raises(SystemExit) as ei:
+            server.main()
+    finally:
+        sock.close()
 
     assert ei.value.code == 3
     text = log_file.read_text(encoding="utf-8")
