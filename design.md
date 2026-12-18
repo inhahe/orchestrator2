@@ -7261,7 +7261,10 @@ draws it):
 *Called off.* The replacement exits, says it cannot (`failed`: whatever
 stops its start goes through `_stop_launch`, which tells the old hub --
 sockets handed that are not the port's among them; a completion port it
-cannot free is said as it failed), or neither says it is
+cannot free is said as it failed -- once it has written its record to
+`launch-error.log` and the `--log-file` (`_record_launch_failure`), where
+the answer sends the user, as the old hub stops it as soon as it is told;
+and in no dialog, the tab being told; Opus review), or neither says it is
 ready nor proves it serves in time: the old hub stops it by its pid
 (`Popen.kill`, and waits for it to be gone, so that it neither holds the
 port nor accepts on it), accepts again if it had stopped (`_accept_again`:

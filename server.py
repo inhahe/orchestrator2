@@ -12303,6 +12303,16 @@ def _report_launch_failure(message: str, *, dialog: bool = False) -> None:
     is exactly the case where stderr goes nowhere a human will look -- or when
     the caller says so (*dialog*), for a launch that meant to open a tab.
     """
+    body = _record_launch_failure(message)
+    if (dialog or _console_is_hidden()) and not os.environ.get("ORCH2_NO_DIALOG"):
+        _show_error_dialog("orchestrator2 — launch failed", body)
+
+
+def _record_launch_failure(message: str) -> str:
+    """Write *message*, why this launch could not start, to
+    ``launch-error.log`` and the ``--log-file``, with its command line (its
+    secrets hidden): the record _report_launch_failure leaves, and the body
+    it shows."""
     command, text = _shown_launch(sys.argv, message.strip() or "Invalid command-line arguments.")
     stamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     body = f"orchestrator2 could not start.\n\n{text}\n\nCommand line:\n  {command}"
@@ -12314,8 +12324,7 @@ def _report_launch_failure(message: str, *, dialog: bool = False) -> None:
     # And in the --log-file, beside everything else this launch did.
     _file_log(logging.ERROR, "launch failed: %s\n    command line: %s",
               text.replace("\n", "\n    "), command)
-    if (dialog or _console_is_hidden()) and not os.environ.get("ORCH2_NO_DIALOG"):
-        _show_error_dialog("orchestrator2 — launch failed", body)
+    return body
 
 
 def _tell_launch(message: str, *, dialog: bool) -> None:
@@ -12332,12 +12341,16 @@ def _stop_launch(message: str, *, dialog: bool, code: int = 2) -> NoReturn:
     """End a launch that must not go ahead, saying why on its console, in
     ``launch-error.log`` and the ``--log-file``, and in a dialog if *dialog*
     (see ``_report_launch_failure``); the process exits with *code*.  A
-    restart's replacement says it to the old hub too, which calls the
-    restart off and tells the tab that asked (_TakeOver.failed)."""
+    restart's replacement says it to the old hub instead of in a dialog
+    (_TakeOver.failed): the old hub calls the restart off and tells the tab
+    that asked, sending it to the record -- written first, as the old hub
+    stops this hub as soon as it is told."""
     print(message, file=sys.stderr)
     if _takeover is not None:
+        _record_launch_failure(message)
         _takeover.failed(message)
-    _report_launch_failure(message, dialog=dialog)
+    else:
+        _report_launch_failure(message, dialog=dialog)
     sys.exit(code)
 
 

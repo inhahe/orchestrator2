@@ -846,12 +846,15 @@ def test_a_session_the_old_hub_is_still_stopping_is_not_held_elsewhere(monkeypat
         another = await held()
         parent[0] = old_pid
         server._previous_hub_gone.set()
-        return stopping, another, await held()
+        gone = await held()
+        monkeypatch.setattr(server, "config", parse_args(["--allow-duplicate-session"]))
+        return stopping, another, gone, await held()
 
-    stopping, another, gone = asyncio.run(go())
+    stopping, another, gone, allowed = asyncio.run(go())
     assert stopping == (False, None)
     holds = "another process (pid 77) has that session open"
     assert another == (True, holds) and gone == (True, holds)
+    assert allowed == (False, None), "--allow-duplicate-session"
     assert sent == ["session_elsewhere"] * 2
 
 
@@ -1057,14 +1060,24 @@ def test_main_stops_a_replacement_that_cannot_take_its_sockets_saying_why(monkey
 
 def test_a_replacement_that_stops_says_why_to_the_old_hub(monkeypatch, tmp_path, capsys):
     """Whatever stops it -- a --resume nobody has, a port held -- the old
-    hub passes on to the tab that asked."""
+    hub passes on to the tab that asked, sending it to the record, which is
+    written by then: the old hub stops this hub as soon as it is told.  No
+    dialog: the tab is told."""
+    record = tmp_path / "launch-error.log"
     said = []
-    monkeypatch.setattr(server, "_takeover", types.SimpleNamespace(failed=said.append))
-    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(tmp_path / "launch-error.log"))
-    monkeypatch.setenv("ORCH2_NO_DIALOG", "1")
+
+    def failed(why):
+        said.append((why, record.read_text(encoding="utf-8") if record.exists() else ""))
+
+    monkeypatch.setattr(server, "_takeover", types.SimpleNamespace(failed=failed))
+    monkeypatch.setattr(server, "LAUNCH_ERROR_LOG", str(record))
+    monkeypatch.delenv("ORCH2_NO_DIALOG", raising=False)
+    monkeypatch.setattr(server, "_console_is_hidden", lambda: True)
+    monkeypatch.setattr(server, "_show_error_dialog", lambda *a, **k: pytest.fail("a dialog"))
     with pytest.raises(SystemExit):
-        server._stop_launch("made up: no session called that", dialog=False, code=2)
-    assert said == ["made up: no session called that"]
+        server._stop_launch("made up: no session called that", dialog=True, code=2)
+    ((why, recorded),) = said
+    assert why == "made up: no session called that" and why in recorded
 
 
 def test_only_a_replacement_holding_the_key_is_no_detach_child(monkeypatch):

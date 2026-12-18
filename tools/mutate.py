@@ -6505,7 +6505,7 @@ RESUMEPICKER_SERVER_MUTATIONS = [
      "    if False:\n        return (\"that session is being sent"),
 
     ("a session another process holds is resumable",
-     "    if holder is not None and not (config and getattr(config, \"allow_duplicate_session\", False)):\n"
+     "    if holder is not None:\n"
      "        return f\"another process",
      "    if False:\n"
      "        return f\"another process"),
@@ -14848,8 +14848,19 @@ RESTART_HANDOVER_MUTATIONS = [
      "        _listening = tuple(self.sockets)\n",
      ""),
     ("a replacement that stops does not say why to the old hub",
-     "    if _takeover is not None:\n        _takeover.failed(message)\n",
-     ""),
+     "        _record_launch_failure(message)\n        _takeover.failed(message)\n",
+     "        _record_launch_failure(message)\n"),
+    ("a replacement tells the old hub why before it has recorded it",
+     "        _record_launch_failure(message)\n        _takeover.failed(message)\n",
+     "        _takeover.failed(message)\n        _record_launch_failure(message)\n"),
+    ("a replacement that stops records nothing of why",
+     "        _record_launch_failure(message)\n        _takeover.failed(message)\n",
+     "        _takeover.failed(message)\n"),
+    ("a replacement that stops says why in a dialog too",
+     "        _takeover.failed(message)\n    else:\n"
+     "        _report_launch_failure(message, dialog=dialog)\n",
+     "        _takeover.failed(message)\n"
+     "        _report_launch_failure(message, dialog=dialog)\n"),
     ("the replacement never takes the port in its lifespan",
      "        await asyncio.to_thread(_takeover.take)\n",
      ""),
@@ -14893,6 +14904,11 @@ RESTART_HANDOVER_MUTATIONS = [
      "            and not gone.is_set() and holder.server_pid == _takeover.old[0]):\n"
      "        return None\n",
      ""),
+    ("--allow-duplicate-session lets no session another process holds be opened",
+     "    if config and getattr(config, \"allow_duplicate_session\", False):\n"
+     "        return None\n"
+     "    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)\n",
+     "    holder = await asyncio.to_thread(proc_guard.find_foreign_session_holder, sid)\n"),
     ("another hub's CLI is taken for the old hub's",
      "            and not gone.is_set() and holder.server_pid == _takeover.old[0]):\n",
      "            and not gone.is_set()):\n"),
