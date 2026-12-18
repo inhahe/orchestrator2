@@ -7093,51 +7093,72 @@ form or a `no-cors` fetch could POST to the endpoints that take no body
 (`/api/shutdown`, `/api/restart`, `/api/todos/clear`, `/api/theme/reset`); an
 `<img>` could GET `/?cwd=`, which stops the hub's session and starts it in
 another directory (`index`, `_reconfigure`); a link could open
-`/?new=1&cwd=<dir>`. (A JSON body was safe: FastAPI's
-`strict_content_type` parses one only under `Content-Type: application/json`,
-which another site cannot send without a preflight nobody answers.)
+`/?new=1&cwd=<dir>`. (A JSON body was safe: FastAPI's `strict_content_type`
+parses one only under `Content-Type: application/json`, which another site
+cannot send without a preflight nobody answers.)
 
-The middleware now refuses, first of all -- from any address, with any
-credential, since the LAN needs none and a browser sends the Basic
-credentials it remembers with a form's POST from anywhere -- what
-`_cross_site` says another site's page made:
+**Sockets and writes** (`_cross_site`). The middleware refuses first of all --
+from any address, with any credential, since the LAN needs none and a browser
+sends the Basic credentials it remembers with a form's POST from anywhere --
+a socket or a request other than GET or HEAD that another site's page made:
 
 - **`Sec-Fetch-Site`**, which the browser sets and no page can: only
   `same-origin` (the hub's own pages) and `none` (a typed address, a
   bookmark, the launcher's `webbrowser.open`) pass. `same-site` does not: on
-  an IP address the site is the address, so another program's page on the
-  same machine or LAN host would count.
-- Except the browser opening a page of the hub's at top level (a GET, mode
-  `navigate`, destination `document`; `_top_level_navigation`): a link from
-  a chat message or another app is how the hub is opened. A frame is not
-  (clickjacking), nor a form's POST.
-- A browser that sends no `Sec-Fetch-Site` (Safari before 16.4) sends
-  `Origin` on a socket and a POST, which must name the host the request was
+  an IP address or `localhost` the port is no part of the site, so another
+  program's page on the same host would count.
+- **`Origin`** where the browser sends no `Sec-Fetch-Site`. It sends it only
+  to an address it trusts -- HTTPS, `localhost`, `127.0.0.1` -- not to a hub
+  at a LAN or tailnet address over plain HTTP (review: the first version
+  took the missing header for Safari's age alone), and every browser sends
+  `Origin` with a socket and a POST. It must name the host the request was
   sent to: `Host`, or the first `X-Forwarded-Host` of a proxy that rewrote
   it; a port left out is the scheme's (`_origin_is_host`). `Origin: null`
-  names none. A request with neither header is no page's (a launch, curl) or
-  a navigation, and passes.
+  names none. **Unless the request carries a valid sign-in cookie** (review):
+  `SameSite=Lax` keeps it from another site's socket or POST, so a request
+  with it is the hub's own page's, and a proxy that rewrote `Host` (nginx's
+  default `proxy_pass`) does not lock that page out. A request with neither
+  header is no page's (a launch, curl), and passes.
 
 A refused request gets a 403 saying why; a refused socket is closed before it
 is accepted (an HTTP 403 on the upgrade): it is no page of the hub's, which
 would want the reason. The refusal log writes "refused a cross-site socket
-from <ip>: another site's page made it (Sec-Fetch-Site: cross-site)", under
-the same caps (`_RefusalLog.note`'s `kind`).
+from <ip>: another site's page made it (Sec-Fetch-Site: cross-site)", quoting
+the header safely (`_shown`), under the same caps, and keyed by kind as well
+as address (`_RefusalLog.note`), so one kind's line does not hide another's
+from the same address for ten minutes (review).
 
-**A link may open the page, not have it act.** A top-level navigation from
-another site (`Sec-Fetch-Site` `cross-site` or `same-site`) to `/` whose
+**Reads pass** (review: refusing every cross-site GET also refused a sibling
+hub's reachability probe, and logged it each time). A GET's answer is no
+other site's to read. What a GET could set going is an action in the page's
+address, which is dropped instead (below). A page of the hub's in another
+site's frame is refused (`Sec-Fetch-Dest` `iframe`, `frame`, `embed`,
+`object`, `fencedframe`: clickjacking); where no browser says, the chat page's
+policy forbids it (`frame-ancestors 'self'` in `CHAT_PAGE_CSP`).
+
+**A link may open a page, not have it act** (`_link_actions_dropped`). A GET
+another site's page sent the browser to (`Sec-Fetch-Site: cross-site`), or a
+`same-site` one that is not a top-level navigation (an image, a script), whose
 address asks for an action -- `new`, `open`, `cwd`, `account`, `resume`,
-`continue` (`_LINK_ACTIONS`) -- is redirected (303) to the same address
-without them (`_link_actions_dropped`): `?rid=` stays, and a bare `/` is the
-lobby. The browser's own links (`none`) keep them, as the launcher and the
-lobby use them.
+`continue` (`_LINK_ACTIONS`) -- is redirected (303) to the same path without
+them, on any path (review: the chat page was also served as
+`/static/index.html`, which now redirects to `/` with its query, where the
+page has its policy and `index` sees its address). `?rid=` stays, and a bare
+`/` is the lobby. A `same-site` top-level navigation keeps them: a hub's lobby
+sends a tab to the session a hub on another port of the host has open
+(`lobby.js` `onSessionElsewhere`). The browser's own links (`none`) keep them,
+as the launcher and the lobby use them. The redirect is logged without its
+address, which can carry `?password=` (review).
 
-Still open: **DNS rebinding** -- a name of an attacker's that comes to
-resolve to `127.0.0.1` makes the attacker's page same-origin with the hub.
-That takes the `Host` checked against the names the hub may be reached by,
-which is the user's decision (known-issues.md, "DNS rebinding"). And a browser
-older than `Sec-Fetch-Site` sends no `Origin` with a navigation, so a link
-there can still ask the page to act.
+**Still open, for the user's decision** (known-issues.md): where the browser
+sends no `Sec-Fetch-Site` -- plain HTTP to a LAN or tailnet address, the
+phone's usual way in -- a GET from another site's page is not told from the
+hub's own, so its actions run: an `<img>` of `/?cwd=` still switches the
+hub's session there, and a link to `/?new=1&cwd=<dir>` still opens one. Both
+reviewers named the root: an action carried by a GET. The fix is to stop
+that -- `?cwd=` and `?resume=<id>` done by a POST, and `?new` and `?open`
+acted on only when the hub's own page sent the browser there -- which changes
+how such links behave. And DNS rebinding.
 
 Tests: `tests/test_cross_site.py`; mutation target `crosssite-server`.
 

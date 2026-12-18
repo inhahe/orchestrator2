@@ -3725,35 +3725,51 @@ def _came_over_https(scope: dict, headers: dict) -> bool:
     return False
 
 
-#: What a page on the link's site may not have the page it opens do: open,
+#: What a page on another site may not have the page it links to do: open,
 #: start or switch a session (``index``; ``app.js``'s ``_connect``).
 _LINK_ACTIONS = frozenset({"new", "open", "cwd", "account", "resume", "continue"})
 
+#: Where a page of the hub's would be shown inside another page, which a page
+#: on another site may not do: clickjacking (``Sec-Fetch-Dest``).
+_FRAME_DESTS = frozenset({b"iframe", b"frame", b"embed", b"object", b"fencedframe"})
 
-def _cross_site(scope: dict, headers: dict) -> str | None:
+
+def _cross_site(scope: dict, headers: dict, signed_in: bool) -> str | None:
     """Why the request *scope*, which carried *headers*, is one another
-    site's page made, which the hub refuses; None if it is not, or if it is
-    the browser opening a page of the hub's at top level, which a link
-    anywhere may do (_link_actions_dropped).
+    site's page made that the hub refuses; None if it is not, or may pass.
+    *signed_in*: it carries a valid sign-in cookie.
 
-    Nothing else stops such a page: a socket has no same-origin rule, so a
-    page anywhere could open one to ``localhost`` or a LAN address and drive
-    every session with no credential; a form or a ``no-cors`` fetch can POST
-    to an endpoint that takes no body (``/api/shutdown``); an ``<img>`` can
-    GET ``/?cwd=``.  A browser says where a request comes from in
-    ``Sec-Fetch-Site``: only ``same-origin`` (the hub's own pages) and
-    ``none`` (a typed address, a bookmark, the launcher) pass.  One that
-    does not say (Safari before 16.4) still sends ``Origin`` with a socket
-    and a POST, which must name the host it was sent to (``Host``, or a
-    proxy's ``X-Forwarded-Host``); ``Origin: null`` names none.  A request
-    with neither is no page's -- a launch, curl -- or a navigation."""
+    A socket has no same-origin rule, so a page anywhere could open one to
+    ``localhost`` or a LAN address and drive every session with no
+    credential; and a form or a ``no-cors`` fetch can POST to an endpoint
+    that takes no body (``/api/shutdown``).  Those are refused.  A GET is
+    not: its answer is no other site's to read, and what a GET may set
+    going -- an action in the page's address -- is dropped instead
+    (_link_actions_dropped).  But a page of the hub's shown in another
+    site's frame is refused.
+
+    A browser says where a request comes from in ``Sec-Fetch-Site``: only
+    ``same-origin`` (the hub's own pages) and ``none`` (a typed address, a
+    bookmark, the launcher) count as the hub's.  It says so only to an
+    address it trusts -- HTTPS, ``localhost``, ``127.0.0.1`` -- not to a hub
+    at a LAN or tailnet address over plain HTTP.  There, and from a browser
+    that never says, a socket or a POST is judged by ``Origin``, which every
+    browser sends with them: it must name the host the request was sent to
+    (``Host``, or a proxy's ``X-Forwarded-Host``), unless the request carries
+    the sign-in cookie, which ``SameSite`` keeps from another site's socket
+    or POST -- so a proxy that rewrote ``Host`` (nginx's default) does not
+    lock the hub's own page out.  ``Origin: null`` names no host.  A request
+    with neither header is no page's (a launch, curl)."""
+    is_read = scope["type"] == "http" and scope.get("method") in ("GET", "HEAD")
     site = headers.get(b"sec-fetch-site")
     if site is not None:
-        if site in (b"same-origin", b"none") or _top_level_navigation(scope, headers):
+        if site in (b"same-origin", b"none"):
+            return None
+        if is_read and headers.get(b"sec-fetch-dest") not in _FRAME_DESTS:
             return None
         return f"Sec-Fetch-Site: {_shown(site)}"
     origin = headers.get(b"origin")
-    if origin is None or _origin_is_host(origin, headers):
+    if is_read or origin is None or signed_in or _origin_is_host(origin, headers):
         return None
     return f"Origin: {_shown(origin)}"
 
@@ -3797,21 +3813,32 @@ def _origin_is_host(origin: bytes, headers: dict) -> bool:
 
 
 def _link_actions_dropped(scope: dict, headers: dict) -> str | None:
-    """Where to send a browser that a link on another site sent to the
-    hub's page with an action in its address (_LINK_ACTIONS: open or start
-    a session, switch the hub's): the same page without it.  None when the
-    link is the browser's own (``Sec-Fetch-Site: none``), the hub's, or asks
-    for nothing.  The page is let in from anywhere, as a link to it is how
-    another app opens the hub; what it does on its own once loaded is not."""
-    if (scope["type"] != "http" or scope.get("path") != "/"
-            or headers.get(b"sec-fetch-site") not in (b"cross-site", b"same-site")):
+    """Where to send a browser that a page on another site sent to a page
+    of the hub's with an action in its address (_LINK_ACTIONS: open or
+    start a session, switch the hub's): the same page without it.  None
+    when the browser says the request is its own or the hub's
+    (``Sec-Fetch-Site`` ``none``, ``same-origin``), or does not say, or it
+    asks for nothing.  A link to the page is how another app opens the hub;
+    what the page does on its own once loaded is not for that app to say.
+
+    ``same-site`` is another program on the same host (on an IP address or
+    ``localhost`` the port is not part of the site), and a page of a hub on
+    another port is such a program: its lobby sends a tab to the session
+    another hub has open.  So a ``same-site`` link opening a page at top
+    level keeps its actions; anything else ``same-site`` -- an ``<img>``, a
+    script -- does not.  Any path: the chat page is also a static file."""
+    if scope["type"] != "http" or scope.get("method") not in ("GET", "HEAD"):
+        return None
+    site = headers.get(b"sec-fetch-site")
+    if not (site == b"cross-site"
+            or (site == b"same-site" and not _top_level_navigation(scope, headers))):
         return None
     query = parse_qsl((scope.get("query_string") or b"").decode("latin-1"),
                       keep_blank_values=True)
     kept = [(k, v) for k, v in query if k not in _LINK_ACTIONS]
     if len(kept) == len(query):
         return None
-    return "/" + ("?" + urlencode(kept) if kept else "")
+    return quote(scope.get("path") or "/") + ("?" + urlencode(kept) if kept else "")
 
 
 def _ws_close_reason(text: str) -> str:
@@ -3856,7 +3883,9 @@ class _RefusalLog:
 
     def __init__(self) -> None:
         self._written: deque[float] = deque()      # when lines went out, last minute
-        self._last_from: dict[str, float] = {}     # address -> its last line
+        # (kind, address) -> its last line: a cross-site refusal must not hide
+        # an outside one from the same address, nor the other way about.
+        self._last_from: dict[tuple[str, str], float] = {}
         self._held = 0
         self._held_from: set[str] = set()
         self._flush_armed = False
@@ -3867,15 +3896,16 @@ class _RefusalLog:
         now = time.monotonic()
         while self._written and now - self._written[0] >= 60.0:
             self._written.popleft()
-        last = self._last_from.get(ip)
+        key = (kind, ip)
+        last = self._last_from.get(key)
         if ((last is not None and now - last < self.REPEAT_AFTER)
                 or len(self._written) >= self.PER_MINUTE):
             self._hold(ip)
             return
         log.info("refused %s %s from %s: %s", kind, _refused_what(scope), ip, why)
         self._written.append(now)
-        self._last_from.pop(ip, None)              # re-inserted as the newest
-        self._last_from[ip] = now
+        self._last_from.pop(key, None)             # re-inserted as the newest
+        self._last_from[key] = now
         if len(self._last_from) > self._MAX_ADDRESSES:
             del self._last_from[next(iter(self._last_from))]
 
@@ -3896,7 +3926,7 @@ class _RefusalLog:
         if not self._held:
             return
         n = len(self._held_from)
-        log.info("refused %d more outside connection(s) from %s address(es) "
+        log.info("refused %d more connection(s) from %s address(es) "
                  "without a line each: repeats, or past %d lines a minute",
                  self._held, f"{n}+" if n >= 1000 else n, self.PER_MINUTE)
         self._held = 0
@@ -4032,7 +4062,8 @@ class _ExternalAuthMiddleware:
             # credential is looked at: a LAN's or this machine's browser
             # needs none, and one signed in carries its Basic credentials
             # to a form's POST.
-            cross = _cross_site(scope, headers)
+            signed_in = self._cookie_ok(cookies, self.cookie_name(scope))
+            cross = _cross_site(scope, headers, signed_in)
             if cross:
                 self._refusals.note(scope, client_ip, f"another site's page "
                                     f"made it ({cross})", kind="a cross-site")
@@ -4040,9 +4071,10 @@ class _ExternalAuthMiddleware:
                 return
             dropped = _link_actions_dropped(scope, headers)
             if dropped is not None:
-                log.info("a link from another site opened the hub's page asking "
-                         "it to open or switch a session; it opens %s instead",
-                         dropped)
+                # Not where to: the address can carry ?password=.
+                self._refusals.note(scope, client_ip, "another site's page asked "
+                                    "it to open or switch a session; sent to the "
+                                    "page without that", kind="a cross-site")
                 await send({"type": "http.response.start", "status": 303,
                             "headers": [(b"location", dropped.encode("ascii")),
                                         (b"content-length", b"0")]})
@@ -4078,7 +4110,6 @@ class _ExternalAuthMiddleware:
                 ).get("password")
                 if pw_param is not None:
                     pw_param = unquote(pw_param)
-                cookie_ok = self._cookie_ok(cookies, self.cookie_name(scope))
 
                 # An already-authenticated client is let through even mid
                 # lockout.  Its cookie is proof of a *past success*, not a
@@ -4090,7 +4121,7 @@ class _ExternalAuthMiddleware:
                 # must not hand a guesser fresh free attempts every time the
                 # owner's browser makes a request.  It is renewed, so a browser
                 # in use never comes to the end of its Max-Age.
-                if cookie_ok:
+                if signed_in:
                     if scope["type"] == "http":
                         send = self._send_with_cookie(scope, headers, send)
                     else:
@@ -4931,8 +4962,13 @@ _THE_PICKER = "/?resume"
 #: what models write, and a model can be led by what it reads into writing
 #: markup -- a ``[text](javascript:...)`` link got through once.  The page has
 #: none of those itself (tests/test_chat_page_policy.py), so this costs it
-#: nothing, and closes the whole class rather than each way in.
-CHAT_PAGE_CSP = "script-src 'self'; object-src 'none'; base-uri 'self'"
+#: nothing, and closes the whole class rather than each way in.  Nor may
+#: another site's page show it in a frame, to have clicks land on it that
+#: were meant for something else: a browser that says where a request comes
+#: from is refused such a frame anyway (_cross_site), but over plain HTTP to
+#: a LAN address none says.
+CHAT_PAGE_CSP = ("script-src 'self'; object-src 'none'; base-uri 'self'; "
+                 "frame-ancestors 'self'")
 
 
 def _serve_page(filename: str, *, fallback: str = "",
@@ -5130,8 +5166,10 @@ _MIME_TYPES = {
 }
 
 @_route("get", "/static/{path:path}")
-async def serve_static(path: str):
-    """Serve a static file with no-cache headers."""
+async def serve_static(path: str, request: Request):
+    """Serve a static file with no-cache headers -- except the chat page,
+    which is sent to ``/``: served from here it would run without its policy
+    (CHAT_PAGE_CSP), and its address unseen by ``index``."""
     file_path = STATIC_DIR / path
     if not file_path.exists() or not file_path.is_file():
         return Response("Not found", status_code=404)
@@ -5140,6 +5178,10 @@ async def serve_static(path: str):
         file_path.resolve().relative_to(STATIC_DIR.resolve())
     except ValueError:
         return Response("Forbidden", status_code=403)
+    # By identity, not by name: Windows finds it as INDEX.HTML too.
+    if file_path.samefile(STATIC_DIR / "index.html"):
+        query = request.url.query
+        return RedirectResponse("/" + ("?" + query if query else ""), status_code=307)
     suffix = file_path.suffix.lower()
     media_type = _MIME_TYPES.get(suffix, "application/octet-stream")
     content = file_path.read_bytes()

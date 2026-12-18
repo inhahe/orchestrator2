@@ -18,7 +18,33 @@ adds (a proxy's, a dynamic-DNS name), with `--allowed-hosts` or the like.
 Which names, and whether a refused name is told how to add itself, is the
 user's decision: one left out locks out whoever reaches the hub by it.
 
-## Another site's page could drive the hub — FIXED, all but DNS rebinding (2026-12-17)
+## Over plain HTTP to a LAN address, a GET from another site's page still acts — OPEN, needs the user's decision (2026-12-17)
+
+What a request carries in its address the hub, or its page, acts on: `index`
+stops the hub's session and starts it elsewhere for `/?cwd=<dir>` and
+`/?resume=<id>`, and the page opens or starts a session for `?open=` and
+`?new=&cwd=` (`app.js` `_connect`). A browser says whether another site's
+page sent it there (`Sec-Fetch-Site`) only to an address it trusts -- HTTPS,
+`localhost` -- and there the hub drops those actions (next entry). To a hub
+at a LAN or tailnet address over plain HTTP, the phone's usual way in, it
+says nothing, and a GET carries no `Origin`, so the hub cannot tell another
+site's page from its own: an `<img>` on any page a LAN device visits can
+switch the hub's session to another directory, and a link can open a session
+in one. (Sockets and POSTs are refused all the same: every browser sends
+`Origin` with them.) Found by both reviews of 2026-12-17.
+
+Fix, which both reviewers named: no action carried by a GET. `?cwd=` and
+`?resume=<id>` done by a POST (the picker already POSTs `/api/resume`) or
+over the page's socket, and `?new` and `?open` acted on only when the hub's
+own page sent the browser there -- by `document.referrer` from the hub's own
+host, or a one-time token the lobby's links carry -- and otherwise after the
+page asks ("This link asks to open a session in C:\x. Open it?"). That
+changes what a link to the hub does, and what a typed address with `?cwd=`
+does, so it is the user's decision. Until then the middleware's list of
+actions (`_LINK_ACTIONS`) must follow every action the page's address can
+carry.
+
+## Another site's page could drive the hub — FIXED, but for the entry above and DNS rebinding (2026-12-17)
 
 Nothing checked where a request came from (`Origin`, `Sec-Fetch-Site`):
 
@@ -38,14 +64,16 @@ Nothing checked where a request came from (`Origin`, `Sec-Fetch-Site`):
   stopped the hub's session and started it elsewhere.
 * **A link from anywhere** to `/?new=1&cwd=<dir>` opened a session there.
 
-Now the middleware refuses, from any address and with any credential, what
-the browser says another site's page made (`Sec-Fetch-Site` other than
-`same-origin` or `none`), except the browser opening a page at top level;
-a browser that does not say is judged by `Origin`, which must name the host
-the request was sent to. A link from another site that asks the page to open
-or switch a session is redirected to the page without that. design.md §9,
-"Another site's page is refused"; `tests/test_cross_site.py`; mutation
-target `crosssite-server`. DNS rebinding is above.
+Now the middleware refuses, from any address and with any credential, a
+socket or a POST the browser says another site's page made
+(`Sec-Fetch-Site` other than `same-origin` or `none`), or, where it does not
+say, whose `Origin` is not the host it was sent to and which carries no
+sign-in cookie; and a page of the hub's in another site's frame. A GET
+another site's page sent the browser to, whose address asks the page to open
+or switch a session, is redirected to the page without that, on any path;
+the chat page is served at `/` only. design.md §9, "Another site's page is
+refused"; `tests/test_cross_site.py`; mutation target `crosssite-server`.
+What is left is the entry above, and DNS rebinding.
 
 ## A proxy that does not say who its visitor is lets everyone in as local — FIXED: a forwarding header makes a request an outside one, and --lan-trust, the user's choice (2026-12-17)
 

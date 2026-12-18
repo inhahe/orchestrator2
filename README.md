@@ -261,14 +261,18 @@ below).
 **Other websites can't use your hub through your browser.** A page on
 another site, open in a browser on this machine or your LAN, could otherwise
 reach the hub at `localhost` or its LAN address and drive your sessions with
-no password at all. The hub refuses any request or connection a browser says
-another site's page made (the browser's `Sec-Fetch-Site` header, or, from an
-older browser, an `Origin` that isn't the hub's own address). A link from
-another site — a chat message, another app — still opens the hub's page, but
-if its address asks the page to open or switch a session (`?new=`, `?open=`,
-`?cwd=`, `?resume=`), the hub drops that and opens the session list instead.
-The hub can't yet tell a site that has made its own name point at your
-machine (*DNS rebinding*); see `known-issues.md`.
+no password at all. The hub refuses any connection, or any request that
+changes something, that a browser says another site's page made (the
+browser's `Sec-Fetch-Site` header, or an `Origin` that isn't the hub's own
+address), and won't be shown inside another site's page. A link from another
+site — a chat message, another app — still opens the hub's page, but if its
+address asks the page to open or switch a session (`?new=`, `?open=`, `?cwd=`,
+`?resume=`), the hub drops that and opens the session list instead. Two gaps
+remain, listed in `known-issues.md`: browsers say where a page came from
+only to `localhost` and HTTPS addresses, so over plain HTTP to a LAN or
+tailnet address such a link (or an image on a web page) can still open or
+switch a session; and the hub can't yet tell a site that has made its own
+name point at your machine (*DNS rebinding*).
 
 **External access is off by default, and there is no built-in password.** To
 reach the hub from outside the LAN you must set *both* the switch and a

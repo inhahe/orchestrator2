@@ -651,7 +651,7 @@ EXTAUTH_MUTATIONS = [
      '        self.disabled_message = disabled_message or "Forbidden."'),
 
     ("a valid cookie no longer survives someone else's lockout",
-     "                if cookie_ok:\n"
+     "                if signed_in:\n"
      "                    if scope[\"type\"] == \"http\":\n"
      "                        send = self._send_with_cookie(scope, headers, send)\n"
      "                    else:\n"
@@ -661,9 +661,9 @@ EXTAUTH_MUTATIONS = [
      ""),
 
     ("the owner's every request hands a guesser fresh free tries",
-     "                if cookie_ok:\n"
+     "                if signed_in:\n"
      "                    if scope[\"type\"] == \"http\":\n",
-     "                if cookie_ok:\n"
+     "                if signed_in:\n"
      "                    self._record_success()\n"
      "                    if scope[\"type\"] == \"http\":\n"),
 
@@ -701,8 +701,8 @@ EXTAUTH_MUTATIONS = [
      "    _MAX_FAILS = _FREE_ATTEMPTS + math.ceil("),
 
     ("a forged cookie is accepted",
-     "                cookie_ok = self._cookie_ok(cookies, self.cookie_name(scope))",
-     "                cookie_ok = bool(cookies)"),
+     "            signed_in = self._cookie_ok(cookies, self.cookie_name(scope))",
+     "            signed_in = bool(cookies)"),
 
     ("failures are never forgotten",
      "        drained = max(0.0, now - self._last_failure) / self._MAX_LOCKOUT",
@@ -8264,8 +8264,8 @@ PAGEPOLICY_MUTATIONS = [
      "        pass\n"),
 
     ("the policy allows inline script",
-     "CHAT_PAGE_CSP = \"script-src 'self'; object-src 'none'; base-uri 'self'\"",
-     "CHAT_PAGE_CSP = \"script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'\""),
+     "CHAT_PAGE_CSP = (\"script-src 'self'; object-src 'none'; base-uri 'self'; \"",
+     "CHAT_PAGE_CSP = (\"script-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'self'; \""),
 
     ("the resume error page runs the URL's markup -- the hole",
      "                f\"<h1>Resume failed</h1><p>{html_escape(err)}</p>\"",
@@ -13231,10 +13231,10 @@ SIGNIN_SERVER_MUTATIONS = [
      '        return f"{_SIGNIN_COOKIE}_{port}" if isinstance(port, int) else _SIGNIN_COOKIE\n',
      "        return _SIGNIN_COOKIE\n"),
     ("a cookie in use is not renewed",
-     '                if cookie_ok:\n'
+     '                if signed_in:\n'
      '                    if scope["type"] == "http":\n'
      '                        send = self._send_with_cookie(scope, headers, send)\n',
-     '                if cookie_ok:\n'
+     '                if signed_in:\n'
      '                    if scope["type"] == "http":\n'
      '                        pass\n'),
     ("a cookie lasts until the browser closes",
@@ -13470,18 +13470,23 @@ CROSSSITE_SERVER_MUTATIONS = [
      "            if cross:\n",
      "            if False:\n"),
     ("a page on the same site counts as the hub's own",
-     '        if site in (b"same-origin", b"none") or _top_level_navigation(scope, headers):\n',
-     '        if site in (b"same-origin", b"none", b"same-site") or _top_level_navigation(scope, headers):\n'),
-    ("a form's POST passes as a navigation",
-     '    return (scope["type"] == "http" and scope.get("method") in ("GET", "HEAD")\n',
-     '    return (scope["type"] == "http"\n'),
-    ("a frame passes as a navigation",
-     '            and headers.get(b"sec-fetch-mode") == b"navigate"\n'
-     '            and headers.get(b"sec-fetch-dest") == b"document")\n',
-     '            and headers.get(b"sec-fetch-mode") == b"navigate")\n'),
+     '        if site in (b"same-origin", b"none"):\n',
+     '        if site in (b"same-origin", b"none", b"same-site"):\n'),
+    ("another site's frame passes as a read",
+     '        if is_read and headers.get(b"sec-fetch-dest") not in _FRAME_DESTS:\n',
+     "        if is_read:\n"),
+    ("another site's POST passes as a read",
+     '    is_read = scope["type"] == "http" and scope.get("method") in ("GET", "HEAD")\n',
+     '    is_read = scope["type"] == "http"\n'),
     ("a browser that does not say is let in whatever its origin",
-     "    if origin is None or _origin_is_host(origin, headers):\n",
+     "    if is_read or origin is None or signed_in or _origin_is_host(origin, headers):\n",
      "    if True:\n"),
+    ("a browser that does not say is refused for its origin even when signed in",
+     "    if is_read or origin is None or signed_in or _origin_is_host(origin, headers):\n",
+     "    if is_read or origin is None or _origin_is_host(origin, headers):\n"),
+    ("a read is refused for its origin",
+     "    if is_read or origin is None or signed_in or _origin_is_host(origin, headers):\n",
+     "    if origin is None or signed_in or _origin_is_host(origin, headers):\n"),
     ("Origin: null passes",
      '        if default is None or not o.hostname:\n'
      '            return False                    # "null", or no web page\'s\n',
@@ -13497,8 +13502,35 @@ CROSSSITE_SERVER_MUTATIONS = [
      "            dropped = _link_actions_dropped(scope, headers)\n",
      "            dropped = None\n"),
     ("the browser's own link may not ask either",
-     '            or headers.get(b"sec-fetch-site") not in (b"cross-site", b"same-site")):\n',
-     '            or headers.get(b"sec-fetch-site") not in (b"cross-site", b"same-site", b"none")):\n'),
+     '    if not (site == b"cross-site"\n',
+     '    if not (site in (b"cross-site", b"none")\n'),
+    ("a sibling hub's link may not ask",
+     '            or (site == b"same-site" and not _top_level_navigation(scope, headers))):\n',
+     '            or site == b"same-site"):\n'),
+    ("a same-site image may ask",
+     '            or (site == b"same-site" and not _top_level_navigation(scope, headers))):\n',
+     "            or False):\n"),
+    ("the actions are dropped at / alone",
+     '    if scope["type"] != "http" or scope.get("method") not in ("GET", "HEAD"):\n',
+     '    if scope["type"] != "http" or scope.get("path") != "/":\n'),
+    ("a refusal of one kind hides another's from the address",
+     "        key = (kind, ip)\n",
+     "        key = ip\n"),
+    ("the chat page is served as a static file too, without its policy",
+     '    if file_path.samefile(STATIC_DIR / "index.html"):\n',
+     "    if False:\n"),
+    ("the chat page as a static file is matched by name, not by identity",
+     '    if file_path.samefile(STATIC_DIR / "index.html"):\n',
+     '    if path == "index.html":\n'),
+    ("the chat page may be shown in another site's frame",
+     "                 \"frame-ancestors 'self'\")\n",
+     "                 \"\")\n"),
+    ("where a link asked to go is logged, ?password= and all",
+     '                self._refusals.note(scope, client_ip, "another site\'s page asked "\n'
+     '                                    "it to open or switch a session; sent to the "\n'
+     '                                    "page without that", kind="a cross-site")\n',
+     '                self._refusals.note(scope, client_ip, "another site\'s page asked "\n'
+     '                                    "it to go to " + dropped + " " + scope.get("query_string", b"").decode(), kind="a cross-site")\n'),
     ("everything in the link's address is dropped",
      "    kept = [(k, v) for k, v in query if k not in _LINK_ACTIONS]\n",
      "    kept = []\n"),

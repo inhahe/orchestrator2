@@ -88,7 +88,9 @@ def test_its_scripts_and_stylesheet_say_they_are_utf_8(monkeypatch, name):
     monkeypatch.setattr(server, "Response", responses.Response, raising=False)
     assert any(ord(c) > 127 for c in (STATIC / "panels.js").read_text(encoding="utf-8"))
 
-    got = asyncio.run(server.serve_static(name))
+    got = asyncio.run(server.serve_static(name, Request(
+        {"type": "http", "method": "GET", "path": "/static/" + name,
+         "query_string": b"", "headers": []})))
 
     assert got.status_code == 200
     assert "charset=utf-8" in got.headers["content-type"].lower(), got.headers["content-type"]

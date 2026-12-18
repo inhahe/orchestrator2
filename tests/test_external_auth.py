@@ -557,7 +557,7 @@ def test_an_address_repeating_itself_is_written_once(mw, refusals):
 
 def test_an_address_is_written_again_after_a_while(mw, refusals):
     _drive_ws(mw, ip="203.0.113.7")
-    mw._refusals._last_from["203.0.113.7"] -= mw._refusals.REPEAT_AFTER
+    mw._refusals._last_from[("an outside", "203.0.113.7")] -= mw._refusals.REPEAT_AFTER
     _drive_ws(mw, ip="203.0.113.7")
     assert len(refusals()) == 2
 
@@ -580,7 +580,7 @@ def test_what_was_held_back_is_counted(mw, caplog, refusals):
     _drive_ws(mw, ip="203.0.113.8")             # a line of its own
     _drive_ws(mw, ip="203.0.113.8")             # held
     mw._refusals.flush()
-    assert refusals()[-1] == ("refused 3 more outside connection(s) from 2 "
+    assert refusals()[-1] == ("refused 3 more connection(s) from 2 "
                               "address(es) without a line each: repeats, or "
                               "past 10 lines a minute")
     # Counted once: a second flush with nothing new held writes nothing.
@@ -602,5 +602,5 @@ def test_the_count_is_written_by_itself_later(refusals):
 
     asyncio.run(run())
     lines = refusals()
-    assert lines[1:] == ["refused 3 more outside connection(s) from 1 address(es) "
+    assert lines[1:] == ["refused 3 more connection(s) from 1 address(es) "
                          "without a line each: repeats, or past 10 lines a minute"], lines

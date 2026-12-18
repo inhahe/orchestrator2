@@ -1,19 +1,17 @@
 """Another site's page cannot drive the hub.
 
-Found 2026-12-17: nothing looked at where a request came from.  A socket has
-no same-origin rule, so any page, in any browser on the machine or the LAN,
-could open ``ws://localhost:8420/ws`` and, the hub seeing a loopback or LAN
-address, read every session and send prompts the agents act on.  A form or
-a ``no-cors`` fetch could POST to an endpoint that takes no body
-(``/api/shutdown``); an ``<img>`` could GET ``/?cwd=``, which switches the
-hub's session; a link could open ``/?new=1&cwd=<dir>``.
-
-Now a request the browser says another site's page made (``Sec-Fetch-Site:
-cross-site`` or ``same-site``) is refused, from any address and with any
-credential -- except the browser opening a page of the hub's at top level,
-which a link anywhere may do, without the actions in its address.  A browser
-that does not send ``Sec-Fetch-Site`` is judged by ``Origin``, which must
-name the host the request was sent to.
+A socket has no same-origin rule, so a page anywhere -- in a browser on the
+machine or the LAN -- could open ``ws://localhost:8420/ws`` and, the hub
+seeing a loopback or LAN address, drive every session with no credential; a
+form or a ``no-cors`` fetch could POST to an endpoint that takes no body
+(``/api/shutdown``).  Such a socket or POST is refused, from any address and
+with any credential, when the browser says another site's page made it
+(``Sec-Fetch-Site`` other than ``same-origin`` or ``none``), or, where it does
+not say (plain HTTP to a LAN address, older browsers), when its ``Origin`` is
+not the host it was sent to and it carries no sign-in cookie.  A GET passes,
+its answer being no other site's to read, but a page of the hub's in another
+site's frame does not, and the actions in an address another site's page sent
+the browser to are dropped (``?new=``, ``?cwd=``...).
 """
 
 from __future__ import annotations
@@ -126,6 +124,30 @@ def test_a_browser_that_does_not_say_is_judged_by_its_origin(origin, allowed):
     assert _request(_mw(), LAN, [(b"origin", origin)], kind="websocket")[2] is allowed
 
 
+def test_a_signed_in_browser_behind_a_proxy_that_rewrote_host_is_let_in():
+    """nginx's default proxy_pass sends Host as the hub's own address, and a
+    browser over plain HTTP sends no Sec-Fetch-Site: the hub's own page's
+    socket and POSTs would look like another site's.  Its sign-in cookie,
+    which SameSite keeps from another site's socket or POST, says they are
+    not."""
+    mw = _mw(PW)
+    cookie = [(b"cookie", mw.signin_cookie({"server": ("x", 8420)}).encode())]
+    via = [(b"origin", b"http://nas.lan"), (b"x-forwarded-for", b"192.168.1.7")]
+    assert _request(mw, LOOPBACK, cookie + via, kind="websocket",
+                    host=b"127.0.0.1:8420")[2]
+    assert _request(mw, LOOPBACK, cookie + via, method="POST", path="/api/queue/send",
+                    host=b"127.0.0.1:8420")[2]
+    # Without the cookie it is refused as another site's.
+    assert _request(mw, LOOPBACK, via, kind="websocket", host=b"127.0.0.1:8420")[0] \
+        == "closed"
+
+
+def test_a_read_is_not_refused_for_its_origin():
+    """A GET's answer is no other site's to read: a CORS fetch's Origin is
+    nothing to refuse it for."""
+    assert _request(_mw(), LAN, [(b"origin", b"http://evil.example")])[2]
+
+
 def test_no_origin_and_no_fetch_metadata_is_no_page():
     """A launch, curl: nothing to say it is another site's."""
     assert _request(_mw(), LOOPBACK, kind="websocket")[2]
@@ -174,11 +196,23 @@ def test_another_sites_post_is_refused_with_the_password_too():
     assert (status, ran) == (403, False)
 
 
-def test_another_sites_subresource_is_refused():
-    """An <img> GET of /?cwd= switched the hub's session."""
-    status, _, ran = _request(_mw(), LAN, _fetch(b"cross-site", b"no-cors", b"image"),
-                              query=b"cwd=C%3A%5Cx")
-    assert (status, ran) == (403, False)
+def test_another_sites_subresource_asks_for_no_action():
+    """An <img> GET of /?cwd= switches the hub's session: it is sent to the
+    page without it.  One that asks for nothing is answered, unreadably."""
+    status, headers, ran = _request(_mw(), LAN, _fetch(b"cross-site", b"no-cors", b"image"),
+                                    query=b"cwd=C%3A%5Cx")
+    assert (status, headers.get(b"location"), ran) == (303, b"/", False)
+    assert _request(_mw(), LAN, _fetch(b"cross-site", b"no-cors", b"image"))[2]
+
+
+def test_a_sibling_hubs_probe_is_answered_and_not_logged(caplog):
+    """The lobby asks a hub on another port of this host whether it is
+    there, with a no-cors fetch: same-site, as the port is no part of the
+    site.  It reads nothing, and must not fill the log."""
+    caplog.set_level(logging.INFO, logger="orchestrator2")
+    assert _request(_mw(), LOOPBACK, _fetch(b"same-site", b"no-cors"),
+                    path="/api/whoami")[2]
+    assert not any("refused" in r.getMessage() for r in caplog.records)
 
 
 def test_a_frame_on_another_site_is_refused():
@@ -199,6 +233,20 @@ def test_a_refusal_is_logged(caplog):
                for r in caplog.records), caplog.text
 
 
+def test_a_cross_site_refusal_hides_no_other_from_the_address(caplog):
+    """The log writes each address's first refusal and holds its repeats:
+    a page's refused socket must not hide, for ten minutes, a refusal of
+    another kind from the same browser."""
+    caplog.set_level(logging.INFO, logger="orchestrator2")
+    mw = _mw(PW)
+    mw.lan_trust, mw._trusted_nets = "off", []     # loopback signs in too
+    _request(mw, LOOPBACK, _fetch(b"cross-site", **SOCKET), kind="websocket")
+    _request(mw, LOOPBACK, kind="websocket")
+    said = [r.getMessage() for r in caplog.records if r.getMessage().startswith("refused")]
+    assert [line.split(" from ")[0] for line in said] == [
+        "refused a cross-site socket", "refused an outside socket"], said
+
+
 def test_what_another_site_sent_is_quoted_safely(caplog):
     """Its Origin is its own to write: no escape codes into the log, and not
     without end."""
@@ -215,7 +263,7 @@ def test_what_another_site_sent_is_quoted_safely(caplog):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("site", [b"cross-site", b"same-site"])
-def test_a_link_from_another_site_opens_the_page(site):
+def test_a_link_from_elsewhere_opens_the_page(site):
     status, _, ran = _request(_mw(), LAN, _fetch(site, **NAVIGATE), query=b"rid=s3")
     assert (status, ran) == (200, True)
 
@@ -233,6 +281,57 @@ def test_but_not_ask_it_to_open_a_session(query, goes_to):
     status, headers, ran = _request(_mw(), LAN, _fetch(b"cross-site", **NAVIGATE),
                                     query=query)
     assert (status, headers.get(b"location"), ran) == (303, goes_to, False)
+
+
+def test_a_sibling_hubs_link_may_ask():
+    """A hub's lobby sends a tab to the session another hub on this host has
+    open (lobby.js onSessionElsewhere): same-site, at top level."""
+    status, _, ran = _request(_mw(), LOOPBACK, _fetch(b"same-site", **NAVIGATE),
+                              query=b"open=abc&cwd=C%3A%5Cx")
+    assert (status, ran) == (200, True)
+    # Anything else same-site -- a script, an image -- may not.
+    status, _, ran = _request(_mw(), LOOPBACK, _fetch(b"same-site", b"no-cors", b"image"),
+                              query=b"open=abc")
+    assert (status, ran) == (303, False)
+
+
+def test_the_chat_page_at_another_path_asks_for_no_action_either():
+    """The same page and scripts are a static file too."""
+    status, headers, _ = _request(_mw(), LAN, _fetch(b"cross-site", **NAVIGATE),
+                                  path="/static/index.html", query=b"new=1&rid=s2")
+    assert (status, headers.get(b"location")) == (303, b"/static/index.html?rid=s2")
+
+
+def test_what_a_link_asked_for_is_not_logged(caplog):
+    """Its address can carry ?password=."""
+    caplog.set_level(logging.INFO, logger="orchestrator2")
+    _request(_mw(), LAN, _fetch(b"cross-site", **NAVIGATE),
+             query=b"new=1&password=made-up-pw-5")
+    said = " ".join(r.getMessage() for r in caplog.records)
+    assert "asked it to open or switch a session" in said
+    assert "made-up-pw-5" not in said
+
+
+def test_the_chat_page_is_not_shown_in_another_sites_frame():
+    """Where no browser says where a request comes from, the page's own
+    policy keeps it out of another site's frame."""
+    assert "frame-ancestors 'self'" in server.CHAT_PAGE_CSP
+
+
+def test_the_chat_page_as_a_static_file_is_sent_to_slash(monkeypatch):
+    from starlette import responses
+    from starlette.requests import Request
+    monkeypatch.setattr(server, "RedirectResponse", responses.RedirectResponse,
+                        raising=False)
+    monkeypatch.setattr(server, "Response", responses.Response, raising=False)
+    for path in ("index.html", "INDEX.HTML" if os.name == "nt" else "index.html"):
+        req = Request({"type": "http", "method": "GET", "path": "/static/" + path,
+                       "query_string": b"new=1&rid=s2", "headers": []})
+        resp = asyncio.run(server.serve_static(path, req))
+        assert resp.status_code == 307 and resp.headers["location"] == "/?new=1&rid=s2"
+    req = Request({"type": "http", "method": "GET", "path": "/static/app.js",
+                   "query_string": b"", "headers": []})
+    assert asyncio.run(server.serve_static("app.js", req)).status_code == 200
 
 
 def test_the_browsers_own_link_may_ask():
