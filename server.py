@@ -6169,7 +6169,7 @@ def _replacement_launch(port: int, base: dict[str, str]
             i += 1
             continue
         if a in ("--detach", "--open", "--copy", "--wait-port", "--start-fresh",
-                 "--browser-picker",
+                 "--browser-picker", "--take-over",
                  "--skip-auto-login", "--no-continue", "--continue"):
             i += 1
             continue
@@ -6226,7 +6226,12 @@ def _replacement_launch(port: int, base: dict[str, str]
         child.append("--confirm-close")
     if config is not None and config.auto_shutdown:
         child.append("--auto-shutdown")
-    child.extend(["--port", str(port), "--skip-auto-login", "--wait-port"])
+    # --take-over (config.wait_port), which code of before the hand-over does
+    # not know: a restart into such code (checked out to bisect, say) stops
+    # at once on an unknown flag, and is called off, rather than run beside
+    # this hub -- that code neither takes the port over nor waits to start
+    # its sessions until this hub has gone.
+    child.extend(["--port", str(port), "--skip-auto-login", "--take-over"])
     # Resume exactly the current primary session on the fresh process.
     if sid:
         child.extend(["--resume", sid])
@@ -12622,14 +12627,12 @@ def main() -> None:
     # account, sent by name (the default as ~/.claude).  Skipped by --standalone and the in-browser resume
     # picker.  Runs before --detach so a hub short-circuits the spawn.
     #
-    # Also skipped by --wait-port: that flag marks a *restart child* whose whole
-    # job is to take over the same port from the outgoing server, which is still
-    # briefly alive (it waits for us to come up before releasing the port).  If
-    # we probed and joined it as a hub session here, we'd exit(0) instead of
-    # binding the port — the parent's crash-check then sees the child gone and
-    # aborts the restart, leaving the stale process in place.  And by a
-    # --detach launch's child: its launch asked, found no hub, and bound the
-    # port for it -- what answers there now is itself.
+    # Also skipped by a restart's replacement (config.wait_port), whose whole
+    # job is to take the port over from the old hub, which serves it until
+    # this one is ready: joined as a hub session there, it would exit 0, and
+    # the old hub would call the restart off.  And by a --detach launch's
+    # child: its launch asked, found no hub, and bound the port for it --
+    # what answers there now is itself.
     hub = None
     if (not config.standalone
             and not config.wait_port

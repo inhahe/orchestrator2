@@ -1699,9 +1699,13 @@ def parse_args(argv: list[str] | None = None) -> Config:
         help=argparse.SUPPRESS,  # internal: --detach child, parent already checked
     )
     ap.add_argument(
-        "--wait-port",
+        # internal: a restart's replacement -- --take-over from a hub that
+        # hands the port over (server._TakeOver), --wait-port from a hub of
+        # before that, which exits whatever the replacement does
+        "--wait-port", "--take-over",
+        dest="wait_port",
         action="store_true",
-        help=argparse.SUPPRESS,  # internal: restart child waits for the old instance to free the port
+        help=argparse.SUPPRESS,
     )
     ap.add_argument(
         "--start-fresh",

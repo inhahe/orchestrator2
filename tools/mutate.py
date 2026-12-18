@@ -62,13 +62,15 @@ Targets:
              the hub says (localhost, or 127.0.0.1 if [::1] is held);
              the launch hands its child the port it bound, riding out
              one held as any launch does, and the child serves it
-  restart-   server.py, sdk_bridge.py x tests/test_restart_handover.py;
-   handover/ lobby.js x tests/lobby_restart.test.js
-   handover- a restart hands its port to the replacement or is called
-   bridge/   off: the old hub serves until the replacement is ready,
-   lobby     stops accepting, and leaves once it proves it serves the
-             same port; the port is never free, never another: sockets
-             that cannot be handed over call it off; called off too if the hub changed
+  restart-   server.py, sdk_bridge.py, config.py x
+   handover/ tests/test_restart_handover.py; lobby.js x
+   handover- tests/lobby_restart.test.js
+   bridge/   a restart hands its port to the replacement or is called
+   handover- off: the old hub serves until the replacement is ready,
+   config/   stops accepting, and leaves once it proves it serves the
+   lobby     same port; the port is never free, never another: sockets
+             that cannot be handed over call it off; called off too
+             if the hub changed
              while the replacement started, or failed in any way; a hub
              shut down meanwhile takes the replacement with it; the
              replacement starts no CLI, and restores no queue, before
@@ -14682,6 +14684,12 @@ RESTART_HANDOVER_MUTATIONS = [
     ("what the replacement was started with is taken with the key and sockets in it",
      "    launched = (list(args), dict(env))\n",
      "    launched = (args, env)\n"),
+    ("a replacement is started with a flag code of before knows, which runs beside this hub",
+     "    child.extend([\"--port\", str(port), \"--skip-auto-login\", \"--take-over\"])\n",
+     "    child.extend([\"--port\", str(port), \"--skip-auto-login\", \"--wait-port\"])\n"),
+    ("a hub that is a replacement passes its own --take-over on beside the new one",
+     "                 \"--browser-picker\", \"--take-over\",\n",
+     "                 \"--browser-picker\",\n"),
     ("a replacement restarts with its own old hub still there",
      "        await _the_old_hub_gone()\n        child, env = _replacement_launch(port, base)\n",
      "        child, env = _replacement_launch(port, base)\n"),
@@ -14948,6 +14956,15 @@ RESTART_HANDOVER_MUTATIONS = [
     ("a replacement handed a control channel takes the port as a replacement of before",
      "    if config.wait_port and handed_to_me and \"control\" in handed_to_me:\n",
      "    if False:\n"),
+]
+
+# A restart's replacement is started with --take-over, which code of
+# before the hand-over refuses; this code takes it as --wait-port.
+# tests/test_restart_handover.py.
+RESTART_HANDOVER_CONFIG_MUTATIONS = [
+    ("--take-over is no flag of this code's",
+     "        \"--wait-port\", \"--take-over\",\n",
+     "        \"--wait-port\",\n"),
 ]
 
 RESTART_HANDOVER_BRIDGE_MUTATIONS = [
@@ -16753,6 +16770,8 @@ TARGETS = {
                         DETACH_IDENTITY_MUTATIONS, "pytest"),
     "restart-handover": ("server.py", "tests/test_restart_handover.py",
                          RESTART_HANDOVER_MUTATIONS, "pytest"),
+    "restart-handover-config": ("config.py", "tests/test_restart_handover.py",
+                                RESTART_HANDOVER_CONFIG_MUTATIONS, "pytest"),
     "restart-handover-bridge": ("sdk_bridge.py", "tests/test_restart_handover.py",
                                 RESTART_HANDOVER_BRIDGE_MUTATIONS, "pytest"),
     "restart-lobby": ("static/lobby.js", "tests/lobby_restart.test.js",

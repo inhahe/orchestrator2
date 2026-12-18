@@ -7159,8 +7159,8 @@ pid and start time), which the replacement takes out of its environment
 first thing (`main`); and a key of its own in `ORCH2_LAUNCH_KEY`, which it
 proves it holds once it serves, as a `--detach` child does (§10a; a
 replacement holding it is no `--detach` child: `detach_child` is the key
-without `--wait-port`). Only the processes they are for take what they
-were handed (`main`'s `handed_to_me`: the replacement's `--wait-port`, the
+without `Config.wait_port`). Only the processes they are for take what they
+were handed (`main`'s `handed_to_me`: the replacement's flag, the
 child's launch key); a launch that a variable left in its environment
 names sockets for binds its port as ever. **Sockets that cannot be handed
 over call the restart off**, the old hub serving on: none to hand, not
@@ -7169,10 +7169,23 @@ replacement started without them would bind the port itself, leaving it
 unguarded between the old hub's letting go and its bind (below, "No
 fallback").
 
+*The replacement's flag* is `--take-over` (`_replacement_launch`), which
+this code takes as `--wait-port`, the flag hubs of before 2026-12-18 start
+their replacements with (both `Config.wait_port`). Code of before does
+not know `--take-over`: a restart into it -- checked out to bisect, say --
+stops at once on an unknown flag (its `launch-error.log` says so), and is
+called off, the old hub serving on. Started with `--wait-port`, such code
+took no part in the hand-over: it waited 20 s for the old hub to exit,
+which never came, then served on a port of its own and ran the sessions'
+restores -- loops, limit resumes, the text store's cleaning -- beside the
+old hub's, until stopped at `_RESTART_READY_WAIT`, two minutes on (Opus
+review). The cost: a restart into code of 2026-12-18 before this flag,
+which would have taken part, is called off too.
+
 *The hand-over* (the comment above `_RESTART_READY_WAIT` in `server.py`
 draws it):
 
-1. The replacement (`--wait-port` with a `control` handed: `_TakeOver`,
+1. The replacement (`Config.wait_port` with a `control` handed: `_TakeOver`,
    made in `main` as soon as the command line is read) starts up as any
    hub does -- the pre-flight, the session search, the imports, the app
    built, uvicorn's config, the lifespan's startup -- accepting nothing:

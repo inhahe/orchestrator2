@@ -697,6 +697,27 @@ def test_what_a_restart_starts_its_replacement_with_is_made_afresh_when_asked(mo
     assert server.HANDOVER_KEYS_ENV in env and server.HANDOVER_KEYS_ENV not in got["env"]
 
 
+def test_a_replacement_is_started_with_a_flag_code_of_before_refuses(monkeypatch):
+    """--take-over, which code of before the hand-over does not know: a
+    restart into such code (checked out to bisect, say) stops at once on
+    an unknown flag, and is called off, rather than run beside this hub --
+    it would neither take the port over nor wait to start its sessions
+    until this hub has gone.  This code takes it, and a hub of before's
+    --wait-port, alike; a hub that is a replacement passes its own on once."""
+    from state import State
+    monkeypatch.setattr(sys, "argv", ["server.py", "--port", "8420", "--skip-auto-login",
+                                      "--take-over"])
+    monkeypatch.setattr(server, "config", parse_args([]))
+    st = State()
+    st.session_id = "11111111-2222-3333-4444-555555555555"
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "_picker_mode", False)
+    monkeypatch.setattr(server, "_session_api_keys", {})
+    args, _env = server._replacement_launch(8420, {})
+    assert args.count("--take-over") == 1 and "--wait-port" not in args, args
+    assert parse_args(["--take-over"]).wait_port and parse_args(["--wait-port"]).wait_port
+
+
 @pytest.mark.parametrize("when", ["starting", "told go"])
 @pytest.mark.parametrize("how", ["Shut down server", "auto-shutdown", "Ctrl+C"])
 def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypatch, how,

@@ -142,7 +142,10 @@ if what the new server was started to take over changed while it started
 -- the old server's own session (a new conversation's first prompt, say,
 or `/clear`), the name it goes by, or a session's API key: restart again.
 **Shut down server** (or Ctrl+C, or the auto-shutdown) while a restart is
-under way stops the new server too. If the tab that asked loses the
+under way stops the new server too. A restart into code from before
+2026-12-18 (a commit checked out to bisect, say) is called off at once, as
+that code cannot take the port over: shut the server down and launch it
+instead. If the tab that asked loses the
 restart's answer -- its connection drops, or a proxy stops waiting -- the
 notice bar says it cannot tell how the restart went: if the new server
 takes over, the tab reloads onto it.
