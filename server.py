@@ -10844,6 +10844,21 @@ def _launch_keeps_its_port(cfg: Config) -> str | None:
     return None
 
 
+def _join_hub(cfg: Config, join_account: str, hub: dict) -> None:
+    """Open the session this launch is for in *hub*, the user's hub on its
+    port (_hub_on's), and exit, as a launch that joins one does; return if
+    the hub could not open it, which it has said why.  *join_account*: the
+    account the launch sends.  A hub that refuses the launch stops it
+    (_stop_launch)."""
+    try:
+        rid = _launch_into_hub(cfg.port, **_hub_launch_kwargs(cfg, join_account))
+    except LaunchRefused as exc:
+        _stop_launch(str(exc), dialog=cfg.open_browser)
+    if rid:
+        _announce_joined(cfg.port, rid, cfg.open_browser, hub)
+        sys.exit(0)
+
+
 def _port_for_launch(cfg: Config, hub: Any, join_account: str
                      ) -> tuple[_socket.socket, Config]:
     """The listening socket a launch that starts a hub serves -- not a
@@ -10884,13 +10899,7 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
         while time.monotonic() < deadline:
             hub = _hub_on(cfg.port, cfg.open_browser)
             if hub:
-                try:
-                    rid = _launch_into_hub(cfg.port, **_hub_launch_kwargs(cfg, join_account))
-                except LaunchRefused as exc:
-                    _stop_launch(str(exc), dialog=cfg.open_browser)
-                if rid:
-                    _announce_joined(cfg.port, rid, cfg.open_browser, hub)
-                    sys.exit(0)
+                _join_hub(cfg, join_account, hub)
                 break
             if hub is OTHER_NAMESPACE:
                 break
@@ -12642,16 +12651,7 @@ def main() -> None:
             and config.resume != _PICKER_SENTINEL
             and config.port != 0            # a port the system picks: no hub there
             and (hub := _hub_on(config.port, config.open_browser))):
-        try:
-            rid = _launch_into_hub(
-                config.port,
-                **_hub_launch_kwargs(config, join_account),
-            )
-        except LaunchRefused as exc:
-            _stop_launch(str(exc), dialog=config.open_browser)
-        if rid:
-            _announce_joined(config.port, rid, config.open_browser, hub)
-            sys.exit(0)
+        _join_hub(config, join_account, hub)
         # The hub could not open the session, and has said why: its port is
         # busy, for _port_for_launch to refuse or move off, asking it no more.
         _file_log(logging.WARNING, "launch: the hub on port %d could not open "
