@@ -1,5 +1,84 @@
 # Known issues / tech debt — orchestrator2
 
+## The restart's hand-over had seven holes of its own — FIXED (2026-12-18)
+
+Found by a Fable `xhigh` review of the hand-over below (`e0d2174..d6364fe`),
+each checked against the code before it was fixed:
+
+- **A hub shut down during a restart came back.** The replacement reads
+  its old hub's end before "go" as a crash and takes the port; Shut down
+  server, auto-shutdown or Ctrl+C while it started was one, and the hub
+  the user stopped came back as its replacement (one Ctrl+C simply let
+  the hand-over finish: uvicorn's graceful shutdown waits for the
+  restart's request). Each now stops the replacement by its pid, there
+  and then, and the restart is called off without accepting again.
+- **A queued prompt could be sent twice, or lost.** The replacement read
+  the primary session's queue as it started, while the old hub still
+  served the session and might send the next prompt or have another
+  queued. It now reads, and saves, a session's queue only once the old
+  hub has gone.
+- **The session resumed could be the wrong one.** The command line and
+  keys were fixed when Restart was clicked, and the old hub serves for up
+  to two minutes after: a new conversation's first prompt, `/clear`,
+  `/resume`, or a session opened with a key meanwhile, and the
+  replacement took over what was no longer there. It is now asked again
+  once the replacement is ready, and a change calls the restart off.
+- **The heaviest import ran in the gap.** The replacement said it was
+  ready before importing sdk_bridge on its event loop, which then kept it
+  from accepting once the old hub had stopped. It builds its bridge first.
+- **A replacement whose old hub was gone before it could say "ready"
+  exited** (POSIX: the send fails), leaving no hub. Now taken over, as a
+  crash a moment later is.
+- **Anything unforeseen raised in the hand-over** left the old hub neither
+  accepting nor leaving. It now calls the restart off like any other.
+- **The lobby read a lost answer as a restart done**, and reloaded onto
+  the old hub mid-restart (or, behind a proxy that gave up, said "Restart
+  failed: HTTP 504." while it went on); and a restart called off renamed
+  a session tab `orch2-lobby`. Both said as they are now.
+
+Dismissed: that the no-sockets fallback cannot work on Windows, because
+`SO_EXCLUSIVEADDRUSE` refuses a new bind of a port while a connection
+accepted on it is open -- checked on Windows 11, it does not (design.md
+§9); the two-process tests now hold such a connection. design.md §9, "A
+restart never changes the port"; `tests/test_restart_handover.py`,
+`tests/lobby_restart.test.js`.
+
+## The reason a restart was called off reaches only the tab whose request got the answer — OPEN, needs a decision (2026-12-18)
+
+A tab whose request to `/api/restart` was lost (its connection dropped, a
+phone suspended it, a proxy gave up) now says it cannot tell how the
+restart went, and reloads if the new server takes over (every tab is told
+`server_restart`). But when the restart is called off, why is said only
+in the answer that never reached it, and in the hub's log. **Fix:** the
+hub keeps its last restart's outcome and puts it in what every lobby is
+sent (`session_list`), or broadcasts a `restart_called_off` that lobbies
+show in their notice bar -- a new message and state, so it is the
+user's call.
+
+## A launch waiting for its hub never took the port when it was let go — FIXED (2026-12-18)
+
+From the same review. A launch whose first bind failed polled only for a
+hub for half a minute: a hub just stopped, still exiting, let the port go
+a moment later, and the launch then refused it (external access,
+`--trust-tailscale`, `--port`) or moved off it, as held by "nothing this
+launch can see listening there". It binds the port again at each look
+that finds nothing. A hub of the user's that answered and could not open
+the session was asked again every half-second for the whole wait, after
+the launch said it was "starting a separate server" -- which a launch that
+must keep its port then refused to do; it is asked once. And `--port
+eighty` said "invalid _port_number value". design.md §4, "A busy port";
+`tests/test_busy_port.py`.
+
+## A two-process restart test saw the old hub's own exit as a gap in the port — FIXED (2026-12-18)
+
+`test_a_replacement_that_never_proves_itself_leaves_the_old_hub_serving`
+failed about one run in six, also on the code before: its probe bound the
+port in the moment after the stand-in old hub exited (at the end of a
+called-off restart, a few seconds after its answer) and before the loop's
+`poll()` saw it, and counted that as "another program could have taken
+the port". A free port now counts only while the old hub is still running
+a quarter-second later.
+
 ## A ⟳ Restart could leave no hub, or one on a port nobody knew — FIXED: the old hub serves until the replacement serves the same port, the user's choice (2026-12-18)
 
 Raised by the user: a hub on another port is useless to whoever reaches it

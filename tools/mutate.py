@@ -68,9 +68,12 @@ Targets:
    bridge/   off: the old hub serves until the replacement is ready,
    lobby     stops accepting, and leaves once it proves it serves the
              same port; the port is never free (but in the no-sockets
-             fallback), never another; the replacement starts no CLI
-             before the old hub has gone; the lobby says a restart
-             called off in its notice bar
+             fallback), never another; called off too if the hub changed
+             while the replacement started, or failed in any way; a hub
+             shut down meanwhile takes the replacement with it; the
+             replacement starts no CLI, and restores no queue, before
+             the old hub has gone; the lobby says a restart called off
+             in its notice bar, and an answer lost as such
   busy-port/ server.py, config.py x tests/test_busy_port.py    (pytest)
    busy-     a launch whose port is busy joins the user's hub there,
    port-     refuses to start (external access, --trust-tailscale,

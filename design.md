@@ -202,7 +202,16 @@ A launch that starts a hub (not a restart's replacement nor a `--detach`
 child, which serve the port they were started for and stop if it is held,
 `main`) first waits up to `_JOIN_WAIT` for a hub of the user's to come up
 there and joins it (one still in its splash at the first look), unless
-`--standalone` or the browser picker. Not joined: a launch that must keep its
+`--standalone` or the browser picker -- and binds the port again at each
+look that finds nothing, so that a holder that lets it go meanwhile (a hub
+just stopped, still exiting) leaves it to this launch rather than have it
+refused or moved off as held by nothing (Fable review). It waits only while
+nothing has answered: a hub of the user's that answers and cannot open the
+session -- it says why, `_launch_into_hub` -- is asked once, at the first
+look or while waiting, and the launch goes on as below (it used to ask it
+again every half-second for the whole wait, after printing that it started
+"a separate server", which a launch that must keep its port then refused
+to do); one of another path namespace likewise. Not joined: a launch that must keep its
 port (`_launch_keeps_its_port`) -- external access on, `--trust-tailscale`,
 or `--port` given (`Config.port_given`: argparse's default is None, so
 `--port 8420` typed is given; there is no environment variable for the port)
@@ -7106,8 +7115,10 @@ with `select`) and hands it to uvicorn beside the IPv4 socket. Where IPv6
 is not to be had it does without; one another program holds already is
 said at startup, as a `SECURITY:` warning naming `127.0.0.1:<port>` to use
 instead, and the browser the hub opens itself goes there (Opus review). So
-does every browser a launch opens at it (`_browser_host`, set by `main`
-before the splash: `localhost` only when the hub holds `[::1]` itself,
+does every browser a launch opens at it (`_browser_host`, set with the
+sockets the hub is to serve, before the splash, by `_the_ports_sockets`,
+which `main`, a restart's replacement and a called-off restart's
+`_accept_again` all make them with: `localhost` only when the hub holds `[::1]` itself,
 else `127.0.0.1` -- another program may hold `[::1]`, or take it where the
 hub found none it could bind (fourth Opus review); third Opus review: a
 launch that joined the hub still opened `localhost`, the commonest launch
@@ -7159,12 +7170,27 @@ draws it):
    and when any fails closes every one listening on the port and raises:
    sockets handed that are not the port's stop the replacement through
    `_stop_launch`, calling the restart off, rather than have it bind the
-   port in a gap of its own). At the end of its lifespan's startup it says
-   it is ready (`_TakeOver.take`, in a thread): `handed`, on the sockets it
-   took, or `bind`, handed none (the spawn refused them).
+   port in a gap of its own). At the end of its lifespan's startup, its
+   bridge built (`_bridge_ready`: `_deferred_bridge_startup` imports
+   sdk_bridge, the heaviest part of a start, on the event loop, and run
+   once the old hub had stopped accepting it would keep this one from
+   accepting, against `_RESTART_SERVE_WAIT`; Fable review), it says it is
+   ready (`_TakeOver.take`, in a thread): `handed`, on the sockets it took,
+   or `bind`, handed none (the spawn refused them). Its old hub gone before
+   it could even say so (a send that fails, as on POSIX's socketpair) is
+   taken for gone without saying go, below.
 2. The old hub, serving all the while (up to `_RESTART_READY_WAIT`, 120 s:
    the replacement may start slowly on a busy machine; the lobby says the
-   old one serves meanwhile), stops accepting (`_stop_accepting`): it
+   old one serves meanwhile), first asks again what it would start the
+   replacement with (`_replacement_launch`, the part of `api_restart` that
+   makes the command line and environment, from a copy of the environment
+   taken when asked): serving on, its own session, the name and labels it
+   goes by, or the sessions' API keys may have changed -- a new
+   conversation's first prompt gives it its id, `/clear` or `/resume` swaps
+   it, a launch opens a session with a key of its own -- and a replacement
+   started for what it no longer has would open the wrong session, or run
+   one without its key. Anything different calls the restart off, saying
+   to restart again (Fable review). Then it stops accepting (`_stop_accepting`): it
    closes uvicorn's asyncio servers, keeping a `dup` of each socket to
    accept on again -- none for `bind`, which lets the port go -- and
    closes its idle HTTP connections (and the busy ones once answered:
@@ -7182,8 +7208,8 @@ draws it):
    a free socket can take). An association stays bound until the old
    hub's loop has finished the accept it cancelled, a turn of its loop
    (checked), so `_free_of_completion_ports` tries again for up to 3 s.
-   With `bind` it binds the port (`_bind_port`, waiting up to 5 s for the
-   old hub to let it go) and `[::1]`. The lifespan yields, and uvicorn
+   With `bind` it binds the port and `[::1]` (`_the_ports_sockets`, waiting
+   up to 5 s for the old hub to let them go). The lifespan yields, and uvicorn
    serves the list main handed it (`_TakeOver.sockets`, which `take`
    fills for `bind`: uvicorn reads it after the lifespan's startup). What
    arrived since the old hub stopped waits in the socket's backlog.
@@ -7198,16 +7224,28 @@ draws it):
    the CLIs do.
 5. The replacement starts no CLI, and restores nothing the old hub kept
    for its next start -- scheduled loops, usage-limit resumes, a moved
-   session's deletion cut short, the text store's cleaning -- until the old
-   hub has exited (`_previous_hub_gone`, an event its lifespan makes on its
-   own loop and a thread sets once `_await_old_hub` sees the old hub gone:
+   session's deletion cut short, the text store's cleaning, any session's
+   queue -- until the old hub has exited (`_previous_hub_gone`, an event
+   its lifespan makes on its own loop, set by `_the_old_hub_left`, which a
+   thread calls on the loop once `_await_old_hub` sees the old hub gone:
    on POSIX until this process's parent is no longer it, whatever the
    clock; on Windows by `psutil`, a pid whose start time is another's
    having gone; or after `_OLD_HUB_EXIT_WAIT` all the same). Every bridge
    waits in `connect` (`SDKBridge.before_connect`, `_the_old_hub_gone`),
    the restores in `_after_the_old_hub`: the old hub's CLIs may be on the
    same sessions until it has stopped them, and a tab that reaches the
-   replacement meanwhile sees "connecting".
+   replacement meanwhile sees "connecting". **A session's queue**
+   (`_attach_queue_persistence`, the primary's in the lifespan and any a
+   tab opens meanwhile) is neither read nor wired before then: the old hub
+   serves the session until it goes -- its turn may end and send the next
+   prompt, a tab may queue another -- and writes the same file, so a queue
+   read early sent a prompt twice, or lost one queued later, and its saves
+   overwrote the old hub's (Fable review). The attach is kept
+   (`_queues_after_the_old_hub`) and made by `_the_old_hub_left`, which
+   sets the event first and restores after, both before anything that
+   waited resumes -- a bridge's connect ends by sending what its queue
+   holds; what was queued in the replacement meanwhile goes after what the
+   old hub left, and the merged queue is saved.
 
 *Called off.* The replacement exits, says it cannot (`failed`: whatever
 stops its start goes through `_stop_launch`, which tells the old hub --
@@ -7221,10 +7259,42 @@ the copies it kept, freed of whatever completion port the replacement
 tied them to; or the port bound again), and answers the tab that asked
 with why (`_restart_called_off`: "Restart called off: <why>. This server
 goes on serving port N.", with where the new server's own record is),
-which the lobby shows in its notice bar, as the hub's other notices; the
-log has it too. What a replacement says is read before its exit is
-looked at, so one that says why and stops is reported saying it. A
+which the lobby shows in its notice bar (`_say`, which only says, unlike
+`showNotice`, whose other effects are for a tab that lost its session:
+it renamed a tab still on its session `orch2-lobby`; Fable review); the
+log has it too. Where the new server's record cannot say more -- a hub
+changed while it started -- the answer does not send the user there
+(`_CalledOff.logged`). What a replacement says is read before its exit
+is looked at, so one that says why and stops is reported saying it.
+Whatever else is raised in the hand-over calls it off the same way,
+logged: no trigger is known, but the old hub neither accepting nor
+leaving would leave nobody to accept on the port (Fable review). A
 second restart asked while one is under way is refused (`_restart_lock`).
+
+*The tab that asked* gets the answer only at the end, which can be two
+minutes away and more; a request lost before then -- a connection
+dropped, a phone that suspended the tab -- or a proxy that gave up
+waiting (502, 504, Cloudflare's 524) is said as such: no answer came, so
+the tab cannot tell how it went; one that goes through tells every tab
+(`server_restart`), which then reloads, and one called off leaves the old
+hub serving, its log saying why. It used to be read as done, and the
+"restarting..." page's poll, which the old hub answers at once, reloaded
+the tab onto it mid-restart (Fable review).
+
+*A hub shut down meanwhile.* A replacement reads any end of its old hub
+before go as a crash and takes the port, so that a hub that dies
+mid-restart is replaced. A deliberate exit is no crash: Shut down server
+(`api_shutdown`), auto-shutdown (`_shutdown_after_grace`) and an exit
+signal (uvicorn's `handle_exit`, which `_serve_with_uvicorn` wraps:
+`_stop_the_restart_on_exit_signal`; uvicorn's own graceful shutdown waits
+for the restart's request, which would let the hand-over finish) each
+stop the replacement still being handed the port (`_handing_over_to`), by
+its pid, there and then (`_stop_the_restart_with_the_hub`), and the
+restart is called off without accepting again (`_exiting`); one asked of
+a hub already exiting is refused. Until then the hub the user shut down
+came back as its replacement (Fable review). A kill from outside -- Task
+Manager, the console window closed -- cannot be told from a crash, and
+is taken over.
 
 *The windows left.* Handed the sockets, none: from the old hub's stop to
 the replacement's first accept nobody accepts, but nothing is refused --
@@ -7245,7 +7315,19 @@ the old hub keeps its open connections, tabs and sessions, but nothing
 new reaches it, and its answer says so, with what holds the port. A spawn
 that refuses even the control channel alone is reported as it failed, the
 old hub serving on. Nothing ever moves to another port: `_bind_port` binds
-the port asked or raises (§4, "A busy port").
+the port asked or raises (§4, "A busy port"). (The old hub keeps its
+accepted connections through all of this -- its tabs' WebSockets, the
+restart's own request -- and Microsoft documents `SO_EXCLUSIVEADDRUSE` as
+refusing any new bind of a port while a connection accepted on it is
+active, which would end the fallback, and the old hub's own bind again,
+in a hub nothing new could reach. Checked 2026-12-18 on Windows 11, build
+26300: the bind succeeds, in the same process and another, with
+connections accepted plainly or by the proactor, from loopback and the
+LAN; only a listener refuses it. The two-process tests' old hub holds
+such a connection throughout, so that the suite fails where Windows
+refuses.) The asking again of step 2 leaves a moment: what changes
+between it and the old hub's telling its tabs, a moment later, is not
+caught.
 
 *A replacement of a hub of before.* A hub started by code of before
 2026-12-18 hands the sockets with no control channel, waits ~3 s and
@@ -7271,11 +7353,15 @@ bound the port again and, held, took a port the system picked, which
 nobody knew; before that day the port was free between the two --
 known-issues.md.) Tests: `tests/test_restart_handover.py` (two real
 processes running the hand-over's own code: a restart that works, a
-probe binding the port throughout; one whose replacement never serves,
+probe binding the port throughout -- a free port counted only while the
+old hub is still there a quarter-second later, as its own exit at the end
+of a called-off restart is no gap; one whose replacement never serves,
 one that cannot start, and the no-sockets fallback serving or not; and
-the protocol's steps and their order with the replacement made up),
-`tests/lobby_restart.test.js`; mutation targets `restart-handover`,
-`restart-handover-bridge`, `restart-lobby`.
+the protocol's steps and their order with the replacement made up: a hub
+changed meanwhile, shut down meanwhile by each of the three, an
+unforeseen failure, the queue restored once the old hub has gone, the
+bridge built before ready), `tests/lobby_restart.test.js`; mutation
+targets `restart-handover`, `restart-handover-bridge`, `restart-lobby`.
 
 What remains: a listener that takes the port before a hub's very first
 start gets nothing from a launch, but a browser sent to that port talks

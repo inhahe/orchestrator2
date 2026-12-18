@@ -137,7 +137,15 @@ prove it is serving it within 20 seconds of being handed it, the restart is
 **called off**: the new server is
 stopped, the old one goes on serving the same port, and the lobby's notice
 bar says why ("Restart called off: the new server could not start: … This
-server goes on serving port 8420."), as does the log.
+server goes on serving port 8420."), as does the log. It is called off too
+if what the new server was started to take over changed while it started
+-- the old server's own session (a new conversation's first prompt, say,
+or `/clear`), the name it goes by, or a session's API key: restart again.
+**Shut down server** (or Ctrl+C, or the auto-shutdown) while a restart is
+under way stops the new server too. If the tab that asked loses the
+restart's answer -- its connection drops, or a proxy stops waiting -- the
+notice bar says it cannot tell how the restart went: if the new server
+takes over, the tab reloads onto it.
 
 A launch only reuses a hub with the **same account** (`CLAUDE_CONFIG_DIR`) on
 the same port. Notes:
@@ -181,7 +189,8 @@ the same port. Notes:
 
 A launch that finds its port held by something other than a hub of yours
 (waiting up to half a minute for one that is still starting there, and
-joining it) either moves to a free port or refuses to start:
+joining it -- or for the port to be let go, by a hub still shutting down,
+say, and taking it) either moves to a free port or refuses to start:
 
 - **It refuses** when whoever reaches the hub by its port would be stranded
   on another: with **external access on** (a phone or laptop outside comes in
