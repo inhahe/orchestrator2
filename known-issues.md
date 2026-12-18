@@ -83,7 +83,10 @@ Options: TLS with a certificate the user's browser trusts (a local CA, as
 `mkcert` makes), which a squatter cannot present; or a restart that keeps the
 socket rather than closing and binding again (the replacement inherits the
 listening socket), which closes the restart's window only. Each is a design
-the user would choose.
+the user would choose. (While a hub runs, its port is its own on IPv4 and on
+`[::1]`, which a browser opening `localhost` tries first, since the Fable
+review of 2026-12-17; one that holds `[::1]` before the hub starts is warned
+of at startup.)
 
 ## A --detach launch can open the browser at another program's port — FIXED (2026-12-17)
 

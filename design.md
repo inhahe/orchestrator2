@@ -7018,7 +7018,19 @@ connections to `127.0.0.1` go to the more specific socket. Linux refuses one
 beside a listening wildcard socket to another user; where a system allows it
 (BSD's `SO_REUSEADDR`), the proof above is what keeps a launch's secrets
 from it. A known-issues entry of 2026-12-17 said `_bind_port` set no
-`SO_EXCLUSIVEADDRUSE`; it did. What remains: a listener that takes the port
+`SO_EXCLUSIVEADDRUSE`; it did. The hub serves IPv4, and a browser opening
+`localhost` tries `::1` first, where another program could listen in the
+hub's place and be sent its cookies (Fable review): so the hub also binds
+`[::1]:<port>` for its own use (`_bind_loopback_v6`: `IPV6_V6ONLY`,
+exclusive on Windows; a restart's replacement waits for it as for the IPv4
+one), serves it from the splash on (`_serve_splash_until`'s *more*, served
+with `select`) and hands it to uvicorn beside the IPv4 socket. Where IPv6
+is not to be had it does without; one another program holds already is
+said at startup, as a `SECURITY:` warning naming `127.0.0.1:<port>` to use
+instead. The proofs answer only this machine's own requests, from
+loopback with no forwarding header (`_proofs_for`; Fable review): every
+challenger is on this machine, and to an outside one a proof would only
+make its refusal one the log keeps quiet about. What remains: a listener that takes the port
 while no hub holds it (before the first start, or between a hub's exit and
 its replacement's bind) gets nothing from a launch, but a browser sent to
 that port talks to it -- known-issues.md. And two requests make a launch's
@@ -7284,7 +7296,10 @@ the session and the directory, as text -- and switches only on its button,
 by a POST of `/api/switch` (`api_switch`: `_reconfigure` as the GET did,
 under `_PICK_LOCK`), which another site's page cannot make (`_cross_site`,
 and a JSON body), and then goes where the answer says (`/?rid=default`).
-Cancel goes to `/`. An error is shown on the page. A typed address with
+Cancel goes to `/`. An error is shown on the page: the route's, or, for a
+refusal of the middleware's, which is plain text, its status and text. What
+the address asks is shown with control and format characters as `?`, as
+`_said` does (Fable review). A typed address with
 `?cwd=` therefore asks once; nothing the hub or the lobby builds uses these
 addresses any more (`/resume` runs `_handle_resume`; the picker POSTs
 `/api/resume`).
@@ -7295,21 +7310,29 @@ has answered), with the link's `link` parameter, or an empty one. The hub
 gives its own page a token, `_LINK_TOKEN` (random, one per hub process), in
 every `session_list`; the lobby puts it in each link it builds to open or
 start a session (`lobby.js` `_withLink`: a recent session's and a foreign
-card's links and hrefs, `+ New session`). An `open` or a `new` that carries
-`link` is done at once only when it is that token (`_from_the_hubs_page`,
-compared in constant time); one with no `link` at all is a click in the
-page itself (the lobby's in-place open on a phone), and one the user said yes
-to carries `confirmed: true`. Otherwise the hub sends `link_confirm`
-(`_ask_first`): what it would do -- "open the session "<title>" (<id>) in
-<dir>, of the account <dir>", or "start a new session in <dir>", each part
-the link gave quoted with control and format characters (a line break, a
-direction override) as `?` and cut short (`_said`) -- and the request to
-send again. The title is read only for an id of a session id's shape on the
-hub's own account (`_what_opening_does`): the link gave both, and a path
-made of them -- a UNC one, on Windows -- would have the hub reach a machine
-of the link's choosing, with the user's credentials, before the user had
-answered (Opus review). The page asks with `confirm()`; yes sends it `confirmed`, no
-drops it from the address and shows the lobby with a notice. An `open` of a
+card's links and hrefs, `+ New session`), and sends it with what it opens
+or starts in place (on a phone). An `open` or a `new` is done at once only
+when its `link` is that token (`_from_the_hubs_page`, compared in constant
+time), or the user said yes to it (`confirmed: true`); anything else is
+asked about, so that no sender that forgets the token can act unasked
+(Fable review: a message with no `link` at all was taken for a click).
+The hub sends `link_confirm` (`_ask_first`): what it would do -- "open the
+session "<title>" (<id>) in <dir>, of the account <dir>", or "start a new
+session in <dir>", each part the link gave quoted with control and format
+characters (a line break, a direction override) as `?`, cut in the middle
+past 300 characters so that a path's end shows (`_said`), and a directory
+made absolute and normal by name alone, as the hub would work in it, so
+that `..`s a run of spaces hid show where it goes (`_said_dir`; Fable
+review) -- and the request to send again. The title is read only for an id
+of a session id's shape on the hub's own account (`_what_opening_does`):
+the link gave both, and a path made of them -- a UNC one, on Windows --
+would have the hub reach a machine of the link's choosing, with the user's
+credentials, before the user had answered (Opus review). The page asks in
+the page (`_askAboutLink`, in the modal), not with `confirm()`, which a
+browser may answer no to unseen in a background tab (Fable review). Yes
+sends the request again `confirmed` -- when the hub next answers, if the
+socket went meanwhile (a phone locked: `_linkAnswer`); no, or closing the
+question, drops it from the address and shows the lobby with a notice. An `open` of a
 session already running is done at once: showing it sets nothing going, and
 a hub's lobby sends a tab so to the session another hub on the machine runs
 (`onSessionElsewhere`), knowing no token of that hub's. The token cannot be
@@ -7358,13 +7381,23 @@ A name is let in if it is (`_HostNames.known`):
   address, a WSL or container port-forward and the like working with
   nothing to configure, or to look up again when DHCP or Wi-Fi changes them.
 - **`localhost`**, which browsers resolve themselves.
-- **this machine's own names**, looked up (`_machine_host_names`, off the
-  event loop): `socket.gethostname()`, with `.local` (mDNS), `getfqdn()`
-  when it has a dot (the host name with the network's DNS suffix:
-  `logoplex4.attlocal.net` here), and the Tailscale names, from `tailscale
-  status --json`'s `Self.DNSName` (`mypc.tail1234.ts.net`, and `mypc`, which
-  MagicDNS also answers) when the CLI is on the PATH or where the installer
-  puts it (`_tailscale_cli`), within 3 s, else none. Not `*.ts.net` by its
+- **this machine's own names**: `socket.gethostname()`, with `.local`
+  (mDNS), known from the start (`_host_names_at_hand`: no lookup); and,
+  looked up (`_machine_host_names`, off the event loop), the Tailscale names,
+  from `tailscale status --json`'s `Self.DNSName` (`mypc.tail1234.ts.net`,
+  and `mypc`, which MagicDNS also answers), and under `--lan-trust on` the
+  full name, `getfqdn()` when it has a dot (the host name with the network's
+  DNS suffix: `logoplex4.attlocal.net` here). Not the full name under
+  `loopback` or `off` (Fable review): the network's DNS gives it, and a
+  network the user does not trust could name the machine under a domain it
+  serves pages from, then rebind it; under `on` the LAN is trusted anyway.
+  The Tailscale CLI is the one on the PATH's own directories, never the
+  hub's working directory, a project's (`auth.program_on_path`: on Windows
+  `shutil.which` looks there first; Fable review), or where the installer
+  puts it (`_tailscale_cli`); asked within 3 s. One that could not be asked
+  this time (it failed, or took longer) is no news of the names
+  (`_tailscale_names` gives None), and the Tailscale names last found stay;
+  one logged out, or no Tailscale, has none. Not `*.ts.net` by its
   pattern: every tailnet has a domain there, and with Funnel public DNS
   answers names in it that another tailnet's owner serves; the exact name of
   this machine is all the hub needs.
@@ -7387,17 +7420,21 @@ request), **and again when an unknown one comes**, at most every
 `_HOST_NAMES_RESCAN` (30 s): Tailscale may come up after the hub, and a
 laptop's network suffix changes. A request whose name is not known starts a
 lookup if the last is that old, and waits for it up to `_HOST_LOOKUP_WAIT`
-(3 s; `getfqdn` may ask DNS); requests that come together share it, and one
-that took longer counts from when it ends. Lookups run on a thread of their
-own (`_host_lookup_executor`), not behind the lobby's scans in the event
-loop's default executor. A name still unknown while a lookup is under way
-is not refused but told to try again (`_Misaddressed.pending`,
-`_try_again_soon`): a 503 with `Retry-After`, or a socket closed with 1013,
-which `app.js` takes for a dropped connection and retries -- 4421 it never
-retries. So a page asking by name after name costs one lookup a
-half-minute, and a name the machine has just taken is let in on a retry
-within one. What a lookup finds replaces what the last found, and is logged
-when it differs; the startup logs what is let in (`_external_auth_report`).
+(3 s; `getfqdn` may ask DNS, and has no timeout); requests that come
+together share it, and one that took longer counts from when it ends. Each
+lookup runs on a thread of its own, not behind the lobby's scans in the
+event loop's default executor, nor behind a lookup that hangs: one under
+way for `_HOST_NAMES_RESCAN` is taken for hung, what it was asked about is
+refused, and the next unknown name starts another (only the latest
+lookup's names count). A name still unknown while a lookup is under way is
+not refused but told to try again (`_Misaddressed.pending`,
+`_try_again_soon`): a 503 page that reloads itself after 2 s (browsers do
+not retry a 503 on their own), or a socket closed with 1013, which `app.js`
+takes for a dropped connection and retries -- 4421 it never retries. So a
+page asking by name after name costs one lookup a half-minute, and a name
+the machine has just taken is let in on a retry after one. What a lookup
+finds replaces what the last found, and is logged when it differs; the
+startup logs what is let in (`_external_auth_report`).
 
 **The port is not compared.** A rebound page is served on the hub's port
 whatever its name, so a port says nothing of it; and a port that differs is
@@ -8077,17 +8114,24 @@ A `--detach` launch hands off to a `CREATE_NO_WINDOW` child, whose console no
 one sees. The parent captures the child's stdout **and** stderr in one temp
 file and, if the child dies before its port answers, prints the last 20 lines
 and logs them (`launch: the headless server ... exited`). The port answers
-when what listens there proves it holds the user's local token
-(`_detached_child_serving`, §9): the parent let the port go for the child to
+when what listens there proves it is this launch's child
+(`_detached_child_serving`): the parent let the port go for the child to
 bind, and until 2026-12-17 took anything that accepted a connection for the
 child, so another program that took the port meanwhile -- the child then on
-a random one -- was where the browser was opened. The child's splash
-answers a launch's challenge as the hub does (`_splash_proof`, through the
-same `_proof_header`), and its 503 names its pid, as `/api/whoami` does: a
-second launch's child, the user's too, that took the port is not this one's
-(Opus review). The parent asks with a 2 s timeout, longer than the splash
-gives an idle connection ahead of it. Not answering so within 20 s, the
-address is printed, not opened, and said to be not yet answering. Once the
+a random one -- was where the browser was opened. The parent hands the
+child a key of its own (`ORCH2_LAUNCH_KEY`, 32 random bytes, which the
+child takes out of its environment first thing in `main`, so nothing it
+starts inherits it), and the child answers a challenge from this machine
+with `X-Orch2-Launch-Proof`, an HMAC under the key of the nonce and the
+address it was reached at (`_launch_proof`): its splash (`_splash_proof`)
+and, once that has handed over, its middleware (`_proofs_for`), on whatever
+it answers -- a refusal under `--lan-trust off` too. A second launch's
+child, the user's too, that took the port is not this one's (Opus and
+Fable reviews: a pid compared did that, but a Windows venv's `python.exe`
+is a launcher whose pid is not the interpreter's). The parent asks with a
+2 s timeout, longer than the splash gives an idle connection ahead of it.
+Not answering so within 20 s, the address is printed, not opened, and said
+to be not yet answering. Once the
 port answers, which the splash pre-server makes happen right after the
 pre-flight, the parent has gone and nothing reads the file. So the child, told the file's
 path in `ORCH2_DETACH_OUTPUT`, calls `_release_detach_output()` as soon as the

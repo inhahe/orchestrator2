@@ -98,9 +98,8 @@ def test_its_scripts_and_stylesheet_say_they_are_utf_8(monkeypatch, name):
 
 @pytest.mark.parametrize("param", ["resume", "cwd"])
 def test_the_page_that_asks_before_switching_writes_none_of_the_urls_text(param):
-    """It used to be an error page repeating the URL's text, escaped; now
-    the page that asks first (switch.html) is the same whatever the address
-    says, under the same policy, and shows what it says as text."""
+    """The page that asks first (switch.html) is the same whatever the
+    address says, under the same policy, and shows what it says as text."""
     evil = '<img src=x onerror=alert(1)>'
     resp = _get(f"{param}={evil}")
     body = resp.body.decode("utf-8")

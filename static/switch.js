@@ -14,9 +14,11 @@ const Switch = (() => {
     const cancel = document.getElementById('switch-cancel');
     const error = document.getElementById('switch-error');
 
+    // A line break, a control character or a direction override would make
+    // what is shown say something else than what the address asks.
     function show(id, value) {
       const el = document.getElementById(id);
-      el.querySelector('code').textContent = value;
+      el.querySelector('code').textContent = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, '?');
       el.hidden = !value;
     }
     show('switch-session', resume);
@@ -31,20 +33,26 @@ const Switch = (() => {
     go.addEventListener('click', async () => {
       go.disabled = true;
       error.hidden = true;
-      let result;
+      let resp, text;
       try {
-        const resp = await fetch('/api/switch', {
+        resp = await fetch('/api/switch', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ resume, cwd }),
         });
-        result = await resp.json();
+        text = await resp.text();
       } catch (e) {
         fail('The hub did not answer: ' + (e && e.message ? e.message : e));
         return;
       }
+      // A refusal of the hub's (sign-in, another site, a name it does not
+      // answer to) is plain text, not the route's JSON.
+      let result = null;
+      try { result = JSON.parse(text); } catch (e) { result = null; }
       if (result && result.ok && result.url) location.replace(result.url);
-      else fail('Not switched: ' + ((result && result.error) || 'the hub said no.'));
+      else if (result && result.error) fail('Not switched: ' + result.error);
+      else fail('Not switched: the hub answered ' + resp.status
+                + (text ? ': ' + text.slice(0, 300) : '.'));
     });
     cancel.addEventListener('click', () => { location.replace('/'); });
   }

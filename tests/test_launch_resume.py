@@ -978,7 +978,7 @@ def test_the_lobby_opens_through_the_same_helper(machine, monkeypatch):
     rt, got = _tab(machine, monkeypatch, primary=False)
     asyncio.run(server._handle_lobby_message(
         object(), {"type": "open", "session_id": OTHER,
-                   "account": str(machine.other)}))
+                   "account": str(machine.other), "link": server._LINK_TOKEN}))
     assert [(o["resume"], o["config_dir"]) for o in got.opened] == \
         [(OTHER, str(machine.other))]
 

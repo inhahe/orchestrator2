@@ -2507,28 +2507,46 @@ test('and one whose link carried none sends it empty, which the hub asks about',
   assert(made && made.cwd === 'C:\\x' && made.link === '', JSON.stringify(made));
 }, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
 
-test('the hub asking first: yes sends the request again, confirmed', (h) => {
-  h.live.accept();
-  hubSpeaks(h);
-  const asked = [];
-  h.win.confirm = (text) => { asked.push(text); return true; };
-  const before = h.live.sent.length;
+// The hub's question, asked in the page (never window.confirm, which a
+// browser may answer no to unseen in a background tab): its text, and its
+// two buttons.
+function linkQuestion(h) {
+  const modal = h.win.document.getElementById('detail-modal');
+  const yes = h.win.document.getElementById('link-yes');
+  return { open: !modal.classList.contains('hidden') && !!yes,
+           text: (h.win.document.querySelector('#modal-body .link-question') || {}).textContent,
+           yes, no: h.win.document.getElementById('link-no') };
+}
+
+function askAboutNew(h) {
   h.live.deliver({ type: 'link_confirm', message: 'This page’s address asks the hub '
                   + 'to start a new session in C:\\x. Do it?',
                   request: { type: 'new', cwd: 'C:\\x' } });
-  assert(asked.length === 1 && /start a new session in C:\\x/.test(asked[0]), asked.join());
+}
+
+test('the hub asking first: the page asks, and yes sends the request again, confirmed', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  h.win.confirm = () => { throw new Error('window.confirm was used'); };
+  const before = h.live.sent.length;
+  askAboutNew(h);
+  const q = linkQuestion(h);
+  assert(q.open && /start a new session in C:\\x/.test(q.text), JSON.stringify(q.text));
+  assert(h.live.sent.length === before, 'sent before the user answered');
+  q.yes.click();
   const again = h.live.sent.slice(before).map((d) => JSON.parse(d));
   assert(again.length === 1 && again[0].type === 'new' && again[0].cwd === 'C:\\x'
          && again[0].confirmed === true, JSON.stringify(again));
+  assert(!linkQuestion(h).open, 'the question stayed up');
 }, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
 
 test('and no sends nothing, leaves the address without it and shows the lobby', (h) => {
   h.live.accept();
   hubSpeaks(h);
-  h.win.confirm = () => false;
   const before = h.live.sent.length;
   h.live.deliver({ type: 'link_confirm', message: 'Do it?',
                   request: { type: 'open', session_id: 'abc' } });
+  linkQuestion(h).no.click();
   const after = h.live.sent.slice(before).map((d) => JSON.parse(d));
   assert(!after.some((m) => m.type === 'open' || m.type === 'new'),
          'sent: ' + JSON.stringify(after));
@@ -2537,6 +2555,47 @@ test('and no sends nothing, leaves the address without it and shows the lobby', 
   const notice = h.win.document.getElementById('lobby-notice-text').textContent;
   assert(/Nothing was opened/.test(notice), notice);
 }, { url: 'http://localhost:8240/?open=abc&cwd=C%3A%5Cx&link=old' });
+
+test('closing the question is a no', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  const before = h.live.sent.length;
+  askAboutNew(h);
+  h.win.document.getElementById('modal-close').click();
+  const after = h.live.sent.slice(before).map((d) => JSON.parse(d));
+  assert(!after.some((m) => m.type === 'new'), 'sent: ' + JSON.stringify(after));
+  const notice = h.win.document.getElementById('lobby-notice-text').textContent;
+  assert(/Nothing was opened/.test(notice), notice);
+}, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
+
+test('a yes given while the socket is down goes when the hub answers again', (h) => {
+  h.live.accept();
+  hubSpeaks(h);
+  askAboutNew(h);
+  h.live.drop();                         // the phone locked meanwhile
+  linkQuestion(h).yes.click();
+  h.advance(1500);                       // the reconnect
+  h.live.accept();
+  hubSpeaks(h);
+  const sent = sentOfType(h.live, 'new');
+  assert(sent.length === 1 && sent[0].confirmed === true, JSON.stringify(sent));
+}, { url: 'http://localhost:8240/?new=1&cwd=C%3A%5Cx' });
+
+test('a phone\'s lobby sends the token with what it opens or starts in place', (h) => {
+  // A phone: the lobby switches this tab in place, over the socket.
+  Object.defineProperty(h.win.navigator, 'userAgentData',
+                        { value: { mobile: true }, configurable: true });
+  h.live.accept();
+  h.live.deliver({ type: 'session_list', running: [], link: 'tok-3',
+                   recent: [{ session_id: 'abc', cwd: 'C:\\x', title: 'T', age: '1m' }] });
+  h.win.document.querySelector('#lobby-recent .lobby-item').click();
+  const [open] = sentOfType(h.live, 'open');
+  assert(open && open.session_id === 'abc' && open.link === 'tok-3', JSON.stringify(open));
+  h.win.document.getElementById('lobby-new-cwd').value = 'C:\\y';
+  h.win.document.getElementById('lobby-new-btn').click();
+  const [made] = sentOfType(h.live, 'new');
+  assert(made && made.cwd === 'C:\\y' && made.link === 'tok-3', JSON.stringify(made));
+});
 
 test('a tab that attached drops the token from its address', (h) => {
   h.live.accept();

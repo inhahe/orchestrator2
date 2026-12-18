@@ -36,21 +36,24 @@ from server import _ExternalAuthMiddleware, _HostNames  # noqa: E402
 from tests.test_external_auth import _inner_app      # noqa: E402
 
 LOOPBACK, LAN = "127.0.0.1", "192.168.1.5"
-MINE = frozenset({"mypc", "mypc.local", "mypc.lan", "mypc.tail1234.ts.net"})
+#: This machine's names as a lookup finds them: its own, and Tailscale's.
+FOUND = (frozenset({"mypc", "mypc.local", "mypc.lan"}), frozenset({"mypc.tail1234.ts.net"}))
+MINE = FOUND[0] | FOUND[1]
 #: The lookup itself, which the fixture below stands in for in every test.
 _REAL_MACHINE_NAMES = server._machine_host_names
 
 
 @pytest.fixture(autouse=True)
 def machine(monkeypatch):
-    """This machine's names, as a lookup finds them: MINE, and how many
-    lookups were made."""
+    """This machine's names, as a lookup finds them (FOUND), and how many
+    lookups were made.  Its host name, known without one, is another."""
     lookups = []
 
-    def names():
+    def names(**_kw):
         lookups.append(1)
-        return MINE
+        return FOUND
 
+    monkeypatch.setattr(server._socket, "gethostname", lambda: "Made-up-box")
     monkeypatch.setattr(server, "_machine_host_names", names)
     return lookups
 
@@ -209,24 +212,63 @@ def test_an_unknown_name_has_the_names_looked_up_once_a_half_minute(machine):
 def test_a_name_the_machine_has_since_taken_is_let_in(monkeypatch):
     """Tailscale up after the hub: its name is found when it is first used,
     once the half-minute is up."""
-    found = [frozenset({"mypc"})]
-    monkeypatch.setattr(server, "_machine_host_names", lambda: found[0])
+    found = [(frozenset({"mypc"}), frozenset())]
+    monkeypatch.setattr(server, "_machine_host_names", lambda **_kw: found[0])
     mw = _mw()
     assert not _request(mw, b"mypc.tail1234.ts.net")[1]
-    found[0] = MINE
+    found[0] = FOUND
     assert not _request(mw, b"mypc.tail1234.ts.net")[1], "within the half-minute"
     _half_a_minute_passes(mw)
     assert _request(mw, b"mypc.tail1234.ts.net")[1]
 
 
+def test_the_host_name_is_known_before_any_lookup(monkeypatch, machine):
+    """It needs none: a tab reconnecting by it right after a restart is not
+    kept waiting on DNS or Tailscale."""
+    monkeypatch.setattr(server._socket, "gethostname", lambda: "QuickPC")
+    mw = _mw()
+    assert _request(mw, b"quickpc:8420")[1] and _request(mw, b"QuickPC.local")[1]
+    assert not machine, "looked up for a name at hand"
+
+
+def test_tailscale_that_could_not_be_asked_keeps_its_names(monkeypatch):
+    """A CLI that failed or took too long this time is no news of the names:
+    a tab using the tailnet name is not refused for it."""
+    found = [FOUND]
+    monkeypatch.setattr(server, "_machine_host_names", lambda **_kw: found[0])
+    mw = _mw()
+    assert _request(mw, b"mypc.tail1234.ts.net")[1]
+    found[0] = (FOUND[0], None)
+    _half_a_minute_passes(mw)
+    assert not _request(mw, b"evil.example")[1]                 # a lookup, again
+    assert _request(mw, b"mypc.tail1234.ts.net")[1], "dropped by a failed ask"
+    found[0] = (FOUND[0], frozenset())                         # logged out: gone
+    _half_a_minute_passes(mw)
+    assert not _request(mw, b"evil.example")[1]
+    assert not _request(mw, b"mypc.tail1234.ts.net")[1]
+
+
+def test_the_full_name_only_where_the_network_is_trusted(monkeypatch):
+    """It comes from the network's DNS: under --lan-trust loopback or off
+    the network may be one not trusted, which could name the machine under
+    a domain it serves pages from."""
+    asked = []
+    monkeypatch.setattr(server, "_machine_host_names",
+                        lambda **kw: asked.append(kw["full_name"]) or FOUND)
+    _request(_mw(), b"mypc.lan")
+    _request(_ExternalAuthMiddleware(_inner_app, password=None,
+                                     host_names=_HostNames(full_name=False)), b"mypc.lan")
+    assert asked == [True, False]
+
+
 def test_requests_that_come_together_share_one_lookup(monkeypatch):
     calls = []
 
-    def slow():
+    def slow(**_kw):
         calls.append(1)
         import time
         time.sleep(0.2)
-        return MINE
+        return FOUND
 
     monkeypatch.setattr(server, "_machine_host_names", slow)
     names = _HostNames()
@@ -244,36 +286,69 @@ def test_a_lookup_too_slow_asks_to_try_again_and_counts_when_done(monkeypatch):
     import threading
     release = threading.Event()
 
-    def stuck():
+    def stuck(**_kw):
         release.wait(5)
-        return MINE
+        return FOUND
 
     monkeypatch.setattr(server, "_machine_host_names", stuck)
     monkeypatch.setattr(server, "_HOST_LOOKUP_WAIT", 0.05)
     names = _HostNames()
 
     async def go():
-        first = await names.misaddressed({b"host": b"mypc"})
+        first = await names.misaddressed({b"host": b"mypc.lan"})
         release.set()
         while names._lookup is not None:
             await asyncio.sleep(0.01)
-        return first, await names.misaddressed({b"host": b"mypc"})
+        return first, await names.misaddressed({b"host": b"mypc.lan"})
 
     first, then = asyncio.run(go())
-    assert first == ("Host: mypc", True) and then is None
+    assert first == ("Host: mypc.lan", True) and then is None
+
+
+def test_a_lookup_that_hangs_is_given_up_and_another_started(monkeypatch):
+    """Under way for the half-minute: what it was asked about is refused,
+    not left pending for good, and a new lookup is made beside it."""
+    import threading
+    release = threading.Event()
+    calls = []
+
+    def lookup(**_kw):
+        calls.append(1)
+        if len(calls) == 1:
+            release.wait(5)
+        return FOUND
+
+    monkeypatch.setattr(server, "_machine_host_names", lookup)
+    monkeypatch.setattr(server, "_HOST_LOOKUP_WAIT", 0.05)
+    names = _HostNames()
+
+    async def go():
+        first = await names.misaddressed({b"host": b"mypc.lan"})
+        names._looked_at -= server._HOST_NAMES_RESCAN       # it hangs that long
+        second = await names.misaddressed({b"host": b"mypc.lan"})
+        release.set()
+        await asyncio.sleep(0.1)
+        return first, second
+
+    try:
+        first, second = asyncio.run(go())
+    finally:
+        release.set()
+    assert first.pending and second is None and len(calls) == 2
 
 
 def test_a_request_while_the_names_are_looked_up_is_told_to_try_again(monkeypatch):
-    """A 503 a page retries, or a socket closed with 1013, which app.js
-    takes for a dropped connection and retries -- not 4421, which it never
-    retries."""
+    """A 503 page that reloads itself, or a socket closed with 1013, which
+    app.js takes for a dropped connection and retries -- not 4421, which it
+    never retries."""
     import threading
     release = threading.Event()
-    monkeypatch.setattr(server, "_machine_host_names", lambda: release.wait(5) and MINE)
+    monkeypatch.setattr(server, "_machine_host_names", lambda **_kw: release.wait(5) and FOUND)
     monkeypatch.setattr(server, "_HOST_LOOKUP_WAIT", 0.05)
     try:
         status, ran, body = _request(_mw(), b"mypc:8420")
-        assert (status, ran) == (503, False) and "Try again" in body
+        assert (status, ran) == (503, False) and "Trying again" in body
+        assert '<meta http-equiv="refresh" content="2">' in body
         code, ran, _ = _request(_mw(), b"mypc:8420", kind="websocket")
         assert (code, ran) == (1013, False)
     finally:
@@ -324,7 +399,7 @@ def test_the_hub_looks_its_names_up_as_it_starts(monkeypatch):
 
 
 def test_a_lookup_that_fails_lets_in_nothing_new(monkeypatch, caplog):
-    def broken():
+    def broken(**_kw):
         raise RuntimeError("no network")
 
     monkeypatch.setattr(server, "_machine_host_names", broken)
@@ -343,12 +418,14 @@ def test_the_machines_names(monkeypatch):
     monkeypatch.setattr(server._socket, "gethostname", lambda: "MyPC")
     monkeypatch.setattr(server._socket, "getfqdn", lambda: "MyPC.attlocal.net.")
     monkeypatch.setattr(server, "_tailscale_names", lambda: {"mypc.tail1234.ts.net", "mypc"})
-    assert _REAL_MACHINE_NAMES() == {
-        "mypc", "mypc.local", "mypc.attlocal.net", "mypc.tail1234.ts.net"}
+    assert _REAL_MACHINE_NAMES(full_name=True) == (
+        {"mypc", "mypc.local", "mypc.attlocal.net"}, {"mypc.tail1234.ts.net", "mypc"})
+    # Not the full name where the network is not trusted.
+    assert _REAL_MACHINE_NAMES(full_name=False)[0] == {"mypc", "mypc.local"}
     # A full name that is no more than the host name is no full name.
     monkeypatch.setattr(server._socket, "getfqdn", lambda: "MyPC")
-    monkeypatch.setattr(server, "_tailscale_names", lambda: set())
-    assert _REAL_MACHINE_NAMES() == {"mypc", "mypc.local"}
+    monkeypatch.setattr(server, "_tailscale_names", lambda: None)
+    assert _REAL_MACHINE_NAMES(full_name=True) == ({"mypc", "mypc.local"}, None)
 
 
 def test_the_tailscale_names_come_from_its_cli(monkeypatch):
@@ -367,8 +444,12 @@ def test_the_tailscale_names_come_from_its_cli(monkeypatch):
     assert seen["argv"] == ["tailscale", "status", "--json"]
 
 
-@pytest.mark.parametrize("outcome", ["absent", "logged out", "garbage", "fails", "hangs"])
-def test_no_tailscale_names_without_tailscale(monkeypatch, outcome):
+@pytest.mark.parametrize("outcome,names", [
+    ("absent", set()), ("logged out", set()),
+    # Asked, and no answer: no news of the names (None), which keeps them.
+    ("garbage", None), ("fails", None), ("hangs", None),
+])
+def test_no_tailscale_names_without_tailscale(monkeypatch, outcome, names):
     monkeypatch.setattr(server, "_tailscale_cli",
                         lambda: None if outcome == "absent" else "tailscale")
 
@@ -382,7 +463,29 @@ def test_no_tailscale_names_without_tailscale(monkeypatch, outcome):
         return subprocess.CompletedProcess(argv, 1, out, b"")
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert server._tailscale_names() == set()
+    assert server._tailscale_names() == names
+
+
+def test_the_tailscale_cli_is_never_the_working_directorys(monkeypatch, tmp_path):
+    """The hub works in the user's projects: a tailscale.exe in a cloned
+    repository would run as the user, and say what names to let in."""
+    import auth
+    planted = tmp_path / "repo"
+    planted.mkdir()
+    for name in ("tailscale.exe", "tailscale.cmd", "tailscale"):
+        (planted / name).write_text("", encoding="utf-8")
+    real = tmp_path / "bin"
+    real.mkdir()
+    monkeypatch.chdir(planted)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "", "relative/dir", str(real)]))
+    assert auth.program_on_path("tailscale") is None
+    exe = real / ("tailscale.exe" if sys.platform == "win32" else "tailscale")
+    exe.write_text("", encoding="utf-8")
+    if sys.platform != "win32":
+        exe.chmod(0o755)
+    found = auth.program_on_path("tailscale")
+    assert found and os.path.normcase(found) == os.path.normcase(str(exe))
 
 
 # ---------------------------------------------------------------------------
@@ -479,9 +582,16 @@ def test_the_hub_asks_every_request_for_its_name(monkeypatch, acct, caplog):
     with caplog.at_level(logging.INFO, logger="orchestrator2"):
         app = server.build_app()
     assert app.host_names is not None and "hub.example.org" in app.host_names.extra
+    assert app.host_names.full_name, "--lan-trust on trusts the network's name for it"
     assert _request(app, b"evil.example")[:2] == (403, False)
     assert any("Host names:" in r.getMessage() and "hub.example.org" in r.getMessage()
                for r in caplog.records), caplog.text
+    for trust in ("loopback", "off"):
+        monkeypatch.setattr(server, "config", parse_args(["--lan-trust", trust]))
+        with caplog.at_level(logging.INFO, logger="orchestrator2"):
+            caplog.clear()
+            assert not server.build_app().host_names.full_name, trust
+        assert any("not its full name" in r.getMessage() for r in caplog.records), trust
 
 
 def test_a_variable_left_out_is_warned_of_at_startup(monkeypatch):

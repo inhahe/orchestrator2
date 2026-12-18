@@ -3559,12 +3559,10 @@ _HOST_NAMES_RESCAN = 30.0
 #: Seconds a request waits on that lookup (a host name through DNS, the
 #: Tailscale CLI) before it is told to try again (503; a socket, 1013), not
 #: refused: the name may be one the lookup will find.  The lookup goes on,
-#: and its names count from when it ends.
+#: and its names count from when it ends -- unless it has run for
+#: _HOST_NAMES_RESCAN, when it is taken for hung: what it was asked about is
+#: refused, and the next unknown name starts another.
 _HOST_LOOKUP_WAIT = 3.0
-#: The thread the lookups run on, made on first need: one of their own, so
-#: a lookup does not wait behind the event loop's other work in its default
-#: executor (the lobby's scans of every session file).
-_host_lookup_executor: Any = None
 
 #: A Host header's value: a name or an address, an IPv6 one in brackets, and
 #: an optional port.  Nothing else -- no userinfo, no path, no spaces.
@@ -3612,25 +3610,34 @@ class _HostNames:
     Let in: any IP address, which no DNS answer can turn into another
     site's (a browser connects to the address it names); ``localhost``,
     which browsers resolve themselves; *extra*, the user's
-    (``--allowed-host``); and this machine's own names, looked up
-    (_machine_host_names).  Not ``*.ts.net`` by its pattern: every tailnet
-    has a name under it, and with Funnel public DNS answers some of them;
-    this machine's own Tailscale name is all the hub needs.  The port is not
-    compared: a rebound page's port is the hub's whatever its name, and a
-    forwarded port (``ssh -L 9001:...``, a router's) is the user's own
-    doing."""
+    (``--allowed-host``); and this machine's own names: its host name and
+    ``.local`` at once, and, looked up (_machine_host_names), its Tailscale
+    names and -- with *full_name*, which ``--lan-trust on`` gives -- its
+    full name.  That one comes from the network's DNS, so a network the
+    user does not trust (``loopback``, ``off``) could name the machine under
+    a domain it serves pages from.  Not ``*.ts.net`` by its pattern: every
+    tailnet has a name under it, and with Funnel public DNS answers some of
+    them; this machine's own Tailscale name is all the hub needs.  The port
+    is not compared: a rebound page's port is the hub's whatever its name,
+    and a forwarded port (``ssh -L 9001:...``, a router's) is the user's
+    own doing."""
 
-    def __init__(self, extra: tuple[str, ...] | frozenset = ()) -> None:
+    def __init__(self, extra: tuple[str, ...] | frozenset = (), *,
+                 full_name: bool = True) -> None:
         self.extra = frozenset(extra)
-        self._found: frozenset[str] = frozenset()
+        self.full_name = full_name
+        # Known from the start: the host name needs no lookup.
+        self._own: frozenset[str] = _host_names_at_hand()
+        self._tailscale: frozenset[str] = frozenset()
         self._looked_at = -math.inf
         self._lookup: Any = None             # the lookup under way, a future
+        self._generation = 0                 # which lookup is the latest
 
     def known(self, name: str) -> bool:
         """Whether *name* (as _host_name gives it) is one the hub may be
         reached by, as far as its names were last looked up."""
         return (name == "localhost" or _parse_ip(name) is not None
-                or name in self.extra or name in self._found)
+                or name in self.extra or name in self._own or name in self._tailscale)
 
     async def misaddressed(self, headers: dict) -> _Misaddressed | None:
         """What a request that carried *headers* names that is no name of
@@ -3653,10 +3660,14 @@ class _HostNames:
     async def _known_now(self, name: str) -> bool | None:
         """Whether *name* is known once this machine's names are looked up
         again, if they may be by now (_HOST_NAMES_RESCAN), or are being; None
-        when the lookup has not ended after _HOST_LOOKUP_WAIT."""
-        if self._lookup is None:
-            if time.monotonic() - self._looked_at < _HOST_NAMES_RESCAN:
-                return False
+        when the lookup has not ended after _HOST_LOOKUP_WAIT.  A lookup
+        under way for _HOST_NAMES_RESCAN is taken for hung, and another
+        started."""
+        running = self._lookup is not None
+        stale = time.monotonic() - self._looked_at >= _HOST_NAMES_RESCAN
+        if not running and not stale:
+            return False
+        if stale:
             self.start_lookup()
         try:
             await asyncio.wait_for(asyncio.shield(self._lookup), _HOST_LOOKUP_WAIT)
@@ -3667,58 +3678,94 @@ class _HostNames:
         return self.known(name)
 
     def start_lookup(self) -> None:
-        """Look this machine's names up, on a thread of the lookups' own; what
-        it finds replaces what was found before, and is logged when it
-        differs.  The hub's start does it first (lifespan), so a tab
-        reconnecting by one of them does not wait on it."""
-        global _host_lookup_executor
-        if _host_lookup_executor is None:
-            import concurrent.futures
-            _host_lookup_executor = concurrent.futures.ThreadPoolExecutor(
-                max_workers=1, thread_name_prefix="host-names")
+        """Look this machine's names up, on a thread of its own -- not behind
+        the event loop's other work in its default executor, nor behind a
+        lookup that hangs.  What it finds replaces what was found before,
+        and is logged when it differs; but Tailscale's names stay when its
+        CLI could not be asked this time.  The hub's start does it first
+        (lifespan), so a tab reconnecting by one of them does not wait."""
+        import threading
+        loop = asyncio.get_running_loop()
+        lookup = loop.create_future()
+        self._generation += 1
+        generation = self._generation
         self._looked_at = time.monotonic()
-        lookup = asyncio.get_running_loop().run_in_executor(
-            _host_lookup_executor, _machine_host_names)
+        full_name = self.full_name
+
+        def settle(result: Any, error: BaseException | None) -> None:
+            if lookup.done():
+                return
+            if error is not None:
+                lookup.set_exception(error)
+            else:
+                lookup.set_result(result)
+
+        def work() -> None:
+            try:
+                result, error = _machine_host_names(full_name=full_name), None
+            except Exception as exc:
+                result, error = None, exc
+            with contextlib.suppress(RuntimeError):      # the loop has closed
+                loop.call_soon_threadsafe(settle, result, error)
 
         def done(fut: Any) -> None:
+            if generation != self._generation:
+                return                      # a later lookup's names count
             self._lookup = None
             if fut.cancelled() or fut.exception() is not None:
                 log.warning("could not look up this machine's names: %s",
                             "cancelled" if fut.cancelled() else fut.exception())
                 return
-            found = fut.result()
-            if found != self._found:
+            own, tailscale = fut.result()
+            tailscale = self._tailscale if tailscale is None else tailscale
+            if own | tailscale != self._own | self._tailscale:
                 log.info("this machine's names, which the hub answers to: %s",
-                         ", ".join(sorted(found)) or "none found")
-            self._found = found
+                         ", ".join(sorted(own | tailscale)) or "none found")
+            self._own, self._tailscale = own, tailscale
 
         lookup.add_done_callback(done)
         self._lookup = lookup
+        threading.Thread(target=work, name="host-names", daemon=True).start()
 
 
-def _machine_host_names() -> frozenset[str]:
-    """This machine's own names, as _host_name gives them: its host name,
-    with ``.local`` (mDNS), its full name when it has one (the host name with
-    the network's DNS suffix), and its Tailscale names.  **Blocking**: the
-    full name may ask DNS, and Tailscale's ask its CLI."""
-    names: set[str] = set()
-    with contextlib.suppress(OSError):
-        host = _socket.gethostname()
-        if host:
-            names |= {host, f"{host}.local"}
-    with contextlib.suppress(OSError):
-        full = _socket.getfqdn()
-        if "." in full:
-            names.add(full)
-    names |= _tailscale_names()
+def _lower_names(names: set[str]) -> frozenset[str]:
+    """*names* as _host_name gives them: lower case, no trailing dot."""
     return frozenset(n.rstrip(".").lower() for n in names if n.rstrip("."))
 
 
+def _host_names_at_hand() -> frozenset[str]:
+    """This machine's host name, and with ``.local`` (mDNS): what needs no
+    lookup."""
+    with contextlib.suppress(OSError):
+        host = _socket.gethostname()
+        if host:
+            return _lower_names({host, f"{host}.local"})
+    return frozenset()
+
+
+def _machine_host_names(*, full_name: bool = True
+                        ) -> tuple[frozenset[str], frozenset[str] | None]:
+    """This machine's own names, as _host_name gives them: ``(own,
+    tailscale)``.  *own*: its host name, with ``.local`` (mDNS), and with
+    *full_name* its full name when it has one (the host name with the
+    network's DNS suffix).  *tailscale*: its Tailscale names, or None when
+    Tailscale's CLI could not be asked this time (_tailscale_names).
+    **Blocking**: the full name may ask DNS, and Tailscale's ask its CLI."""
+    own = set(_host_names_at_hand())
+    if full_name:
+        with contextlib.suppress(OSError):
+            full = _socket.getfqdn()
+            if "." in full:
+                own.add(full)
+    tailscale = _tailscale_names()
+    return _lower_names(own), None if tailscale is None else _lower_names(tailscale)
+
+
 def _tailscale_cli() -> str | None:
-    """The Tailscale CLI, if Tailscale is installed: on the PATH, or where
-    its installer puts it on Windows and macOS."""
-    import shutil
-    found = shutil.which("tailscale")
+    """The Tailscale CLI, if Tailscale is installed: on the PATH -- never in
+    the hub's working directory, a project's (auth.program_on_path) -- or
+    where its installer puts it on Windows and macOS."""
+    found = auth.program_on_path("tailscale")
     if found:
         return found
     for path in (Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
@@ -3729,11 +3776,12 @@ def _tailscale_cli() -> str | None:
     return None
 
 
-def _tailscale_names() -> set[str]:
+def _tailscale_names() -> set[str] | None:
     """This machine's MagicDNS names -- its full one in the tailnet's
     ``ts.net`` domain, and the short one MagicDNS also answers -- from
     ``tailscale status --json``; none without Tailscale, or logged out of
-    it.  **Blocking**: it runs the CLI, for 3 s at most."""
+    it; None when its CLI is there but could not be asked (it failed, or
+    took more than 3 s), which is no news of the names.  **Blocking**."""
     import subprocess
     cli = _tailscale_cli()
     if cli is None:
@@ -3745,7 +3793,7 @@ def _tailscale_names() -> set[str]:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         data = json.loads(done.stdout.decode("utf-8", "replace") or "{}")
     except (OSError, subprocess.SubprocessError, ValueError):
-        return set()
+        return None
     me = data.get("Self") if isinstance(data, dict) else None
     full = str((me or {}).get("DNSName") or "").rstrip(".").lower()
     return {full, full.split(".")[0]} if full else set()
@@ -4362,13 +4410,13 @@ class _ExternalAuthMiddleware:
                 # browser (clickjacking): those that say where a request
                 # comes from are refused such a frame anyway (_cross_site).
                 send = _with_header(send, b"x-frame-options", b"SAMEORIGIN")
+            proxy = _forwarding_header(scope)
             # A launch's or a peer's challenge is answered on whatever this
             # request gets, let in or refused: they send nothing more to a
             # listener that does not prove it holds the local token.
-            proof = self._proof_for(scope, headers)
-            if proof:
-                send = _with_header(send, *proof)
-            proxy = _forwarding_header(scope)
+            proof = self._proofs_for(scope, headers, client_ip, proxy)
+            for header in proof:
+                send = _with_header(send, *header)
             # Another site's page is refused whoever runs it, before any
             # credential is looked at: a LAN's or this machine's browser
             # needs none, and one signed in carries its Basic credentials
@@ -4631,17 +4679,26 @@ class _ExternalAuthMiddleware:
                 and hmac.compare_digest(headers.get(_LOCAL_TOKEN_KEY, b""),
                                         self._local_token_hex))
 
-    def _proof_for(self, scope: dict, headers: dict) -> tuple[bytes, bytes] | None:
-        """The header, (name, value), that answers a launch's or a peer's
-        challenge (_hub_urlopen) on the response to the request *scope*,
-        which carried *headers*: proof that this hub holds the local token,
-        for the address the request reached.  None for a socket, or without
-        a token, or a challenge of the form _hub_urlopen sends."""
+    def _proofs_for(self, scope: dict, headers: dict, client_ip: str,
+                    proxy: str | None) -> list[tuple[bytes, bytes]]:
+        """The headers, (name, value), that answer a launch's, a peer's or a
+        ``--detach`` launch's challenge on the response to the request
+        *scope*, which carried *headers*, from *client_ip*: proof that this
+        hub holds the local token (_proof_header), and, in a ``--detach``
+        launch's child, that it is that launch's (_launch_proof_header), for
+        the address the request reached.  None for a socket, without a
+        token, or for a challenge not of a launch's form; nor for a request
+        from elsewhere than this machine, or a proxy's (*proxy*): every
+        challenger is on this machine, and to an outside one the proof would
+        only make its refusal one the log keeps quiet about."""
         server = scope.get("server")
-        if scope["type"] != "http" or not server:
-            return None
-        return _proof_header(self._local_token, headers.get(_LOCAL_CHALLENGE_KEY, b""),
-                             server[0], server[1])
+        if (scope["type"] != "http" or not server or proxy
+                or not _ip_in(client_ip, _LOOPBACK_NETS)):
+            return []
+        nonce = headers.get(_LOCAL_CHALLENGE_KEY, b"")
+        return [header for header in (
+            _proof_header(self._local_token, nonce, server[0], server[1]),
+            _launch_proof_header(nonce, server[0], server[1])) if header]
 
     def _cookie_ok(self, cookie_header: bytes, name: str) -> bool:
         """True when the request carries a valid sign-in cookie, *name*."""
@@ -4733,13 +4790,17 @@ class _ExternalAuthMiddleware:
     async def _try_again_soon(scope: dict, receive: Any, send: Any) -> None:
         """Answer a request or socket sent to a name not known yet, while
         this machine's names are still being looked up (_HostNames): try
-        again in a moment.  A socket is closed with 1013 (Try Again Later),
-        which the page takes for a dropped connection and retries."""
+        again in a moment.  A page is a 503 that reloads itself (browsers do
+        not retry a 503 on their own); a socket is closed with 1013 (Try
+        Again Later), which the page takes for a dropped connection and
+        retries."""
         if scope["type"] == "http":
-            body = (b"This hub is still looking up its own names (its host name, "
-                    b"its Tailscale name). Try again in a moment.")
+            body = (b'<!DOCTYPE html><meta charset="utf-8">'
+                    b'<meta http-equiv="refresh" content="2">'
+                    b"<p>This hub is still looking up its own names (its full name, "
+                    b"its Tailscale name). Trying again in a moment.</p>")
             await send({"type": "http.response.start", "status": 503,
-                        "headers": [[b"content-type", b"text/plain; charset=utf-8"],
+                        "headers": [[b"content-type", b"text/html; charset=utf-8"],
                                     [b"content-length", str(len(body)).encode()],
                                     [b"retry-after", b"2"]]})
             await send({"type": "http.response.body", "body": body})
@@ -4840,7 +4901,8 @@ def build_app() -> Any:
         # listener on its port that does not prove it holds it too, and a
         # hub that trusts no address lets them in by it.
         local_token=_local_token(),
-        host_names=_HostNames(getattr(config, "allowed_hosts", ())),
+        host_names=_HostNames(getattr(config, "allowed_hosts", ()),
+                              full_name=_ext.lan_trust == "on"),
         disabled_message=(
             ("External access is enabled but NO PASSWORD is set, so every "
              "non-LAN connection is refused.\n\n" + EXTERNAL_HOWTO)
@@ -4901,6 +4963,36 @@ def _proof_header(token: bytes | None, nonce: bytes, host: Any,
     return LOCAL_PROOF_HEADER.lower().encode("ascii"), proof.encode("ascii")
 
 
+#: The variable a ``--detach`` launch hands its headless child a key of its
+#: own in, which the child proves it holds (LAUNCH_PROOF_HEADER): the
+#: launch opens the browser only at its own child.  Consumed as the child
+#: starts (main), so nothing it starts inherits it.
+LAUNCH_KEY_ENV = "ORCH2_LAUNCH_KEY"
+LAUNCH_PROOF_HEADER = "X-Orch2-Launch-Proof"
+#: That key, in such a child; None in any other hub.
+_launch_key: bytes | None = None
+
+
+def _launch_proof(key: bytes, nonce: str, host: str, port: int) -> str:
+    """What a ``--detach`` launch's child, holding the launch's *key* and
+    reached at *host*:*port*, answers the launch's challenge *nonce* with:
+    the address is in it, as in _local_proof, so that what holds the port
+    the launch asked cannot pass on the child's answer from elsewhere."""
+    return hmac.new(key, f"orch2 launch proof\0{nonce}\0{host}\0{port}".encode("ascii"),
+                    hashlib.sha256).hexdigest()
+
+
+def _launch_proof_header(nonce: bytes, host: Any, port: int) -> tuple[bytes, bytes] | None:
+    """The header, (name, value), with which this process answers its
+    ``--detach`` launch's challenge *nonce*, reached at *host*:*port*: None
+    but in that launch's child (_launch_key), and for a nonce not of a
+    launch's form."""
+    if _launch_key is None or not _NONCE_RE.fullmatch(nonce):
+        return None
+    proof = _launch_proof(_launch_key, nonce.decode("ascii"), str(host), port)
+    return LAUNCH_PROOF_HEADER.lower().encode("ascii"), proof.encode("ascii")
+
+
 def _local_urlopen(req: Any, timeout: float) -> Any:
     """urllib's ``urlopen`` for a request to a hub on this machine, past any
     proxy the environment or the system names (urllib would send
@@ -4939,13 +5031,14 @@ class HubNotProved(Exception):
 
 
 def _challenge(port: int, path: str, *, timeout: float,
-               headers: dict[str, str] | None = None) -> tuple[Any, bool, bytes | None]:
+               headers: dict[str, str] | None = None
+               ) -> tuple[Any, bool, bytes | None, str]:
     """GET *path* of this machine's *port* (_local_urlopen) with a fresh
     challenge (LOCAL_CHALLENGE_HEADER) and *headers*, and nothing more:
-    ``(answer, failed, token)`` -- the response, or the HTTPError when
-    *failed*; and the local token if the answer proves the listener holds
-    it, for ``127.0.0.1``:*port* (_proved_token), else None.  Raises what
-    ``urlopen`` raises but an HTTPError."""
+    ``(answer, failed, token, nonce)`` -- the response, or the HTTPError
+    when *failed*; the local token if the answer proves the listener holds
+    it, for ``127.0.0.1``:*port* (_proved_token), else None; and the
+    challenge's nonce.  Raises what ``urlopen`` raises but an HTTPError."""
     import urllib.error
     import urllib.request
     nonce = secrets.token_hex(16)
@@ -4955,7 +5048,7 @@ def _challenge(port: int, path: str, *, timeout: float,
         answer, failed = _local_urlopen(req, timeout=timeout), False
     except urllib.error.HTTPError as exc:
         answer, failed = exc, True
-    return answer, failed, _proved_token(answer, nonce, port)
+    return answer, failed, _proved_token(answer, nonce, port), nonce
 
 
 def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = None,
@@ -4975,8 +5068,8 @@ def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = N
     Raises HubNotProved when the answer proves nothing, what a proved hub
     failed with (a starting hub's 503), and what ``urlopen`` raises."""
     import urllib.request
-    answer, failed, token = _challenge(port, path if data is None else "/api/whoami",
-                                       timeout=timeout, headers=headers)
+    answer, failed, token, _nonce = _challenge(
+        port, path if data is None else "/api/whoami", timeout=timeout, headers=headers)
     if token is None:
         whoami = _what_answered(answer, failed)
         with contextlib.suppress(Exception):
@@ -5338,9 +5431,13 @@ def _external_auth_report(policy: ExternalAuthPolicy,
     extra = tuple(getattr(cfg, "allowed_hosts", ()) or ())
     lines.append((logging.INFO,
                   "Host names: a request is let in sent to localhost, an IP "
-                  "address, this machine's own names (looked up when first "
-                  "asked for: its host name, with .local, its full name and its "
-                  "Tailscale name)"
+                  "address, this machine's own names (its host name, with "
+                  ".local, "
+                  + ("its full name " if getattr(cfg, "lan_trust", "on") == "on"
+                     else "not its full name, which the network's DNS gives, "
+                          "under --lan-trust " + str(getattr(cfg, "lan_trust", "on"))
+                          + ", ")
+                  + "and its Tailscale name, looked up as the hub starts)"
                   + (f", or {', '.join(extra)} (--allowed-host)" if extra else "")
                   + "; one sent to any other name is refused (DNS rebinding). "
                   "--allowed-host NAME lets in another"))
@@ -8656,7 +8753,8 @@ async def _handle_lobby_message(ws: WebSocket, msg: dict[str, Any]) -> bool:
             config.cwd if config else None)
         cwd = msg.get("cwd") or default_cwd
         if not _from_the_hubs_page(msg):
-            await _ask_first(ws, msg, f"start a new session in {_said(cwd or '?')}")
+            await _ask_first(ws, msg, "start a new session in "
+                             + (_said_dir(cwd) if cwd else "?"))
             return True
         try:
             rt = await _create_runtime(cwd=cwd, no_continue=True)
@@ -8706,12 +8804,12 @@ async def _handle_lobby_message(ws: WebSocket, msg: dict[str, Any]) -> bool:
 
 def _from_the_hubs_page(msg: dict[str, Any]) -> bool:
     """Whether the lobby message *msg*, an ``open`` or a ``new``, is one the
-    page may act on at once: a click in the page itself (no ``link``), one
-    a link the hub's own page built asked for (its ``link`` is
-    _LINK_TOKEN), or one the user said yes to (``confirmed``).  Else it is
-    what an address asked for that any site's page can send a browser to,
-    which the hub asks the page to confirm first (_ask_first)."""
-    if "link" not in msg or msg.get("confirmed") is True:
+    hub may act on at once: it carries the token the hub gives its own page
+    (``link`` is _LINK_TOKEN) -- a click in the lobby, or a link the lobby
+    built -- or the user said yes to it (``confirmed``).  Anything else may
+    be what an address asked for that any site's page can send a browser
+    to, and the hub asks the page to confirm it first (_ask_first)."""
+    if msg.get("confirmed") is True:
         return True
     given = msg.get("link")
     return isinstance(given, str) and _secret_matches(given, _LINK_TOKEN.encode("ascii"))
@@ -8721,11 +8819,27 @@ def _said(text: str, limit: int = 300) -> str:
     """*text*, which a link's address gave, as a question to the user may
     quote it: what is no visible character -- a line break, a control
     character, a direction override that would turn a path around -- as
-    ``?``, cut at *limit* characters."""
+    ``?``, and longer than *limit* characters cut in the middle: the end
+    of a path is what says where it goes."""
     import unicodedata
     shown = "".join(c if c == " " or unicodedata.category(c)[0] not in "CZ" else "?"
                     for c in str(text))
-    return shown if len(shown) <= limit else shown[:limit] + "..."
+    if len(shown) <= limit:
+        return shown
+    keep = limit // 3
+    return shown[:keep] + " ... " + shown[-(limit - keep):]
+
+
+def _said_dir(cwd: str) -> str:
+    """The directory *cwd*, which a link gave, as the hub would work in it:
+    made absolute and normal -- ``..`` taken out, which a long run of spaces
+    before it could hide -- by name alone (``os.path.abspath``), touching no
+    file system before the user has answered (_what_opening_does); then
+    _said."""
+    try:
+        return _said(os.path.abspath(cwd))
+    except (ValueError, OSError):           # a NUL in it: no path
+        return _said(cwd)
 
 
 async def _what_opening_does(sid: str, account: str | None, cwd: str | None) -> str:
@@ -8742,7 +8856,7 @@ async def _what_opening_does(sid: str, account: str | None, cwd: str | None) -> 
     what = (f"open the session \"{_said(title, 120)}\" ({_said(sid, 60)})" if title
             else f"open the session {_said(sid, 60)}")
     if cwd:
-        what += f" in {_said(cwd)}"
+        what += f" in {_said_dir(cwd)}"
     if account:
         what += f", of the account {_said(account)}"
     return what
@@ -10400,121 +10514,167 @@ _SPLASH_HTML = ("""<!doctype html>
 
 
 def _serve_splash_until(sock: _socket.socket, stop_event: "_threading.Event",
-                        ready_event: "_threading.Event") -> None:
-    """Serve the startup splash on *sock* until *stop_event* is set.
+                        ready_event: "_threading.Event",
+                        more: tuple[_socket.socket, ...] = ()) -> None:
+    """Serve the startup splash on *sock*, and on the sockets *more* (the
+    hub's ``[::1]`` one: _bind_loopback_v6), until *stop_event* is set.
 
     Runs in a thread on the already-bound socket so the browser tab can open in
     ~0.3s while the heavy fastapi/uvicorn stack imports on the main thread.
-    Answers every path with the splash HTML except ``/api/ready`` (503) \u2014 the
+    Answers every path with the splash HTML except ``/api/ready`` (503) — the
     real app answers 200 there once uvicorn is up, which is the splash's cue to
     redirect.  The socket is left *listening* the whole time and handed to
     uvicorn afterwards, so connections that arrive during the brief handoff sit
     in the kernel backlog and get served by uvicorn (never refused).
     """
-    sock.listen(128)
-    sock.settimeout(0.25)
+    import select
+    listening = [sock, *more]
+    for s in listening:
+        s.listen(128)
     ready_event.set()  # socket is now listening; safe to open the browser
-    # Its --detach launch opens the browser only at a server that proves it
-    # holds the user's local token (_detached_child_serving), as a hub
-    # does: another program may have taken the port in between.
-    token = _local_token()
     while not stop_event.is_set():
         try:
-            conn, _ = sock.accept()
+            readable = select.select(listening, [], [], 0.25)[0]
         except OSError:
-            continue  # accept timeout (settimeout) or transient error
-        try:
-            conn.settimeout(1.0)
-            data = b""
+            continue
+        for s in readable:
             try:
-                while b"\r\n\r\n" not in data and len(data) < 4096:
-                    chunk = conn.recv(1024)
-                    if not chunk:
-                        break
-                    data += chunk
+                conn, peer = s.accept()
             except OSError:
-                pass
-            head = data.split(b"\r\n\r\n", 1)[0].split(b"\r\n")
-            parts = head[0].decode("latin-1", "replace").split(" ")
-            path = parts[1] if len(parts) >= 2 else "/"
-            if path.startswith("/api/"):
-                # The real HTTP API isn't up yet.  Answer every /api/* path
-                # (not just /api/ready) with a clean 503 JSON so a *concurrent*
-                # launcher probing /api/whoami or POSTing /api/session/launch
-                # during this splash window sees "not ready" and retries,
-                # instead of parsing the splash HTML as JSON, concluding "no
-                # hub here", and spinning up a second independent server.
-                # Its pid tells its --detach launch it is that launch's child
-                # (_detached_child_serving).
-                body = json.dumps({"ready": False, "pid": os.getpid()}).encode("ascii")
-                resp = (b"HTTP/1.1 503 Service Unavailable\r\n"
-                        b"Content-Type: application/json\r\n"
-                        + _splash_proof(head[1:], token, conn) +
-                        b"Content-Length: " + str(len(body)).encode() +
-                        b"\r\nConnection: close\r\n\r\n" + body)
-            else:
-                body = _SPLASH_HTML
-                resp = (b"HTTP/1.1 200 OK\r\n"
-                        b"Content-Type: text/html; charset=utf-8\r\n"
-                        b"Content-Length: " + str(len(body)).encode() +
-                        b"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" +
-                        body)
+                continue  # gone between select and accept, or transient
             try:
-                conn.sendall(resp)
-            except OSError:
-                pass
-        finally:
-            try:
-                conn.close()
-            except OSError:
-                pass
-    # Restore blocking mode and leave the socket listening for uvicorn.
+                _answer_as_splash(conn, peer)
+            finally:
+                with contextlib.suppress(OSError):
+                    conn.close()
+
+
+def _answer_as_splash(conn: _socket.socket, peer: Any) -> None:
+    """Answer one connection the splash (_serve_splash_until) accepted, from
+    *peer*: the splash page, or for ``/api/*`` a 503 JSON."""
+    conn.settimeout(1.0)
+    data = b""
     try:
-        sock.settimeout(None)
+        while b"\r\n\r\n" not in data and len(data) < 4096:
+            chunk = conn.recv(1024)
+            if not chunk:
+                break
+            data += chunk
     except OSError:
         pass
+    head = data.split(b"\r\n\r\n", 1)[0].split(b"\r\n")
+    parts = head[0].decode("latin-1", "replace").split(" ")
+    path = parts[1] if len(parts) >= 2 else "/"
+    if path.startswith("/api/"):
+        # The real HTTP API isn't up yet.  Answer every /api/* path
+        # (not just /api/ready) with a clean 503 JSON so a *concurrent*
+        # launcher probing /api/whoami or POSTing /api/session/launch
+        # during this splash window sees "not ready" and retries,
+        # instead of parsing the splash HTML as JSON, concluding "no
+        # hub here", and spinning up a second independent server.
+        body = b'{"ready": false}'
+        resp = (b"HTTP/1.1 503 Service Unavailable\r\n"
+                b"Content-Type: application/json\r\n"
+                + _splash_proof(head[1:], conn, peer) +
+                b"Content-Length: " + str(len(body)).encode() +
+                b"\r\nConnection: close\r\n\r\n" + body)
+    else:
+        body = _SPLASH_HTML
+        resp = (b"HTTP/1.1 200 OK\r\n"
+                b"Content-Type: text/html; charset=utf-8\r\n"
+                b"Content-Length: " + str(len(body)).encode() +
+                b"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" +
+                body)
+    with contextlib.suppress(OSError):
+        conn.sendall(resp)
 
 
-def _splash_proof(lines: list[bytes], token: bytes, conn: Any) -> bytes:
-    """The header line, CRLF-ended, with which the splash answers a launch's
-    challenge among the request's header *lines*, as the hub's middleware
-    does (_proof_for): proof that it holds the local *token*, for the
-    address *conn* reached.  Nothing for a request with no challenge of the
-    form a launch sends."""
+def _splash_proof(lines: list[bytes], conn: Any, peer: Any) -> bytes:
+    """The header line, CRLF-ended, with which the splash answers its
+    ``--detach`` launch's challenge among the request's header *lines*, as
+    the hub's middleware does (_proofs_for): proof that this process is
+    that launch's child, for the address *conn* reached.  Nothing for a
+    request from elsewhere than this machine (*peer*), nor one with no
+    challenge of a launch's form."""
+    if not (peer and _ip_in(str(peer[0]), _LOOPBACK_NETS)):
+        return b""
     for line in lines:
         name, _, value = line.partition(b":")
         if name.strip().lower() == _LOCAL_CHALLENGE_KEY:
             with contextlib.suppress(OSError):
-                header = _proof_header(token, value.strip(), *conn.getsockname()[:2])
+                header = _launch_proof_header(value.strip(), *conn.getsockname()[:2])
                 if header:
                     return header[0] + b": " + header[1] + b"\r\n"
             return b""
     return b""
 
 
-def _detached_child_serving(port: int, pid: int) -> bool:
-    """Whether the headless child of a ``--detach`` launch, process *pid*,
-    serves this machine's *port* -- its startup splash or the hub: what
-    answers there proves it holds the user's local token (_local_proof),
-    and says it is that process (its ``/api/whoami``, or the splash's
-    answer, names its pid).  The launch let the port go for the child to
-    bind, and what took it may be another program, or another hub of this
-    user's that a second launch started at once.  Waits 2 s for an answer:
-    longer than the splash gives a slow connection ahead of it."""
+def _detached_child_serving(port: int, key: bytes) -> bool:
+    """Whether the headless child of a ``--detach`` launch serves this
+    machine's *port* -- its startup splash or the hub: what answers there
+    proves it holds the launch's own *key*, handed to the child in its
+    environment (LAUNCH_KEY_ENV), for ``127.0.0.1``:*port*
+    (_launch_proof), whatever the answer -- a refusal under ``--lan-trust
+    off`` too.  The launch let the port go for the child to bind, and what
+    took it may be another program, or another hub of this user's that a
+    second launch started at once.  Waits 2 s for an answer: longer than the
+    splash gives a slow connection ahead of it."""
     try:
-        answer, _failed, token = _challenge(port, "/api/whoami", timeout=2.0)
+        answer, _failed, _token, nonce = _challenge(port, "/api/whoami", timeout=2.0)
     except Exception:               # nothing listening yet, or no HTTP
         return False
     try:
-        if token is None:
-            return False
-        data = json.loads(answer.read(65536).decode("utf-8", "replace"))
-        return isinstance(data, dict) and data.get("pid") == pid
-    except Exception:
-        return False
+        given = str((getattr(answer, "headers", None) or {}).get(LAUNCH_PROOF_HEADER)
+                    or "").encode("ascii", "replace")
+        return hmac.compare_digest(
+            given, _launch_proof(key, nonce, "127.0.0.1", port).encode("ascii"))
     finally:
         with contextlib.suppress(Exception):
             answer.close()
+
+
+def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | None:
+    """A socket of the hub's on ``[::1]:<port>``, beside its IPv4 one
+    (_bind_port), bound as that is for its own use.  The hub serves IPv4,
+    and a browser opening ``localhost`` tries ``::1`` first, where another
+    program -- another user's -- could listen in the hub's place and be
+    sent its cookies.  With *wait_secs*, tries again that long while
+    something holds it (a restart's old hub, letting go).  None where IPv6
+    is not to be had, and when another program holds it: said, as a
+    SECURITY warning."""
+    import errno
+    if not _socket.has_ipv6:
+        return None
+    deadline = time.monotonic() + max(0.0, wait_secs)
+    while True:
+        try:
+            sock = _socket.socket(_socket.AF_INET6, _socket.SOCK_STREAM)
+        except OSError:
+            return None
+        try:
+            sock.setsockopt(_socket.IPPROTO_IPV6, _socket.IPV6_V6ONLY, 1)
+            if sys.platform == "win32":
+                sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)  # type: ignore[attr-defined]
+            else:
+                sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_REUSEADDR, 1)
+            sock.bind(("::1", port))
+            return sock
+        except OSError as exc:
+            sock.close()
+            held = (exc.errno in (errno.EADDRINUSE, errno.EACCES)
+                    or getattr(exc, "winerror", None) in (10048, 10013))
+            if not held:
+                log.debug("no [::1]:%d for this hub: %s", port, exc)
+                return None
+            if time.monotonic() < deadline:
+                time.sleep(0.2)
+                continue
+            log.warning("SECURITY: another program listens on [::1]:%d, where a "
+                        "browser opening localhost:%d may reach it instead of this "
+                        "hub, and send it this hub's cookies. Open "
+                        "http://127.0.0.1:%d/ instead, or stop that program and "
+                        "restart the hub.", port, port, port)
+            return None
 
 
 # Every record in the --log-file carries its PID: several orchestrator2
@@ -11007,7 +11167,13 @@ class _Tee:
 
 def main() -> None:
     """Launch the server."""
-    global config
+    global config, _launch_key
+
+    # A --detach launch's key, which this child proves it holds to it
+    # (_launch_proof_header): taken out of the environment before anything
+    # here starts a process that would inherit it.
+    with contextlib.suppress(ValueError):
+        _launch_key = bytes.fromhex(os.environ.pop(LAUNCH_KEY_ENV, "") or "") or None
 
     # A --detach child's stdout and stderr share the file its parent relays
     # if it dies starting.  Block-buffered, stdout would land after the
@@ -11238,6 +11404,10 @@ def main() -> None:
         # worth relaying as one that says so on stderr.
         child_env_vars = _detach_child_env(config)
         child_env_vars[DETACH_OUTPUT_ENV] = err_path
+        # What the child proves it holds, so that the browser is opened at
+        # it and not at whatever else took the port (_detached_child_serving).
+        launch_key = secrets.token_bytes(_SECRET_BYTES)
+        child_env_vars[LAUNCH_KEY_ENV] = launch_key.hex()
         proc = subprocess.Popen(
             child_argv,
             stdin=subprocess.DEVNULL,
@@ -11284,7 +11454,7 @@ def main() -> None:
                 except OSError:
                     pass
                 sys.exit(rc or 1)
-            serving = _detached_child_serving(actual_port, proc.pid)
+            serving = _detached_child_serving(actual_port, launch_key)
             if serving:
                 break
             _time.sleep(0.1)
@@ -11398,10 +11568,13 @@ def main() -> None:
     # listening) socket to uvicorn, that poll returns 200 and the page redirects
     # to the real UI.  This makes the tab appear near-instantly instead of after
     # the framework import, and eliminates the "can't connect" race entirely.
+    # And [::1] beside it, where a browser opening localhost tries first.
+    sock6 = _bind_loopback_v6(actual_port, wait_secs=20.0 if config.wait_port else 0.0)
+    more_socks = (sock6,) if sock6 is not None else ()
     _splash_stop = _threading.Event()
     _splash_ready = _threading.Event()
     _splash_thread = _threading.Thread(
-        target=_serve_splash_until, args=(sock, _splash_stop, _splash_ready),
+        target=_serve_splash_until, args=(sock, _splash_stop, _splash_ready, more_socks),
         name="splash-preserver", daemon=True,
     )
     _splash_thread.start()
@@ -11448,7 +11621,7 @@ def main() -> None:
     _splash_stop.set()
     _splash_thread.join(timeout=5)
 
-    server.run(sockets=[sock])
+    server.run(sockets=[sock, *more_socks])
 
 
 if __name__ == "__main__":

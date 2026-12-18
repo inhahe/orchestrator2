@@ -13393,9 +13393,16 @@ PROXY_SERVER_MUTATIONS = [
      "            raise answer\n"
      '        token = b""\n'),
     ("a hub proves itself only on its refusals, as before",
-     "            if proof:\n"
-     "                send = _with_header(send, *proof)\n",
+     "            for header in proof:\n"
+     "                send = _with_header(send, *header)\n",
      ""),
+    ("a challenge from anywhere is answered, and its refusal not logged",
+     '        if (scope["type"] != "http" or not server or proxy\n'
+     "                or not _ip_in(client_ip, _LOOPBACK_NETS)):\n",
+     '        if scope["type"] != "http" or not server:\n'),
+    ("a challenge a proxy passed on is answered",
+     '        if (scope["type"] != "http" or not server or proxy\n',
+     '        if (scope["type"] != "http" or not server\n'),
     ("a listener that answers as a hub and proves nothing is no hub, and the launch starts one beside it",
      "            if exc.claims_hub and not _of_another_namespace(port, exc.whoami):\n"
      "                raise LaunchRefused(_unproved_hub_message(port)) from exc\n",
@@ -13430,9 +13437,23 @@ PROXY_SERVER_MUTATIONS = [
      "        raise answer\n",
      "    refused = failed\n"),
     ("a program may bind the hub's port beside it (Windows)",
+     '        if sys.platform == "win32":\n'
      "            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)"
      "  # type: ignore[attr-defined]\n",
+     '        if sys.platform == "win32":\n'
      "            pass\n"),
+    ("a program may bind [::1] beside the hub's (Windows)",
+     '            if sys.platform == "win32":\n'
+     "                sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)"
+     "  # type: ignore[attr-defined]\n",
+     '            if sys.platform == "win32":\n'
+     "                pass\n"),
+    ("the hub does not hold [::1]",
+     '            sock.bind(("::1", port))\n            return sock\n',
+     '            sock.close()\n            return None\n'),
+    ("a program on [::1] before the hub is not said",
+     '            log.warning("SECURITY: another program listens on [::1]:%d, where a "\n',
+     '            log.info("SECURITY: another program listens on [::1]:%d, where a "\n'),
     ("the proof does not say for which port",
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}".encode("ascii"),\n'),
@@ -13440,9 +13461,8 @@ PROXY_SERVER_MUTATIONS = [
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
      '    return hmac.new(token, f"orch2 local proof\\0{nonce}\\0{port}".encode("ascii"),\n'),
     ("the hub proves nothing",
-     '        if scope["type"] != "http" or not server:\n'
-     "            return None\n",
-     "        return None\n"),
+     "            _proof_header(self._local_token, nonce, server[0], server[1]),\n",
+     "            None,\n"),
     ("any challenge is answered, and one not ASCII fails the request",
      "    if token is None or not _NONCE_RE.fullmatch(nonce):\n",
      "    if token is None or not nonce:\n"),
@@ -13453,9 +13473,9 @@ PROXY_SERVER_MUTATIONS = [
      "                    self._refusals.note(scope, client_ip,\n"
      "                                        self._disabled_reason + why_too)\n"),
     ("the body goes with the challenge, before any proof",
-     '    answer, failed, token = _challenge(port, path if data is None else "/api/whoami",\n'
-     "                                       timeout=timeout, headers=headers)\n",
-     '    answer, failed, token = _challenge(port, path, timeout=timeout, headers=headers)\n'
+     "    answer, failed, token, _nonce = _challenge(\n"
+     '        port, path if data is None else "/api/whoami", timeout=timeout, headers=headers)\n',
+     "    answer, failed, token, _nonce = _challenge(port, path, timeout=timeout, headers=headers)\n"
      "    if data is not None:\n"
      "        _local_urlopen(__import__('urllib.request').request.Request(\n"
      '            f"http://127.0.0.1:{port}{path}", data=data, method="POST"), timeout=timeout)\n'),
@@ -13680,11 +13700,15 @@ HOSTNAMES_SERVER_MUTATIONS = [
      "                if wrong:\n",
      "                if False:\n"),
     ("the hub asks no request its name",
-     '        host_names=_HostNames(getattr(config, "allowed_hosts", ())),\n',
+     '        host_names=_HostNames(getattr(config, "allowed_hosts", ()),\n'
+     '                              full_name=_ext.lan_trust == "on"),\n',
      "        host_names=None,\n"),
     ("the names the user allows are not let in",
-     '        host_names=_HostNames(getattr(config, "allowed_hosts", ())),\n',
-     "        host_names=_HostNames(),\n"),
+     '        host_names=_HostNames(getattr(config, "allowed_hosts", ()),\n',
+     "        host_names=_HostNames((),\n"),
+    ("the network's full name is trusted whatever --lan-trust says",
+     '                              full_name=_ext.lan_trust == "on"),\n',
+     "                              full_name=True),\n"),
     ("a proxy's X-Forwarded-Host is not asked",
      '        for header in (b"host", b"x-forwarded-host"):\n'
      '            raw = headers.get(header, b"").split(b",")[0].strip()\n',
@@ -13700,8 +13724,11 @@ HOSTNAMES_SERVER_MUTATIONS = [
      '        return (name == "localhost" or _parse_ip(name) is not None\n',
      '        return (name == "localhost" or name.endswith(".ts.net")\n'
      "                or _parse_ip(name) is not None\n"),
+    ("the host name waits for a lookup",
+     "        self._own: frozenset[str] = _host_names_at_hand()\n",
+     "        self._own: frozenset[str] = frozenset()\n"),
     ("this machine's names are never looked up",
-     "            self.start_lookup()\n",
+     "        if stale:\n            self.start_lookup()\n",
      ""),
     ("the hub does not look its names up as it starts",
      "    if _auth_middleware is not None and _auth_middleware.host_names is not None:\n"
@@ -13716,37 +13743,56 @@ HOSTNAMES_SERVER_MUTATIONS = [
     ("a socket told to try again is closed with a code the page never retries",
      '            await send({"type": "websocket.close", "code": 1013,\n',
      '            await send({"type": "websocket.close", "code": WS_CLOSE_UNKNOWN_HOST,\n'),
+    ("a page told to try again does not",
+     '                    b\'<meta http-equiv="refresh" content="2">\'\n',
+     ""),
     ("every unknown name looks them up again",
-     "            if time.monotonic() - self._looked_at < _HOST_NAMES_RESCAN:\n"
-     "                return False\n",
+     "        if not running and not stale:\n            return False\n",
      ""),
     ("they are looked up once, and never again",
-     "        self._looked_at = time.monotonic()\n"
-     "        lookup = asyncio.get_running_loop().run_in_executor(\n",
-     "        self._looked_at = math.inf\n"
-     "        lookup = asyncio.get_running_loop().run_in_executor(\n"),
+     "        self._looked_at = time.monotonic()\n        full_name = self.full_name\n",
+     "        self._looked_at = math.inf\n        full_name = self.full_name\n"),
+    ("a lookup that hangs is waited on for good",
+     "        if stale:\n            self.start_lookup()\n",
+     "        if stale and not running:\n            self.start_lookup()\n"),
     ("a request waits on a slow lookup for as long as it takes",
      "            await asyncio.wait_for(asyncio.shield(self._lookup), _HOST_LOOKUP_WAIT)\n",
      "            await asyncio.shield(self._lookup)\n"),
     ("what a lookup finds is not kept",
-     "            self._found = found\n",
+     "            self._own, self._tailscale = own, tailscale\n",
      ""),
     ("a lookup once done is never done again",
      "            self._lookup = None\n"
      "            if fut.cancelled() or fut.exception() is not None:\n",
      "            if fut.cancelled() or fut.exception() is not None:\n"),
+    ("an older lookup's names, coming late, replace a newer one's",
+     "            if generation != self._generation:\n"
+     "                return                      # a later lookup's names count\n",
+     ""),
+    ("Tailscale that could not be asked drops its names",
+     "            tailscale = self._tailscale if tailscale is None else tailscale\n",
+     "            tailscale = tailscale or frozenset()\n"),
     ("the host name's .local is not the machine's",
-     '            names |= {host, f"{host}.local"}\n',
-     "            names |= {host}\n"),
+     '            return _lower_names({host, f"{host}.local"})\n',
+     "            return _lower_names({host})\n"),
     ("the full name is not the machine's",
-     '        if "." in full:\n            names.add(full)\n',
+     '            if "." in full:\n                own.add(full)\n',
      ""),
+    ("the full name is the machine's whatever the network",
+     "    if full_name:\n",
+     "    if True:\n"),
     ("the Tailscale names are not the machine's",
-     "    names |= _tailscale_names()\n",
-     ""),
+     "    tailscale = _tailscale_names()\n",
+     "    tailscale = set()\n"),
     ("the short MagicDNS name is not the machine's",
      '    return {full, full.split(".")[0]} if full else set()\n',
      "    return {full} if full else set()\n"),
+    ("Tailscale that could not be asked is taken for none",
+     "    except (OSError, subprocess.SubprocessError, ValueError):\n        return None\n",
+     "    except (OSError, subprocess.SubprocessError, ValueError):\n        return set()\n"),
+    ("the Tailscale CLI may be the working directory's",
+     '    found = auth.program_on_path("tailscale")\n',
+     '    found = __import__("shutil").which("tailscale", path=os.pathsep.join([".", os.environ.get("PATH", "")]))\n'),
     ("a Host's name is compared in the case it came in",
      '    return host.rstrip(".").lower() or None\n',
      '    return host.rstrip(".") or None\n'),
@@ -13843,9 +13889,9 @@ LINKACTIONS_SERVER_MUTATIONS = [
      ""),
     ("a link not the hub's starts a session at once",
      "        if not _from_the_hubs_page(msg):\n"
-     "            await _ask_first(ws, msg, f\"start a new session in {_said(cwd or '?')}\")\n"
-     "            return True\n",
-     ""),
+     '            await _ask_first(ws, msg, "start a new session in "\n',
+     "        if False:\n"
+     '            await _ask_first(ws, msg, "start a new session in "\n'),
     ("a link not the hub's opens a session at once",
      "        if not _from_the_hubs_page(msg):\n"
      "            live = _live_runtime_for(sid)\n",
@@ -13857,20 +13903,18 @@ LINKACTIONS_SERVER_MUTATIONS = [
      "            if False:\n"
      "                # Showing a session already running sets nothing going: a\n"),
     ("any link is taken for the hub's own",
-     '    if "link" not in msg or msg.get("confirmed") is True:\n'
-     "        return True\n"
      '    given = msg.get("link")\n'
      '    return isinstance(given, str) and _secret_matches(given, _LINK_TOKEN.encode("ascii"))\n',
      "    return True\n"),
-    ("a click in the page is asked about",
-     '    if "link" not in msg or msg.get("confirmed") is True:\n',
-     '    if msg.get("confirmed") is True:\n'),
+    ("a message with no link is taken for a click in the page",
+     '    if msg.get("confirmed") is True:\n        return True\n',
+     '    if msg.get("confirmed") is True or "link" not in msg:\n        return True\n'),
     ("the user's yes is not taken",
-     '    if "link" not in msg or msg.get("confirmed") is True:\n',
-     '    if "link" not in msg:\n'),
+     '    if msg.get("confirmed") is True:\n        return True\n',
+     ""),
     ("anything called confirmed is a yes",
-     '    if "link" not in msg or msg.get("confirmed") is True:\n',
-     '    if "link" not in msg or msg.get("confirmed"):\n'),
+     '    if msg.get("confirmed") is True:\n        return True\n',
+     '    if msg.get("confirmed"):\n        return True\n'),
     ("any token is the hub's",
      '    return isinstance(given, str) and _secret_matches(given, _LINK_TOKEN.encode("ascii"))\n',
      "    return isinstance(given, str)\n"),
@@ -13885,10 +13929,16 @@ LINKACTIONS_SERVER_MUTATIONS = [
      "                    for c in str(text))\n",
      "    shown = str(text)\n"),
     ("what a link gave is quoted at any length",
-     '    return shown if len(shown) <= limit else shown[:limit] + "..."\n',
+     "    if len(shown) <= limit:\n        return shown\n",
      "    return shown\n"),
+    ("a long path is cut at its end, where it says where it goes",
+     '    return shown[:keep] + " ... " + shown[-(limit - keep):]\n',
+     '    return shown[:limit] + "..."\n'),
+    ("a directory is said as the link wrote it, ..s and all",
+     "        return _said(os.path.abspath(cwd))\n",
+     "        return _said(cwd)\n"),
     ("the question does not say where the session would run",
-     '    if cwd:\n        what += f" in {_said(cwd)}"\n',
+     '    if cwd:\n        what += f" in {_said_dir(cwd)}"\n',
      ""),
     ("the question does not say whose account",
      '    if account:\n        what += f", of the account {_said(account)}"\n',
@@ -13908,24 +13958,42 @@ LINKACTIONS_APP_MUTATIONS = [
     ("the token an open's link carried is not sent back",
      "          const openMsg = { type: 'open', session_id: openSid, link: linkToken };\n",
      "          const openMsg = { type: 'open', session_id: openSid };\n"),
-    ("a new's link is sent as a click in the page (the hole)",
+    ("a new's link is sent without the token it carried",
      "          send(cwd ? { type: 'new', cwd, link: linkToken }\n"
      "                   : { type: 'new', link: linkToken });\n",
      "          send(cwd ? { type: 'new', cwd } : { type: 'new' });\n"),
     ("the hub's question is not asked: yes, at once",
-     "      if (window.confirm(msg.message || 'This page’s address asks the hub to '\n",
-     "      if (true || window.confirm(msg.message || 'This page’s address asks the hub to '\n"),
+     "  function _askAboutLink(msg) {\n"
+     "    _linkQuestion = Object.assign({}, msg.request || {});\n",
+     "  function _askAboutLink(msg) {\n"
+     "    _linkQuestion = Object.assign({}, msg.request || {});\n"
+     "    return _answerLink(true);\n"),
+    ("the question is asked with window.confirm",
+     "  function _askAboutLink(msg) {\n"
+     "    _linkQuestion = Object.assign({}, msg.request || {});\n",
+     "  function _askAboutLink(msg) {\n"
+     "    _linkQuestion = Object.assign({}, msg.request || {});\n"
+     "    return _answerLink(window.confirm(msg.message));\n"),
     ("a yes is sent again unconfirmed",
-     "        request.confirmed = true;\n",
+     "      request.confirmed = true;\n",
+     ""),
+    ("a yes given while the socket is down is lost",
+     "      else _linkAnswer = request;\n",
+     "      else {}\n"),
+    ("a yes kept for the socket is never sent",
+     "      if (_linkAnswer) {\n",
+     "      if (false) {\n"),
+    ("closing the question leaves it unanswered",
+     "    if (_linkQuestion) _answerLink(false);\n",
      ""),
     ("a no leaves the address to ask again on a reload",
-     "        _dropLaunchParams(u);\n"
-     "        history.replaceState(null, '', u.toString());\n"
-     "      } catch (_) {}\n"
-     "      Lobby.showNotice(",
-     "        history.replaceState(null, '', u.toString());\n"
-     "      } catch (_) {}\n"
-     "      Lobby.showNotice("),
+     "      _dropLaunchParams(u);\n"
+     "      history.replaceState(null, '', u.toString());\n"
+     "    } catch (_) {}\n"
+     "    Lobby.showNotice('Nothing was opened",
+     "      history.replaceState(null, '', u.toString());\n"
+     "    } catch (_) {}\n"
+     "    Lobby.showNotice('Nothing was opened"),
     ("the token stays in the address",
      "    for (const name of ['open', 'new', 'cwd', 'account', 'link']) u.searchParams.delete(name);\n",
      "    for (const name of ['open', 'new', 'cwd', 'account']) u.searchParams.delete(name);\n"),
@@ -13946,21 +14014,34 @@ LINKACTIONS_LOBBY_MUTATIONS = [
     ("an older hub's lobby links carry an empty token",
      "    return _linkToken ? url + '&link=' + encodeURIComponent(_linkToken) : url;\n",
      "    return url + '&link=' + encodeURIComponent(_linkToken);\n"),
+    ("a phone's open in place carries no token",
+     "    const m = { type: 'open', session_id: sid, link: _linkToken };\n",
+     "    const m = { type: 'open', session_id: sid };\n"),
+    ("a phone's new session in place carries no token",
+     "          App.send(cwd ? { type: 'new', cwd: cwd, link: _linkToken }\n"
+     "                       : { type: 'new', link: _linkToken });\n",
+     "          App.send(cwd ? { type: 'new', cwd: cwd } : { type: 'new' });\n"),
 ]
 
 SWITCHPAGE_MUTATIONS = [
     ("what the address asks is written as markup",
-     "      el.querySelector('code').textContent = value;\n",
+     "      el.querySelector('code').textContent = value.replace(/[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]/gu, '?');\n",
      "      el.querySelector('code').innerHTML = value;\n"),
+    ("a line break or a direction override is shown as it came",
+     "      el.querySelector('code').textContent = value.replace(/[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]/gu, '?');\n",
+     "      el.querySelector('code').textContent = value;\n"),
     ("the switch is a GET",
      "          method: 'POST',\n",
      "          method: 'GET',\n"),
     ("the switch is sent as the page loads",
      "    go.addEventListener('click', async () => {\n",
      "    setTimeout(async () => {\n"),
-    ("a refusal is not said",
-     "      else fail('Not switched: ' + ((result && result.error) || 'the hub said no.'));\n",
-     "      else {}\n"),
+    ("a refusal of the route's is not said",
+     "      else if (result && result.error) fail('Not switched: ' + result.error);\n",
+     ""),
+    ("a refusal of the hub's, no JSON, is called no answer",
+     "      try { result = JSON.parse(text); } catch (e) { result = null; }\n",
+     "      result = JSON.parse(text);\n"),
     ("a failed switch cannot be tried again",
      "      go.disabled = false;\n",
      ""),
@@ -13970,23 +14051,36 @@ SWITCHPAGE_MUTATIONS = [
 # the user's local token.  tests/test_detach_identity.py.
 DETACH_IDENTITY_MUTATIONS = [
     ("anything that answers on the port is taken for the child (the bug)",
-     "        if token is None:\n            return False\n        data = json.loads(",
-     "        data = json.loads("),
-    ("another launch's child is taken for this one's",
-     '        return isinstance(data, dict) and data.get("pid") == pid\n',
+     "        return hmac.compare_digest(\n"
+     '            given, _launch_proof(key, nonce, "127.0.0.1", port).encode("ascii"))\n',
      "        return True\n"),
+    ("another launch's child, or any hub of the user's, is taken for this one's",
+     "        given = str((getattr(answer, \"headers\", None) or {}).get(LAUNCH_PROOF_HEADER)\n",
+     "        given = str((getattr(answer, \"headers\", None) or {}).get(LOCAL_PROOF_HEADER)\n"),
+    ("the proof does not say at which address",
+     '    return hmac.new(key, f"orch2 launch proof\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
+     '    return hmac.new(key, f"orch2 launch proof\\0{nonce}".encode("ascii"),\n'),
     ("the splash proves nothing",
-     "                        + _splash_proof(head[1:], token, conn) +\n",
-     "                        + b\"\" +\n"),
+     "                + _splash_proof(head[1:], conn, peer) +\n",
+     "                + b\"\" +\n"),
     ("the splash proves it for another address",
-     "                header = _proof_header(token, value.strip(), *conn.getsockname()[:2])\n",
-     "                header = _proof_header(token, value.strip(), \"0.0.0.0\", 0)\n"),
-    ("the splash holds a token of its own",
-     "    token = _local_token()\n",
-     "    token = secrets.token_bytes(_SECRET_BYTES)\n"),
-    ("the splash does not say whose it is",
-     '                body = json.dumps({"ready": False, "pid": os.getpid()}).encode("ascii")\n',
-     '                body = json.dumps({"ready": False}).encode("ascii")\n'),
+     "                header = _launch_proof_header(value.strip(), *conn.getsockname()[:2])\n",
+     "                header = _launch_proof_header(value.strip(), \"0.0.0.0\", 0)\n"),
+    ("the splash proves it to anyone",
+     "    if not (peer and _ip_in(str(peer[0]), _LOOPBACK_NETS)):\n        return b\"\"\n",
+     ""),
+    ("the hub proves nothing to its launch once the splash has handed over",
+     "            _launch_proof_header(nonce, server[0], server[1])) if header]\n",
+     "            None) if header]\n"),
+    ("the child keeps the key in its environment, for all it starts",
+     "        _launch_key = bytes.fromhex(os.environ.pop(LAUNCH_KEY_ENV, \"\") or \"\") or None\n",
+     "        _launch_key = bytes.fromhex(os.environ.get(LAUNCH_KEY_ENV, \"\") or \"\") or None\n"),
+    ("a splash of no launch proves itself all the same",
+     "    if _launch_key is None or not _NONCE_RE.fullmatch(nonce):\n",
+     "    if not _NONCE_RE.fullmatch(nonce):\n"),
+    ("the splash does not serve [::1]",
+     "    listening = [sock, *more]\n",
+     "    listening = [sock]\n"),
 ]
 
 HOSTNAMES_APP_MUTATIONS = [

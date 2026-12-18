@@ -297,12 +297,14 @@ sent to any other name is refused, with a message saying how to allow it. If
 you reach the hub by another name -- a reverse proxy's domain, a dynamic-DNS
 name, a name your router gives the PC that isn't its full name -- add it with
 `--allowed-host NAME` (once per name) or `ORCH2_ALLOWED_HOSTS=name1,name2`.
-A name the machine takes later (Tailscale started after the hub, a laptop on
-another network) is let in within half a minute of its first use; while the
-hub is still looking its names up, a page is told to try again in a moment,
-and the tab does. The port doesn't matter: `ssh -L 9001:localhost:8420`
-reaches it as `localhost:9001`. Give an international name in its `xn--`
-form.
+Under `--lan-trust loopback` or `off` the hub does not take the full name
+your network's DNS gives the machine (`mypc.lan`), as that network may be
+one you don't trust: add it with `--allowed-host` if you use it. A name the
+machine takes later (Tailscale started after the hub) is let in on a reload
+half a minute after its first use; while the hub is still looking its names
+up, a page waits a moment and tries again by itself. The port doesn't
+matter: `ssh -L 9001:localhost:8420` reaches it as `localhost:9001`. Give an
+international name in its `xn--` form.
 
 **External access is off by default, and there is no built-in password.** To
 reach the hub from outside the LAN you must set *both* the switch and a
@@ -417,10 +419,12 @@ hub, the launch stops and says so; if it doesn't, the launch starts a hub of
 its own on a free port. A hub started by an older orchestrator2 can't prove
 anything either: **restart it** (⟳ Restart server, in its lobby) before
 launching into it with this version. Delete the file and restart the hub to
-make a new one. The hub also binds its port for its own use alone on
-Windows, so no other program can listen on `127.0.0.1:8420` beside it. (The
-hub's own requests to a hub on this machine never go through a proxy your
-system or environment names.)
+make a new one. The hub also binds its port for its own use alone, on
+`127.0.0.1` and on IPv6's `[::1]`, which a browser opening `localhost` tries
+first, so no other program can listen there beside it; if one already does
+when the hub starts, the hub warns you to open `http://127.0.0.1:8420`
+instead. (The hub's own requests to a hub on this machine never go through
+a proxy your system or environment names.)
 
 `--trust-tailscale` applies whatever `--lan-trust` says: a connection over
 your tailnet is no proxied one. uvicorn, which serves the hub, takes the

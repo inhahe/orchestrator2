@@ -48,11 +48,12 @@ const Lobby = (() => {
   // DOM continuously (flicker on hover, clicks lost between mousedown/mouseup).
   let _watching = false;
 
-  // What the hub gives this page (session_list's `link`) to put in the links
-  // it builds that open or start a session, so that the page they open is
-  // let do it at once: from any other link the hub asks first, as a link on
-  // any web page could ask (server._ask_first).  None from a hub that
-  // predates it, which acts on any link.
+  // What the hub gives this page (session_list's `link`) to send with what
+  // it asks to open or start in place, and to put in the links it builds
+  // that do, so that the page they open is let do it at once: anything
+  // without it the hub asks about first, as a link on any web page could
+  // ask (server._ask_first).  None from a hub that predates it, which acts
+  // on any link.
   let _linkToken = '';
 
   // *url*, one of the links above, with the token the hub gave.
@@ -125,7 +126,8 @@ const Lobby = (() => {
         // Mobile: create the session in this tab (no tab to focus).
         if (_isMobile()) {
           _setBusyNotice('Starting new session\u2026');
-          App.send(cwd ? { type: 'new', cwd: cwd } : { type: 'new' });
+          App.send(cwd ? { type: 'new', cwd: cwd, link: _linkToken }
+                       : { type: 'new', link: _linkToken });
           return;
         }
         const url = _withLink(cwd ? '/?new=1&cwd=' + encodeURIComponent(cwd) : '/?new=1');
@@ -329,7 +331,8 @@ const Lobby = (() => {
   // a runtime and answers with `attached`.
   function _openInPlace(sid, cwd, account) {
     _setBusyNotice('Opening session\u2026');
-    const m = { type: 'open', session_id: sid };
+    // The hub's token: a click here, which the hub does without asking.
+    const m = { type: 'open', session_id: sid, link: _linkToken };
     if (cwd) m.cwd = cwd;
     if (account) m.account = account;
     App.send(m);

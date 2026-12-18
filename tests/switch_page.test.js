@@ -1,8 +1,8 @@
 /* The page an address's ?resume= or ?cwd= opens (static/switch.html): it
  * says what the address asks, as text, and switches the hub's session only
- * on its button, by a POST of /api/switch.  A GET of the address used to
- * switch it at once, and a link or an image on any web page can send a
- * browser to an address (server.index, tests/test_link_actions.py). */
+ * on its button, by a POST of /api/switch -- a link or an image on any web
+ * page can send a browser to an address, so opening one sets nothing going
+ * (server.index, tests/test_link_actions.py). */
 
 const fs = require('fs');
 const path = require('path');
@@ -40,10 +40,15 @@ function page(query, answer) {
                                 runScripts: 'outside-only' });
   const win = dom.window;
   const fetched = [];
+  // *answer* gives the route's JSON, or {status, text} for what else
+  // answers (a refusal of the hub's middleware, which is plain text).
   win.fetch = async (url, init) => {
     fetched.push({ url, init });
     const result = await answer(url, init);
-    return { json: async () => result };
+    if (result && result.status && typeof result.text === 'string') {
+      return { status: result.status, text: async () => result.text };
+    }
+    return { status: 200, text: async () => JSON.stringify(result) };
   };
   win.eval(SCRIPT);
   // jsdom is still "loading" here: the page's script waits for
@@ -105,6 +110,24 @@ test('a switch the hub refuses says why, and may be tried again', async () => {
   assert(!error.hidden && error.textContent === 'Not switched: directory not found: '
          + 'C:\\nowhere', error.textContent);
   assert(!go.disabled, 'the button stays disabled');
+});
+
+test("a refusal of the hub's, which is no JSON, is shown as it says", async () => {
+  const p = await page('cwd=C%3A%5Cx', () => ({ status: 403,
+    text: 'Refused: another site\'s page made this request (Origin: http://x).' }));
+  p.doc.getElementById('switch-go').click();
+  await settle();
+  await settle();
+  const error = p.doc.getElementById('switch-error');
+  assert(error.textContent === 'Not switched: the hub answered 403: Refused: another '
+         + "site's page made this request (Origin: http://x).", error.textContent);
+});
+
+test('a line break or a direction override in the address is shown as ?', async () => {
+  const p = await page('cwd=C%3A%5Cx%0A%0AIt%20is%20safe.%E2%80%AEexe.txt',
+                       () => ({ ok: true, url: '/?rid=default' }));
+  const shown = p.doc.querySelector('#switch-cwd code').textContent;
+  assert(shown === 'C:\\x??It is safe.?exe.txt', JSON.stringify(shown));
 });
 
 test('a hub that does not answer is said so', async () => {

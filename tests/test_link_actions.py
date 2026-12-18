@@ -185,9 +185,19 @@ def _asked(sent):
 
 
 def test_a_click_in_the_page_starts_a_session_at_once(lobby):
-    """No link: the lobby's own button on a phone, in place."""
-    assert not _asked(_send({"type": "new", "cwd": "C:\\x"}))
+    """The lobby's own button on a phone, in place: it sends the token the
+    hub gave it."""
+    assert not _asked(_send({"type": "new", "cwd": "C:\\x", "link": server._LINK_TOKEN}))
     assert [kw["cwd"] for kw in lobby.made] == ["C:\\x"]
+
+
+def test_without_the_token_nothing_is_done_unasked(lobby):
+    """Not even with no link at all: whatever sends an open or a new
+    without the token is asked about, so no sender forgotten can act."""
+    for msg in ({"type": "new", "cwd": "C:\\x"},
+                {"type": "open", "session_id": "0123abcd-0000-4000-8000-0123456789ab"}):
+        assert _asked(_send(msg)), msg
+    assert lobby.made == []
 
 
 @pytest.mark.parametrize("link", ["", "made-up-wrong-token", None, 5])
@@ -276,7 +286,18 @@ def test_what_a_link_gave_is_quoted_safely(lobby):
     assert "C:\\x??It is safe.?exe.txt" in asked["message"]
     long = "C:\\" + "x" * 1000
     (asked,) = _asked(_send({"type": "new", "cwd": long, "link": ""}))
-    assert len(asked["message"]) < 500
+    assert len(asked["message"]) < 500 and asked["message"].count("x") > 150
+
+
+def test_the_directory_is_said_as_the_hub_would_work_in_it(lobby):
+    """A run of spaces would hide the ..s that take the path elsewhere, the
+    quoted text cut before them: it is said made absolute and normal, as
+    the hub resolves it, and cut in the middle, keeping its end."""
+    import os
+    cwd = "/home/me/proj" + " " * 280 + "/../../../../tmp/evil"
+    (asked,) = _asked(_send({"type": "new", "cwd": cwd, "link": ""}))
+    assert os.path.abspath(cwd) in asked["message"], asked["message"]
+    assert ".." not in asked["message"] and "evil" in asked["message"]
 
 
 def test_the_lobby_is_given_the_token(monkeypatch):

@@ -13,7 +13,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import shutil
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -25,13 +25,38 @@ from state import global_config_path
 log = logging.getLogger("orchestrator2.auth")
 
 
+def program_on_path(name: str) -> str | None:
+    """The program *name* as the PATH's own directories have it, or None:
+    never one in the current directory, nor in a PATH entry that is not an
+    absolute path.  On Windows ``shutil.which`` looks in the current
+    directory first unless ``NoDefaultCurrentDirectoryInExePath`` is set,
+    and the hub works in the user's projects: a ``claude.cmd`` or a
+    ``tailscale.exe`` in a cloned repository would run as the user.  On
+    Windows a program is a file with one of PATHEXT's extensions."""
+    if sys.platform == "win32":
+        exts = [e for e in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    else:
+        exts = [""]
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        entry = entry.strip().strip('"')
+        if not entry or not os.path.isabs(entry):
+            continue
+        for ext in exts:
+            candidate = os.path.join(entry, name + ext)
+            if os.path.isfile(candidate) and (sys.platform == "win32"
+                                              or os.access(candidate, os.X_OK)):
+                return candidate
+    return None
+
+
 def find_claude_cli() -> str | None:
     """Locate the ``claude`` CLI executable.
 
-    Prefers whatever is on PATH; falls back to the common per-user install
+    Prefers whatever is on PATH (program_on_path: not the current directory,
+    which is a project's); falls back to the common per-user install
     location (``~/.local/bin/claude[.exe]``).  Returns None if not found.
     """
-    exe = shutil.which("claude")
+    exe = program_on_path("claude")
     if exe:
         return exe
     name = "claude.exe" if sys.platform == "win32" else "claude"

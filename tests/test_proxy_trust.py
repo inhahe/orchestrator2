@@ -400,12 +400,14 @@ def test_every_hub_makes_the_token_and_proves_it_holds_it(monkeypatch, acct, tru
         token, NONCE.decode(), "127.0.0.1", 8420).encode()
 
 
-def _challenged(mw, client=LOOPBACK):
+def _challenged(mw, client=LOOPBACK, extra=()):
     """What the middleware *mw* sends back to a launch's challenge from
-    *client*, in front of a plain app: the ASGI messages of its answer."""
+    *client*, with the headers *extra* too, in front of a plain app: the
+    ASGI messages of its answer."""
     scope = {"type": "http", "path": "/api/whoami", "client": (client, 5),
              "server": ("127.0.0.1", 8420), "query_string": b"", "scheme": "http",
-             "method": "GET", "headers": [(b"x-orch2-local-challenge", NONCE)]}
+             "method": "GET",
+             "headers": [(b"x-orch2-local-challenge", NONCE), *extra]}
     sent = []
 
     async def receive():
@@ -643,6 +645,8 @@ def test_a_hub_that_proved_itself_and_refuses_the_launch_stops_it(monkeypatch, a
         server._probe_hub(8420)
 
 
+@pytest.mark.skipif(sys.platform not in ("win32", "linux"),
+                    reason="BSD's SO_REUSEADDR allows a bind beside a wildcard one")
 def test_no_program_binds_the_hubs_port_beside_it():
     """Windows lets a program bind 127.0.0.1:<port> beside a 0.0.0.0:<port>
     that did not ask for exclusive use, and the connections to 127.0.0.1 --
@@ -658,6 +662,73 @@ def test_no_program_binds_the_hubs_port_beside_it():
     finally:
         beside.close()
         sock.close()
+
+
+def _free_port() -> int:
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
+@pytest.mark.skipif(sys.platform not in ("win32", "linux"),
+                    reason="BSD's SO_REUSEADDR allows a bind beside one")
+def test_nor_beside_it_on_ipv6s_loopback(caplog):
+    """The hub serves IPv4, and a browser opening localhost tries [::1]
+    first: the hub holds that too, for its own use."""
+    import socket
+    sock6 = server._bind_loopback_v6(_free_port())
+    if sock6 is None:
+        pytest.skip("no IPv6 loopback here")
+    sock6.listen(1)
+    port = sock6.getsockname()[1]
+    beside = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    try:
+        beside.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        with pytest.raises(OSError):
+            beside.bind(("::1", port))
+    finally:
+        beside.close()
+        sock6.close()
+
+
+def test_another_program_on_ipv6s_loopback_is_said(caplog):
+    """Taken before the hub started: the hub cannot have it, and says that
+    a browser at localhost may reach that program."""
+    import socket
+    if not socket.has_ipv6:
+        pytest.skip("no IPv6")
+    other = socket.socket(socket.AF_INET6, socket.SOCK_STREAM)
+    try:
+        other.bind(("::1", 0))
+    except OSError:
+        other.close()
+        pytest.skip("no IPv6 loopback here")
+    other.listen(1)
+    caplog.set_level(logging.WARNING, logger="orchestrator2")
+    try:
+        assert server._bind_loopback_v6(other.getsockname()[1]) is None
+    finally:
+        other.close()
+    assert any(r.getMessage().startswith("SECURITY: another program listens on [::1]")
+               for r in caplog.records), caplog.text
+
+
+def test_a_challenge_from_elsewhere_gets_no_proof_and_its_refusal_is_logged(caplog):
+    """Every challenger is on this machine.  To an outside one the proof
+    would only make its refusal one the log keeps quiet about."""
+    caplog.set_level(logging.INFO, logger="orchestrator2")
+    mw = _mw(lan_trust="on", local_token=TOKEN)
+    for client in (PUBLIC, LAN):
+        sent = _challenged(mw, client=client)
+        assert b"x-orch2-local-proof" not in dict(sent[0]["headers"]), client
+    assert any(r.getMessage().startswith("refused an outside request")
+               for r in caplog.records), caplog.text
+    # Nor one a proxy passed on, from loopback.
+    sent = _challenged(mw, extra=[(b"x-forwarded-for", b"203.0.113.9")])
+    assert b"x-orch2-local-proof" not in dict(sent[0]["headers"])
 
 
 def test_the_hub_proves_it_holds_the_token_for_its_port():
