@@ -58,7 +58,13 @@ the loop never waits; a clear refused for good empties and logs, one that
 can be neither is taken for made and asked again; `tests/test_wakeup_store.py`:
 a wakeup cleared through such a hold is not run again at the next start;
 `tests/test_loops_survive_restart.py`: every hub exit waits for its lanes.
-Each fails with its fix undone.
+Each fails with its fix undone. Mutation sweep, at idle priority: 237/240
+across the 22 targets touched at `ca4909c`; the three survivors (a lane
+making its newest op first, which leaves the same file, so a test now
+checks every op is made; a test refusing a call the removal no longer
+makes; a mutant that no longer compiled) were handled in `27b1ad4`, whose
+targets then caught 76/76. restart-handover's one re-anchored mutant was
+checked alone (caught). Full suite: 3858 passed, 3 skipped.
 
 ## A launch with no hub to join waits a second on Windows before it starts one — OPEN (found 2026-12-18)
 
