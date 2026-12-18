@@ -2751,7 +2751,10 @@ async def _resurrect_scheduled_wakeups() -> None:
     run is never mentioned").
     """
     try:
-        records = list(wakeup_store.iter_pending_wakeups())
+        # In a worker thread, where a record Windows refuses for a moment is
+        # waited for (record_store._read); on the loop it is tried once.
+        records = await asyncio.to_thread(
+            lambda: list(wakeup_store.iter_pending_wakeups()))
     except Exception:
         log.exception("wakeup restore: could not read the records")
         return
@@ -2930,8 +2933,11 @@ async def _reopen_for_limit(rec: dict, delay: float) -> None:
             _limit_reopen_lock = asyncio.Lock()
         async with _limit_reopen_lock:
             # Read again: since it was scheduled the session may have been
-            # resumed, cancelled, opened by someone, or put off.
-            now_rec = limit_resume.load(rec["cwd"], sid)
+            # resumed, cancelled, opened by someone, or put off.  In a worker
+            # thread, which waits out a moment's refusal (record_store._read):
+            # what may change the record meanwhile is only a bridge of the
+            # session's, and an open one is found just below.
+            now_rec = await asyncio.to_thread(limit_resume.load, rec["cwd"], sid)
             if now_rec is None:
                 return
             if _live_runtime_for(sid) is not None:
@@ -2982,7 +2988,9 @@ async def _restore_limit_resumes() -> None:
     limit when the hub last went down.  The primary, which the start resumes
     itself, is found open when it comes due, and its bridge has it."""
     try:
-        records = list(limit_resume.iter_records())
+        # In a worker thread, which waits out a moment's refusal
+        # (record_store._read).
+        records = await asyncio.to_thread(lambda: list(limit_resume.iter_records()))
     except Exception:
         log.exception("limit reopen: could not read the records")
         return
@@ -3363,8 +3371,9 @@ async def _idle_teardown_after(rt: SessionRuntime, timeout: int) -> None:
         rt, reason=f"was closed after {timeout // 60} minutes with no tab "
                    f"connected", idle=True)
     # A session waiting on a usage limit's reset is closed rather than kept
-    # with a CLI running for hours, and reopened when it is due.
-    rec = limit_resume.load(cwd, sid) if cwd and sid else None
+    # with a CLI running for hours, and reopened when it is due.  Read in a
+    # worker thread, which waits out a moment's refusal (record_store._read).
+    rec = await asyncio.to_thread(limit_resume.load, cwd, sid) if cwd and sid else None
     if rec is not None:
         _schedule_limit_reopen(rec)
 

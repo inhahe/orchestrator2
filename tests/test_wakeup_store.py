@@ -36,6 +36,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import wakeup_store                                        # noqa: E402
+from refusals import WINDOWS_ONLY, held_for_a_moment       # noqa: E402
 from wakeup_store import (                                 # noqa: E402
     ARM,
     DISCARD,
@@ -519,6 +520,18 @@ def test_a_due_wakeup_does_reopen_its_session(monkeypatch):
     assert len(created) == 1
     assert created[0]["resume"] == SID
     assert created[0]["cwd"] == CWD
+
+
+@WINDOWS_ONLY
+def test_a_wakeup_held_open_for_a_moment_still_reopens_its_session(monkeypatch):
+    """The records are read in a worker thread, which waits out a record
+    another hub or a virus scanner holds for a moment (record_store._read):
+    read on the event loop, which waits nothing out, the loop was lost."""
+    save_wakeup(CWD, SID, due_at=time.time() + 300, prompt="Resume work now",
+                armed_at=time.time())
+    with held_for_a_moment(monkeypatch, wakeup_file_for(CWD, SID)):
+        created, _rts = _revive(monkeypatch)
+    assert [kw["resume"] for kw in created] == [SID]
 
 
 def test_an_overdue_wakeup_waits_for_the_hub_to_settle():

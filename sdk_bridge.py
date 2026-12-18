@@ -5227,7 +5227,10 @@ class SDKBridge:
             # account), which the old transcript would undo.
             return
         self._limit_open_checked = sid
-        rec = limit_resume.load(self.config.cwd, sid)
+        # In a worker thread, which waits out a moment's refusal
+        # (record_store._read): read as none, a session the hub reopened for
+        # its resume would not resume.
+        rec = await asyncio.to_thread(limit_resume.load, self.config.cwd, sid)
         if rec is not None:
             st.resume_after_limit = True
         if stop is None:

@@ -2987,6 +2987,12 @@ WAKEREVIVE_MUTATIONS = [
      '        "data": {"message": message},\n'
      '    }), name=f"wakeup-restore-notice-{rt.rid}")\n',
      ""),
+
+    ("the records are read on the event loop, which waits out no refusal: a "
+     "record held for a moment loses its loop",
+     "        records = await asyncio.to_thread(\n"
+     "            lambda: list(wakeup_store.iter_pending_wakeups()))\n",
+     "        records = list(wakeup_store.iter_pending_wakeups())\n"),
 ]
 
 
@@ -3682,9 +3688,29 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
     ("the record keeps none of what the session runs on",
      "            settings=session_settings(st, cfg),\n",
      "            settings={},\n"),
+
+    ("the check on open reads the record on the event loop, which waits out "
+     "no refusal: a session reopened for its resume does not resume",
+     "        rec = await asyncio.to_thread(limit_resume.load, self.config.cwd, sid)\n",
+     "        rec = limit_resume.load(self.config.cwd, sid)\n"),
 ]
 
 LIMITRESUME_SERVER_MUTATIONS = [
+    ("the hub's start reads the records on the event loop, which waits out "
+     "no refusal: a record held for a moment is never scheduled",
+     "        records = await asyncio.to_thread(lambda: list(limit_resume.iter_records()))\n",
+     "        records = list(limit_resume.iter_records())\n"),
+
+    ("a due session's record is read again on the event loop: held for a "
+     "moment, the session is never reopened",
+     '            now_rec = await asyncio.to_thread(limit_resume.load, rec["cwd"], sid)\n',
+     '            now_rec = limit_resume.load(rec["cwd"], sid)\n'),
+
+    ("the idle teardown reads the record on the event loop: held for a "
+     "moment, the session closed to wait is never reopened",
+     "    rec = await asyncio.to_thread(limit_resume.load, cwd, sid) if cwd and sid else None\n",
+     "    rec = limit_resume.load(cwd, sid) if cwd and sid else None\n"),
+
     ("a session reopened for its limit loses its own options",
      "                resume_after_limit=True,\n"
      "                session_options=_session_options(now_rec.get(\"session_options\")))\n",

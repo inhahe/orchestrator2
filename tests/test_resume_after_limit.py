@@ -42,6 +42,7 @@ import limit_resume  # noqa: E402
 import sdk_bridge  # noqa: E402
 import server  # noqa: E402
 import wakeup_store  # noqa: E402
+from refusals import WINDOWS_ONLY, held_for_a_moment  # noqa: E402
 from commands import classify  # noqa: E402
 from config import SLASH_COMMANDS, Config, parse_args  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
@@ -1066,6 +1067,32 @@ def test_a_record_turns_it_on_for_the_session_it_names(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+def _held(tmp_path, monkeypatch):
+    """SID's record held open for a moment, as by a virus scanner or another
+    hub renaming over it (refusals.held_for_a_moment)."""
+    return held_for_a_moment(monkeypatch, limit_resume._store.path_for(str(tmp_path), SID))
+
+
+@WINDOWS_ONLY
+def test_a_record_held_open_for_a_moment_still_turns_it_on(tmp_path, monkeypatch):
+    """Read in a worker thread, which waits the refusal out
+    (record_store._read): on the event loop, which waits nothing out, a
+    session the hub reopened for its resume opened without it."""
+    p = _stopped_transcript(tmp_path)
+    limit_resume.save(str(tmp_path), SID, due_at=RESET + 60, resets_at=RESET)
+    br, st, _ = _bridge(tmp_path, monkeypatch)
+
+    async def go():
+        with _held(tmp_path, monkeypatch):
+            await br._limit_on_open(SID, limit_resume.limit_stop_in(p))
+        try:
+            assert st.resume_after_limit is True and br._limit_task is not None
+        finally:
+            _stop_timers(br)
+
+    asyncio.run(go())
+
+
 def test_a_record_for_a_session_that_moved_on_is_dropped(tmp_path, monkeypatch):
     p = _write(tmp_path / f"{SID}.jsonl", [_limit(NOW - 800, RESET),
                                            _reply("carried on elsewhere", NOW - 10)])
@@ -1300,6 +1327,18 @@ def test_a_session_waiting_hours_on_a_limit_is_closed_and_scheduled(tmp_path, mo
     assert [r["session_id"] for r in scheduled] == [SID]
 
 
+@WINDOWS_ONLY
+def test_a_session_closed_on_its_limit_is_scheduled_through_a_refusal(tmp_path,
+                                                                      monkeypatch):
+    """Its record read in a worker thread (record_store._read): read as
+    none, the session closed to wait is never reopened."""
+    limit_resume.save(str(tmp_path), SID, due_at=RESET + 60, resets_at=RESET)
+    rt = _RT(str(tmp_path), _St(limit_resume_at=RESET + 60))
+    with _held(tmp_path, monkeypatch):
+        _torn, scheduled = _idle(monkeypatch, rt)
+    assert [r["session_id"] for r in scheduled] == [SID]
+
+
 @pytest.mark.parametrize("due_in, connecting", [(30, False), (-1, False), (None, True)])
 def test_a_session_about_to_resume_is_not_closed(tmp_path, monkeypatch, due_in, connecting):
     """Closing it would only mean reopening it a moment later."""
@@ -1385,6 +1424,19 @@ def test_a_due_session_is_reopened_with_its_own_options(tmp_path, monkeypatch):
                                             "bg_agent_messages": False}
 
 
+@WINDOWS_ONLY
+def test_a_due_session_whose_record_is_held_for_a_moment_is_reopened(tmp_path,
+                                                                     monkeypatch):
+    """Read again in a worker thread (record_store._read): read as none,
+    the session is taken for resumed already, and never reopened."""
+    limit_resume.save(str(tmp_path), SID, due_at=NOW - 5, resets_at=NOW - 65)
+    rec = limit_resume.load(str(tmp_path), SID)
+    with _held(tmp_path, monkeypatch):
+        opened = _reopen(monkeypatch, rec)
+    assert [kw["resume"] for kw in opened] == [SID]
+    assert limit_resume.load(str(tmp_path), SID)["reopens"] == 1
+
+
 def test_a_session_already_open_is_left_to_its_bridge(tmp_path, monkeypatch):
     limit_resume.save(str(tmp_path), SID, due_at=NOW - 5, resets_at=NOW - 65)
     live = _RT(str(tmp_path), _St())
@@ -1423,6 +1475,19 @@ def test_the_hub_start_schedules_every_record(tmp_path, monkeypatch):
     seen = []
     monkeypatch.setattr(server, "_schedule_limit_reopen", seen.append)
     asyncio.run(server._restore_limit_resumes())
+    assert [r["session_id"] for r in seen] == [SID]
+
+
+@WINDOWS_ONLY
+def test_the_hub_start_schedules_a_record_held_open_for_a_moment(tmp_path, monkeypatch):
+    """Read in a worker thread (record_store._read): on the event loop, a
+    record another hub or a virus scanner held as the hub started was never
+    scheduled."""
+    limit_resume.save(str(tmp_path), SID, due_at=RESET, resets_at=RESET)
+    seen = []
+    monkeypatch.setattr(server, "_schedule_limit_reopen", seen.append)
+    with _held(tmp_path, monkeypatch):
+        asyncio.run(server._restore_limit_resumes())
     assert [r["session_id"] for r in seen] == [SID]
 
 

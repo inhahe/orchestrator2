@@ -1,5 +1,31 @@
 # Known issues / tech debt — orchestrator2
 
+## A wakeup's or a usage-limit resume's record held open for a moment was read as none — FIXED (2026-12-18)
+
+`RecordStore.load` and `.records` read with a bare `open()`, and Windows
+refuses a read while the file is being renamed over (another hub of the
+account writing its records, a ⟳ Restart's old hub) or held without sharing
+(a virus scanner). The refusal was taken for no record: a loop not brought
+back at the hub's start, a usage-limit resume never scheduled, or a session
+reopened for its resume opened without it. The session record's reader
+already waited this out, with a loop of its own.
+
+Now every reader of a file the hub keeps whole opens it through
+`file_replace.open_retrying`, the same loop as `replace_retrying`: tried
+again for about a second on Windows' held-open refusals alone, never for a
+folder or a read-only file, and never waited on an event loop, where it
+tries once. The session record's own loop is gone. And since the hub read
+every record store's record on its loop, where nothing is waited out, it
+now reads them in a worker thread wherever only the session's own bridge
+could change the record meanwhile: at its start (wakeups, usage-limit
+resumes), a due resume's read again, the idle teardown's and the check on
+open's. A re-key's read and `/move`'s read of the original's wakeup stay
+on the loop, tried once, as design.md §3 `file_replace.py` says why.
+`tests/test_file_replace.py`, `test_session_cost.py`, `test_wakeup_store.py`,
+`test_resume_after_limit.py`; mutation targets `file-replace`,
+`file-replace-store`, `recstore`, `cost-session`, `wakerevive`,
+`limitresume`, `limitresume-server`.
+
 ## On a phone the lobby's Shut down server button ran off the page — FIXED (2026-12-18)
 
 Seen in a screenshot of the restart band at 390 px wide: the lobby header
