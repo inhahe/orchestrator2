@@ -735,7 +735,7 @@ def test_a_replacement_starts_its_sessions_once_the_old_hub_has_gone(monkeypatch
 
         async def go():
             gone = asyncio.Event()
-            takeover.watch_the_old_hub(asyncio.get_running_loop(), gone)
+            takeover.watch_the_old_hub(asyncio.get_running_loop(), gone.set)
             await asyncio.wait_for(gone.wait(), 5)
 
         try:
@@ -1044,16 +1044,18 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
 
     monkeypatch.setattr(server, "_takeover", Takeover())
     monkeypatch.setattr(server, "_previous_hub_gone", None)
+    monkeypatch.setattr(server, "_queues_after_the_old_hub", [])
 
     async def go():
         async with server.lifespan(server.app):
             gone = server._previous_hub_gone
             assert isinstance(gone, asyncio.Event) and not gone.is_set()
             assert order == ["bridge", "take"], order
-            assert watched == [(asyncio.get_running_loop(), gone)]
+            assert watched == [(asyncio.get_running_loop(), server._the_old_hub_left)]
             await asyncio.sleep(0.05)
             assert order == ["bridge", "take"], "restored with the old hub still there"
-            gone.set()
+            watched[0][1]()                     # the old hub has gone
+            assert gone.is_set()
             for _ in range(50):
                 await asyncio.sleep(0.01)
                 if len(order) == 6:
@@ -1062,6 +1064,47 @@ def test_a_replacement_takes_the_port_in_its_lifespan_and_restores_after_the_old
     asyncio.run(asyncio.wait_for(go(), 10))
     assert sorted(order[2:]) == sorted(["_resurrect_scheduled_wakeups", "_restore_limit_resumes",
                                         "_finish_interrupted_deletions", "clean"])
+
+
+def test_a_replacement_restores_a_sessions_queue_once_the_old_hub_has_gone(monkeypatch,
+                                                                           tmp_path):
+    """The old hub serves the session until it has gone -- its turn ends and
+    sends the next queued prompt, a tab queues another -- and writes the
+    session's queue file meanwhile.  Read before then, the prompt it sent
+    would be sent again and the one queued later lost; written, the old
+    hub's would be overwritten.  Read once it has gone, before anything
+    waiting for that resumes; what was queued here meanwhile goes after."""
+    from session import load_persisted_queue, save_persisted_queue
+    from state import PersistentDeque
+    sid = "11111111-2222-3333-4444-555555555555"
+    cwd, account = str(tmp_path / "project"), str(tmp_path / "account")
+    st = types.SimpleNamespace(session_id=sid, queued_prompts=PersistentDeque())
+    monkeypatch.setattr(server, "_queues_after_the_old_hub", [])
+    save_persisted_queue(cwd, ["A", "B"], sid, account)     # as the replacement starts
+
+    async def go():
+        monkeypatch.setattr(server, "_previous_hub_gone", asyncio.Event())
+        assert server._attach_queue_persistence(st, cwd, account) == 0
+        assert list(st.queued_prompts) == [] and st.queued_prompts.on_change is None
+        save_persisted_queue(cwd, ["B", "C"], sid, account)  # the old hub sent A; C queued
+        st.queued_prompts.append("D")                       # queued in this hub meanwhile
+        assert load_persisted_queue(cwd, sid, config_dir=account) == ["B", "C"], \
+            "written with the old hub still there"
+        seen = []
+
+        async def connect():                    # a bridge's, waiting for the old hub
+            await server._the_old_hub_gone()
+            seen.append(list(st.queued_prompts))
+
+        waiting = asyncio.create_task(connect())
+        await asyncio.sleep(0.05)
+        server._the_old_hub_left()
+        await asyncio.wait_for(waiting, 5)
+        return seen
+
+    assert asyncio.run(go()) == [["B", "C", "D"]]
+    assert load_persisted_queue(cwd, sid, config_dir=account) == ["B", "C", "D"]
+    assert server._queues_after_the_old_hub == []
 
 
 def test_a_bridge_starts_no_cli_before_the_old_hub_has_gone(monkeypatch):

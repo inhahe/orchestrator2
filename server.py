@@ -2062,16 +2062,30 @@ def _attach_queue_persistence(st, cwd: str, config_dir: str | None = None) -> in
     session still deserves to have its own queue survive a restart, from the
     moment it has an identity to restore it into.  Returns the number of
     prompts restored.
+
+    **In a ⟳ Restart's replacement, neither before the old hub has gone**
+    (_previous_hub_gone): it serves the session until then -- its turn may
+    end and send the next prompt, a tab may queue another -- and writes the
+    same file.  Read now, a prompt would be sent twice, or one queued later
+    lost; written now, the old hub's would be overwritten.  The attach is
+    kept for then (_the_old_hub_left), and 0 returned; what was queued here
+    meanwhile goes after what the old hub left.
     """
+    gone = _previous_hub_gone
+    if gone is not None and not gone.is_set():
+        _queues_after_the_old_hub.append((st, cwd, config_dir))
+        return 0
     saved: list[str] = []
     try:
         saved = load_persisted_queue(cwd, st.session_id, config_dir=config_dir)
     except Exception:
         saved = []
+    queued_meanwhile = len(st.queued_prompts)
     if saved:
         # Populate before wiring on_change so the initial load doesn't trigger
-        # a redundant re-save of what we just read.
-        st.queued_prompts.extend(saved)
+        # a redundant re-save of what we just read; ahead of anything queued
+        # already, which came after.
+        st.queued_prompts.extendleft(reversed(saved))
         log.info("restored %d queued prompt(s) for session %s in %s",
                  len(saved), (st.session_id or "?")[:8], cwd)
     # ``st.session_id`` is read at save time, not captured now, so a session
@@ -2081,6 +2095,8 @@ def _attach_queue_persistence(st, cwd: str, config_dir: str | None = None) -> in
         lambda: save_persisted_queue(cwd, list(st.queued_prompts), st.session_id,
                                      config_dir)
     )
+    if queued_meanwhile:
+        st.queued_prompts.on_change()
     return len(saved)
 
 
@@ -2267,7 +2283,7 @@ async def lifespan(app: FastAPI):
     if _takeover is not None:
         await _bridge_ready.wait()
         await asyncio.to_thread(_takeover.take)
-        _takeover.watch_the_old_hub(asyncio.get_running_loop(), _previous_hub_gone)
+        _takeover.watch_the_old_hub(asyncio.get_running_loop(), _the_old_hub_left)
 
     _server_ready.set()
     yield
@@ -11076,13 +11092,17 @@ _listening: tuple[_socket.socket, ...] = ()
 #: if the restart is called off.  None until it serves.
 _uvicorn_server: Any = None
 #: In a ⟳ Restart's replacement, set once the old hub that started it has
-#: exited; made by its lifespan, on its loop.  None in any other hub, which
-#: waits for no hub (_the_old_hub_gone).  A replacement serves the port
-#: before the old hub has stopped its sessions' CLIs, so until then it
-#: starts no CLI (SDKBridge.before_connect) and restores nothing the old
-#: one kept for its next start (lifespan): those sessions are still the old
-#: hub's.
+#: exited (_the_old_hub_left); made by its lifespan, on its loop.  None in
+#: any other hub, which waits for no hub (_the_old_hub_gone).  A
+#: replacement serves the port before the old hub has stopped its sessions'
+#: CLIs, so until then it starts no CLI (SDKBridge.before_connect) and
+#: restores nothing the old one kept for its next start (lifespan), nor any
+#: session's queue (_attach_queue_persistence): those sessions are still
+#: the old hub's.
 _previous_hub_gone: asyncio.Event | None = None
+#: The queues a ⟳ Restart's replacement restores once its old hub has
+#: gone: _attach_queue_persistence's arguments, kept until then.
+_queues_after_the_old_hub: list[tuple[Any, str, str | None]] = []
 #: In a ⟳ Restart's replacement, how it takes the port from the old hub
 #: (main, lifespan); None in any other hub.
 _takeover: "_TakeOver | None" = None
@@ -11578,8 +11598,8 @@ class _TakeOver:
             self.control.send(failed=why)
 
     def watch_the_old_hub(self, loop: asyncio.AbstractEventLoop,
-                          gone: asyncio.Event) -> None:
-        """Set *gone* (_previous_hub_gone), on *loop*, once the old hub has
+                          then: Callable[[], None]) -> None:
+        """Call *then* (_the_old_hub_left), on *loop*, once the old hub has
         exited -- or after _OLD_HUB_EXIT_WAIT all the same, which it should
         not need: the old hub exits within _RESTART_EXIT_DEADLINE."""
         def wait() -> None:
@@ -11587,9 +11607,20 @@ class _TakeOver:
                 _await_old_hub(*self.old, wait_secs=_OLD_HUB_EXIT_WAIT)
             except Exception as exc:
                 log.warning("%s; this hub starts its sessions all the same", exc)
-            loop.call_soon_threadsafe(gone.set)
+            loop.call_soon_threadsafe(then)
 
         _threading.Thread(target=wait, name="old-hub-exit", daemon=True).start()
+
+
+def _the_old_hub_left() -> None:
+    """A ⟳ Restart's replacement, once the old hub has gone: what waited
+    for it starts (_previous_hub_gone), and the queues kept for then are
+    restored (_attach_queue_persistence) -- before anything that waited
+    resumes, as those resume only once this returns, and a bridge's
+    connect ends by sending what its queue holds."""
+    _previous_hub_gone.set()
+    while _queues_after_the_old_hub:
+        _attach_queue_persistence(*_queues_after_the_old_hub.pop(0))
 
 
 async def _the_old_hub_gone() -> None:
