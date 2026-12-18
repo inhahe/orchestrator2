@@ -77,7 +77,7 @@ and a hub of the last version already kept the connection. design.md §9,
 real HTTP/1.1 listener that keeps or closes it, and uvicorn with the
 middleware under `off` and `on`); mutation target `proxy-server`.
 
-## A program that takes the hub's port while no hub holds it is talked to by the browser — OPEN, needs the user's decision (2026-12-17)
+## A program that takes the hub's port while no hub holds it is talked to by the browser — FIXED for restarts, the user's choice; before the first start KEPT (2026-12-17, 2026-12-18)
 
 Left over from the entry above. A launch now sends nothing to a listener on
 the port that cannot prove it holds the user's local token, but the user's
@@ -100,6 +100,21 @@ the user would choose. (While a hub runs, its port is its own on IPv4 and on
 `[::1]`, which a browser opening `localhost` tries first, since the Fable
 review of 2026-12-17; one that holds `[::1]` before the hub starts is warned
 of at startup.)
+
+The user chose the restart that keeps the socket (2026-12-18). ⟳ Restart
+hands the replacement the hub's listening sockets, the port's and
+`[::1]`'s, by handle (Windows) or descriptor (POSIX), and the replacement
+serves them once the old hub has exited: the port is never let go
+(`_socket_handover`, `_take_handed_sockets`). On Windows the old hub's
+completion port has to be let go of first, or the replacement's proactor
+accepts nothing (`_let_go_of_completion_port`). A hand-over that fails
+falls back to exiting and binding again, with a warning that the port is
+unguarded until then. The window before a hub's very first start stays,
+as the user chose: no hub holds the port then to hand it on, and TLS, the
+one fix for it, is a design of its own. design.md §9, "A restart never
+lets the port go"; `tests/test_restart_handover.py` (two real processes
+restarting, a probe binding the port throughout; and the same probe seeing
+the gap without the hand-over); mutation target `restart-handover`.
 
 ## A --detach launch can open the browser at another program's port — FIXED (2026-12-17)
 

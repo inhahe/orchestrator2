@@ -430,7 +430,9 @@ when the hub starts, the hub warns you to open `http://127.0.0.1:8420`
 instead, and opens the browser there itself, as does every launch that
 opens one at it: a launch that joins it, and a `--detach` one. A `--detach`
 launch, too, opens the browser only once the hub it started has proved it
-is that one. (The hub's own requests
+is that one. ⟳ Restart hands the port to the new hub without ever letting
+it go, so no program can take it in between; the one moment another
+program can be on the port first is before a hub's very first start. (The hub's own requests
 to a hub on this machine never go through a proxy your system or
 environment names.)
 

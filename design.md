@@ -171,8 +171,9 @@ would reject hub joins that need none of those packages, later would leave a
 splash listening on a bound socket with a traceback behind it. A ⟳ Restart
 replacement (`--wait-port`), which joins no hub, checks as soon as its log is
 set up, before the session search (which can span every directory and
-account) and before `_bind_port` waits up to 20 s for the old hub's port: the
-old hub hands the port over if
+account) and before it waits up to 20 s for the old hub to exit (to serve
+the sockets it was handed, §9, or else `_bind_port`'s wait for the port):
+the old hub hands the port over if
 the replacement is still alive ~3 s after starting, so only a check inside
 that window keeps the old hub up when the replacement cannot run.
 
@@ -7066,10 +7067,44 @@ always serves (`_browser_host_in`): a hub that says nothing predates it. The
 proofs answer only this machine's own requests, from
 loopback with no forwarding header (`_proofs_for`; Fable review): every
 challenger is on this machine, and to an outside one a proof would only
-make its refusal one the log keeps quiet about. What remains: a listener that takes the port
-while no hub holds it (before the first start, or between a hub's exit and
-its replacement's bind) gets nothing from a launch, but a browser sent to
-that port talks to it -- known-issues.md.
+make its refusal one the log keeps quiet about.
+
+**A restart never lets the port go.** ⟳ Restart (`api_restart`, the one
+in-place restart) hands its replacement the hub's listening sockets, the
+port's and `[::1]`'s (`_socket_handover`, from `_listening`, which `main`
+sets as it serves): inherited by their handles alone on Windows
+(`STARTUPINFO.lpAttributeList["handle_list"]`, so no other handle goes
+with them) or their descriptors on POSIX (`pass_fds`), and named in
+`ORCH2_HANDED_SOCKETS` with the old hub's pid and start time, which the
+replacement takes out of its environment first thing (`main`), as it does
+`ORCH2_LAUNCH_KEY`. The replacement (`--wait-port`) checks they are
+listening sockets on its port (`_take_handed_sockets`), waits up to 20 s
+for the old hub to exit, as it waited for the port before, so that one hub
+serves it at a time (`_await_old_hub`, by `psutil`; a pid whose start time
+is another's has gone), and serves them, the splash first. On Windows the
+old hub's asyncio proactor tied each to its I/O completion port, and that
+outlives the process: the replacement's proactor then fails every accept
+(WinError 87, checked 2026-12-18), so the association is removed first
+(`_let_go_of_completion_port`: `NtSetInformationFile` with
+FileReplaceCompletionInformation and no port, Windows 8.1 and later), and
+checked removed by a trial port only a free socket can take -- the
+removal fails alike for a socket with no association. The connections
+that arrive meanwhile wait in the socket's backlog. Whatever fails -- the
+old hub holds no socket, the spawn refuses the handle list, the sockets
+are not the port's, the old hub has not exited, the association stays --
+falls back to exiting and binding again, as before, with a warning that the
+port is unguarded until then. The replacement holds the same secrets as
+before: it reads the token and the sign-in key from their files, and is
+handed the access settings and the sessions' API keys in its environment
+(`_hand_access_over`, `HANDOVER_KEYS_ENV`), which it empties; nothing new
+is handed over but the sockets. (Until 2026-12-18 the old hub exited and
+the replacement bound the port again, retrying for 20 s: between the two,
+another program could take the port and be what tabs reloading after the
+restart, and launches, reached -- known-issues.md.)
+
+What remains: a listener that takes the port before a hub's very first
+start gets nothing from a launch, but a browser sent to that port talks
+to it -- known-issues.md.
 
 **The hub's own requests go past any proxy** (`_LocalConnection`:
 `http.client` asks none; review): urllib sends even `127.0.0.1` to a proxy

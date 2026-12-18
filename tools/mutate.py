@@ -60,6 +60,9 @@ Targets:
    identity  a --detach launch opens the browser only at a server that
              proves it is its child, and every launch opens it where
              the hub says (localhost, or 127.0.0.1 if [::1] is held)
+  restart-   server.py x tests/test_restart_handover.py        (pytest)
+   handover  a restart hands its listening sockets to the replacement:
+             the port is never free for another program to take
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -14252,6 +14255,80 @@ DETACH_IDENTITY_MUTATIONS = [
      "    listening = [sock]\n"),
 ]
 
+# A ⟳ Restart hands its listening sockets to the replacement, and the port is
+# never free for another program to take.  tests/test_restart_handover.py.
+RESTART_HANDOVER_MUTATIONS = [
+    ("the restart hands nothing over, and the port is free a moment (the gap)",
+     "    handover = _socket_handover(env)\n",
+     "    handover = {}\n"),
+    ("the hand-over names no sockets",
+     '                                          "sockets": handles})\n',
+     '                                          "sockets": []})\n'),
+    ("the sockets are not inherited (Windows)",
+     '        info.lpAttributeList = {"handle_list": handles}\n',
+     "        info.lpAttributeList = {}\n"),
+    ("the sockets are not made inheritable",
+     "        for s in socks:\n            s.set_inheritable(True)\n",
+     "        for s in socks:\n            pass\n"),
+    ("a hub with nothing to hand over is not said to leave the port unguarded",
+     '        log.warning("restart: the port\'s sockets cannot be handed to the "\n',
+     '        log.info("restart: the port\'s sockets cannot be handed to the "\n'),
+    ("a hand-over the spawn refused leaves no replacement",
+     "        if not handover:\n            log.exception(\"restart: failed to spawn replacement\")\n",
+     "        if True:\n            log.exception(\"restart: failed to spawn replacement\")\n"),
+    ("the spawn without the hand-over still names the sockets",
+     "        env.pop(HANDED_SOCKETS_ENV, None)\n",
+     ""),
+    ("the hand-over is left in the environment, for all the replacement starts",
+     "    raw = os.environ.pop(HANDED_SOCKETS_ENV, None)\n",
+     "    raw = os.environ.get(HANDED_SOCKETS_ENV)\n"),
+    ("the replacement serves while the old hub still does",
+     '        _await_old_hub(int(handed["from"]), float(handed["started"]), wait_secs)\n',
+     ""),
+    ("a hub that has gone, its pid another's, is waited for",
+     "        if old.create_time() != started:\n            return\n",
+     ""),
+    ("the old hub's completion port is not let go of",
+     "            _let_go_of_completion_port(sock)\n",
+     ""),
+    ("a socket still bound to another completion port is taken",
+     "        if not create_port(sock.fileno(), trial, 0, 0):\n",
+     "        if False:\n"),
+    ("a socket the trial port was not taken off is taken",
+     "        result = free()\n        if result != 0:\n",
+     "        result = free()\n        if False:\n"),
+    ("a socket not the port's is closed",
+     "                sock.detach()               # someone else's: not to be closed\n",
+     ""),
+    ("a listening socket of another port is taken",
+     "            if (sock.type != _socket.SOCK_STREAM or sock.getsockname()[1] != port\n",
+     "            if (sock.type != _socket.SOCK_STREAM\n"),
+    ("a socket not listening is taken",
+     "                    or not sock.getsockopt(_socket.SOL_SOCKET, _socket.SO_ACCEPTCONN)):\n",
+     "                    or False):\n"),
+    ("what could not be taken over is kept, and the port's own bind fails",
+     "        for sock in socks:\n"
+     "            with contextlib.suppress(OSError):\n"
+     "                sock.close()\n"
+     '        log.warning("restart: the old hub\'s sockets could not be taken over (%s); "\n',
+     '        log.warning("restart: the old hub\'s sockets could not be taken over (%s); "\n'),
+    ("a hand-over that failed is not said",
+     '        log.warning("restart: the old hub\'s sockets could not be taken over (%s); "\n',
+     '        log.info("restart: the old hub\'s sockets could not be taken over (%s); "\n'),
+    ("a launch that is no restart takes what a variable names",
+     "              if config.wait_port and handed_over else None)\n",
+     "              if handed_over else None)\n"),
+    ("the replacement binds its port though it was handed it",
+     "    if handed:\n        sock, actual_port = handed[0], config.port\n",
+     "    if False:\n        sock, actual_port = handed[0], config.port\n"),
+    ("the replacement binds [::1] though it was handed it",
+     "    if handed and handed[1] is not None:\n",
+     "    if False:\n"),
+    ("the hub does not record what it serves, and its restart hands nothing over",
+     "    _listening = (sock, *more_socks)\n",
+     ""),
+]
+
 HOSTNAMES_APP_MUTATIONS = [
     ("the page does not know the refusal of a misaddressed socket",
      "    4421: { label: 'not a name of the hub',\n",
@@ -16018,6 +16095,8 @@ TARGETS = {
                    SWITCHPAGE_MUTATIONS, "node"),
     "detach-identity": ("server.py", "tests/test_detach_identity.py",
                         DETACH_IDENTITY_MUTATIONS, "pytest"),
+    "restart-handover": ("server.py", "tests/test_restart_handover.py",
+                         RESTART_HANDOVER_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",
