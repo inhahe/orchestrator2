@@ -20,6 +20,26 @@ deletion -- `open_retrying` opening through `CreateFile` with
 `FILE_SHARE_DELETE` on Windows -- so that no hub's read ever refuses
 another hub's rename or delete (a virus scanner's still can).
 
+## A launch with no hub to join waits a second on Windows before it starts one — OPEN (found 2026-12-18)
+
+`_probe_hub` first checks whether anything listens on the port with a
+plain `connect` to `127.0.0.1`, timed out at 1 s, on the belief that a
+closed port refuses at once. On Windows it does not: a connect to a
+loopback port nothing listens on is refused only after the SYN has been
+retried, about 2 s (measured 2.03 s, build 26300), so the check always
+takes its whole 1 s timeout there -- every launch that finds no hub (the
+first of the day, a `--standalone` one excepted) starts a second late,
+and so does every test whose probe meets a closed port. The 2 s is
+Windows' retry after the RST; `TCP_MAXRTMS` (socket option 14) cuts it to
+0.5 s, and `SIO_TCP_INITIAL_RTO` with no SYN retransmissions (`WSAIoctl`,
+which Python's `socket.ioctl` does not offer) to nothing. Found by the
+Opus `max` review of `d6364fe..e2e3bbc` as a cost of the busy port's wait,
+which probes before it binds. **Fix:** try a bind of the port first, as
+`_bind_port` does (`SO_EXCLUSIVEADDRUSE`): one that succeeds means nothing
+listens there, and the probe answers None at once (the bind let go); one
+that fails -- a listener, or connections of a hub just gone still in
+TIME_WAIT -- goes on to the connect as now.
+
 ## The restart's hand-over, reviewed a third time: eight holes, a join taken for a refusal, and the lobby's loose ends — FIXED (2026-12-18)
 
 Found by an Opus `max` and a Fable `xhigh` review of `d6364fe..e2e3bbc`
@@ -265,7 +285,7 @@ design.md §9, "A restart never changes the port", §4 "A busy port", §10;
 `tests/test_session_cost.py`, `tests/test_file_replace.py`,
 `tests/test_launch_errors.py`.
 
-## A read racing a rename was once seen to find the file missing — OPEN, needs a reproduction (2026-12-18)
+## A read racing a rename finds the file missing for as long as the rename takes — OPEN, reproduced (2026-12-18)
 
 Checking the session-record retry above, a probe that read a file in a
 loop while another thread renamed over it (`os.replace`) saw, besides the
@@ -273,11 +293,26 @@ refusals the retry is for, `FileNotFoundError` on about 1 read in 100 in
 two runs of 20,000 -- and never again in thirteen more runs of 20,000 to
 60,000 (Windows 11, build 26300, under load from the suite at first).
 `session._load_session_record` reads a missing record as none, so such a
-read would start a session's cost afresh, as the refused one did. Not
-fixed: retrying every missing record would cost each session that has
-none, and a fix can be checked only once the miss can be made again.
-**Fix, once reproduced:** one immediate re-read on `FileNotFoundError`,
-the gap being a moment wide, with a test that makes the miss.
+read would start a session's cost afresh, as the refused one did.
+
+**Reproduced, 2026-12-18** (the Opus review of `d6364fe..e2e3bbc` asked why
+the entry stayed open), with writer threads renaming fresh copies over one
+file and a reader opening it, all at idle priority on a busy machine: the
+miss comes in runs, not single reads -- one run of 203 reads over 4.9 ms,
+ended by the next rename, and, of 180 misses in another run, every one
+missed an immediate re-read too. It came in about one 40,000-read run in
+five, with one writer or two; a writer's own check right after its rename
+(made or refused) never found the file gone. So the name is missing while
+a rename over the file is under way -- stretched to milliseconds when the
+renaming thread is preempted mid-rename -- not for a moment between two
+calls, and **the fix proposed here, one immediate re-read, would not
+help.** Left for the work on these reads (the entry at the top, which
+already questions how the hub's reads share the file): what would help is
+waiting out a missing file only while a rename over it is under way, which
+`file_replace` can tell -- a write's temporary file (`temp_beside`,
+`<name>.<hex>.tmp`) sits beside the file until its rename is done -- at the
+cost of a directory listing on a miss alone, never on a file that is
+simply absent.
 
 ## The restart's hand-over had seven holes of its own — FIXED (2026-12-18)
 
