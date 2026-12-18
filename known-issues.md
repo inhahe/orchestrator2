@@ -75,23 +75,30 @@ bound (it already writes to the file the parent reads, `ORCH2_DETACH_OUTPUT`),
 or have the parent ask `/api/whoami` and check the pid is its child's before
 opening the browser.
 
-## DNS rebinding can make another site's page the hub's own — OPEN, needs the user's decision (2026-12-17)
+## DNS rebinding can make another site's page the hub's own — FIXED: a request sent to a name the hub does not answer to is refused, the user's choice (2026-12-17)
 
 A name an attacker controls (`evil.example`) can be made to resolve first to
 their server, then to `127.0.0.1` or a LAN address. Their page, loaded from
-the first, then talks to the hub as `http://evil.example:8420`: to the
-browser that is the page's own origin, so `Sec-Fetch-Site` says
-`same-origin` and `Origin` matches `Host`, and the cross-site check (below)
-lets it in. On a hub that trusts loopback or the LAN it needs no credential,
-and can do what the hub's own page can. Browsers' private-network rules
-(Chrome's Local Network Access) narrow this, unevenly.
+the first, then talked to the hub as `http://evil.example:8420`: to the
+browser that is the page's own origin, so `Sec-Fetch-Site` said
+`same-origin` and `Origin` matched `Host`, and the cross-site check (below)
+let it in. On a hub that trusts loopback or the LAN it needed no credential,
+and could do what the hub's own page can.
 
-Fix: refuse a request whose `Host` is not a name the hub may be reached by:
-an IP address, `localhost`, this machine's own names (its host name, with
-`.local` and the LAN's suffix), Tailscale's `*.ts.net`, and names the user
-adds (a proxy's, a dynamic-DNS name), with `--allowed-hosts` or the like.
-Which names, and whether a refused name is told how to add itself, is the
-user's decision: one left out locks out whoever reaches the hub by it.
+Now every request and socket must be sent (`Host`, and a proxy's
+`X-Forwarded-Host`) to any IP address, `localhost`, this machine's own names
+(its host name, with `.local`, its full name, its Tailscale names from
+`tailscale status --json`), or a name `--allowed-host` / `ORCH2_ALLOWED_HOSTS`
+adds; any other gets a 403, or a socket close 4421, saying how to allow it.
+The machine's names are looked up again when an unknown one comes, at most
+every 30 s. Not `*.ts.net` by its pattern (other tailnets' names, some in
+public DNS through Funnel), and the port is not compared (a rebound page's
+port is the hub's anyway; a forwarded one is the user's). **Who reaches the
+hub by another name -- a proxy's domain, a router's name for the PC that is
+not its full name -- adds it with `--allowed-host`.** design.md §9, "A
+request sent to a name the hub does not answer to is refused";
+`tests/test_host_names.py`; mutation targets `hostnames-server`,
+`hostnames-config`, `hostnames-app`.
 
 ## Over plain HTTP to a LAN address, a GET from another site's page still acts — OPEN, needs the user's decision (2026-12-17)
 
@@ -119,7 +126,7 @@ does, so it is the user's decision. Until then the middleware's list of
 actions (`_LINK_ACTIONS`) must follow every action the page's address can
 carry.
 
-## Another site's page could drive the hub — FIXED, but for the entry above and DNS rebinding (2026-12-17)
+## Another site's page could drive the hub — FIXED, but for the GET entry above (2026-12-17)
 
 Nothing checked where a request came from (`Origin`, `Sec-Fetch-Site`):
 
@@ -148,7 +155,7 @@ another site's page sent the browser to, whose address asks the page to open
 or switch a session, is redirected to the page without that, on any path;
 the chat page is served at `/` only. design.md §9, "Another site's page is
 refused"; `tests/test_cross_site.py`; mutation target `crosssite-server`.
-What is left is the entry above, and DNS rebinding.
+What is left is the GET entry above. DNS rebinding is fixed (two entries up).
 
 ## A proxy that does not say who its visitor is lets everyone in as local — FIXED: a forwarding header makes a request an outside one, and --lan-trust, the user's choice (2026-12-17)
 

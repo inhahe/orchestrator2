@@ -73,6 +73,10 @@ const App = (() => {
     4400: { label: 'refused as another site',
             advice: 'If you reach the hub through a proxy, make it pass on the Host '
                     + 'it was asked for (nginx: proxy_set_header Host $host;).' },
+    4421: { label: 'not a name of the hub',
+            advice: 'The hub does not answer to the name in this page’s address. '
+                    + 'If it is your own name for it, start the hub with '
+                    + '--allowed-host and that name.' },
   };
   const PROMPT_WATCHDOG_MS = 8000; // ~how long a turn should take to start
   // Tab-unique so two tabs on one session can't collide on an id.

@@ -12,11 +12,13 @@ import argparse
 import json
 import logging
 import os
+import re
 import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from account import account_dir, credentials_path
 
@@ -219,6 +221,10 @@ EXTERNAL_PASSWORD_FILE_ENV = "ORCH2_EXTERNAL_PASSWORD_FILE"
 EXTERNAL_PASSWORD_PROBLEM_ENV = "ORCH2_EXTERNAL_PASSWORD_PROBLEM"
 EXTERNAL_ACCESS_ENV = "ORCH2_EXTERNAL_ACCESS"
 TRUST_TAILSCALE_ENV = "ORCH2_TRUST_TAILSCALE"
+#: Names a browser may reach the hub by besides the ones it knows itself
+#: (--allowed-host): a reverse proxy's, a dynamic-DNS name.  Comma- or
+#: space-separated.
+ALLOWED_HOSTS_ENV = "ORCH2_ALLOWED_HOSTS"
 #: What an on/off environment variable says when it says on.
 ON_WORDS = ("on", "1", "true", "yes")
 
@@ -701,6 +707,11 @@ class Config:
     # none of them.
     lan_trust: str = "on"
     lan_trust_problem: str | None = None
+    # Names a browser may reach the hub by besides those it knows itself
+    # (server._HostNames), as host_name_given made them; and what
+    # ORCH2_ALLOWED_HOSTS held that names no host, which is left out.
+    allowed_hosts: tuple[str, ...] = ()
+    allowed_hosts_problem: str | None = None
     # Opening a session whose last turn was cut off finishes that turn by
     # itself.  Off: the tab says it was cut off and waits (see
     # SDKBridge._make_options).  A CLI that dies under a running turn always
@@ -845,6 +856,67 @@ def _launch_lan_trust(flag: str | None) -> tuple[str, str | None]:
     return "off", (f"{LAN_TRUST_ENV} is {env.strip()!r}, which is none of "
                    f"{', '.join(LAN_TRUST_CHOICES)}: no address is trusted, "
                    "the safest reading")
+
+
+def host_name_given(value: str) -> str | None:
+    """The host name or address *value* gives, as a browser sends it in
+    ``Host`` and the hub compares it (server._HostNames): lower case (as
+    ``urlsplit`` gives it), an IPv6 address without its brackets, an
+    international name in its ASCII (punycode) form, and any scheme, port
+    and trailing dot left off.  None when it names no host: with a path or
+    a user in it, or a pattern (``*``, ``*.example.org``) -- names are let
+    in one by one, as each one let in is a name another site's page could
+    be served from were its DNS someone else's."""
+    text = value.strip()
+    try:
+        parts = urlsplit(text if "://" in text else "//" + text)
+        host = parts.hostname
+    except ValueError:
+        return None
+    if not host or parts.username is not None or parts.path not in ("", "/"):
+        return None
+    host = host.rstrip(".")
+    if not host.isascii():
+        try:
+            host = host.encode("idna").decode("ascii")
+        except UnicodeError:
+            return None
+    return host if re.fullmatch(r"[a-z0-9._:-]+", host) else None
+
+
+def _allowed_host_arg(value: str) -> str:
+    """argparse's type for ``--allowed-host``: host_name_given, or an error
+    saying what is wanted."""
+    host = host_name_given(value)
+    if host is None:
+        raise argparse.ArgumentTypeError(
+            f"{value!r} is no host name: give the name a browser reaches the "
+            "hub by, such as hub.example.org, once per --allowed-host")
+    return host
+
+
+def _launch_allowed_hosts(flags: list[str] | None) -> tuple[tuple[str, ...], str | None]:
+    """The names this launch lets a browser reach the hub by besides those
+    it knows itself, and what in ``ORCH2_ALLOWED_HOSTS`` names no host:
+    the ``--allowed-host`` flags (*flags*, made by _allowed_host_arg; None:
+    none given), else the variable's names, comma- or space-separated.  A
+    variable's entry that names no host is left out, and said at startup,
+    rather than stopping the launch: left in a user's environment, it
+    would stop every launch, joining ones too.  The variable is consumed,
+    as the other settings for who may reach the hub are, and the next hub
+    handed what was resolved (server._hand_access_over)."""
+    env = os.environ.pop(ALLOWED_HOSTS_ENV, None)
+    if flags is not None:
+        return tuple(dict.fromkeys(flags)), None
+    names, bad = [], []
+    for item in re.split(r"[\s,]+", (env or "").strip().strip("\"'")):
+        if not item:
+            continue
+        host = host_name_given(item)
+        (names if host else bad).append(host or item)
+    problem = (f"{ALLOWED_HOSTS_ENV} holds what names no host, left out: "
+               + ", ".join(repr(b) for b in bad)) if bad else None
+    return tuple(dict.fromkeys(names)), problem
 
 
 def _parse_labels(pairs: list[str] | None) -> dict[str, str]:
@@ -1549,6 +1621,23 @@ def parse_args(argv: list[str] | None = None) -> Config:
         ),
     )
     ap.add_argument(
+        "--allowed-host",
+        action="append",
+        type=_allowed_host_arg,
+        default=None,
+        metavar="NAME",
+        help=(
+            "A name a browser may reach the hub by besides those it knows "
+            "itself (localhost, any IP address, this machine's name, its "
+            ".local and full names, and its Tailscale name): a reverse "
+            "proxy's domain, a dynamic-DNS name, a name your router gives the "
+            "machine.  Repeat it for each.  A page at any other name is "
+            "refused, as it could be another site's that its DNS made point "
+            "here (DNS rebinding).  Falls back to the ORCH2_ALLOWED_HOSTS "
+            "env var (names separated by commas or spaces)."
+        ),
+    )
+    ap.add_argument(
         "--skip-auto-login",
         action="store_true",
         help=argparse.SUPPRESS,  # internal: --detach child, parent already checked
@@ -1579,6 +1668,7 @@ def parse_args(argv: list[str] | None = None) -> Config:
         EXTERNAL_ACCESS_ENV)
     trust_tailscale = _launch_switch(args.trust_tailscale, TRUST_TAILSCALE_ENV)
     lan_trust, lan_trust_problem = _launch_lan_trust(args.lan_trust)
+    allowed_hosts, allowed_hosts_problem = _launch_allowed_hosts(args.allowed_host)
 
     # --list-models: print available models and exit.  Prefer the live list
     # from the API; fall back to the hardcoded set if it can't be fetched.
@@ -1666,6 +1756,8 @@ def parse_args(argv: list[str] | None = None) -> Config:
         trust_tailscale=trust_tailscale,
         lan_trust=lan_trust,
         lan_trust_problem=lan_trust_problem,
+        allowed_hosts=allowed_hosts,
+        allowed_hosts_problem=allowed_hosts_problem,
         resume_interrupted_turn=args.resume_interrupted_turn,
         resume_after_limit=bool(args.resume_after_limit),
         resume_after_limit_given=args.resume_after_limit is not None,

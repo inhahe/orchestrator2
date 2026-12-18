@@ -7241,9 +7241,93 @@ hub's session there, and a link to `/?new=1&cwd=<dir>` still opens one. Both
 reviewers named the root: an action carried by a GET. The fix is to stop
 that -- `?cwd=` and `?resume=<id>` done by a POST, and `?new` and `?open`
 acted on only when the hub's own page sent the browser there -- which changes
-how such links behave. And DNS rebinding.
+how such links behave. DNS rebinding, which makes another site's page the
+hub's own to the browser, is the next section's.
 
 Tests: `tests/test_cross_site.py`; mutation target `crosssite-server`.
+
+### A request sent to a name the hub does not answer to is refused
+
+Found by the reviews of 2026-12-17, decided that day: everything above takes
+the browser's word for which site a page is, and DNS rebinding makes another
+site's page the hub's own. A name its owner controls (`evil.example`)
+answers first with their server, which serves the page, then with
+`127.0.0.1` or a LAN address; the page's requests to
+`http://evil.example:8420` -- its own origin, so `Sec-Fetch-Site` says
+`same-origin` and `Origin` matches `Host` -- reach the hub, from an address
+it trusts, needing no credential. (Browsers' private-network rules narrow
+this, unevenly.) What gives it away is the name: such a request carries
+`Host: evil.example:8420`.
+
+So the middleware asks every request and socket, first of all and from any
+address, for the name it was sent to (`_HostNames.misaddressed`): `Host`,
+and the first entry of a proxy's `X-Forwarded-Host`, each parsed by
+`_host_name` (lower case, an IPv6 address unbracketed, the port and a
+trailing dot left off; a value with userinfo, a path or a space is no host).
+A name is let in if it is (`_HostNames.known`):
+
+- **any IP address** -- a browser connects to the address it names, which no
+  DNS answer can change. The machine's own interfaces' addresses alone were
+  considered; any address is as safe, and keeps a forwarded port's public
+  address, a WSL or container port-forward and the like working with
+  nothing to configure, or to look up again when DHCP or Wi-Fi changes them.
+- **`localhost`**, which browsers resolve themselves.
+- **this machine's own names**, looked up (`_machine_host_names`, off the
+  event loop): `socket.gethostname()`, with `.local` (mDNS), `getfqdn()`
+  when it has a dot (the host name with the network's DNS suffix:
+  `logoplex4.attlocal.net` here), and the Tailscale names, from `tailscale
+  status --json`'s `Self.DNSName` (`mypc.tail1234.ts.net`, and `mypc`, which
+  MagicDNS also answers) when the CLI is on the PATH or where the installer
+  puts it (`_tailscale_cli`), within 3 s, else none. Not `*.ts.net` by its
+  pattern: every tailnet has a domain there, and with Funnel public DNS
+  answers names in it that another tailnet's owner serves; the exact name of
+  this machine is all the hub needs.
+- **the user's**: `--allowed-host NAME`, repeatable, else
+  `ORCH2_ALLOWED_HOSTS` (comma- or space-separated), made what a browser
+  sends by `config.host_name_given` (a port, a scheme and a trailing dot left
+  off, an international name in punycode; a pattern, a path or a user is no
+  name: the flag's is an argparse error, the variable's is left out and
+  warned of at startup, since a variable left in the environment would
+  otherwise stop every launch). Consumed at parse time and handed to the
+  next hub (`_hand_access_over`), as the other settings for who reaches the
+  hub are.
+
+**The names are looked up when an unknown one comes**, at most every
+`_HOST_NAMES_RESCAN` (30 s), not only at startup: Tailscale may come up after
+the hub, and a laptop's network suffix changes. A request whose name is not
+known starts a lookup if the last is that old, and waits for it up to
+`_HOST_LOOKUP_WAIT` (5 s; `getfqdn` may ask DNS); requests that come together
+share it (`_start_lookup`), and one that took longer counts from when it
+ends. So a page asking by name after name costs one lookup a half-minute,
+and a name the machine has just taken is let in on a retry within one. What
+a lookup finds replaces what the last found, and is logged when it differs.
+None is made at startup, which logs what is let in (`_external_auth_report`).
+
+**The port is not compared.** A rebound page is served on the hub's port
+whatever its name, so a port says nothing of it; and a port that differs is
+the user's own doing -- `ssh -L 9001:localhost:8420`, a router forwarding
+another external port. (Requiring the hub's port was considered, and left
+out for those reasons.)
+
+A refused request gets a 403 -- not 421, which a browser may retry on
+another connection rather than show -- saying which header named what, why,
+and that `--allowed-host` lets a name in; it does not list the names the hub
+answers to, since the rebound page can read it. A refused socket is accepted
+and closed with `WS_CLOSE_UNKNOWN_HOST` (4421), which `app.js` maps in
+`HUB_REFUSALS` ("not a name of the hub"). The refusal log writes "refused a
+misaddressed request for / from <ip>: it was sent to a name this hub does
+not answer to (Host: ...)". A request with no `Host` (no browser's) passes;
+the launch and peers ask by `127.0.0.1`. `build_app` always gives the
+middleware its `_HostNames`; a test's middleware without one asks nothing.
+
+What is left: a LAN device can answer for this machine's own names on the
+LAN (mDNS, LLMNR) and so rebind them, from a phone's point of view; it is on
+the LAN, which `--lan-trust on` trusts anyway. For `loopback` or `off`
+with phones on a LAN not trusted, reach the hub by its IP address or its
+Tailscale name.
+
+Tests: `tests/test_host_names.py`; mutation targets `hostnames-server`,
+`hostnames-config`, `hostnames-app`.
 
 ### Only a wrong password is a failed attempt
 
@@ -7729,7 +7813,8 @@ auth throttle (`test_external_access_policy.py`, section 9), what the sign-in
 cookie is and where its key is kept (`test_signin_cookie.py`, section 9), that
 a request a proxy passed on is an outside one and what `--lan-trust` lets in
 (`test_proxy_trust.py`, section 9), that another site's page cannot drive
-the hub (`test_cross_site.py`, section 9), that the
+the hub (`test_cross_site.py`, section 9), that a request sent to a name the
+hub does not answer to is refused (`test_host_names.py`, section 9), that the
 self-paced wakeup loop can be stopped from either side
 (`test_loop_control.py`, section 6), that it survives the hub restarting but
 not the session being closed (`test_loops_survive_restart.py`, section 4), what

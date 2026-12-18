@@ -92,6 +92,7 @@ from account import (
     set_hub_account,
 )
 from config import (
+    ALLOWED_HOSTS_ENV,
     EXTERNAL_ACCESS_ENV,
     EXTERNAL_PASSWORD_ENV,
     EXTERNAL_PASSWORD_FILE_ENV,
@@ -304,10 +305,12 @@ def _detach_child_env(cfg: Config) -> dict[str, str]:
 def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
     """Give a hub this one starts -- a ``--detach`` launch's headless child,
     a ⟳ Restart's replacement -- in *env*, its environment, what *cfg* says
-    of outside clients: external access and Tailscale's trust, on or off, and
-    which addresses it trusts (``--lan-trust``), as this hub resolved them
-    (config._launch_switch and _launch_lan_trust consumed their variables),
-    and the external password, and nothing else of it.  The environment is
+    of outside clients: external access and Tailscale's trust, on or off,
+    which addresses it trusts (``--lan-trust``) and the names it may be
+    reached by (``--allowed-host``), as this hub resolved them
+    (config._launch_switch, _launch_lan_trust and _launch_allowed_hosts
+    consumed their variables), and the external password, and nothing else
+    of it.  The environment is
     the only place the password goes: on the new hub's command line any
     process on the machine could read it, so its flags are left off that
     (_without_password_flags).
@@ -324,6 +327,11 @@ def _hand_access_over(env: dict[str, str], cfg: Config | None) -> None:
                      (TRUST_TAILSCALE_ENV, getattr(cfg, "trust_tailscale", False))):
         env[name] = "on" if on is True else "off"
     env[LAN_TRUST_ENV] = getattr(cfg, "lan_trust", "on")
+    hosts = getattr(cfg, "allowed_hosts", ())
+    if hosts:
+        env[ALLOWED_HOSTS_ENV] = ",".join(hosts)
+    else:
+        env.pop(ALLOWED_HOSTS_ENV, None)
     env.pop(LAN_TRUST_PROBLEM_ENV, None)
     if getattr(cfg, "lan_trust_problem", None):
         env[LAN_TRUST_PROBLEM_ENV] = cfg.lan_trust_problem
@@ -3519,6 +3527,177 @@ def _tailnet_view_now() -> _TailnetView:
     return view
 
 
+# --- The names a browser may reach the hub by (DNS rebinding) ----------------
+
+#: Seconds after looking this machine's names up before an unknown name may
+#: have them looked up again (_HostNames).  Long enough that a page asking by
+#: name after name costs one lookup a half-minute; short enough that a name
+#: that has just become the machine's -- Tailscale up after the hub, a laptop
+#: on another network -- is let in on a retry within it.
+_HOST_NAMES_RESCAN = 30.0
+#: Seconds a request waits on that lookup (a host name through DNS, the
+#: Tailscale CLI) before it is refused: one that takes longer goes on, and
+#: its names count from when it ends.
+_HOST_LOOKUP_WAIT = 5.0
+
+#: A Host header's value: a name or an address, an IPv6 one in brackets, and
+#: an optional port.  Nothing else -- no userinfo, no path, no spaces.
+_HOST_RE = re.compile(r"(\[[0-9A-Fa-f:.%]+\]|[^\s/@\[\]:]+)(?::\d*)?")
+
+
+def _host_name(value: bytes) -> str | None:
+    """The name or address a ``Host`` header's *value* names, as the hub
+    compares them: lower case, an IPv6 address without its brackets, the
+    port and a trailing dot left off.  None when it is no host."""
+    m = _HOST_RE.fullmatch(value.decode("latin-1").strip())
+    if not m:
+        return None
+    host = m.group(1)
+    if host.startswith("["):
+        return host[1:-1].lower()
+    return host.rstrip(".").lower() or None
+
+
+class _HostNames:
+    """The names a browser may reach this hub by, and the check that a
+    request was sent to one of them: ``Host``, and a proxy's
+    ``X-Forwarded-Host``.
+
+    A page of another site can become the hub's own, to the browser, by DNS
+    rebinding: a name its owner controls (``evil.example``) answers first
+    with their server, which serves the page, then with ``127.0.0.1`` or a
+    LAN address, and the page's requests to ``http://evil.example:8420`` --
+    its own origin -- reach the hub.  ``Sec-Fetch-Site`` says ``same-origin``
+    and ``Origin`` matches ``Host``, and from a trusted address it needs no
+    credential.  Its requests carry its own name in ``Host``, which is what
+    is refused here.
+
+    Let in: any IP address, which no DNS answer can turn into another
+    site's (a browser connects to the address it names); ``localhost``,
+    which browsers resolve themselves; *extra*, the user's
+    (``--allowed-host``); and this machine's own names, looked up
+    (_machine_host_names).  Not ``*.ts.net`` by its pattern: every tailnet
+    has a name under it, and with Funnel public DNS answers some of them;
+    this machine's own Tailscale name is all the hub needs.  The port is not
+    compared: a rebound page's port is the hub's whatever its name, and a
+    forwarded port (``ssh -L 9001:...``, a router's) is the user's own
+    doing."""
+
+    def __init__(self, extra: tuple[str, ...] | frozenset = ()) -> None:
+        self.extra = frozenset(extra)
+        self._found: frozenset[str] = frozenset()
+        self._looked_at = -math.inf
+        self._lookup: Any = None             # the lookup under way, a future
+
+    def known(self, name: str) -> bool:
+        """Whether *name* (as _host_name gives it) is one the hub may be
+        reached by, as far as its names were last looked up."""
+        return (name == "localhost" or _parse_ip(name) is not None
+                or name in self.extra or name in self._found)
+
+    async def misaddressed(self, headers: dict) -> str | None:
+        """What a request that carried *headers* names that is no name of
+        this hub's -- the header, as a refusal may quote it -- or None.  A
+        name not known looks this machine's names up again first, at most
+        every _HOST_NAMES_RESCAN.  A request with no ``Host`` is no
+        browser's, and passes."""
+        for header in (b"host", b"x-forwarded-host"):
+            raw = headers.get(header, b"").split(b",")[0].strip()
+            if not raw:
+                continue
+            name = _host_name(raw)
+            if name is None or not (self.known(name) or await self._known_now(name)):
+                return f"{header.decode('ascii').title()}: {_shown(raw)}"
+        return None
+
+    async def _known_now(self, name: str) -> bool:
+        """Whether *name* is known once this machine's names are looked up
+        again, if they may be by now (_HOST_NAMES_RESCAN), or are being."""
+        if self._lookup is None:
+            if time.monotonic() - self._looked_at < _HOST_NAMES_RESCAN:
+                return False
+            self._start_lookup()
+        with contextlib.suppress(Exception):     # slow, or failed: not known
+            await asyncio.wait_for(asyncio.shield(self._lookup), _HOST_LOOKUP_WAIT)
+        return self.known(name)
+
+    def _start_lookup(self) -> None:
+        """Look this machine's names up, off the event loop; what it finds
+        replaces what was found before, and is logged when it differs."""
+        self._looked_at = time.monotonic()
+        lookup = asyncio.ensure_future(asyncio.to_thread(_machine_host_names))
+
+        def done(fut: Any) -> None:
+            self._lookup = None
+            if fut.cancelled() or fut.exception() is not None:
+                log.warning("could not look up this machine's names: %s",
+                            "cancelled" if fut.cancelled() else fut.exception())
+                return
+            found = fut.result()
+            if found != self._found:
+                log.info("this machine's names, which the hub answers to: %s",
+                         ", ".join(sorted(found)) or "none found")
+            self._found = found
+
+        lookup.add_done_callback(done)
+        self._lookup = lookup
+
+
+def _machine_host_names() -> frozenset[str]:
+    """This machine's own names, as _host_name gives them: its host name,
+    with ``.local`` (mDNS), its full name when it has one (the host name with
+    the network's DNS suffix), and its Tailscale names.  **Blocking**: the
+    full name may ask DNS, and Tailscale's ask its CLI."""
+    names: set[str] = set()
+    with contextlib.suppress(OSError):
+        host = _socket.gethostname()
+        if host:
+            names |= {host, f"{host}.local"}
+    with contextlib.suppress(OSError):
+        full = _socket.getfqdn()
+        if "." in full:
+            names.add(full)
+    names |= _tailscale_names()
+    return frozenset(n.rstrip(".").lower() for n in names if n.rstrip("."))
+
+
+def _tailscale_cli() -> str | None:
+    """The Tailscale CLI, if Tailscale is installed: on the PATH, or where
+    its installer puts it on Windows and macOS."""
+    import shutil
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    for path in (Path(os.environ.get("ProgramFiles", r"C:\Program Files"))
+                 / "Tailscale" / "tailscale.exe",
+                 Path("/Applications/Tailscale.app/Contents/MacOS/Tailscale")):
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def _tailscale_names() -> set[str]:
+    """This machine's MagicDNS names -- its full one in the tailnet's
+    ``ts.net`` domain, and the short one MagicDNS also answers -- from
+    ``tailscale status --json``; none without Tailscale, or logged out of
+    it.  **Blocking**: it runs the CLI, for 3 s at most."""
+    import subprocess
+    cli = _tailscale_cli()
+    if cli is None:
+        return set()
+    try:
+        done = subprocess.run(
+            [cli, "status", "--json"], capture_output=True, timeout=3,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        data = json.loads(done.stdout.decode("utf-8", "replace") or "{}")
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return set()
+    me = data.get("Self") if isinstance(data, dict) else None
+    full = str((me or {}).get("DNSName") or "").rstrip(".").lower()
+    return {full, full.split(".")[0]} if full else set()
+
+
 #: The sign-in cookie's name, to which a hub adds its port
 #: (_ExternalAuthMiddleware.cookie_name).
 _SIGNIN_COOKIE = "orch2_signin"
@@ -3544,6 +3723,7 @@ WS_CLOSE_SIGN_IN = 4401      # neither a password nor a valid sign-in cookie
 WS_CLOSE_DISABLED = 4403     # external access is off, or on with no password
 WS_CLOSE_LOCKED_OUT = 4429   # the brute-force throttle's lockout
 WS_CLOSE_CROSS_SITE = 4400   # another site's page, as far as the hub can tell
+WS_CLOSE_UNKNOWN_HOST = 4421  # sent to a name the hub may not be reached by
 
 
 def _secret_matches(given: str, secret: bytes) -> bool:
@@ -4055,13 +4235,17 @@ class _ExternalAuthMiddleware:
                  trust_tailscale: bool = False,
                  signin_key: bytes | None = None,
                  lan_trust: str = "on",
-                 local_token: bytes | None = None) -> None:
+                 local_token: bytes | None = None,
+                 host_names: _HostNames | None = None) -> None:
         """*signin_key*: the key the sign-in cookie is made under; None, a
         key of this middleware's own (a test's), which no other has.
         *lan_trust*: one of ``config.LAN_TRUST_CHOICES``.  *local_token*:
         what a request from this machine may show instead of a password
-        (_local_token); None, nothing."""
+        (_local_token); None, nothing.  *host_names*: the names a request
+        may be sent to; None, any (a test's middleware: build_app always
+        gives them)."""
         self.app = app
+        self.host_names = host_names
         self.password = password
         # A connection between two Tailscale addresses counts as the LAN's.
         self.trust_tailscale = trust_tailscale
@@ -4095,6 +4279,19 @@ class _ExternalAuthMiddleware:
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope["type"] in ("http", "websocket"):
             headers = dict(scope.get("headers", []))
+            client = scope.get("client")
+            client_ip = client[0] if client else "127.0.0.1"
+            # First of all, from any address: a page at a name the hub does
+            # not answer to may be another site's, which DNS made this
+            # hub's to the browser (_HostNames).
+            if self.host_names is not None:
+                wrong = await self.host_names.misaddressed(headers)
+                if wrong:
+                    self._refusals.note(scope, client_ip, f"it was sent to a name "
+                                        f"this hub does not answer to ({wrong})",
+                                        kind="a misaddressed")
+                    await self._reject_unknown_host(scope, receive, send, wrong)
+                    return
             cookies = headers.get(b"cookie", b"")
             if scope["type"] == "http" and _cookie_values(cookies, _OLD_AUTH_COOKIE):
                 # From the LAN too: wherever it goes, it goes in every request.
@@ -4112,8 +4309,6 @@ class _ExternalAuthMiddleware:
             proof = self._proof_for(scope, headers)
             if proof:
                 send = _with_header(send, *proof)
-            client = scope.get("client")
-            client_ip = client[0] if client else "127.0.0.1"
             proxy = _forwarding_header(scope)
             # Another site's page is refused whoever runs it, before any
             # credential is looked at: a LAN's or this machine's browser
@@ -4448,6 +4643,37 @@ class _ExternalAuthMiddleware:
                             "must pass on Host")})
 
     @staticmethod
+    async def _reject_unknown_host(scope: dict, receive: Any, send: Any,
+                                   what: str) -> None:
+        """Refuse a request or socket sent to a name the hub does not answer
+        to (_HostNames), *what* being the header that names it, and say how
+        to let the name in -- to the hub's own page behind a proxy, say.
+        To a rebound page of another site's, which can read the refusal, it
+        says nothing of the names the hub does answer to.  A socket is
+        accepted and closed with WS_CLOSE_UNKNOWN_HOST, as other refusals
+        are; nothing is sent in between."""
+        if scope["type"] == "http":
+            body = (f"Refused: this hub was asked for by a name it does not answer "
+                    f"to ({what}). A web page at a name like that could be another "
+                    "site's, which its DNS made point here (DNS rebinding). If it "
+                    "is your own name for the hub -- a reverse proxy's, a "
+                    "dynamic-DNS name -- start the hub with --allowed-host <name> "
+                    "(or ORCH2_ALLOWED_HOSTS=<name>).").encode("utf-8")
+            # 403, not 421 (Misdirected Request): a browser may retry a 421
+            # on another connection rather than show what it says.
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [[b"content-type", b"text/plain; charset=utf-8"],
+                                    [b"content-length", str(len(body)).encode()]]})
+            await send({"type": "http.response.body", "body": body})
+        else:
+            await receive()  # websocket.connect
+            await send({"type": "websocket.accept"})
+            await send({"type": "websocket.close", "code": WS_CLOSE_UNKNOWN_HOST,
+                        "reason": _ws_close_reason(
+                            f"Refused: not a name of this hub's ({what}); "
+                            "--allowed-host adds one")})
+
+    @staticmethod
     async def _reject(scope: dict, receive: Any, send: Any, message: str,
                       *, challenge: bool = True, status: int = 401,
                       retry_after: float | None = None,
@@ -4538,6 +4764,7 @@ def build_app() -> Any:
         # listener on its port that does not prove it holds it too, and a
         # hub that trusts no address lets them in by it.
         local_token=_local_token(),
+        host_names=_HostNames(getattr(config, "allowed_hosts", ())),
         disabled_message=(
             ("External access is enabled but NO PASSWORD is set, so every "
              "non-LAN connection is refused.\n\n" + EXTERNAL_HOWTO)
@@ -4998,6 +5225,17 @@ def _external_auth_report(policy: ExternalAuthPolicy,
                       + ": every browser is refused, this machine's too, as none "
                       "can give a password. Give one: --external-access on "
                       "--external-password-file \"<file>\""))
+    extra = tuple(getattr(cfg, "allowed_hosts", ()) or ())
+    lines.append((logging.INFO,
+                  "Host names: a request is let in sent to localhost, an IP "
+                  "address, this machine's own names (looked up when first "
+                  "asked for: its host name, with .local, its full name and its "
+                  "Tailscale name)"
+                  + (f", or {', '.join(extra)} (--allowed-host)" if extra else "")
+                  + "; one sent to any other name is refused (DNS rebinding). "
+                  "--allowed-host NAME lets in another"))
+    if getattr(cfg, "allowed_hosts_problem", None):
+        lines.append((logging.WARNING, cfg.allowed_hosts_problem))
     allow = _forwarders_trusted_blindly()
     if allow:
         lines.append((logging.WARNING,

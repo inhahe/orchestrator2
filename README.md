@@ -271,12 +271,26 @@ browser's `Sec-Fetch-Site` header, or an `Origin` that isn't the hub's own
 address), and won't be shown inside another site's page. A link from another
 site — a chat message, another app — still opens the hub's page, but if its
 address asks the page to open or switch a session (`?new=`, `?open=`, `?cwd=`,
-`?resume=`), the hub drops that and opens the session list instead. Two gaps
-remain, listed in `known-issues.md`: browsers say where a page came from
+`?resume=`), the hub drops that and opens the session list instead. One gap
+remains, listed in `known-issues.md`: browsers say where a page came from
 only to `localhost` and HTTPS addresses, so over plain HTTP to a LAN or
 tailnet address such a link (or an image on a web page) can still open or
-switch a session; and the hub can't yet tell a site that has made its own
-name point at your machine (*DNS rebinding*).
+switch a session.
+
+**Names the hub answers to.** A web site can make a name of its own point at
+your machine (*DNS rebinding*), and its page then talks to the hub as though
+it were the hub's own. So the hub answers only requests sent to a name it
+knows is its own: `localhost`, any IP address, this machine's name (with
+`.local`, and its full name, with your network's suffix: `mypc.lan`, say),
+and its Tailscale name (`mypc.<tailnet>.ts.net`, and `mypc`), which it asks
+the `tailscale` command for when Tailscale is installed. A page or connection
+sent to any other name is refused, with a message saying how to allow it. If
+you reach the hub by another name -- a reverse proxy's domain, a dynamic-DNS
+name, a name your router gives the PC that isn't its full name -- add it with
+`--allowed-host NAME` (once per name) or `ORCH2_ALLOWED_HOSTS=name1,name2`.
+A name the machine takes later (Tailscale started after the hub, a laptop on
+another network) is let in within half a minute of its first use. The port
+doesn't matter: `ssh -L 9001:localhost:8420` reaches it as `localhost:9001`.
 
 **External access is off by default, and there is no built-in password.** To
 reach the hub from outside the LAN you must set *both* the switch and a
@@ -802,6 +816,7 @@ The status bar grows a `cli` field once memory approaches the threshold.
 | `--external-password PW` | -- | The password itself. A command line can be read by every program on the machine: prefer the file. Env: `ORCH2_EXTERNAL_PASSWORD` |
 | `--trust-tailscale` / `--no-trust-tailscale` | off | Let a connection from a Tailscale address to this machine's own Tailscale address in without a password, as from the LAN (see [Reaching the hub from your phone with Tailscale](#reaching-the-hub-from-your-phone-with-tailscale)). Env: `ORCH2_TRUST_TAILSCALE` |
 | `--lan-trust on\|loopback\|off` | on | Which addresses connect without the password: the LAN's and this machine's, this machine's alone, or none. For a proxy, tunnel or subnet router that doesn't say whom it passes on (see *Proxies, tunnels and `--lan-trust`* under [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan)). A request a proxy passed on, saying so, needs the password whatever this says. Env: `ORCH2_LAN_TRUST`; a value it doesn't know is taken as `off`, with a warning |
+| `--allowed-host NAME` | -- | A name a browser may reach the hub by besides the ones it knows itself (`localhost`, any IP address, this machine's name, its `.local` and full names, its Tailscale name): a reverse proxy's domain, a dynamic-DNS name, a name your router gives the PC. Repeat it for each. A request sent to any other name is refused (see *Names the hub answers to* under [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan)). Env: `ORCH2_ALLOWED_HOSTS`, names separated by commas or spaces |
 | `--session-idle-timeout SECS` | 300 | Seconds a session with zero viewers lingers before teardown (`0` disables) |
 | `--mobile-idle-timeout SECONDS` | `0` | Idle teardown when the last viewer was put to sleep by its browser: a phone or tablet, or a tab whose connection ended without it saying it was leaving (Chrome freezing or discarding it, the computer sleeping, the network dropping). `0` = never — a sleeping viewer is not one who left |
 | `--config-dir PATH` | -- | Override `CLAUDE_CONFIG_DIR` (session/credential storage). Use to run under a different Claude account. Give the full path, or one starting with `~`. A relative path, here or in `CLAUDE_CONFIG_DIR` when this is not given, stops the launch: inside a project, `.claude` is the project's settings folder, which would quietly become a new, empty account |

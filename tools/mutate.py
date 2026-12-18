@@ -45,6 +45,10 @@ Targets:
   crosssite- server.py x test_cross_site.py
    server    another site's page is refused, from any address, with any
              credential; a link from it opens the page, not a session
+  hostnames- server.py, config.py x test_host_names.py; app.js x
+   server/   test_external_auth.py
+   config/   a request sent to a name the hub does not answer to is
+   app       refused (DNS rebinding); --allowed-host adds a name
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -13578,8 +13582,10 @@ CROSSSITE_SERVER_MUTATIONS = [
      "        want = (o.hostname, o.port or default)\n",
      "        want = (o.hostname, o.port)\n"),
     ("a proxy's X-Forwarded-Host is not asked",
-     '        for header in (b"host", b"x-forwarded-host"):\n',
-     '        for header in (b"host",):\n'),
+     '        for header in (b"host", b"x-forwarded-host"):\n'
+     '            given = headers.get(header, b"").split(b",")[0].strip()\n',
+     '        for header in (b"host",):\n'
+     '            given = headers.get(header, b"").split(b",")[0].strip()\n'),
     ("a link from anywhere may have the page open a session",
      "            dropped = _link_actions_dropped(scope, headers)\n",
      "            dropped = None\n"),
@@ -13644,6 +13650,137 @@ CROSSSITE_SERVER_MUTATIONS = [
      '                self._refusals.note(scope, client_ip, f"another site\'s page "\n'
      '                                    f"made it ({cross})", kind="a cross-site")\n',
      ""),
+]
+
+# A request or socket sent to a name the hub does not answer to is refused:
+# another site's page that DNS made the hub's (rebinding).
+# tests/test_host_names.py.
+HOSTNAMES_SERVER_MUTATIONS = [
+    ("a request sent to any name is let in (the hole)",
+     "                if wrong:\n",
+     "                if False:\n"),
+    ("the hub asks no request its name",
+     '        host_names=_HostNames(getattr(config, "allowed_hosts", ())),\n',
+     "        host_names=None,\n"),
+    ("the names the user allows are not let in",
+     '        host_names=_HostNames(getattr(config, "allowed_hosts", ())),\n',
+     "        host_names=_HostNames(),\n"),
+    ("a proxy's X-Forwarded-Host is not asked",
+     '        for header in (b"host", b"x-forwarded-host"):\n'
+     '            raw = headers.get(header, b"").split(b",")[0].strip()\n',
+     '        for header in (b"host",):\n'
+     '            raw = headers.get(header, b"").split(b",")[0].strip()\n'),
+    ("an IP address is refused",
+     '        return (name == "localhost" or _parse_ip(name) is not None\n',
+     '        return (name == "localhost"\n'),
+    ("localhost is refused",
+     '        return (name == "localhost" or _parse_ip(name) is not None\n',
+     "        return (_parse_ip(name) is not None\n"),
+    ("every tailnet's name is let in by its pattern",
+     '        return (name == "localhost" or _parse_ip(name) is not None\n',
+     '        return (name == "localhost" or name.endswith(".ts.net")\n'
+     "                or _parse_ip(name) is not None\n"),
+    ("this machine's names are never looked up",
+     "            self._start_lookup()\n",
+     ""),
+    ("every unknown name looks them up again",
+     "            if time.monotonic() - self._looked_at < _HOST_NAMES_RESCAN:\n"
+     "                return False\n",
+     ""),
+    ("they are looked up once, and never again",
+     "        self._looked_at = time.monotonic()\n"
+     "        lookup = asyncio.ensure_future(asyncio.to_thread(_machine_host_names))\n",
+     "        self._looked_at = math.inf\n"
+     "        lookup = asyncio.ensure_future(asyncio.to_thread(_machine_host_names))\n"),
+    ("a request waits on a slow lookup for as long as it takes",
+     "            await asyncio.wait_for(asyncio.shield(self._lookup), _HOST_LOOKUP_WAIT)\n",
+     "            await asyncio.shield(self._lookup)\n"),
+    ("what a lookup finds is not kept",
+     "            self._found = found\n",
+     ""),
+    ("a lookup once done is never done again",
+     "            self._lookup = None\n"
+     "            if fut.cancelled() or fut.exception() is not None:\n",
+     "            if fut.cancelled() or fut.exception() is not None:\n"),
+    ("the host name's .local is not the machine's",
+     '            names |= {host, f"{host}.local"}\n',
+     "            names |= {host}\n"),
+    ("the full name is not the machine's",
+     '        if "." in full:\n            names.add(full)\n',
+     ""),
+    ("the Tailscale names are not the machine's",
+     "    names |= _tailscale_names()\n",
+     ""),
+    ("the short MagicDNS name is not the machine's",
+     '    return {full, full.split(".")[0]} if full else set()\n',
+     "    return {full} if full else set()\n"),
+    ("a Host's name is compared in the case it came in",
+     '    return host.rstrip(".").lower() or None\n',
+     '    return host.rstrip(".") or None\n'),
+    ("a Host's trailing dot makes it another name",
+     '    return host.rstrip(".").lower() or None\n',
+     "    return host.lower() or None\n"),
+    ("a misaddressed socket is closed unexplained, before it is accepted",
+     '            await send({"type": "websocket.accept"})\n'
+     '            await send({"type": "websocket.close", "code": WS_CLOSE_UNKNOWN_HOST,\n',
+     '            await send({"type": "websocket.close", "code": WS_CLOSE_UNKNOWN_HOST,\n'),
+    ("a misaddressed request is not logged",
+     "                    self._refusals.note(scope, client_ip, f\"it was sent to a name \"\n"
+     "                                        f\"this hub does not answer to ({wrong})\",\n"
+     "                                        kind=\"a misaddressed\")\n",
+     ""),
+    ("the next hub is not handed the names",
+     '        env[ALLOWED_HOSTS_ENV] = ",".join(hosts)\n',
+     "        pass\n"),
+    ("the next hub inherits stale names",
+     "    else:\n        env.pop(ALLOWED_HOSTS_ENV, None)\n",
+     ""),
+    ("what the variable left out is not said at startup",
+     '    if getattr(cfg, "allowed_hosts_problem", None):\n',
+     "    if False:\n"),
+]
+
+HOSTNAMES_CONFIG_MUTATIONS = [
+    ("the variable is left for everything the hub starts",
+     "    env = os.environ.pop(ALLOWED_HOSTS_ENV, None)\n",
+     "    env = os.environ.get(ALLOWED_HOSTS_ENV)\n"),
+    ("the variable outranks the flags",
+     "    if flags is not None:\n        return tuple(dict.fromkeys(flags)), None\n",
+     ""),
+    ("what the variable holds that names no host is not said",
+     "    problem = (f\"{ALLOWED_HOSTS_ENV} holds what names no host, left out: \"\n"
+     "               + \", \".join(repr(b) for b in bad)) if bad else None\n",
+     "    problem = None\n"),
+    ("an international name is not made ASCII",
+     '            host = host.encode("idna").decode("ascii")\n',
+     "            pass\n"),
+    ("a name with a path is taken",
+     '    if not host or parts.username is not None or parts.path not in ("", "/"):\n',
+     "    if not host or parts.username is not None:\n"),
+    ("a name with a user is taken",
+     '    if not host or parts.username is not None or parts.path not in ("", "/"):\n',
+     '    if not host or parts.path not in ("", "/"):\n'),
+    ("a trailing dot is kept",
+     '    host = host.rstrip(".")\n',
+     ""),
+    ("a pattern is taken for a name",
+     '    return host if re.fullmatch(r"[a-z0-9._:-]+", host) else None\n',
+     "    return host\n"),
+    ("the flag's names are not checked",
+     "        type=_allowed_host_arg,\n",
+     ""),
+    ("the names never reach the Config",
+     "        allowed_hosts=allowed_hosts,\n",
+     ""),
+    ("what the variable left out never reaches the Config",
+     "        allowed_hosts_problem=allowed_hosts_problem,\n",
+     ""),
+]
+
+HOSTNAMES_APP_MUTATIONS = [
+    ("the page does not know the refusal of a misaddressed socket",
+     "    4421: { label: 'not a name of the hub',\n",
+     "    4499: { label: 'not a name of the hub',\n"),
 ]
 
 # The suite's failed launches write where it says, never over the record a
@@ -15390,6 +15527,12 @@ TARGETS = {
                       PROXY_SESSION_MUTATIONS, "pytest"),
     "crosssite-server": ("server.py", "tests/test_cross_site.py",
                          CROSSSITE_SERVER_MUTATIONS, "pytest"),
+    "hostnames-server": ("server.py", "tests/test_host_names.py",
+                         HOSTNAMES_SERVER_MUTATIONS, "pytest"),
+    "hostnames-config": ("config.py", "tests/test_host_names.py",
+                         HOSTNAMES_CONFIG_MUTATIONS, "pytest"),
+    "hostnames-app": ("static/app.js", "tests/test_external_auth.py",
+                      HOSTNAMES_APP_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

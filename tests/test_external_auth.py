@@ -469,12 +469,13 @@ def test_the_page_knows_every_refusal_code():
     entries = dict(re.findall(r"(\d+): \{ label: '([^']*)'", block))
     assert {int(code) for code in entries} == {
         server.WS_CLOSE_SIGN_IN, server.WS_CLOSE_DISABLED, server.WS_CLOSE_LOCKED_OUT,
-        server.WS_CLOSE_CROSS_SITE}
+        server.WS_CLOSE_CROSS_SITE, server.WS_CLOSE_UNKNOWN_HOST}
     # And each code means what the hub means by it.
     assert entries[str(server.WS_CLOSE_SIGN_IN)] == "sign-in needed"
     assert entries[str(server.WS_CLOSE_DISABLED)] == "outside access off"
     assert entries[str(server.WS_CLOSE_LOCKED_OUT)] == "locked out"
     assert entries[str(server.WS_CLOSE_CROSS_SITE)] == "refused as another site"
+    assert entries[str(server.WS_CLOSE_UNKNOWN_HOST)] == "not a name of the hub"
 
 
 def _ws_untouched(sent):
