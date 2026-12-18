@@ -5078,7 +5078,8 @@ def _launch_proof(key: bytes, nonce: str, host: str, port: int) -> str:
 #: only when the hub holds ``[::1]:<port>`` itself, where a browser opening
 #: ``localhost`` goes first (_bind_loopback_v6) -- else ``127.0.0.1``, which
 #: the hub always serves: another program may hold ``[::1]``, or take it, the
-#: hub having found no IPv6 it could bind.  Set by main before the hub serves, and said to
+#: hub having found no IPv6 it could bind.  Set with the sockets the hub is
+#: to serve (_the_ports_sockets), and said to
 #: every launch that opens a browser at it: one that joins it (its
 #: ``/api/whoami``) and the ``--detach`` launch that started it
 #: (BROWSER_HOST_HEADER, beside its launch proof).
@@ -11055,7 +11056,7 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
     it (a restart's old hub, letting go).  None where IPv6 is not to be
     had, or when another program holds it, which is said as a SECURITY
     warning: the hub then opens the browser at ``127.0.0.1`` instead, and
-    says to (main, _browser_host)."""
+    says to (_the_ports_sockets, _browser_host)."""
     import errno
     if not _socket.has_ipv6:
         return None
@@ -11090,6 +11091,23 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
                         "http://127.0.0.1:%d/ instead, or stop that program and "
                         "restart the hub.", port, port, port)
             return None
+
+
+def _the_ports_sockets(port: int, wait_secs: float = 0.0, *,
+                       four: _socket.socket | None = None,
+                       six: _socket.socket | None = None) -> list[_socket.socket]:
+    """The listening sockets a hub serves on *port*: IPv4's -- *four*, else
+    bound (_bind_port, which raises PortUnavailable) -- and ``[::1]``'s
+    beside it -- *six*, else bound where it can be (_bind_loopback_v6) --
+    each bind trying again up to *wait_secs* while the port is held.  Sets
+    _browser_host to match: ``localhost`` only with ``[::1]``'s."""
+    global _browser_host
+    if four is None:
+        four, _port = _bind_port("0.0.0.0", port, wait_secs)
+    if six is None:
+        six = _bind_loopback_v6(port, wait_secs)
+    _browser_host = "localhost" if six is not None else "127.0.0.1"
+    return [four] + ([six] if six is not None else [])
 
 
 # --- A hub's port is handed over, never let go ---------------------------------
@@ -11556,14 +11574,10 @@ class _TakeOver:
         [::1]'s is bound now where the old hub held none: nobody's to hand
         over.  Raises OSError for sockets handed that are not the port's:
         main stops this hub saying so, which calls the restart off."""
-        global _browser_host
         if self.handed.get("sockets"):
             four, six = _take_handed_sockets(self.handed, self.port, now=False)
-            if six is None:
-                six = _bind_loopback_v6(self.port)
-            self.sockets[:] = [four] + ([six] if six is not None else [])
+            self.sockets[:] = _the_ports_sockets(self.port, four=four, six=six)
             self.bind = False
-            _browser_host = "localhost" if six is not None else "127.0.0.1"
         return self.sockets
 
     def take(self) -> None:
@@ -11573,7 +11587,7 @@ class _TakeOver:
         Blocking: the lifespan runs it in a thread.  Raises what keeps it
         from the port, having told the old hub, which then calls the
         restart off."""
-        global _listening, _browser_host
+        global _listening
         try:
             self.control.send(ready="bind" if self.bind else "handed")
             said = self.control.receive(_TAKEOVER_GO_WAIT)
@@ -11592,10 +11606,7 @@ class _TakeOver:
             raise OSError(f"the old hub said {said!r}, not go")
         try:
             if self.bind:
-                four, _port = _bind_port("0.0.0.0", self.port, wait_secs=5.0)
-                six = _bind_loopback_v6(self.port, wait_secs=5.0)
-                self.sockets[:] = [four] + ([six] if six is not None else [])
-                _browser_host = "localhost" if six is not None else "127.0.0.1"
+                self.sockets[:] = _the_ports_sockets(self.port, 5.0)
             else:
                 _free_of_completion_ports(self.sockets, wait_secs=3.0)
         except PortUnavailable:
@@ -11797,16 +11808,13 @@ async def _accept_again(stopped: _Stopped, port: int) -> str | None:
     the replacement's completion port (Windows), or, the port let go, on the
     port bound again -- which another program may have taken in between.
     None once it accepts; else why it cannot."""
-    global _listening, _browser_host
+    global _listening
     socks = list(stopped.kept)
     try:
         if socks:
             await asyncio.to_thread(_free_of_completion_ports, socks, 3.0)
         else:
-            four, _port = await asyncio.to_thread(_bind_port, "0.0.0.0", port, 5.0)
-            six = await asyncio.to_thread(_bind_loopback_v6, port, 5.0)
-            socks = [four] + ([six] if six is not None else [])
-            _browser_host = "localhost" if six is not None else "127.0.0.1"
+            socks = await asyncio.to_thread(_the_ports_sockets, port, 5.0)
         loop = asyncio.get_running_loop()
         for sock in socks:
             server = await loop.create_server(stopped.factory, sock=sock,
@@ -12427,7 +12435,7 @@ class _Tee:
 
 def main() -> None:
     """Launch the server."""
-    global config, _launch_key, _browser_host, _takeover
+    global config, _launch_key, _takeover
 
     # A --detach launch's key, which this child proves it holds to it
     # (_launch_proof) -- or a restart's, which its replacement proves it
@@ -12867,11 +12875,8 @@ def main() -> None:
     # every one that opens a browser at it (_browser_host).  Before the
     # splash, which says it too.  A restart's old hub handed it over, if it
     # had it.
-    sock6 = (handed[1] if handed and handed[1] is not None else
-             _bind_loopback_v6(actual_port,
-                               wait_secs=20.0 if config.wait_port else 0.0))
-    more_socks = (sock6,) if sock6 is not None else ()
-    _browser_host = "localhost" if sock6 is not None else "127.0.0.1"
+    more_socks = tuple(_the_ports_sockets(actual_port, 20.0 if config.wait_port else 0.0,
+                                          four=sock, six=handed[1] if handed else None)[1:])
     url = f"http://{_browser_host}:{actual_port}"
     msg = f"orchestrator2 starting on {url}"
     if config.config_dir:
