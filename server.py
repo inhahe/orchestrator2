@@ -40,6 +40,7 @@ import logging.handlers
 import math
 import os
 import re
+import secrets
 import socket as _socket
 import stat
 import sys
@@ -160,6 +161,7 @@ from session import (
     save_session_settings_soon,
     sessions_anywhere,
     sessions_titled,
+    signin_key_path,
     tool_input_text,
     tool_result_image,
     tool_result_text,
@@ -3455,7 +3457,19 @@ def _tailnet_view_now() -> _TailnetView:
     return view
 
 
-_AUTH_COOKIE = "orch2_auth"
+#: The sign-in cookie's name, to which a hub adds its port
+#: (_ExternalAuthMiddleware.cookie_name).
+_SIGNIN_COOKIE = "orch2_signin"
+#: The cookie hubs set until 2026-12-17, a plain SHA-256 of the password that
+#: may have crossed the network unencrypted: it opens nothing, and a browser
+#: that still sends it is told to drop it.
+_OLD_AUTH_COOKIE = "orch2_auth"
+#: How long a browser keeps the sign-in cookie, in seconds: the most it keeps
+#: any (400 days, Chrome's cap).  Renewed whenever it is used, so it lasts
+#: until the password or the key changes.
+_SIGNIN_MAX_AGE = 400 * 86400
+#: The length of a sign-in key, in bytes.
+_SECRET_BYTES = 32
 
 #: Close codes a refused outside socket is closed with, so the page can tell a
 #: refusal from a network fault and say what would help (``HUB_REFUSALS`` in
@@ -3477,6 +3491,154 @@ def _secret_matches(given: str, secret: bytes) -> bool:
     only fail to match, never fail.
     """
     return hmac.compare_digest(given.encode("utf-8", "surrogatepass"), secret)
+
+
+def _read_secret(path: Path) -> bytes | None:
+    """The secret kept in the file *path*: ``_SECRET_BYTES`` bytes, written
+    as hex digits.  None when there is none there: no file, or one that is
+    not a regular file or holds anything else.  Raises OSError when the
+    file cannot be read."""
+    try:
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            return None
+    except FileNotFoundError:
+        return None
+    with open(path, "rb") as f:
+        data = f.read(4 * _SECRET_BYTES)
+    try:
+        secret = bytes.fromhex(data.decode("ascii").strip())
+    except ValueError:              # UnicodeDecodeError among them
+        return None
+    return secret if len(secret) == _SECRET_BYTES else None
+
+
+def _write_secret(path: Path, secret: bytes, *, replace: bool) -> bool:
+    """Keep *secret* in the file *path*, as hex digits, for its owner alone:
+    mode 0600 on POSIX; on Windows the file is in the user's profile, which
+    other users cannot read.  Atomic: a reader finds the old file or the new
+    one, never half of one.  With *replace* false only if there is none:
+    False when another process made one first.  Raises OSError."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                 | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(secret.hex().encode("ascii") + b"\n")
+        if replace:
+            os.replace(tmp, path)
+            return True
+        try:
+            os.link(tmp, path)      # fails, rather than replaces, if it is there
+        except FileExistsError:
+            return False
+        return True
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
+def _secret_in(path: Path, what: str) -> bytes:
+    """The secret kept in *path*, *what* it is said to be in the log; made
+    there now, of ``_SECRET_BYTES`` random bytes, if there is none, or if
+    what is there is not one.  When the file can be neither read nor
+    written, a secret for this run alone, and the log says so.  The secret
+    itself is never logged."""
+    try:
+        for _ in range(3):
+            found = _read_secret(path)
+            if found is not None:
+                _keep_to_owner(path, what)
+                return found
+            there = os.path.lexists(path)
+            fresh = secrets.token_bytes(_SECRET_BYTES)
+            if _write_secret(path, fresh, replace=there):
+                if there:
+                    log.warning("%s: %s held none; made a new one there, so "
+                                "every browser signed in signs in again",
+                                what, path)
+                return fresh
+            # Another hub made one between the look and the write: take it.
+        raise OSError("another process keeps replacing it")
+    except OSError as exc:
+        log.warning("%s: could not keep it in %s (%s); this run uses one of its "
+                    "own, so whoever signs in signs in again after a restart",
+                    what, path, exc)
+        return secrets.token_bytes(_SECRET_BYTES)
+
+
+def _keep_to_owner(path: Path, what: str) -> None:
+    """Make the secret's file *path* its owner's alone, if other users may
+    read or change it (POSIX; on Windows the mode bits say nothing of who
+    may)."""
+    if os.name != "posix":
+        return
+    try:
+        mode = os.stat(path).st_mode
+    except OSError:
+        return                      # gone since it was read: nothing to keep
+    if not mode & 0o077:
+        return
+    try:
+        os.chmod(path, 0o600)
+    except OSError as exc:
+        log.warning("%s: %s can be read or changed by other users (%s), and "
+                    "could not be made yours alone (%s)",
+                    what, path, stat.filemode(mode), exc)
+        return
+    log.warning("%s: %s could be read or changed by other users (%s); made it "
+                "yours alone", what, path, stat.filemode(mode))
+
+
+def _signin_key() -> bytes:
+    """The key this hub signs browsers in under (the sign-in cookie's), the
+    one its account keeps (session.signin_key_path), made there on first
+    need.  So a restart, a ``--detach`` child and a ⟳ Restart's
+    replacement, which are handed the account, sign browsers in under the
+    same key, and nobody signs in again; a hub of another account has its
+    own."""
+    return _secret_in(signin_key_path(), "the sign-in key")
+
+
+def _has_cookie(cookie_header: bytes, name: str) -> bool:
+    """Whether the ``Cookie`` header *cookie_header* carries a cookie *name*."""
+    return any(part.strip().partition(b"=")[0] == name.encode("ascii")
+               for part in cookie_header.split(b";"))
+
+
+def _with_set_cookie(send: Any, cookie: bytes) -> Any:
+    """*send*, wrapped to add ``Set-Cookie: <cookie>`` to the HTTP
+    response's headers."""
+    async def wrapped(message: dict) -> None:
+        if message.get("type") == "http.response.start":
+            message = dict(message)
+            message["headers"] = list(message.get("headers", [])) + [
+                (b"set-cookie", cookie)]
+        await send(message)
+
+    return wrapped
+
+
+def _came_over_https(scope: dict, headers: dict) -> bool:
+    """Whether the browser reached the hub over HTTPS: its scheme, which
+    uvicorn takes from ``X-Forwarded-Proto`` when the proxy is one it
+    trusts (``FORWARDED_ALLOW_IPS``), or what a proxy says in that header or
+    in ``Forwarded``, the first entry, the browser's own.
+
+    A proxy is taken at its word, whoever it is: a request that says HTTPS
+    when its browser used plain HTTP gets a ``Secure`` cookie, which that
+    browser does not keep, so it costs no one but whoever sent it."""
+    if scope.get("scheme") in ("https", "wss"):
+        return True
+    proto = headers.get(b"x-forwarded-proto", b"").split(b",")[0].strip()
+    if proto.lower() in (b"https", b"wss"):
+        return True
+    first = headers.get(b"forwarded", b"").split(b",")[0]
+    for pair in first.split(b";"):
+        key, _, value = pair.strip().partition(b"=")
+        if key.strip().lower() == b"proto" and value.strip(b' "').lower() == b"https":
+            return True
+    return False
 
 
 def _ws_close_reason(text: str) -> str:
@@ -3577,16 +3739,23 @@ class _ExternalAuthMiddleware:
     * External + wrong / missing credentials → 401.
     * ``password is None`` → block ALL external access (no password set).
 
-    A successful external HTTP auth also sets a session cookie holding a token
-    derived from the password.  This is what makes the WebSocket work from
-    outside the LAN: browsers cache HTTP Basic-Auth credentials but do **not**
-    replay the ``Authorization`` header on a ``new WebSocket()`` upgrade
-    (iOS Safari never does), so a password-protected hub would authenticate the
-    page yet silently reject its socket, leaving the app stuck
-    "reconnecting" — which looks exactly like a rejected password.  Cookies, by
-    contrast, *are* sent on same-origin WS upgrades, so once the page load sets
-    the cookie the socket authenticates automatically.  A token (not the raw
-    password) is stored so the secret never lands in a cookie jar or log.
+    A successful external HTTP auth also sets a sign-in cookie.  This is what
+    makes the WebSocket work from outside the LAN: browsers cache HTTP
+    Basic-Auth credentials but do **not** replay the ``Authorization`` header
+    on a ``new WebSocket()`` upgrade (iOS Safari never does), so a
+    password-protected hub would authenticate the page yet silently reject its
+    socket, leaving the app stuck "reconnecting" — which looks exactly like a
+    rejected password.  Cookies, by contrast, *are* sent on same-origin WS
+    upgrades, so once the page load sets the cookie the socket authenticates
+    automatically.  It also keeps the browser signed in, across restarts of
+    the hub and of the browser, until the password or the key changes.
+
+    **The cookie is an HMAC**, under *signin_key* (the account's, kept in a
+    file: _signin_key), of the password's hash.  Whoever copies it learns
+    nothing of the password, and a new password or a new key
+    (``/sign-out-all``) signs every browser out.  Its name carries the hub's
+    port: browsers keep cookies by host, so two hubs reached at one host
+    would otherwise overwrite each other's.
 
     **Brute-force throttle.**  Wrong-password attempts are counted *globally*
     (one shared counter, NOT per source IP).  Per-IP throttling would be trivial
@@ -3625,7 +3794,10 @@ class _ExternalAuthMiddleware:
 
     def __init__(self, app: Any, *, password: str | None,
                  disabled_message: str | None = None,
-                 trust_tailscale: bool = False) -> None:
+                 trust_tailscale: bool = False,
+                 signin_key: bytes | None = None) -> None:
+        """*signin_key*: the key the sign-in cookie is made under; None, a
+        key of this middleware's own (a test's), which no other has."""
         self.app = app
         self.password = password
         # A connection between two Tailscale addresses counts as the LAN's.
@@ -3645,13 +3817,7 @@ class _ExternalAuthMiddleware:
         except UnicodeEncodeError as exc:
             raise ValueError("the external-access password is not valid "
                              "text: it cannot be encoded as UTF-8") from exc
-        # Deterministic token derived from the password: lets the cookie
-        # authenticate without carrying the literal secret.
-        self.token = (
-            hashlib.sha256(b"orch2-auth:" + self._password_bytes).hexdigest()
-            if self._password_bytes is not None else None
-        )
-        self._token_bytes = self.token.encode("ascii") if self.token else None
+        self.replace_signin_key(signin_key or secrets.token_bytes(_SECRET_BYTES))
         # Global failure tracking (shared across all source IPs — see the
         # brute-force note above).  In-process only; a restart forgives.
         self._level = 0.0           # failures not yet forgotten, draining
@@ -3661,6 +3827,13 @@ class _ExternalAuthMiddleware:
 
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
         if scope["type"] in ("http", "websocket"):
+            headers = dict(scope.get("headers", []))
+            cookies = headers.get(b"cookie", b"")
+            if scope["type"] == "http" and _has_cookie(cookies, _OLD_AUTH_COOKIE):
+                # From the LAN too: wherever it goes, it goes in every request.
+                send = _with_set_cookie(send, (
+                    f"{_OLD_AUTH_COOKIE}=; Max-Age=0; Path=/; HttpOnly; "
+                    "SameSite=Lax").encode())
             client = scope.get("client")
             client_ip = client[0] if client else "127.0.0.1"
             if not (_is_private_ip(client_ip)
@@ -3676,7 +3849,6 @@ class _ExternalAuthMiddleware:
                                        self.disabled_message, challenge=False,
                                        ws_code=WS_CLOSE_DISABLED)
                     return
-                headers = dict(scope.get("headers", []))
                 auth = headers.get(b"authorization", b"").decode("utf-8", "replace")
                 qs = (scope.get("query_string") or b"").decode("utf-8", "replace")
                 pw_param = dict(
@@ -3684,7 +3856,7 @@ class _ExternalAuthMiddleware:
                 ).get("password")
                 if pw_param is not None:
                     pw_param = unquote(pw_param)
-                cookie_ok = self._cookie_ok(headers.get(b"cookie", b""))
+                cookie_ok = self._cookie_ok(cookies, self.cookie_name(scope))
 
                 # An already-authenticated client is let through even mid
                 # lockout.  Its cookie is proof of a *past success*, not a
@@ -3694,8 +3866,11 @@ class _ExternalAuthMiddleware:
                 # their own remote session for up to five minutes.  It leaves
                 # the count and the lockout alone: being no new success, it
                 # must not hand a guesser fresh free attempts every time the
-                # owner's browser makes a request.
+                # owner's browser makes a request.  It is renewed, so a browser
+                # in use never comes to the end of its Max-Age.
                 if cookie_ok:
+                    if scope["type"] == "http":
+                        send = self._send_with_cookie(scope, headers, send)
                     await self.app(scope, receive, send)
                     return
 
@@ -3746,7 +3921,7 @@ class _ExternalAuthMiddleware:
                 # cookie: the follow-up WebSocket upgrade, on which the
                 # browser won't resend Basic credentials, carries it.
                 if scope["type"] == "http":
-                    send = self._send_with_cookie(scope, send)
+                    send = self._send_with_cookie(scope, headers, send)
         await self.app(scope, receive, send)
 
     def _lockout_remaining(self) -> float:
@@ -3807,34 +3982,68 @@ class _ExternalAuthMiddleware:
         parts = decoded.split(":", 1)
         return len(parts) == 2 and _secret_matches(parts[1], self._password_bytes)
 
-    def _cookie_ok(self, cookie_header: bytes) -> bool:
-        """True when the request carries a valid ``orch2_auth`` cookie."""
-        if not cookie_header or self._token_bytes is None:
+    def replace_signin_key(self, key: bytes) -> None:
+        """Make sign-in cookies under *key* from now on: every one made under
+        the key before opens nothing any more."""
+        self._signin_value: str | None = None
+        if self._password_bytes is not None:
+            # The password's hash, not the password: the key is what keeps
+            # the cookie from saying anything of it, and the hash binds the
+            # cookie to it, so a new password signs every browser out.
+            mac = hmac.new(key, b"orch2 sign-in v1\0"
+                           + hashlib.sha256(self._password_bytes).digest(),
+                           hashlib.sha256).digest()
+            self._signin_value = "v1." + base64.urlsafe_b64encode(
+                mac).rstrip(b"=").decode("ascii")
+        self._signin_bytes = (self._signin_value.encode("ascii")
+                              if self._signin_value else None)
+
+    @staticmethod
+    def cookie_name(scope: dict) -> str:
+        """The sign-in cookie's name for the hub *scope* reached: with its
+        port, which tells apart hubs a browser reaches at one host."""
+        server = scope.get("server")
+        port = server[1] if server and len(server) > 1 else None
+        return f"{_SIGNIN_COOKIE}_{port}" if isinstance(port, int) else _SIGNIN_COOKIE
+
+    def signin_cookie(self, scope: dict | None = None) -> str | None:
+        """The sign-in cookie as a browser sends it back to the hub *scope*
+        reached (``name=value``); None without a password."""
+        if self._signin_value is None:
+            return None
+        return f"{self.cookie_name(scope or {})}={self._signin_value}"
+
+    def _cookie_ok(self, cookie_header: bytes, name: str) -> bool:
+        """True when the request carries a valid sign-in cookie, *name*."""
+        if not cookie_header or self._signin_bytes is None:
             return False
         raw = cookie_header.decode("utf-8", "replace")
         for part in raw.split(";"):
-            name, _, value = part.strip().partition("=")
-            if name == _AUTH_COOKIE and _secret_matches(value, self._token_bytes):
+            key, _, value = part.strip().partition("=")
+            if key == name and _secret_matches(value, self._signin_bytes):
                 return True
         return False
 
-    def _send_with_cookie(self, scope: dict, send: Any) -> Any:
-        """Wrap *send* to attach the auth ``Set-Cookie`` to the HTTP response."""
-        secure = "https" in (scope.get("scheme") or "")
+    def _send_with_cookie(self, scope: dict, headers: dict, send: Any) -> Any:
+        """Wrap *send* to attach the sign-in ``Set-Cookie`` to the HTTP
+        response to the request *scope*, which carried *headers*.
+
+        ``SameSite=Lax``: sent when a link elsewhere opens the hub, so a
+        browser signed in is not asked again; never on a request another
+        site's page makes, a socket or a POST, which is how anything is
+        changed.  ``Strict`` would protect little more -- a browser sends the
+        Basic credentials it remembers whatever site starts a navigation --
+        and would ask for the password whenever another app opens the hub's
+        address.
+        ``Secure`` when the browser came over HTTPS (_came_over_https): over
+        plain HTTP a browser would not keep it at all.
+        """
         cookie = (
-            f"{_AUTH_COOKIE}={self.token}; Path=/; HttpOnly; SameSite=Strict"
-            + ("; Secure" if secure else "")
+            f"{self.cookie_name(scope)}={self._signin_value}; "
+            f"Max-Age={_SIGNIN_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax"
+            + ("; Secure" if _came_over_https(scope, headers) else "")
         ).encode()
-
-        async def wrapped(message: dict) -> None:
-            if message.get("type") == "http.response.start":
-                message = dict(message)
-                message["headers"] = list(message.get("headers", [])) + [
-                    (b"set-cookie", cookie)
-                ]
-            await send(message)
-
-        return wrapped
+        return _with_set_cookie(send, cookie)
 
     @staticmethod
     async def _reject(scope: dict, receive: Any, send: Any, message: str,
@@ -3913,16 +4122,51 @@ def build_app() -> Any:
         _ext.enabled, _ext.warn, _ext.trust_tailscale)
     for level, line in _external_auth_report(_ext, config):
         log.log(level, "%s", line)
-    app = _ExternalAuthMiddleware(
+    global _auth_middleware
+    app = _auth_middleware = _ExternalAuthMiddleware(
         app, password=_ext.password, trust_tailscale=_ext.trust_tailscale,
+        # Only a hub that takes a password signs browsers in, and makes the
+        # account's key if it has none yet.
+        signin_key=_signin_key() if _ext.password is not None else None,
         disabled_message=(
             ("External access is enabled but NO PASSWORD is set, so every "
              "non-LAN connection is refused.\n\n" + EXTERNAL_HOWTO)
             if _ext.warn else
             ("External access is disabled on this server.\n\n"
              + EXTERNAL_HOWTO)))
+    commands.sign_everyone_out = _sign_everyone_out
 
     return app
+
+
+#: The middleware this hub serves through (build_app); None until it serves.
+_auth_middleware: _ExternalAuthMiddleware | None = None
+
+
+def _sign_everyone_out() -> str:
+    """``/sign-out-all``: replace the sign-in key, in its file and in this
+    hub, so every browser signed in with the password signs in again.  What
+    to tell the user."""
+    mw = _auth_middleware
+    if mw is None or mw.password is None:
+        return ("No browser is signed in to this hub with a password: external "
+                "access is off, so none is asked for.")
+    key = secrets.token_bytes(_SECRET_BYTES)
+    mw.replace_signin_key(key)
+    path = signin_key_path()
+    try:
+        _write_secret(path, key, replace=True)
+    except OSError as exc:
+        log.warning("/sign-out-all: could not keep the new sign-in key in %s "
+                    "(%s)", path, exc)
+        return ("Signed every browser out of this hub until it restarts: the new "
+                f"key could not be kept in {path} ({exc}), and the old one there "
+                "signs them back in at the next start. Delete that file, or fix "
+                "what keeps it from being written, and run /sign-out-all again.")
+    log.info("/sign-out-all: a new sign-in key; every browser signs in again")
+    return ("Signed every browser out of this hub: each signs in again with the "
+            "password. Another hub of this account keeps taking the old sign-in "
+            "until it restarts.")
 
 
 #: How to turn external access on, quoted verbatim wherever we have to explain

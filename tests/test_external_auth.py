@@ -5,7 +5,8 @@ tests drive the ASGI middleware directly (no real HTTP stack) to verify:
 
 * LAN/loopback clients bypass auth entirely.
 * A public IP with the right password (Basic header / ``?password=`` / cookie)
-  passes through and gets an ``orch2_auth`` cookie planted.
+  passes through and gets a sign-in cookie planted (what the cookie is:
+  test_signin_cookie.py).
 * A public IP with the wrong password is refused, and after ``_FREE_ATTEMPTS``
   failures the hub is locked out with a ``429`` (before the password is even
   examined), with the lockout window growing exponentially.
@@ -28,7 +29,6 @@ tests drive the ASGI middleware directly (no real HTTP stack) to verify:
 from __future__ import annotations
 
 import base64
-import hashlib
 import logging
 import os
 import pathlib
@@ -315,12 +315,11 @@ def test_lockout_window_grows(mw):
 
 
 def test_valid_cookie_authenticates(mw):
-    token = hashlib.sha256(b"orch2-auth:secret").hexdigest()
-    hdrs = [(b"cookie", ("orch2_auth=" + token).encode())]
+    hdrs = [(b"cookie", mw.signin_cookie().encode())]
     status, resp_hdrs, ran = _drive(mw, headers=hdrs)
     assert status == 200 and ran
-    # Already authed by cookie → no need to re-plant one.
-    assert b"set-cookie" not in resp_hdrs
+    # Renewed, so that a browser in use is never signed out by its Max-Age.
+    assert resp_hdrs[b"set-cookie"].startswith(mw.signin_cookie().encode() + b";")
 
 
 # --- Credentials that are not ASCII --------------------------------------------
@@ -331,12 +330,12 @@ def test_valid_cookie_authenticates(mw):
 # refusal log's cap, and a password with an umlaut could never be used.
 
 def test_a_non_ascii_cookie_is_refused(mw):
-    status, _, ran = _drive(mw, headers=[(b"cookie", b"orch2_auth=\xff\xfe")])
+    status, _, ran = _drive(mw, headers=[(b"cookie", b"orch2_signin=\xff\xfe")])
     assert status == 401 and not ran
 
 
 def test_a_non_ascii_cookie_on_a_socket_is_refused(mw):
-    sent, ran = _drive_ws(mw, headers=[(b"cookie", "orch2_auth=é".encode())])
+    sent, ran = _drive_ws(mw, headers=[(b"cookie", "orch2_signin=é".encode())])
     assert not ran and _closed_with(sent)[0] == server.WS_CLOSE_SIGN_IN
 
 
@@ -487,8 +486,7 @@ def test_lan_socket_is_not_refused(mw):
 
 
 def test_cookie_authenticated_socket_is_let_in(mw):
-    token = hashlib.sha256(b"orch2-auth:secret").hexdigest()
-    sent, ran = _drive_ws(mw, headers=[(b"cookie", ("orch2_auth=" + token).encode())])
+    sent, ran = _drive_ws(mw, headers=[(b"cookie", mw.signin_cookie().encode())])
     assert ran and _ws_untouched(sent)
 
 

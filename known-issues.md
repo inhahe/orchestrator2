@@ -1,5 +1,31 @@
 # Known issues / tech debt — orchestrator2
 
+## Another site's page can drive the hub — OPEN, found 2026-12-17; to be fixed next
+
+Nothing checks where a request comes from (`Origin`, `Sec-Fetch-Site`):
+
+* **A WebSocket has no same-origin rule.** Any page, in any browser on the
+  machine or on a LAN device, can open `ws://localhost:8420/ws` (or the LAN
+  address). The hub sees a loopback or LAN address and lets it in with no
+  credential: it can read every session and send prompts, which the agents
+  act on, running commands on the machine. The sign-in cookie is
+  `SameSite`, so another site's socket does not carry it, but the LAN needs
+  none.
+* **POSTs without a body** (`/api/shutdown`, `/api/restart`, ...) can be sent
+  by any page, a form or a `fetch` in `no-cors` mode, and stop or restart the
+  hub. (A JSON body is refused without `Content-Type: application/json`,
+  FastAPI's strict content type, which another site cannot send without a
+  preflight the hub never answers.)
+* **A link from anywhere** to `/?new=1&cwd=<dir>` opens a session there.
+* **DNS rebinding**: a name of an attacker's that comes to resolve to
+  `127.0.0.1` makes the attacker's page same-origin with the hub.
+
+Fix: refuse a request the browser says came from another site
+(`Sec-Fetch-Site: cross-site` or `same-site`), other than a top-level
+navigation; from a browser that does not say, one whose `Origin` is not the
+host it asked for. DNS rebinding needs the `Host` checked against the names
+the hub may be reached by, which takes a decision on which names.
+
 ## A proxy that does not say who its visitor is lets everyone in as local — OPEN, the user's decision (2026-12-17)
 
 `_ExternalAuthMiddleware` judges a connection by `scope["client"]`. Before
@@ -35,18 +61,27 @@ uvicorn's middleware. Options:
 
 Recommended: the first, and the warning.
 
-## The sign-in cookie is a plain hash of the password — OPEN, the user's decision (2026-12-17)
+## The sign-in cookie is a plain hash of the password — FIXED: an HMAC under a key kept in a file, the user's choice (2026-12-17)
 
-`_ExternalAuthMiddleware.token` is `sha256("orch2-auth:" + password)`. The
-cookie never expires and survives restarts, so whoever copies it (a browser
+`_ExternalAuthMiddleware.token` was `sha256("orch2-auth:" + password)`. The
+cookie never expired and survived restarts, so whoever copied it (a browser
 extension, a shared HAR file, a screenshot of the developer tools, or the
-network while the hub serves plain HTTP) is in until the password changes;
-and as an unsalted fast hash it can be brute-forced offline, outside the
-throttle, for the password itself. Fix: an HMAC of the password under a
-random key -- made at each start (every remote browser signs in again after
-a restart; most resend their cached Basic credentials without asking), or
-kept in a file of the hub's (cookies survive restarts; deleting the file
-signs everyone out). Which of the two is the user's choice.
+network while the hub serves plain HTTP) was in until the password changed;
+and as an unsalted fast hash it could be brute-forced offline, outside the
+throttle, for the password itself. Options were an HMAC under a key made at
+each start, or one kept in a file; the user chose the file, and no expiry.
+
+Now the cookie is an HMAC, under 32 random bytes kept in
+`<account>/orchestrator2/sign-in-key` (0600 on POSIX), of the password's
+hash: it tells nothing of the password, and a new password or a new key
+signs every browser out. A restart, `--detach` and ⟳ Restart read the same
+file; a hub of another account has its own. The cookie lasts (400 days,
+renewed in use), is `HttpOnly` and `SameSite=Lax`, `Secure` behind a proxy
+that says HTTPS, and is named for the hub's port. `/sign-out-all` replaces
+the key. The old cookie opens nothing and is deleted from a browser that
+sends it, so every device signs in once more. design.md §9, "The sign-in
+cookie"; `tests/test_signin_cookie.py`; mutation targets `signin-server`,
+`signin-commands`.
 
 ## The mutation sweep counted a JS suite that stopped short as passing — FIXED (2026-12-17)
 

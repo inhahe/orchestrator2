@@ -6619,9 +6619,9 @@ is opt-in; without it the tool prints the plan and touches nothing.
 
 The server binds `0.0.0.0`, so any device on the LAN can reach it.
 `_ExternalAuthMiddleware` in `server.py` classifies each connection as LAN or
-external; external clients require a password (HTTP Basic, which sets a cookie
-the WebSocket then presents; a `?password=` query param also works). LAN
-clients pass without credentials.
+external; external clients require a password (HTTP Basic, which sets a
+sign-in cookie the WebSocket then presents, below; a `?password=` query param
+also works). LAN clients pass without credentials.
 
 ### External access is off until you turn it on, with a password
 
@@ -6853,9 +6853,10 @@ handed to the next hub with the password (`_hand_access_over`). Tests: `tests/te
 
 The hub serves plain HTTP; there is no TLS in it (2026-12-17: not added; the
 user has not decided on it). A remote sign-in sends the password with every
-request (Basic auth), and the cookie after it, which is derived from the
-password alone and so lets whoever copies it in until the password changes;
-everything on the page crosses the network as it is. So when external access
+request (Basic auth), and the sign-in cookie after it, which lets whoever
+copies it in until the password or the key changes (below), though it tells
+nothing of the password; everything on the page crosses the network as it
+is. So when external access
 is on, `build_app`'s one startup line that says so is a warning, and ends with
 `EXTERNAL_PLAIN_HTTP`: unencrypted, and use a VPN rather than a forwarded
 port. Once per start, in that line, rather than a line of its own or a
@@ -6871,6 +6872,86 @@ One that sends none, one on another LAN machine, and a source-NATing subnet
 router make every visitor look local, and local visitors pass with no
 password. known-issues.md, "A proxy that does not say who its visitor is lets
 everyone in as local".
+
+### The sign-in cookie: an HMAC under a key the account keeps
+
+Until 2026-12-17 the cookie was `sha256("orch2-auth:" + password)`: unsalted,
+never expiring, valid across restarts, and -- the hub serving plain HTTP --
+one copy of it off the network could be cracked offline, outside the
+throttle, for the password itself. Asked that day, the user chose a key kept
+in a file over one made at each start, and no expiry: a device stays signed
+in until the password changes or the key is replaced.
+
+**The key** is 32 bytes from `secrets`, kept as hex in
+`<hub account>/orchestrator2/sign-in-key` (`session.signin_key_path`; the
+hub account's state directory, where its other files are). `_signin_key`
+reads it, or makes it on first need, at `build_app`, and only for a hub that
+takes a password. `_secret_in` does the reading and making: a file that holds
+anything but 64 hex digits (or is not a regular file) is replaced, with a
+warning, since it signs nobody in; one that can be neither read nor written
+(its place taken by a folder, a read-only disk) gives this run a key of its
+own, with a warning that a restart will sign browsers out. The key is never
+logged. `_write_secret` writes a temporary file with `O_EXCL` and mode 0600,
+then `os.link`s it into place, which fails rather than replaces if another
+hub of the account made one meanwhile (the loser takes the winner's key), or
+`os.replace`s it for a replacement: a reader finds a whole file or none. On
+POSIX a key file others can read or change is made 0600 again, with a warning
+(`_keep_to_owner`); on Windows the file is in the user's profile, which other
+users cannot read, and its ACL is not checked. A `--detach` child and a
+⟳ Restart's replacement are handed the account (`child_env`), so they read the
+same file and sign nobody out; a hub of another account has its own.
+
+**The cookie** is `v1.` and the base64url of `HMAC-SHA256(key, "orch2 sign-in
+v1\0" + SHA256(password))` (`replace_signin_key`). The HMAC covers the
+password's hash, so a new password signs every browser out; under a key
+nobody else has, the cookie says nothing of the password. It is compared in
+constant time (`_secret_matches`). It carries no time and no device: the
+server keeps no list of sign-ins, and every browser gets the same value. Its
+name is `orch2_signin_<port>`, the port of the local address the request
+reached (`scope["server"]`), because browsers keep cookies by host: two hubs
+reached at one host (8420 and 8421, or two behind one proxy) would overwrite
+each other's under one name. Attributes:
+
+- `Max-Age` of 400 days, the most Chrome keeps one, and **renewed** on every
+  HTTP request it signs in, so a browser in use never reaches the end of it.
+  A cookie without one used to last only until the browser closed.
+- `HttpOnly`; `Path=/`.
+- `SameSite=Lax`, not `Strict`. Lax sends it when a link elsewhere (a chat
+  message, another app) opens the hub, so a signed-in browser is not asked
+  again; it is never sent on another site's subrequest, socket or POST,
+  which is how anything is changed (a GET only loads a page). Strict would
+  protect little more, since a browser sends the Basic credentials it
+  remembers whatever site starts the navigation, and would ask for the
+  password whenever another app opened the hub's address. The tabs and the
+  lobby open each other on one origin, where either works. (A page loaded
+  with `?new=` or `?open=` acts on it once connected, so a link from
+  anywhere can open a session; the LAN needs no cookie for that at all.
+  known-issues.md, "Another site's page can drive the hub".)
+- `Secure` when the browser came over HTTPS (`_came_over_https`): the scheme,
+  which uvicorn sets from `X-Forwarded-Proto` for a proxy it trusts, or what
+  `X-Forwarded-Proto` or `Forwarded`'s first entry (the browser's own hop)
+  says, from any proxy. A false claim gets its sender a `Secure` cookie its
+  plain-HTTP browser does not keep, which costs nobody else.
+
+**The old cookie**, `orch2_auth`, opens nothing, under its own name or the
+new one. An HTTP response to any request that carries it, the LAN's too,
+deletes it (`Max-Age=0`): it went with every request, unencrypted. Each
+device signs in once more after the upgrade.
+
+**Sign out everywhere: `/sign-out-all`** (`commands._cmd_sign_out_all`,
+through `commands.sign_everyone_out`, which `build_app` sets, for the reason
+`hub_external_access` is handed over). `_sign_everyone_out` makes a new key,
+puts it in the running middleware (`replace_signin_key`) and in the file. If
+the file cannot be written, the running hub has signed everyone out and says
+that the old key comes back at the next start. Another hub of the account
+keeps the old key in memory until it restarts; it says so. Deleting the file
+does the same at the next start. A hub that takes no password says there is
+nothing to sign out, and makes no key.
+
+The brute-force throttle's treatment of a cookie is unchanged (next
+section): proof of a past success, honoured during a lockout, clearing
+nothing. Tests: `tests/test_signin_cookie.py`; mutation targets
+`signin-server` and `signin-commands`.
 
 ### Only a wrong password is a failed attempt
 
@@ -7349,7 +7430,8 @@ running background tasks (`test_reconnect_bg_tasks.py`, section 6d), and whose
 queued prompts a starting session may adopt (`test_queue_persistence.py`,
 section 6), which sessions the lobby calls running
 (`test_foreign_running_sessions.py`, section 8), external-access policy and the
-auth throttle (`test_external_access_policy.py`, section 9), that the
+auth throttle (`test_external_access_policy.py`, section 9), what the sign-in
+cookie is and where its key is kept (`test_signin_cookie.py`, section 9), that the
 self-paced wakeup loop can be stopped from either side
 (`test_loop_control.py`, section 6), that it survives the hub restarting but
 not the session being closed (`test_loops_survive_restart.py`, section 4), what

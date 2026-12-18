@@ -81,7 +81,7 @@ WAKEUP_RESOLVED_PROMPT = (
 SLASH_COMMANDS = [
     "/help", "/history", "/status", "/debug", "/cost", "/usage", "/cwd", "/clear", "/cls",
     "/interrupt", "/i", "/compact", "/effort", "/thinking", "/model",
-    "/login", "/logout", "/apikey",
+    "/login", "/logout", "/apikey", "/sign-out-all",
     "/connect", "/reconnect", "/resume", "/rename", "/move", "/export",
     "/models",
     "/btw", "/graphify", "/autocompact", "/max-context", "/recycle", "/bell", "/mcp",

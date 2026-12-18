@@ -33,6 +33,9 @@ Targets:
    server/   --trust-tailscale: a connection passes as the LAN's only when
    config/   both its ends are Tailscale addresses, and only when asked
    commands
+  signin-    server.py, commands.py x test_signin_cookie.py
+   server/   the sign-in cookie: an HMAC under the account's key, kept in a
+   commands  file, of the password's hash; /sign-out-all replaces the key
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -641,16 +644,18 @@ EXTAUTH_MUTATIONS = [
 
     ("a valid cookie no longer survives someone else's lockout",
      "                if cookie_ok:\n"
+     "                    if scope[\"type\"] == \"http\":\n"
+     "                        send = self._send_with_cookie(scope, headers, send)\n"
      "                    await self.app(scope, receive, send)\n"
      "                    return\n",
      ""),
 
     ("the owner's every request hands a guesser fresh free tries",
      "                if cookie_ok:\n"
-     "                    await self.app(scope, receive, send)\n",
+     "                    if scope[\"type\"] == \"http\":\n",
      "                if cookie_ok:\n"
      "                    self._record_success()\n"
-     "                    await self.app(scope, receive, send)\n"),
+     "                    if scope[\"type\"] == \"http\":\n"),
 
     ("a correct password no longer clears the throttle",
      "                # Authenticated — forgive all prior failures.\n"
@@ -686,8 +691,8 @@ EXTAUTH_MUTATIONS = [
      "    _MAX_FAILS = _FREE_ATTEMPTS + math.ceil("),
 
     ("a forged cookie is accepted",
-     "                cookie_ok = self._cookie_ok(headers.get(b\"cookie\", b\"\"))",
-     "                cookie_ok = bool(headers.get(b\"cookie\"))"),
+     "                cookie_ok = self._cookie_ok(cookies, self.cookie_name(scope))",
+     "                cookie_ok = bool(cookies)"),
 
     ("failures are never forgotten",
      "        drained = max(0.0, now - self._last_failure) / self._MAX_LOCKOUT",
@@ -12912,8 +12917,10 @@ EXTPASS_SERVER_MUTATIONS = [
      "                      f\"{'UTF-16' if utf16 else 'UTF-8'} text\")\n",
      '                      f"UTF-8 text")\n'),
     ("a pipe or a device is opened and read",
-     "        if not stat.S_ISREG(os.stat(path).st_mode):\n",
-     "        if False:\n"),
+     "        if not stat.S_ISREG(os.stat(path).st_mode):\n"
+     "            return None, f\"its password file {path} is not a regular file\"\n",
+     "        if False:\n"
+     "            return None, f\"its password file {path} is not a regular file\"\n"),
     ("a file of any length is a password",
      "    if len(data) > _PASSWORD_FILE_MAX:\n",
      "    if False:\n"),
@@ -13168,6 +13175,92 @@ TAILSCALE_COMMANDS_MUTATIONS = [
     ("/status says it whatever the hub was told",
      '           if getattr(hub_external_access, "trust_tailscale", False) else {}),\n',
      "           if True else {}),\n"),
+]
+
+# The sign-in cookie is an HMAC under a key the hub's account keeps in a file,
+# of the password's hash: it tells nothing of the password, a new password or
+# key signs every browser out, a restart signs nobody out, and the cookie of
+# before is refused and dropped.  tests/test_signin_cookie.py.
+SIGNIN_SERVER_MUTATIONS = [
+    ("the cookie is the password's plain hash again (the original bug)",
+     '            mac = hmac.new(key, b"orch2 sign-in v1\\0"\n'
+     '                           + hashlib.sha256(self._password_bytes).digest(),\n'
+     '                           hashlib.sha256).digest()\n',
+     '            mac = hashlib.sha256(b"orch2-auth:" + self._password_bytes).digest()\n'),
+    ("the cookie does not depend on the password",
+     '            mac = hmac.new(key, b"orch2 sign-in v1\\0"\n'
+     '                           + hashlib.sha256(self._password_bytes).digest(),\n',
+     '            mac = hmac.new(key, b"orch2 sign-in v1\\0",\n'),
+    ("every start makes a key of its own: a restart signs everyone out",
+     '    return _secret_in(signin_key_path(), "the sign-in key")\n',
+     '    return secrets.token_bytes(_SECRET_BYTES)\n'),
+    ("the hub signs in under a key of its own, not its account's",
+     "        signin_key=_signin_key() if _ext.password is not None else None,\n",
+     "        signin_key=None,\n"),
+    ("a hub that takes no password makes a key all the same",
+     "        signin_key=_signin_key() if _ext.password is not None else None,\n",
+     "        signin_key=_signin_key(),\n"),
+    ("a file that holds no key is kept, and nothing is kept in its place",
+     "            if _write_secret(path, fresh, replace=there):\n",
+     "            if _write_secret(path, fresh, replace=False):\n"),
+    ("a key of any length is taken",
+     "    return secret if len(secret) == _SECRET_BYTES else None\n",
+     "    return secret or None\n"),
+    ("a key made meanwhile is overwritten",
+     "            os.link(tmp, path)      # fails, rather than replaces, if it is there\n",
+     "            os.replace(tmp, path)\n"),
+    ("a key that cannot be kept stops the hub",
+     '    except OSError as exc:\n'
+     '        log.warning("%s: could not keep it in %s (%s); this run uses one of its "\n',
+     '    except ImportError as exc:\n'
+     '        log.warning("%s: could not keep it in %s (%s); this run uses one of its "\n'),
+    ("the old cookie is left in the browser, sent with every request",
+     '            if scope["type"] == "http" and _has_cookie(cookies, _OLD_AUTH_COOKIE):\n',
+     "            if False:\n"),
+    ("one cookie name for every hub at a host",
+     '        return f"{_SIGNIN_COOKIE}_{port}" if isinstance(port, int) else _SIGNIN_COOKIE\n',
+     "        return _SIGNIN_COOKIE\n"),
+    ("a cookie in use is not renewed",
+     '                if cookie_ok:\n'
+     '                    if scope["type"] == "http":\n'
+     '                        send = self._send_with_cookie(scope, headers, send)\n',
+     "                if cookie_ok:\n"),
+    ("a cookie lasts until the browser closes",
+     '            f"Max-Age={_SIGNIN_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax"\n',
+     '            f"Path=/; HttpOnly; SameSite=Lax"\n'),
+    ("SameSite=Strict",
+     '            f"Max-Age={_SIGNIN_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax"\n',
+     '            f"Max-Age={_SIGNIN_MAX_AGE}; Path=/; HttpOnly; SameSite=Strict"\n'),
+    ("page scripts can read the cookie",
+     '            f"Max-Age={_SIGNIN_MAX_AGE}; Path=/; HttpOnly; SameSite=Lax"\n',
+     '            f"Max-Age={_SIGNIN_MAX_AGE}; Path=/; SameSite=Lax"\n'),
+    ("Secure whatever the browser came over",
+     '    if scope.get("scheme") in ("https", "wss"):\n        return True\n',
+     "    return True\n"),
+    ("a proxy's X-Forwarded-Proto is not believed",
+     '    if proto.lower() in (b"https", b"wss"):\n        return True\n',
+     ""),
+    ("the last proxy's X-Forwarded-Proto, not the browser's",
+     '    proto = headers.get(b"x-forwarded-proto", b"").split(b",")[0].strip()\n',
+     '    proto = headers.get(b"x-forwarded-proto", b"").split(b",")[-1].strip()\n'),
+    ("Forwarded's proto is not believed",
+     '        if key.strip().lower() == b"proto" and value.strip(b\' "\').lower() == b"https":\n',
+     "        if False:\n"),
+    ("/sign-out-all signs out the running hub's browsers only until it restarts",
+     "        _write_secret(path, key, replace=True)\n",
+     "        pass\n"),
+    ("/sign-out-all changes the file, not the running hub",
+     "    key = secrets.token_bytes(_SECRET_BYTES)\n    mw.replace_signin_key(key)\n",
+     "    key = secrets.token_bytes(_SECRET_BYTES)\n"),
+]
+
+SIGNIN_COMMANDS_MUTATIONS = [
+    ("/sign-out-all is no command",
+     '    if cmd == "sign-out-all":\n        return "sign-out-all", ""\n',
+     ""),
+    ("/sign-out-all says it did, and does nothing",
+     "    return CommandResult(messages=[_msg(sign_everyone_out())])\n",
+     '    return CommandResult(messages=[_msg("Signed every browser out of this hub.")])\n'),
 ]
 
 # The suite's failed launches write where it says, never over the record a
@@ -14900,6 +14993,10 @@ TARGETS = {
                          TAILSCALE_CONFIG_MUTATIONS, "pytest"),
     "tailscale-commands": ("commands.py", "tests/test_trust_tailscale.py",
                            TAILSCALE_COMMANDS_MUTATIONS, "pytest"),
+    "signin-server": ("server.py", "tests/test_signin_cookie.py",
+                      SIGNIN_SERVER_MUTATIONS, "pytest"),
+    "signin-commands": ("commands.py", "tests/test_signin_cookie.py",
+                        SIGNIN_COMMANDS_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",

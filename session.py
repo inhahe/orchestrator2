@@ -96,6 +96,13 @@ def _orch2_state_dir(config_dir: str | None = None) -> Path:
     return account_dir(config_dir) / "orchestrator2"
 
 
+def signin_key_path(config_dir: str | None = None) -> Path:
+    """Where account *config_dir* (None: the hub's) keeps the key its hubs
+    sign browsers in under (server._signin_key): one per account, so that a
+    restart signs nobody out, and a hub of another account has its own."""
+    return _orch2_state_dir(config_dir) / "sign-in-key"
+
+
 def queue_file_for_cwd(cwd: str, session_id: str | None = None,
                        config_dir: str | None = None) -> Path:
     """Path to the persisted queue file for a session working in *cwd*.

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import subprocess
 import time
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -227,6 +227,8 @@ def classify(line: str) -> tuple[str, str]:
         return "login", arg
     if cmd == "logout":
         return "logout", ""
+    if cmd == "sign-out-all":
+        return "sign-out-all", ""
     if cmd in ("connect", "reconnect"):
         return "connect", ""
     if cmd == "resume":
@@ -260,6 +262,7 @@ _IMMEDIATE_HANDLERS: dict[str, str] = {
     "model-show":      "_cmd_model_show",
     "login":           "_cmd_login",
     "logout":          "_cmd_logout",
+    "sign-out-all":    "_cmd_sign_out_all",
 }
 
 
@@ -360,6 +363,7 @@ def _cmd_help(_payload: str, _state: State, _config: Config) -> CommandResult:
         ("/login [force|console]",       "sign in to your Claude account (force = re-auth even if it thinks you're signed in; console = an Anthropic Console account, billed per token to an API key)"),
         ("/logout",                      "sign out of your Claude account"),
         ("/apikey [off]",                "whether this session has its own API key (a launch's ANTHROPIC_API_KEY); off = drop it"),
+        ("/sign-out-all",                "sign out every browser that signed in to this hub with its password"),
         ("/connect",                     "reconnect (revives a dropped browser socket, or the SDK)"),
         ("/resume [id|title]",           "resume a session (or open picker)"),
         ("/rename <name>",               "set the session title -- also the name other sessions address it by"),
@@ -478,6 +482,21 @@ def _external_access_summary() -> str:
         return "ON BUT REFUSED — " + policy.warn.split("\n", 1)[0]
     return ("off (LAN/loopback only). Enable with --external-access on "
             "--external-password-file \"<file>\"")
+
+
+#: Replaces the hub's sign-in key and says what came of it: set by
+#: ``server.build_app``, for the reason ``hub_external_access`` is; None in a
+#: process that serves no hub.
+sign_everyone_out: Callable[[], str] | None = None
+
+
+def _cmd_sign_out_all(_payload: str, _state: State, _config: Config) -> CommandResult:
+    """Sign out every browser signed in to the hub with its password: a new
+    sign-in key, which no cookie made before is valid under."""
+    if sign_everyone_out is None:
+        return CommandResult(messages=[_msg("This process serves no hub.",
+                                            level="error")])
+    return CommandResult(messages=[_msg(sign_everyone_out())])
 
 
 _LOGIN_FORCE_WORDS = frozenset({"force", "relogin", "-f", "--force"})

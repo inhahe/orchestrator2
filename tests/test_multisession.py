@@ -788,7 +788,7 @@ def test_auth_lan_client_passes_without_credentials():
 
 def test_auth_external_http_basic_sets_cookie_and_ws_accepts_it():
     """The crux of external access: an HTTP page authenticates via Basic Auth
-    and receives an ``orch2_auth`` cookie; the follow-up WebSocket upgrade —
+    and receives a sign-in cookie; the follow-up WebSocket upgrade —
     which browsers do NOT send Basic credentials on — then authenticates purely
     via that cookie.  Regression: without the cookie the WS was rejected even
     though the password was correct, so external sign-in looked broken.
@@ -808,10 +808,10 @@ def test_auth_external_http_basic_sets_cookie_and_ws_accepts_it():
             for k, v in m["headers"]:
                 if k == b"set-cookie":
                     set_cookie = v.decode()
-    assert set_cookie and set_cookie.startswith(f"{server._AUTH_COOKIE}={mw.token}")
+    assert set_cookie and set_cookie.startswith(mw.signin_cookie() + ";")
 
     # WS upgrade with only the cookie (no Authorization header) → accepted.
-    cookie = f"{server._AUTH_COOKIE}={mw.token}".encode()
+    cookie = set_cookie.split(";")[0].encode()
     ran, sent = _a.run(_drive_auth(mw, _ws_scope("8.8.8.8", [(b"cookie", cookie)])))
     assert ran is True
     assert not any(m.get("type") == "websocket.close" for m in sent)

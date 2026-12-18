@@ -253,7 +253,7 @@ def test_an_authenticated_cookie_survives_someone_elses_lockout():
     out of their own remote session for up to five minutes.  A cookie is proof
     of a past success, not a guess, so it is honoured during the window."""
     mw = _mw()
-    cookie = [(b"cookie", ("orch2_auth=" + mw.token).encode())]
+    cookie = [(b"cookie", mw.signin_cookie().encode())]
     _drive(mw, ip="8.8.8.8", headers=cookie)      # establish it works
     for _ in range(mw._FREE_ATTEMPTS + 5):        # attacker, elsewhere
         _drive(mw, ip="1.2.3.4", headers=_basic("nope"))
@@ -266,7 +266,7 @@ def test_the_owners_cookie_does_not_reset_the_throttle():
     """A cookie is no new success.  Had it cleared the count, every request
     the owner's browser made would hand a guesser five fresh free tries."""
     mw = _mw()
-    cookie = [(b"cookie", ("orch2_auth=" + mw.token).encode())]
+    cookie = [(b"cookie", mw.signin_cookie().encode())]
     for _ in range(mw._FREE_ATTEMPTS + 2):        # attacker, elsewhere
         _drive(mw, ip="1.2.3.4", headers=_basic("nope"))
     fails, locked = mw._fails, mw._lockout_remaining()
@@ -290,5 +290,5 @@ def test_a_correct_password_still_clears_the_throttle():
 def test_a_wrong_cookie_is_not_a_free_pass():
     mw = _mw()
     status, _, ran = _drive(
-        mw, ip="8.8.8.8", headers=[(b"cookie", b"orch2_auth=forged")])
+        mw, ip="8.8.8.8", headers=[(b"cookie", b"orch2_signin=forged")])
     assert not ran and status == 401

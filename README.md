@@ -306,7 +306,7 @@ one. `/status` always reports the current state and how to change it.
 **The connection is not encrypted.** The hub serves plain HTTP, not HTTPS.
 Reached from outside your network, the password you type, and everything on
 the page after it (your sessions, their prompts and output, and the sign-in
-cookie, which lets whoever copies it in until the password changes), cross
+cookie, which lets whoever copies it in until you sign everyone out), cross
 the internet as plain text that anyone along the way can read: a public
 Wi-Fi, a router, an internet provider. The hub says so in its startup log
 whenever external access is on. So rather than forwarding the port on your
@@ -335,9 +335,36 @@ router and connecting to it directly:
 > the flag and env var were unset. That made every install reachable from the
 > internet with a password published in the source; it has been removed.
 
-After the page authenticates, an `HttpOnly` cookie carries the
-credential to the WebSocket automatically (browsers don't resend Basic-Auth
-headers on socket upgrades), so live streaming works from outside the LAN too.
+**Staying signed in.** Once a browser has given the password, the hub sets a
+sign-in cookie, which carries the sign-in to the WebSocket (browsers don't
+resend the password on socket upgrades) and keeps the browser signed in, across
+restarts of the hub and of the browser, until the password changes or you sign
+everyone out. The cookie is a keyed hash (an HMAC) of the password, made with
+a random key the hub keeps in `orchestrator2/sign-in-key` in its account's
+folder (`~/.claude/orchestrator2/sign-in-key` for the default account). It
+gives nothing away about the password, even to someone who copies it, and it
+can't be worked out without the key. Copying it does let the copier in, as the
+password would, which is another reason to use an encrypted connection
+(above). The file is readable by your user alone: on Linux and macOS the hub
+creates it with mode 600 (and makes it so if it finds it otherwise); on
+Windows it sits in your user folder, which other users can't read. Each Claude
+account's hubs have a key of their own; `--detach` and ⟳ Restart use the same
+one, so they sign nobody out.
+
+To **sign every device out** — a lost phone, a borrowed computer — run
+`/sign-out-all` in any session: the hub makes a new key, and every browser
+signs in again with the password. Changing the password does the same at the
+next start, and so does deleting the key file before one. Another hub on the
+same account takes the new key when it next starts. The cookie is `HttpOnly`
+(scripts on the page can't read it) and `SameSite=Lax` (another site's page
+can't send it), and `Secure` when the browser reaches the hub over HTTPS
+through a proxy that says so (`X-Forwarded-Proto` or `Forwarded`). Its name
+carries the hub's port, so hubs reached at one address keep apart.
+
+Until December 2026 the cookie was a plain hash of the password, which
+someone who copied it could have cracked for the password itself. Those
+cookies no longer sign anyone in, and the hub tells a browser that still has
+one to drop it, so each device signs in once more after the upgrade.
 
 Wrong-password attempts are rate-limited with a single **global** counter (not
 per source IP — per-IP throttling would let a botnet get a fresh budget per
@@ -715,6 +742,7 @@ Type these in the input box. Commands starting with `/` are processed by the orc
 | `/login [force\|console]` | Show sign-in status, or launch the Claude login flow. Automatically re-authenticates when the last turn failed with a 401; `/login force` re-authenticates even when it thinks you're already signed in (use this if you hit auth errors but it insists you're logged in). `/login console` signs the session's account in to an Anthropic Console account instead, billed per token to an API key the Claude CLI creates for it; see [Using an Anthropic API key](#using-an-anthropic-api-key). After you finish signing in the browser, it confirms the signed-in account by email and updates the status bar's **account** field, then prompts you to `/connect`. |
 | `/logout` | Sign the active account out |
 | `/apikey [off]` | Say whether this session has an API key of its own: the `ANTHROPIC_API_KEY` of the launch that opened it. `/apikey off` drops the key and reconnects the session on its account's own login. A key is never typed here; see [Using an Anthropic API key](#using-an-anthropic-api-key). |
+| `/sign-out-all` | Sign out every browser that signed in to the hub with its external password (a lost phone, a borrowed computer): each signs in again with the password. Devices on your LAN need no password and are not affected. See [Accessing the hub from other devices](#accessing-the-hub-from-other-devices-lan) |
 | `/connect` | Reconnect. If the browser↔server WebSocket has dropped (e.g. server restart), revives it client-side even after auto-reconnect has given up; if the socket is alive, reconnects the SDK bridge. Prompts typed while disconnected are queued and sent once reconnected. |
 | `/resume [id\|title]` | Resume a session from any tab: an id anywhere on this machine, a title in this directory first and then in every directory and account (several sharing it are listed, to pick one by id). In the hub's own session, a session on its account switches in place; otherwise it opens beside, as the session list does, or goes to it if it is open. Without an argument, open the session picker |
 | `/quit`, `/exit`, `/q` | Graceful exit |
