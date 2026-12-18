@@ -14518,6 +14518,10 @@ BUSY_PORT_CONFIG_MUTATIONS = [
     ("a port out of range reaches the bind",
      "    if not 0 <= port <= 65535:\n",
      "    if False:\n"),
+    ("a port that is no number is refused naming the type's function",
+     "    try:\n        port = int(text)\n    except ValueError:\n"
+     "        raise argparse.ArgumentTypeError(f\"not a whole number: {text!r}\") from None\n",
+     "    port = int(text)\n"),
 ]
 
 # A ⟳ Restart hands its port to the replacement, or is called off: the old

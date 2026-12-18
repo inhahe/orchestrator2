@@ -272,7 +272,10 @@ def _port_number(text: str) -> int:
     """``--port``'s value: a TCP port, 0 to 65535 (0: one the system picks).
     Out of range, argparse refuses it, rather than the bind failing with an
     OverflowError hundreds of lines into the launch."""
-    port = int(text)
+    try:
+        port = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"not a whole number: {text!r}") from None
     if not 0 <= port <= 65535:
         raise argparse.ArgumentTypeError(f"{port} is no TCP port: 0 to 65535")
     return port

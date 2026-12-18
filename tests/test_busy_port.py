@@ -347,9 +347,13 @@ def test_the_default_port_is_not_a_port_given():
     assert parse_args(["--port", "0"]).port == 0
 
 
-@pytest.mark.parametrize("value", ["70000", "-1", "eighty"])
-def test_a_port_that_is_no_port_is_refused_by_argparse(value, capsys):
+@pytest.mark.parametrize("value,why", [("70000", "70000 is no TCP port: 0 to 65535"),
+                                       ("-1", "-1 is no TCP port: 0 to 65535"),
+                                       ("eighty", "not a whole number: 'eighty'")])
+def test_a_port_that_is_no_port_is_refused_by_argparse(value, why, capsys):
+    """Saying what is wrong with it, in words: argparse names the type's
+    function in what it says of a ValueError the type lets out."""
     with pytest.raises(SystemExit) as ei:
         parse_args(["--port", value])
     assert ei.value.code == 2
-    assert "--port" in capsys.readouterr().err
+    assert f"argument --port: {why}" in capsys.readouterr().err
