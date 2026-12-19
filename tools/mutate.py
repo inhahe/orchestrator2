@@ -15227,13 +15227,15 @@ RESTART_HANDOVER_MUTATIONS = [
      "        await asyncio.to_thread(_takeover.take)\n",
      ""),
     ("the replacement says it is ready before its bridge is built",
-     "        await _bridge_ready.wait()\n        if bridge is None:\n",
-     "        if bridge is None:\n"),
+     "        await _bridge_ready.wait()\n        if bridge is None or _bridge_failed:\n",
+     "        if bridge is None or _bridge_failed:\n"),
     ("a replacement whose bridge could not be built takes the port",
-     "        if bridge is None:\n"
-     "            why = f\"its session bridge could not be built ({_bridge_failed})\"\n"
-     "            _takeover.failed(why)\n            raise RuntimeError(why)\n",
-     ""),
+     "            _takeover.failed(why)\n            raise RuntimeError(why)\n"
+     "        await asyncio.to_thread(_takeover.take)\n",
+     "        await asyncio.to_thread(_takeover.take)\n"),
+    ("a replacement whose bridge was built and could not start takes the port",
+     "        if bridge is None or _bridge_failed:\n",
+     "        if bridge is None:\n"),
     ("a replacement whose bridge could not be built does not say why",
      "        _bridge_failed = f\"{type(exc).__name__}: {exc}\"\n",
      ""),

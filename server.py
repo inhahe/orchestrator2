@@ -2314,12 +2314,14 @@ async def lifespan(app: FastAPI):
     # first: the sdk_bridge import, the heaviest part of a start, runs on
     # this loop, and run once the old hub had stopped accepting it would
     # keep this one from accepting, against _RESTART_SERVE_WAIT.  One that
-    # could not be built -- sdk_bridge failing to import, say -- runs no
-    # session: the old hub, whose bridge does, serves on.
+    # could not be built -- sdk_bridge failing to import, say -- or built
+    # and not started runs no session: the old hub, whose bridge does,
+    # serves on.
     if _takeover is not None:
         await _bridge_ready.wait()
-        if bridge is None:
-            why = f"its session bridge could not be built ({_bridge_failed})"
+        if bridge is None or _bridge_failed:
+            why = (f"its session bridge could not be {'built' if bridge is None else 'started'}"
+                   f" ({_bridge_failed})")
             _takeover.failed(why)
             raise RuntimeError(why)
         await asyncio.to_thread(_takeover.take)

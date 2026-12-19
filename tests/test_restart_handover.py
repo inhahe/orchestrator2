@@ -1339,7 +1339,8 @@ class _Bridge:
 def _replacements_lifespan(monkeypatch, *, builds=True):
     """A replacement's lifespan, everything around it made up: its bridge
     built a moment after it starts -- the sdk_bridge import -- if *builds*,
-    else failing to be, as a syntax error there fails it.  (What happened,
+    else failing to be, as a syntax error there fails it, or, with *builds*
+    "but not started", built and then failing to start.  (What happened,
     in order -- "bridge" built, "take" of the port, each restore by name --
     the old hub's watches, what it was told failed.)"""
     import proc_guard
@@ -1355,9 +1356,12 @@ def _replacements_lifespan(monkeypatch, *, builds=True):
 
     async def build_the_bridge(*, start):
         await asyncio.sleep(0.2)                # the sdk_bridge import
-        if builds:
+        if builds is True:
             server.bridge = _Bridge()
             order.append("bridge")
+        elif builds:                            # built, and its start raised
+            server.bridge = _Bridge()
+            server._bridge_failed = "NameError: made up (sdk_bridge.py, line 2)"
         else:
             server._bridge_failed = "SyntaxError: made up (sdk_bridge.py, line 1)"
         server._bridge_ready.set()
@@ -1445,6 +1449,25 @@ def test_a_replacement_whose_bridge_could_not_be_built_does_not_take_the_port(mo
     assert order == [] and watched == []
     assert failed == ["its session bridge could not be built (SyntaxError: made up "
                       "(sdk_bridge.py, line 1))"]
+
+
+def test_a_replacement_whose_bridge_could_not_start_does_not_take_the_port(monkeypatch):
+    """Built, and its start raised -- an error in the code that runs the
+    sessions, which the README says calls a restart off: its primary
+    session never started, and it took the port all the same, the old hub
+    leaving for it (Fable review of ``e2e3bbc..5c68577``).  It tells the old
+    hub why, and stops."""
+    order, watched, failed = _replacements_lifespan(monkeypatch, builds="but not started")
+
+    async def go():
+        async with server.lifespan(server.app):
+            pytest.fail("it started")
+
+    with pytest.raises(RuntimeError, match="its session bridge could not be started"):
+        asyncio.run(asyncio.wait_for(go(), 10))
+    assert order == [] and watched == []
+    assert failed == ["its session bridge could not be started (NameError: made up "
+                      "(sdk_bridge.py, line 2))"]
 
 
 def test_a_bridge_that_could_not_be_built_keeps_why(monkeypatch):

@@ -105,6 +105,13 @@ experiment) before it was fixed or dismissed:
   which the sweep counts as a mutant caught. The test beside it already
   fails on any look at a port the launch bound, which is what the second
   stood for; the timed one is gone.
+- **A restart's replacement whose bridge did not start took the port**
+  (Fable). The lifespan called the restart off only for a bridge that could
+  not be built; one built whose `start()` raised set `_bridge_failed` all
+  the same, and the replacement took the port with its primary session
+  never started -- the case the README says calls a restart off. Either
+  failure calls it off now. `tests/test_restart_handover.py`; mutation
+  target `restart-handover`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

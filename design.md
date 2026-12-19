@@ -7296,10 +7296,12 @@ draws it):
    accepting, against `_RESTART_SERVE_WAIT`; Fable review), it says it is
    ready (`_TakeOver.take`, in a thread). A bridge that could not be built
    -- sdk_bridge failing to import, a syntax error there, which
-   `_deferred_bridge_startup` catches and logs (`_bridge_failed`) -- runs
-   no session: the lifespan says it failed, with why, and raises, so the
-   old hub, whose bridge runs them, serves on (Opus review of
-   `d6364fe..e2e3bbc`: it took the port, and the old hub exited). Its old
+   `_deferred_bridge_startup` catches and logs (`_bridge_failed`) -- or was
+   built and could not start (`bridge.start()` raising, which it catches
+   the same way) runs no session: the lifespan says it failed, with why,
+   and raises, so the old hub, whose bridge runs them, serves on (Opus
+   review of `d6364fe..e2e3bbc`: it took the port, and the old hub exited;
+   the bridge built and not started, Fable review of `e2e3bbc..5c68577`). Its old
    hub gone before it could even say so (a send that fails, as on POSIX's
    socketpair) is taken for gone without saying go, below.
 2. The old hub, serving all the while (up to `_RESTART_READY_WAIT`, 120 s:
