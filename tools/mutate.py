@@ -14800,9 +14800,17 @@ FILE_REPLACE_PICKER_MUTATIONS = [
 BUSY_PORT_MUTATIONS = [
     ("a --detach launch starts its headless child signed out, binding its port with "
      "no sign-in first",
-     "    if config.detach:\n        _ensure_logged_in(block=True, api_key=config.api_key)\n"
-     "    sock: _socket.socket | None = None\n",
-     "    sock: _socket.socket | None = None\n"),
+     "            _ensure_logged_in(block=True, api_key=config.api_key,\n"
+     "                              before_login=join_first if joins and config.port else None)\n",
+     "            pass\n"),
+    ("a signed-out --detach launch signs in before it looks for the hub on its port, "
+     "minutes in its terminal before it joins",
+     "before_login=join_first if joins and config.port else None)\n",
+     "before_login=None)\n"),
+    ("a hub a signed-out --detach launch found unable to open the session is looked for "
+     "and asked again after the sign-in",
+     "        if not hub:\n            try:\n",
+     "        if True:\n            try:\n"),
     ("a hub of the user's that could not open the session is said as no hub, its port to be freed",
      "    elif hub:\n        # A hub of the user's that could not open the session, and said why:\n",
      "    elif False:\n        # A hub of the user's that could not open the session, and said why:\n"),
@@ -14868,12 +14876,10 @@ BUSY_PORT_MUTATIONS = [
      "            if _join_hub(cfg, join_account, hub):\n                break\n",
      "            if _join_hub(cfg, join_account, hub):\n                pass\n"),
     ("a launch whose hub could not open the session says it starts a server of its own",
-     "                _file_log(logging.WARNING, \"launch: the hub on port %d could not \"\n"
-     "                          \"open the session\", config.port)\n",
-     "                print(\"Hub was running but couldn't open the session -- starting a \"\n"
-     "                      \"separate server.\")\n"
-     "                _file_log(logging.WARNING, \"launch: the hub on port %d could not \"\n"
-     "                          \"open the session\", config.port)\n"),
+     "    _file_log(logging.WARNING, \"launch: the hub on port %d could not open the session\",\n",
+     "    print(\"Hub was running but couldn't open the session -- starting a \"\n"
+     "          \"separate server.\")\n"
+     "    _file_log(logging.WARNING, \"launch: the hub on port %d could not open the session\",\n"),
     # A join that got no answer is no hub's refusal: waited for, and asked again.
     ("a join that got no answer is taken for a hub that could not open the session",
      "    except JoinUnanswered:\n        return False\n",
@@ -14884,8 +14890,8 @@ BUSY_PORT_MUTATIONS = [
      "    except Exception as exc:\n        log.warning(\"hub session launch failed: %s\", exc)\n"
      "        return None\n"),
     ("a join with no answer at the first look is not waited for",
-     "            else:\n                hub = None  # no answer came: waited for, as a hub starting is\n",
-     ""),
+     "    if not _join_hub(cfg, join_account, hub):\n        return None\n",
+     "    _join_hub(cfg, join_account, hub)\n"),
     ("a hub that never answered the launch is said as one that could not open the session",
      "            hub = None                  # no answer: not one that could not open it\n",
      ""),
@@ -14905,14 +14911,14 @@ BUSY_PORT_MUTATIONS = [
      "            config = dataclasses.replace(config, port=actual)\n",
      ""),
     ("a --port 0 the system has none to give for is waited on as a port held",
-     "            if config.port == 0:\n                raise\n",
-     "            pass\n"),
+     "                if config.port == 0:\n                    raise\n",
+     "                pass\n"),
     # A launch binds its port before anything else: bound, there is no hub
     # to look for, and that socket is the one served.
     ("the launch looks for a hub before it binds its port, and binds it after (the bug)",
-     "            sock, actual = _bind_port(\"0.0.0.0\", config.port)\n"
-     "            config = dataclasses.replace(config, port=actual)\n",
-     "            pass\n"),
+     "                sock, actual = _bind_port(\"0.0.0.0\", config.port)\n"
+     "                config = dataclasses.replace(config, port=actual)\n",
+     "                pass\n"),
     ("the launch binds its port again to serve, beside the socket it bound first",
      "    elif sock is None:\n        # Held at the launch's bind",
      "    else:\n        # Held at the launch's bind"),

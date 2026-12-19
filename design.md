@@ -294,8 +294,14 @@ refusing or moving as for any busy port). But not through the sign-in a
 in), which minutes long would send such a launch elsewhere, or refuse it,
 having waited for a hub that does not answer: a `--detach` launch signs in
 before its bind (Fable review of `e2e3bbc..5c68577`; a launch signed in
-costs a file's look, `auth.is_logged_in`). Any other launch signs in after
-it, without blocking. A restart's
+costs a file's look, `auth.is_logged_in`). Not signed in, it first looks
+for a hub on its port and joins one there, which signs the session in,
+rather than wait minutes on a sign-in that hub would not need (the look's
+second is nothing beside them; `_ensure_logged_in`'s `before_login`,
+`_look_and_join`): signed in before its bind, until the Opus review of
+`5c68577..d27429f`, it waited on the sign-in first. A hub found there that
+could not open the session is not asked again. Any other launch signs in
+after it, without blocking. A restart's
 replacement and a `--detach` child neither bind early nor look. The
 suite binds the default port nowhere, IPv4 or `[::1]`, not even to see
 whether it is free (`tests/conftest.py`, `_no_bind_of_the_default_port`),

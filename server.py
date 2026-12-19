@@ -740,7 +740,8 @@ def _replace_runtime_config(rt: "SessionRuntime", **changes: Any) -> None:
                              new_cfg.config_dir)
 
 
-def _ensure_logged_in(*, block: bool, api_key: str | None = None) -> bool:
+def _ensure_logged_in(*, block: bool, api_key: str | None = None,
+                      before_login: Callable[[], None] | None = None) -> bool:
     """Auto-login to the Claude account (the way Claude Code does) if needed.
 
     Runs in the hub's account, adopted by ``main()``.  When not
@@ -750,9 +751,13 @@ def _ensure_logged_in(*, block: bool, api_key: str | None = None) -> bool:
     ``block=False`` it returns immediately and the worker's connect-retry
     picks up the credentials once they land.  A launch with an ``api_key`` of
     its own needs no sign-in: that is what its session is billed to.
+    *before_login*, when not signed in, is called first: what may make the
+    sign-in needless -- a launch that joins a hub exits there.
     """
     if api_key or auth.is_logged_in():
         return True
+    if before_login is not None:
+        before_login()
     ok, msg = auth.launch_login()
     print(f"Not signed in to Claude — {msg}")
     if not ok or not block:
@@ -11045,6 +11050,23 @@ def _join_hub(cfg: Config, join_account: str, hub: dict) -> bool:
     return True
 
 
+def _look_and_join(cfg: Config, join_account: str) -> Any:
+    """Look for a hub on *cfg*'s port (_hub_on) and join it if it is the
+    user's -- exiting, once it has opened the session (_join_hub).  What is
+    left for _port_for_launch: the hub, when it answered that it could not
+    open the session; None when it never answered, to be waited for as a
+    hub starting is; else what the look found, something false -- nothing
+    there, or a hub this launch can never join (OTHER_NAMESPACE)."""
+    hub = _hub_on(cfg.port, cfg.open_browser)
+    if not hub:
+        return hub
+    if not _join_hub(cfg, join_account, hub):
+        return None
+    _file_log(logging.WARNING, "launch: the hub on port %d could not open the session",
+              cfg.port)
+    return hub
+
+
 def _port_for_launch(cfg: Config, hub: Any, join_account: str
                      ) -> tuple[_socket.socket, Config]:
     """The listening socket a launch that starts a hub serves when its
@@ -12954,29 +12976,32 @@ def main() -> None:
     # its port is bound: held through a sign-in, minutes, with nothing
     # serving it, the port would turn another launch away meanwhile to wait
     # on a hub that never answers, and then start a second one elsewhere.
-    if config.detach:
-        _ensure_logged_in(block=True, api_key=config.api_key)
+    # Not signed in, it looks for a hub on its port first, and joins one
+    # there -- which signs the session in -- rather than wait minutes in its
+    # terminal on a sign-in a hub would not need: the look's second is
+    # nothing beside them.  A hub found there that could not open the
+    # session is not looked for again after the sign-in, but left for
+    # _port_for_launch.
     sock: _socket.socket | None = None
     hub = None
     if not config.take_over and not detach_child:
-        try:
-            sock, actual = _bind_port("0.0.0.0", config.port)
-            config = dataclasses.replace(config, port=actual)
-        except PortUnavailable:
-            if config.port == 0:
-                raise
-        if (sock is None
-                and not config.standalone
-                and config.resume != _PICKER_SENTINEL
-                and (hub := _hub_on(config.port, config.open_browser))):
-            if _join_hub(config, join_account, hub):
-                # The hub could not open the session, and has said why: its
-                # port is busy, for _port_for_launch to refuse or move off,
-                # asking it no more.
-                _file_log(logging.WARNING, "launch: the hub on port %d could not "
-                          "open the session", config.port)
-            else:
-                hub = None  # no answer came: waited for, as a hub starting is
+        joins = not config.standalone and config.resume != _PICKER_SENTINEL
+        if config.detach:
+            def join_first() -> None:
+                nonlocal hub
+                hub = _look_and_join(config, join_account)
+
+            _ensure_logged_in(block=True, api_key=config.api_key,
+                              before_login=join_first if joins and config.port else None)
+        if not hub:
+            try:
+                sock, actual = _bind_port("0.0.0.0", config.port)
+                config = dataclasses.replace(config, port=actual)
+            except PortUnavailable:
+                if config.port == 0:
+                    raise
+            if sock is None and joins:
+                hub = _look_and_join(config, join_account)
 
     # A server of this launch's own opens the session the hub would have, and
     # under this launch's name, so the hub's refusal to rename a session the

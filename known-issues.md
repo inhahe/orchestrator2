@@ -55,6 +55,14 @@ or dismissed:
   costing only itself, and said in the log.
   `tests/test_loops_survive_restart.py`; mutation targets `settle-files`,
   `loopkeep-server`.
+- **A signed-out `--detach` launch waited on a sign-in to join a hub**
+  (`main`). Signing in before its bind (eb672b8) put the blocking sign-in,
+  up to five minutes, ahead of the look for a hub on its port too: a
+  launch that would have joined the hub there, which signs the session in,
+  sat in its terminal first. Before the batch it looked first. Signed out,
+  it looks first again and joins; with nothing to join it signs in and
+  then binds, and a hub found that could not open the session is not asked
+  again. `tests/test_busy_port.py`; mutation target `busy-port`.
 
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 

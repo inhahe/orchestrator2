@@ -414,6 +414,74 @@ def test_a_detach_launch_signs_in_before_it_binds_its_port(monkeypatch, tmp_path
     assert order == [("sign in", True), "bind"], order
 
 
+def _signed_out(monkeypatch, order):
+    """The launch's account signed out until a sign-in, each sign-in begun
+    put in the list *order*."""
+    import auth
+    signed_in = []
+
+    def login(*args, **kwargs):
+        order.append("sign in")
+        signed_in.append(True)
+        return True, "made up: the login window opened"
+
+    monkeypatch.setattr(auth, "is_logged_in", lambda _d=None: bool(signed_in))
+    monkeypatch.setattr(auth, "launch_login", login)
+
+
+def test_a_signed_out_detach_launch_joins_a_hub_on_its_port_without_signing_in(
+        monkeypatch, tmp_path):
+    """Signing in before its bind, a signed-out --detach launch waited on a
+    sign-in, minutes, before it found the hub on its port, which it would
+    have joined, the hub signing the session in -- as it did when it looked
+    first (Opus review of ``5c68577..d27429f``).  It looks first, signed
+    out, and joins."""
+    order, joined = [], []
+    _signed_out(monkeypatch, order)
+    bind, _asked = _held(8431)
+    ended = _launch(monkeypatch, tmp_path, ["--detach", "--port", "8431"], bind=bind,
+                    hub={"app": "orchestrator2", "browser_host": "127.0.0.1"},
+                    first_look=True, asked=joined)
+    assert isinstance(ended, SystemExit) and ended.code == 0, ended
+    assert joined == [8431] and order == []
+
+
+def test_a_signed_out_detach_launch_with_no_hub_to_join_signs_in_then_binds(monkeypatch,
+                                                                         tmp_path):
+    """Nothing to join on its port: it signs in, and only then binds, so
+    that the port is not held through the sign-in; bound, it does not look
+    again."""
+    order = []
+    _signed_out(monkeypatch, order)
+    bind, _asked = _held()
+
+    def binding(host, port, wait_secs=0.0):
+        order.append("bind")
+        return bind(host, port, wait_secs)
+
+    ended = _launch(monkeypatch, tmp_path, ["--detach", "--port", "8431"], bind=binding,
+                    looked=order, served=[])     # each look puts its port in *order*
+    assert isinstance(ended, _Served), ended
+    assert order == [8431, "sign in", "bind"], order
+
+
+def test_a_hub_a_signed_out_detach_launch_found_unable_to_open_it_is_asked_once(
+        monkeypatch, tmp_path, capsys):
+    """Found by the look before the sign-in, it said why it could not open
+    the session: neither looked for nor asked again after the sign-in, and
+    the launch, which keeps its port, refuses it."""
+    order, asked = [], []
+    _signed_out(monkeypatch, order)
+    bind, _tries = _held(8431)
+    ended = _launch(monkeypatch, tmp_path, ["--detach", "--port", "8431"], bind=bind,
+                    first_look=True, opens=None, asked=asked,
+                    hub={"app": "orchestrator2", "browser_host": "127.0.0.1"})
+    assert asked == [8431] and order == ["sign in"], (asked, order)
+    assert isinstance(ended, SystemExit) and ended.code == 1
+    assert ("your hub there, which could not open the session, so orchestrator2 does "
+            "not start") in capsys.readouterr().err
+
+
 def test_a_detach_launch_given_port_0_hands_its_child_the_port_picked(monkeypatch, tmp_path):
     cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--port", "0"])
     argv = server._detach_child_argv(["server.py", "--detach", "--port", "0"], cfg, 52123)
