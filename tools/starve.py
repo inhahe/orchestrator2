@@ -10,14 +10,26 @@ from the project's root, which ``-m`` puts on ``sys.path`` (that is how
 this way and counts what failed; design.md section 10, "Starving the tests on
 purpose", says when to reach for it.
 
-**--starve-gil** [--starve-interval S, default 0.2]
-    Through each phase of each test -- its setup, call and teardown, not
-    the making of their reports -- a thread of the test process spins in
-    pure Python and the GIL's switch interval is S seconds instead of 5 ms.
-    Each time one of the test's own threads comes back for the GIL -- after
-    a sleep, a socket read, any blocking call -- it may wait up to S for it.
-    Nothing outside the process is loaded.  After each phase the thread ends
-    and the interval is put back as the phase found it.
+**--starve-gil** [--starve-interval S, default 0.2] [--starve-phases P, default call]
+    Through each test's call -- or the phases P names, of setup, call and
+    teardown; never the making of their reports -- a thread of the test
+    process spins in pure Python and the GIL's switch interval is S seconds
+    instead of 5 ms.  Each time one of the test's own threads comes back for
+    the GIL -- after a sleep, a socket read, any blocking call -- it may wait
+    up to S for it (at least a tick of the Windows timer, 15.6 ms, however
+    small S is).  Nothing outside the process is loaded.  After each phase
+    the thread ends and the interval is put back as the phase found it.
+
+    Setup is left out unless asked, for its cost: each ``tmp_path`` and
+    ``mktemp`` scans the session's temporary directory, one blocking call
+    -- one wait for the GIL -- per entry, and it gains entries with every
+    test.  Starved through setup, this suite's tests took 10 to 30 s each,
+    more as the run went on, against a few milliseconds.  Imports are left
+    out too: the thread pauses while one runs (``GilStarver``).
+
+    At S = 0.2 a test pays 1.5 to 3 s for a few blocking calls, and the
+    whole suite would take hours; at 0.01, below the timer's tick, about
+    0.4 s.  Use 0.01 for the whole suite, 0.2 for a file or a test.
 
 **--starve-cores N** [--starve-cpu C] (Windows only)
     For the whole session the test process is pinned to one logical CPU, C
@@ -69,12 +81,40 @@ SPIN = (
 )
 
 
+#: The import system's own code, as a frame names its file.
+_IMPORTLIB = frozenset({"<frozen importlib._bootstrap>",
+                        "<frozen importlib._bootstrap_external>"})
+
+
+def _importing(me: int) -> bool:
+    """Whether a thread of this process other than *me* (a thread ident) is
+    in the middle of an import."""
+    for ident, frame in sys._current_frames().items():
+        if ident == me:
+            continue
+        while frame is not None:
+            if frame.f_code.co_filename in _IMPORTLIB:
+                return True
+            frame = frame.f_back
+    return False
+
+
 class GilStarver:
     """A thread of this process spinning in pure Python, and the GIL's switch
     interval at *interval* seconds, from :meth:`start` to :meth:`stop`.
 
+    The thread pauses while another thread imports: an import is the
+    machinery that loads a test's code, not its code, and some are made of
+    thousands of blocking calls -- a module that lists the installed
+    distributions' entry points stats each one's metadata -- so one import
+    starved took minutes.  It looks every ``LOOK_S`` and, while an import
+    runs, waits ``PAUSE_S`` at a time.
+
     ``held`` is the CPU time the spinning thread has had, all its runs
     summed: what shows the starvation took hold."""
+
+    LOOK_S = 0.005
+    PAUSE_S = 0.002
 
     def __init__(self, interval: float) -> None:
         self.interval = interval
@@ -93,10 +133,15 @@ class GilStarver:
         sys.setswitchinterval(self.interval)
 
     def _spin(self) -> None:
-        stop = self._stop
+        stop, clock, me = self._stop, time.perf_counter, threading.get_ident()
         began = time.thread_time()
+        look_at = 0.0
         while not stop.is_set():
-            pass
+            if clock() >= look_at:
+                if _importing(me):
+                    stop.wait(self.PAUSE_S)
+                    continue
+                look_at = clock() + self.LOOK_S
         self.held += time.thread_time() - began
 
     def stop(self) -> None:
@@ -263,7 +308,12 @@ class Report:
         self._file.close()
 
 
+#: The phases of a test --starve-phases may name.
+PHASES = ("setup", "call", "teardown")
+
 GIL_KEY = pytest.StashKey[GilStarver]()
+#: The phases --starve-gil starves (--starve-phases).
+GIL_PHASES_KEY = pytest.StashKey[frozenset]()
 CORES_KEY = pytest.StashKey[CoreStarver]()
 
 
@@ -274,6 +324,9 @@ def pytest_addoption(parser: pytest.Parser) -> None:
                          "raise the GIL's switch interval")
     group.addoption("--starve-interval", type=float, default=0.2, metavar="S",
                     help="the switch interval under --starve-gil (default 0.2 s)")
+    group.addoption("--starve-phases", default="call", metavar="PHASES",
+                    help="the phases --starve-gil starves, of setup,call,teardown "
+                         "(default call)")
     group.addoption("--starve-cores", type=int, default=0, metavar="N",
                     help="pin this process to one CPU at idle priority, with N "
                          "idle processes spinning there (Windows)")
@@ -295,7 +348,12 @@ def pytest_configure(config: pytest.Config) -> None:
             raise pytest.UsageError("--starve-gil: this Python runs without a GIL")
         if not interval > 0:
             raise pytest.UsageError(f"--starve-interval must be above 0, not {interval}")
+        phases = frozenset(filter(None, config.getoption("starve_phases").split(",")))
+        if not phases or not phases <= set(PHASES):
+            raise pytest.UsageError(f"--starve-phases: some of {', '.join(PHASES)}, not "
+                                    f"{config.getoption('starve_phases')!r}")
         config.stash[GIL_KEY] = GilStarver(interval)
+        config.stash[GIL_PHASES_KEY] = phases
     count, cpu = config.getoption("starve_cores"), config.getoption("starve_cpu")
     if count < 0:
         raise pytest.UsageError(f"--starve-cores must be 0 or more, not {count}")
@@ -318,8 +376,9 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
     lines = []
     gil = config.stash.get(GIL_KEY, None)
     if gil is not None:
-        lines.append(f"starve: a spinning thread during each test, GIL switch "
-                     f"interval {gil.interval} s")
+        phases = [ph for ph in PHASES if ph in config.stash[GIL_PHASES_KEY]]
+        lines.append(f"starve: a spinning thread through each test's "
+                     f"{', '.join(phases)}, GIL switch interval {gil.interval} s")
     cores = config.stash.get(CORES_KEY, None)
     if cores is not None:
         jobs = sum(job is not None for job in cores.jobs)
@@ -329,13 +388,14 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
     return lines or ["starve: off"]
 
 
-def _starving(item: pytest.Item):
-    """A test's phase, starved under --starve-gil.  Its report is made
-    after, unstarved: pytest's formatting of a failure looks up each loaded
-    module's file (``inspect.getmodule``), and with every stat waiting up to
-    the interval for the GIL again, one report took minutes."""
+def _starving(item: pytest.Item, phase: str):
+    """A test's *phase*, starved under --starve-gil if it is one of
+    --starve-phases.  Its report is made after, unstarved: pytest's
+    formatting of a failure looks up each loaded module's file
+    (``inspect.getmodule``), and with every stat waiting for the GIL again,
+    one report took minutes."""
     gil = item.config.stash.get(GIL_KEY, None)
-    if gil is None:
+    if gil is None or phase not in item.config.stash[GIL_PHASES_KEY]:
         return (yield)
     gil.start()
     try:
@@ -346,17 +406,17 @@ def _starving(item: pytest.Item):
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_setup(item: pytest.Item):
-    return (yield from _starving(item))
+    return (yield from _starving(item, "setup"))
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_call(item: pytest.Item):
-    return (yield from _starving(item))
+    return (yield from _starving(item, "call"))
 
 
 @pytest.hookimpl(wrapper=True)
 def pytest_runtest_teardown(item: pytest.Item):
-    return (yield from _starving(item))
+    return (yield from _starving(item, "teardown"))
 
 
 def pytest_sessionfinish(session: pytest.Session) -> None:

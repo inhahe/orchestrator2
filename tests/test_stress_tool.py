@@ -180,12 +180,18 @@ SEEN_TESTS = '''
 '''
 
 
-def test_each_phase_of_each_test_is_starved_and_nothing_else(tmp_path):
-    """Setup, call and teardown run starved; before the first test, after
-    the last -- a failing one -- and while pytest makes each phase's report,
-    the spinning thread is gone and the interval is as the tests found it."""
+@pytest.mark.parametrize("asked, starved", [
+    (None, {"call"}),
+    ("setup,call,teardown", {"setup", "call", "teardown"}),
+    ("setup,teardown", {"setup", "teardown"}),
+])
+def test_each_phase_asked_is_starved_and_nothing_else(tmp_path, asked, starved):
+    """The call alone unless asked; before the first test, after the last
+    -- a failing one -- and while pytest makes each phase's report, the
+    spinning thread is gone and the interval is as the tests found it."""
     toy = _toy(tmp_path, conftest__py=SEEN_CONFTEST, test_seen__py=SEEN_TESTS)
-    got = _pytest("--starve-gil", "--starve-interval", "0.05", str(toy))
+    got = _pytest("--starve-gil", "--starve-interval", "0.05",
+                  *(["--starve-phases", asked] if asked else []), str(toy))
     assert got.returncode == 1, got.stdout + got.stderr     # test_fails, alone
     assert "1 failed, 1 passed" in got.stdout, got.stdout
     seen = _lines(toy / "seen.jsonl")
@@ -194,9 +200,40 @@ def test_each_phase_of_each_test_is_starved_and_nothing_else(tmp_path):
                      + ["setup", "report", "call", "report", "teardown", "report"] * 2
                      + ["after"]), whens
     for s in seen:
-        starved = s["when"] in ("setup", "call", "teardown")
-        assert s["spinning"] is starved, s
-        assert s["interval"] == pytest.approx(0.05 if starved else 0.003), s
+        is_starved = s["when"] in starved
+        assert s["spinning"] is is_starved, s
+        assert s["interval"] == pytest.approx(0.05 if is_starved else 0.003), s
+
+
+def test_a_phase_that_is_none_is_refused(tmp_path):
+    toy = _toy(tmp_path, test_seen__py="def test_passes():\n    pass\n")
+    got = _pytest("--starve-gil", "--starve-phases", "call,collect", str(toy))
+    assert got.returncode == 4, got.stdout + got.stderr     # a usage error
+    assert "--starve-phases" in got.stderr, got.stderr
+
+
+def test_a_gil_starver_pauses_while_another_thread_imports(tmp_path, monkeypatch):
+    """An import's blocking calls wait for no GIL; the same calls outside
+    it, before, wait about the interval each.  (After an import the thread
+    spins again within a tick of the Windows timer, which its wait for the
+    import to end lasts at least.)"""
+    starve = _load(STARVE, "starve_under_test")
+    name = f"starve_slow_to_import_{tmp_path.name}"
+    (tmp_path / f"{name}.py").write_text(
+        "import time\nfor _ in range(10):\n    time.sleep(0.001)\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    gil = starve.GilStarver(0.1)
+    gil.start()
+    try:
+        waits = _gil_waits()
+        began = time.perf_counter()
+        importlib.import_module(name)
+        imported = time.perf_counter() - began
+    finally:
+        gil.stop()
+        sys.modules.pop(name, None)
+    assert statistics.median(waits) > 0.08, waits
+    assert imported * 3 < sum(waits), (imported, waits)
 
 
 def test_without_its_options_the_plugin_starves_nothing(tmp_path):
@@ -444,12 +481,19 @@ def test_the_runner_counts_each_tests_passes_and_failures_per_mode(tmp_path, cap
         import sys
         from pathlib import Path
 
+        import pytest
+
         RUNS = Path(__file__).with_name("runs.txt")
 
 
-        def test_flaky():
+        @pytest.fixture
+        def setup_interval():
+            return sys.getswitchinterval()
+
+
+        def test_flaky(setup_interval):
             with RUNS.open("a", encoding="utf-8") as f:
-                print(sys.getswitchinterval(), file=f)
+                print(setup_interval, sys.getswitchinterval(), file=f)
             n = len(RUNS.read_text(encoding="utf-8").splitlines())
             assert n != 2, f"run {n} fails on purpose"
 
@@ -460,12 +504,13 @@ def test_the_runner_counts_each_tests_passes_and_failures_per_mode(tmp_path, cap
     stress = _load(STRESS, "stress_under_test")
     out = tmp_path / "out"
     rc = stress.main(["--runs", "2", "--mode", "none,gil", "--interval", "0.05",
-                      "--out", str(out), str(toy / "test_toy.py")])
+                      "--phases", "setup,call", "--out", str(out), str(toy / "test_toy.py")])
     lines = _runner_output(capsys)
     assert rc == 1, lines
     assert lines[-1].startswith("stress: FAILED -- 1 of 4 runs failed (none 0 of 2, gil 1 of 2)"), lines
+    # (setup's, call's) in each run: the modes take turns, gil's with its phases.
     intervals = [float(x) for x in (toy / "runs.txt").read_text(encoding="utf-8").split()]
-    assert intervals == pytest.approx([0.005, 0.05, 0.005, 0.05]), intervals
+    assert intervals == pytest.approx([0.005, 0.005, 0.05, 0.05] * 2), intervals
     summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
     assert {m: (s["runs"], s["failed"]) for m, s in summary["modes"].items()} == \
         {"none": (2, 0), "gil": (2, 1)}

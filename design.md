@@ -8900,16 +8900,37 @@ each by a throwaway plugin that starved the tests on purpose.
 asked (`-p tools.starve`, from the project's root). It has two kinds of
 starvation, used alone or together:
 
-- **GIL** (`--starve-gil`, `--starve-interval S`, default 0.2): through each
-  phase of each test (setup, call, teardown), a thread of the test process
-  spins in pure Python and the GIL's switch interval is 0.2 s instead of
-  5 ms. Each time one of the test's threads comes back for the GIL after a
-  blocking call, it may wait up to 0.2 s. Nothing outside the process is
-  loaded: this is what a busy machine does to a test's threads, without the
-  busy machine. After each phase the thread ends and the interval is put
-  back. The making of a phase's report is not starved: pytest's formatting
-  of a failure stats a file for each loaded module, and one starved report
-  took minutes.
+- **GIL** (`--starve-gil`, `--starve-interval S`, default 0.2,
+  `--starve-phases`, default `call`): through each test's call, a thread
+  of the test process spins in pure Python and the GIL's switch interval
+  is 0.2 s instead of 5 ms. Each time one of the test's threads comes back
+  for the GIL after a blocking call, it may wait up to 0.2 s, and never
+  less than a tick of the Windows timer (15.6 ms), however small the
+  interval. Nothing outside the process is loaded: this is what a busy
+  machine does to a test's threads, without the busy machine. After each
+  phase the thread ends and the interval is put back. Three things are
+  left unstarved, each for what it cost starved:
+  - *Setup and teardown*, unless `--starve-phases` names them. Each
+    `tmp_path` and `mktemp` scans the session's temporary directory with
+    one blocking call per entry, and the directory gains entries with
+    every test. Starved through setup, this suite's tests took 10 to 30 s
+    each, more as the run went on, against a few milliseconds.
+  - *Imports*: the spinning thread pauses while another thread is inside
+    `importlib` (it looks every 5 ms). An import is the machinery that
+    loads a test's code, not its code, and some are thousands of blocking
+    calls: a module that lists the installed distributions' entry points
+    stats each one's metadata. One such import starved took minutes.
+  - *The making of a phase's report*: pytest's formatting of a failure
+    stats a file for each loaded module, and one starved report took
+    minutes.
+
+  What it costs, measured on this machine: at 0.2 s a test pays 1.5 to
+  3 s for a handful of blocking calls (path resolution), so a file of 50
+  tests takes minutes and the whole suite 3 to 4 hours. At
+  `--interval 0.01`, below the timer's tick, each blocking call still
+  waits about 15.6 ms, three times the default interval, and a test pays
+  about 0.4 s. Use 0.01 for the whole suite (roughly half an hour to an
+  hour) and 0.2 for a file or a test.
 - **Cores** (`--starve-cores N`, `--starve-cpu C`; Windows): for the
   session, the test process is pinned to one logical CPU (by default the
   last it may use) at idle priority, and N processes spin there at idle
@@ -8933,11 +8954,12 @@ alike:
 
 ```
 "$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" tools/stress.py --runs 10 --mode none,gil,cores tests/test_busy_port.py
-"$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" tools/stress.py --runs 1 tests/
+"$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" tools/stress.py --runs 1 --mode none,gil --interval 0.01 tests/
 ```
 
-The second command runs the whole suite once, GIL-starved (the default
-mode). The runner prints a line per run as it ends. Then, per mode, it
+The second command runs the whole suite once unstarved and once
+GIL-starved, at the interval a whole suite can afford. The runner prints
+a line per run as it ends. Then, per mode, it
 prints how many runs failed and how long a run and its tests took (medians,
 and against the first mode), and each test that failed in any run, with
 its passes and median duration under each mode. **Read the durations**: a
@@ -8956,8 +8978,8 @@ such a test was just fixed, and the fix must be shown to hold (N of N
 under each mode, durations grown). A test that fails only when starved
 assumes its threads are given the CPU on time. The hub shares the machine
 too, so the fix is in what the test or the code waits for, not in a longer
-wait. `tests/test_stress_tool.py` (13) checks the tool, and the mutation
-targets `starve` (22) and `stress` (13) sweep it. Three of `starve`'s
+wait. `tests/test_stress_tool.py` (17) checks the tool, and the mutation
+targets `starve` (25) and `stress` (14) sweep it. Three of `starve`'s
 mutants, which leave a priority unset or not put back, are caught only
 when the sweep runs outside `tools/lowprio.py`: under it every process is
 idle already.

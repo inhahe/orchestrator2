@@ -15,6 +15,9 @@ suite (design.md section 10): every run uses this one.
                 the machine's load meanwhile falls on all of them alike.
   --runs K      runs of each mode (default 5)
   --interval S  gil's GIL switch interval (default 0.2)
+  --phases P    the phases of each test gil starves, of setup, call and
+                teardown (default call: setup is costly starved, see
+                starve.py)
   --spinners N  cores' spinning processes (default 6)
   --cpu C       the logical CPU cores pins to (default: the last one the
                 test process may use)
@@ -107,12 +110,13 @@ class Run:
         return "; ".join(parts)
 
 
-def starve_args(mode: str, interval: float, spinners: int, cpu: int | None) -> list[str]:
+def starve_args(mode: str, interval: float, phases: str, spinners: int,
+                cpu: int | None) -> list[str]:
     """starve.py's options for *mode*."""
     gil, cores = MODES[mode]
     args = []
     if gil:
-        args += ["--starve-gil", "--starve-interval", str(interval)]
+        args += ["--starve-gil", "--starve-interval", str(interval), "--starve-phases", phases]
     if cores:
         args += ["--starve-cores", str(spinners)]
         if cpu is not None:
@@ -329,6 +333,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--mode", action="append", default=None)
     ap.add_argument("--runs", type=int, default=5)
     ap.add_argument("--interval", type=float, default=0.2)
+    ap.add_argument("--phases", default="call")
     ap.add_argument("--spinners", type=int, default=6)
     ap.add_argument("--cpu", type=int, default=None)
     ap.add_argument("--timeout", type=float, default=3600.0)
@@ -375,7 +380,8 @@ def main(argv: list[str]) -> int:
             for mode in modes:
                 run = Run(mode, n, out / f"{mode}-{n}")
                 run_once(run, tests, extra,
-                         starve_args(mode, opts.interval, opts.spinners, opts.cpu),
+                         starve_args(mode, opts.interval, opts.phases, opts.spinners,
+                                     opts.cpu),
                          opts.timeout)
                 runs.append(run)
                 counts = {o: sum(oc == o for oc, _ in run.tests.values())
