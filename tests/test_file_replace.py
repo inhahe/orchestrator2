@@ -685,6 +685,22 @@ def test_a_path_with_characters_past_the_bmp_is_renamed_to_its_own_name(tmp_path
 
 
 @WINDOWS_ONLY
+def test_a_path_with_a_lone_surrogate_is_written(tmp_path):
+    """For real: NTFS allows a name an unpaired UTF-16 surrogate, which
+    Python keeps as one ("\\ud800").  Sized by an encoding that refuses it,
+    every write under such a folder raised UnicodeEncodeError -- a
+    ValueError, past every caller's ``except OSError`` (Opus review of
+    ``5c68577..d27429f``)."""
+    where = tmp_path / "lone-\ud800"
+    where.mkdir()
+    kept = where / "kept.json"
+    kept.write_text("old", encoding="utf-8")
+    file_replace.write_whole(kept, b"new")
+    assert kept.read_bytes() == b"new"
+    assert [p.name for p in where.iterdir()] == ["kept.json"]
+
+
+@WINDOWS_ONLY
 def test_a_file_is_read_as_open_reads_it(tmp_path):
     """Its bytes as they are; as text, decoded, its line ends made "\\n": the
     C runtime's descriptor on the handle is a binary one, and Python's own

@@ -208,8 +208,9 @@ if sys.platform == "win32":
             # emoji in a folder's name) takes two of, and room for the NUL
             # after it: Windows reads the name to that NUL, not by
             # FileNameLength -- past the buffer, onto a name of garbage, when
-            # there is none.
-            units = len(name.encode("utf-16-le")) // 2
+            # there is none.  A lone surrogate, which NTFS allows in a name,
+            # takes one, as ctypes hands it on.
+            units = len(name.encode("utf-16-le", "surrogatepass")) // 2
 
             class _Info(ctypes.Structure):          # FILE_RENAME_INFO, its name inline
                 _fields_ = [("Flags", wintypes.DWORD), ("RootDirectory", wintypes.HANDLE),

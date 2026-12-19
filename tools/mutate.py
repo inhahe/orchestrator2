@@ -14464,8 +14464,12 @@ FILE_REPLACE_MUTATIONS = [
      "            info = _Info(_REPLACE_IF_EXISTS, None, units * 2, name)\n"),
     ("a name with a character past the BMP is sized by its characters, read past "
      "its buffer or refused",
-     '            units = len(name.encode("utf-16-le")) // 2\n',
+     '            units = len(name.encode("utf-16-le", "surrogatepass")) // 2\n',
      "            units = len(name)\n"),
+    ("a lone surrogate in a path is refused by the encoding that sizes it, raising "
+     "past every caller's except OSError",
+     'name.encode("utf-16-le", "surrogatepass")',
+     'name.encode("utf-16-le")'),
     ("the name Windows reads to its NUL has no room for one",
      '                            ("FileName", ctypes.c_wchar * (units + 1))]\n',
      '                            ("FileName", ctypes.c_wchar * units)]\n'),

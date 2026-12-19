@@ -18,6 +18,13 @@ or dismissed:
   record that was never there (a second finding). The last removal
   waiting is made first now, for the ops up to it, and answered with what
   it found. `tests/test_file_replace.py`; mutation target `file-replace`.
+- **A path with a lone surrogate could not be written**
+  (`file_replace._rename`). NTFS allows an unpaired UTF-16 surrogate in a
+  name, which Python keeps as one; the rename's name was sized by an
+  encoding that refuses it, and its `UnicodeEncodeError` -- a `ValueError`
+  -- went past every caller's `except OSError`. Sized with `surrogatepass`
+  now, one unit, as ctypes hands it on. `tests/test_file_replace.py`;
+  mutation target `file-replace`.
 
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 
