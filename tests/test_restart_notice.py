@@ -302,6 +302,27 @@ def test_the_new_server_says_so_for_a_moment(monkeypatch):
         "Restarted: this is the new server.") and later is None
 
 
+def test_the_new_servers_notice_is_not_given_back_once_its_time_is_up(monkeypatch):
+    """A second restart asked while it showed, and refused after its time
+    was up: the notice the refusal gave back was the new server's, and with
+    its one expiry gone by, every lobby said "Restarted" until someone
+    dismissed it (Opus and Fable reviews of ``e2e3bbc..5c68577``)."""
+    monkeypatch.setattr(server, "_RESTARTED_NOTICE_SECS", 0.1)
+
+    async def refused_later(port, popen, *, launch):
+        await asyncio.sleep(0.2)
+        return {"ok": False, "error": "Not restarted: this server is shutting down."}
+
+    monkeypatch.setattr(server, "_restart_in_place", refused_later)
+
+    async def go():
+        server._say_restarted()
+        await server.api_restart()
+        return server._restart_notice_payload()
+
+    assert asyncio.run(go()) is None
+
+
 def test_a_notice_given_since_outlasts_the_new_servers(monkeypatch):
     """A restart called off within the minute: its notice stays, however
     old, until a lobby dismisses it."""

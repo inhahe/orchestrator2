@@ -7481,8 +7481,12 @@ every lobby every two seconds, and a replacement's reason is its
   the restart happened; for `_RESTARTED_NOTICE_SECS` (60 s) by the event
   loop's clock (`call_later`, which drops it unless a newer notice has
   replaced it: by the wall clock, a clock put back kept it that much
-  longer; Opus review of `d6364fe..e2e3bbc`), and dismissable. The old
-  hub's notices are not handed over.
+  longer; Opus review of `d6364fe..e2e3bbc`), and dismissable. Its time up,
+  it is marked so (`expired`), and a second restart refused or failing
+  after that -- which gives back the notice it found -- gives back none
+  rather than one that nothing would take down again (Opus and Fable
+  reviews of `e2e3bbc..5c68577`). The old hub's notices are not handed
+  over.
 
 The page (`lobby.js`, `_reflectRestart`) draws it in a band of its own
 above the session lists (`lobby-restart-notice`, beside the stale-code,

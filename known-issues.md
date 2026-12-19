@@ -117,6 +117,14 @@ experiment) before it was fixed or dismissed:
   back for a copy to add to, re-reading `sys.argv`, copying the
   environment and collecting every session's key again. A copy of the
   first now.
+- **A "Restarted" notice given back after its minute never went away**
+  (both reviews). The new server's notice is taken down by one
+  `call_later`, which does nothing if another notice is showing then; a
+  second restart asked within the minute and refused or failing after it
+  gave the old notice back, and every lobby said "Restarted: this is the
+  new server." until someone dismissed it. Its time up, it is marked so,
+  and not given back. `tests/test_restart_notice.py`; mutation target
+  `restart-notice`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

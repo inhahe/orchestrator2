@@ -6434,9 +6434,10 @@ async def api_restart() -> dict[str, Any]:
                                              launch=lambda: _replacement_launch(port, base))
         finally:
             # Neither called off nor going -- refused, or raised: what every
-            # lobby is told is what it was.
+            # lobby is told is what it was, if it is still to be told
+            # (_say_restarted's, its time up meanwhile, is not).
             if _restart_notice is starting and not (answer or {}).get("ok"):
-                _restart_notice = before
+                _restart_notice = None if (before or {}).get("expired") else before
         if not answer.get("ok"):
             await _tell_lobbies_of_restart()
         return answer
@@ -11712,11 +11713,14 @@ def _say_restarted() -> None:
     """A replacement that has taken the port says it is the new server, so
     that the old hub's tabs, reloaded onto it, see the restart happened: for
     _RESTARTED_NOTICE_SECS by the event loop's clock, which a change of the
-    wall clock does not move -- unless a newer notice has replaced it."""
+    wall clock does not move -- unless a newer notice has replaced it.  One
+    that newer notice was to give back (api_restart) is not given back once
+    its time is up."""
     notice = _new_restart_notice("restarted", "Restarted: this is the new server.")
 
     def forget() -> None:
         global _restart_notice
+        notice["expired"] = True
         if _restart_notice is notice:
             _restart_notice = None
 

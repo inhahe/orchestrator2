@@ -15484,9 +15484,15 @@ RESTART_NOTICE_MUTATIONS = [
     ("a restart refused, or one that raised, is left under way in every lobby, "
      "its Restart disabled for good",
      "            if _restart_notice is starting and not (answer or {}).get(\"ok\"):\n"
-     "                _restart_notice = before\n",
+     "                _restart_notice = None if (before or {}).get(\"expired\") else before\n",
      "            if _restart_notice is starting and not (answer or {}).get(\"ok\"):\n"
      "                pass\n"),
+    ("the new server's notice is given back after its time is up, and shown for good",
+     "                _restart_notice = None if (before or {}).get(\"expired\") else before\n",
+     "                _restart_notice = before\n"),
+    ("the new server's notice is never marked as having had its time",
+     "        notice[\"expired\"] = True\n",
+     ""),
     ("a restart that goes through is said no longer under way before the tabs reload",
      "            if _restart_notice is starting and not (answer or {}).get(\"ok\"):\n",
      "            if _restart_notice is starting:\n"),
