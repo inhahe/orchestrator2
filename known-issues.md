@@ -31,6 +31,15 @@ experiment) before it was fixed or dismissed:
   (Opus): the age had no floor, and a missing file beside one written "in
   the future" waited a second and then read as unreadable on every read
   until the clock caught up. Ten seconds either side of now, now.
+- **A deep working directory's records could no longer be written** (both
+  reviews). The queue, background-task, wakeup and usage-limit records are
+  named for the session's whole working directory, and `temp_beside` made
+  their temporary files 37 characters longer than the record where the
+  fixed `.tmp` had made them 4: for a directory of 135 to 165 characters,
+  without long paths turned on, the record fit the 260 characters of a path
+  and its temporary file did not, and every write failed, only logged.
+  Now 8 random hex digits, 14 characters more; the sign-in key and local
+  token, which named theirs by pid and 8 hex digits, use `temp_beside` too.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

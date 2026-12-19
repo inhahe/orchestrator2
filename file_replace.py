@@ -48,11 +48,11 @@ import errno
 import io
 import logging
 import os
+import secrets
 import stat
 import sys
 import threading
 import time
-import uuid
 from pathlib import Path
 from typing import IO, Any, Callable, TypeVar
 
@@ -138,8 +138,13 @@ def temp_beside(path: Path) -> Path:
     """Where to write the file that is to replace *path*: beside it, under a
     name of this write's own.  Two writers at once -- two hubs of the user's,
     two threads -- must not write into one temporary file, or one renames the
-    other's into place half-written, and the other's rename finds nothing."""
-    return path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+    other's into place half-written, and the other's rename finds nothing:
+    32 random bits tell apart writes of one file that overlap, which last
+    milliseconds.  No more, as the name is the file's and 14 characters
+    more, and a record named for a deep working directory must still fit
+    the 255 characters Windows allows a name and, without long paths turned
+    on, the 260 it allows a path."""
+    return path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
 
 
 def discard(tmp: Path) -> None:

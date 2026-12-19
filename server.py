@@ -56,7 +56,7 @@ import result_images
 import text_store
 import wakeup_store
 import file_replace
-from file_replace import open_retrying, replace_retrying
+from file_replace import open_retrying, replace_retrying, temp_beside
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 
 import dataclasses
@@ -4025,7 +4025,7 @@ def _write_secret(path: Path, secret: bytes, *, replace: bool) -> bool:
     (replace_retrying).  Raises OSError."""
     path.parent.mkdir(parents=True, exist_ok=True)
     data = secret.hex().encode("ascii") + b"\n"
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp = temp_beside(path)
     try:
         _write_new(tmp, data)
         if replace:

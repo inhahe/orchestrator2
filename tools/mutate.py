@@ -14424,8 +14424,12 @@ FILE_REPLACE_MUTATIONS = [
      "    return _retrying(_open_whole, file, mode, **kwargs)\n",
      "    return _open_whole(file, mode, **kwargs)\n"),
     ("two writes at once share one temporary file",
-     '    return path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")\n',
+     '    return path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")\n',
      '    return path.with_name(path.name + ".tmp")\n'),
+    ("a temporary file's name is 37 characters longer than its file's, past what a "
+     "deep working directory's record leaves",
+     '    return path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")\n',
+     '    return path.with_name(f"{path.name}.{secrets.token_hex(16)}.tmp")\n'),
     ("a failed write's temporary file is left beside the file",
      "        tmp.unlink(missing_ok=True)\n",
      "        pass\n"),
