@@ -59,8 +59,11 @@ OLD = textwrap.dedent("""
         socks = [sock] + ([six] if six else [])
         for s in socks:
             await asyncio.start_server(answer, sock=s)
-        args = [sys.executable, sys.argv[1], str(port), sys.argv[2]]
+        args = [sys.executable, sys.argv[1], str(port), sys.argv[2], sys.argv[4]]
         flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        # What the replacement prints, for a failure to say.
+        out = open(sys.argv[5], "w", encoding="utf-8")
+        std = {{"stdin": subprocess.DEVNULL, "stdout": out, "stderr": subprocess.STDOUT}}
         if sys.argv[3] == "hand over":
             # As a hub of before hands them: no control channel, and its id
             # and start time, for the replacement to wait for its exit.
@@ -69,9 +72,9 @@ OLD = textwrap.dedent("""
             handed = json.loads(env[server.HANDED_SOCKETS_ENV])
             handed.update({{"from": os.getpid(), "started": psutil.Process().create_time()}})
             env[server.HANDED_SOCKETS_ENV] = json.dumps(handed)
-            child = subprocess.Popen(args, env=env, creationflags=flags, **handover)
+            child = subprocess.Popen(args, env=env, creationflags=flags, **std, **handover)
         else:
-            child = subprocess.Popen(args, creationflags=flags)
+            child = subprocess.Popen(args, creationflags=flags, **std)
         print(json.dumps({{"port": port, "child": child.pid, "six": six is not None}}),
               flush=True)
         await asyncio.sleep(1.0)
@@ -81,13 +84,13 @@ OLD = textwrap.dedent("""
 """)
 
 #: The replacement: takes what it was handed, as main does, or else binds the
-#: port again once the old hub has gone -- a moment later, as a replacement
-#: still starting would -- and serves it.  It says which in the file it is
-#: given.
+#: port again once the old hub has gone and serves it.  It says which in the
+#: file it is given.  It binds again only once the test's probe has looked
+#: at the port with the old hub gone (the file *looked*): the gap lasts
+#: until then, however slowly either of them runs.
 NEW = textwrap.dedent("""
     import asyncio, os, sys, time
     sys.path.insert(0, {root!r})
-    import psutil
     import server
 
     async def answer(reader, writer):
@@ -97,19 +100,20 @@ NEW = textwrap.dedent("""
         writer.close()
 
     async def run():
-        port = int(sys.argv[1])
+        port, said, looked = int(sys.argv[1]), sys.argv[2], sys.argv[3]
         handed_over = server._handed_sockets_in_env()
         handed = server._take_handed_sockets(handed_over, port) if handed_over else None
         if handed:
             socks, how = [s for s in handed if s is not None], "taken"
         else:
-            psutil.Process(os.getppid()).wait(30)
-            time.sleep(0.3)
+            deadline = time.monotonic() + 30        # bounds a failure only
+            while not os.path.exists(looked) and time.monotonic() < deadline:
+                time.sleep(0.01)
             sock, _port = server._bind_port("127.0.0.1", port, wait_secs=20.0)
             socks, how = [sock], "bound"
         for s in socks:
             await asyncio.start_server(answer, sock=s)
-        with open(sys.argv[2], "w", encoding="utf-8") as f:
+        with open(said, "w", encoding="utf-8") as f:
             f.write(how + " " + str(len(socks)))
         await asyncio.sleep(30)
 
@@ -132,37 +136,108 @@ def _another_program_binds(port):
         probe.close()
 
 
+@contextlib.contextmanager
+def _watching(pid):
+    """Watch process *pid*, another's child: yields a function that says
+    what has become of it.  On Windows a handle held meanwhile keeps its
+    exit code readable once it has exited; elsewhere only its parent may
+    read that, and the function says only whether it still runs."""
+    import psutil
+    handle = proc = None
+    if sys.platform == "win32":
+        import _winapi
+        with contextlib.suppress(OSError):
+            handle = _winapi.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    with contextlib.suppress(psutil.Error):
+        proc = psutil.Process(pid)
+
+    def fate():
+        if handle is not None:
+            code = _winapi.GetExitCodeProcess(handle)
+            return ("it is still running" if code == _winapi.STILL_ACTIVE
+                    else f"it exited with code {code}")
+        if proc is None:
+            return "it had exited before it was watched"
+        return "it is still running" if proc.is_running() else "it has exited"
+
+    try:
+        yield fate
+    finally:
+        if handle is not None:
+            _winapi.CloseHandle(handle)
+
+
+def _on_port(port):
+    """What holds this machine's TCP *port*, for a failure to say: each
+    socket there, listening or connected, by process and state."""
+    import psutil
+    try:
+        conns = [c for c in psutil.net_connections(kind="tcp")
+                 if c.laddr and c.laddr.port == port]
+    except psutil.Error as exc:
+        return f"not known ({exc!r})"
+    found = []
+    for c in conns:
+        try:
+            name = psutil.Process(c.pid).name() if c.pid else "a process not named"
+        except psutil.Error:
+            name = "a process gone"
+        far = f" to {c.raddr.ip}:{c.raddr.port}" if c.raddr else ""
+        found.append(f"{name} (pid {c.pid}) {c.status} on {c.laddr.ip}{far}")
+    return "; ".join(found) or "nothing"
+
+
 def _restart(tmp_path, how="hand over"):
     """Restart a made-up hub for real: (whether another program could take
     its port at any moment of it, what answered once the old one had gone,
-    what the replacement said it did)."""
+    what the replacement said it did, and all a failure is to say of it)."""
     old_py, new_py = tmp_path / "old.py", tmp_path / "new.py"
     old_py.write_text(OLD.format(root=ROOT), encoding="utf-8")
     new_py.write_text(NEW.format(root=ROOT), encoding="utf-8")
-    said = tmp_path / "said.txt"
+    said, looked, out = tmp_path / "said.txt", tmp_path / "looked", tmp_path / "new.out"
     flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    old = subprocess.Popen([sys.executable, str(old_py), str(new_py), str(said), how],
+    old = subprocess.Popen([sys.executable, str(old_py), str(new_py), str(said), how,
+                            str(looked), str(out)],
                            stdout=subprocess.PIPE, creationflags=flags)
     info = json.loads(old.stdout.readline())
     port, taken, answered = info["port"], False, None
-    try:
-        deadline = time.monotonic() + 40
-        while time.monotonic() < deadline and answered != b"new":
-            taken = taken or _another_program_binds(port)
-            if old.poll() is not None:
-                try:
-                    with socket.create_connection(("127.0.0.1", port), timeout=2) as c:
-                        c.sendall(b"x")
-                        answered = c.recv(10)
-                except OSError:
-                    pass
-            time.sleep(0.005)
-    finally:
-        old.wait(10)
-        with contextlib.suppress(Exception):         # ours: old.py started it
-            import psutil
-            psutil.Process(info["child"]).kill()
-    return taken, answered, said.read_text(encoding="utf-8") if said.exists() else None
+
+    def read(path):
+        return path.read_text(encoding="utf-8", errors="replace") if path.exists() else None
+
+    with _watching(info["child"]) as fate:
+        try:
+            deadline, gone_at = time.monotonic() + 40, None
+            while time.monotonic() < deadline and answered != b"new":
+                # The old hub's exit is read before the probe, so that a
+                # probe after it falls in the gap, if there is one; and a
+                # replacement binding again waits until one has found the
+                # port free (*looked*; the 10 s bounds a failure only).
+                # Else the gap could close unseen: during a connect below,
+                # which on Windows takes its whole 2 s while nobody listens,
+                # or while this process waits for its turn on a busy machine.
+                gone = old.poll() is not None
+                taken = taken or _another_program_binds(port)
+                if gone:
+                    gone_at = gone_at or time.monotonic()
+                    if taken or time.monotonic() > gone_at + 10:
+                        looked.touch()
+                    try:
+                        with socket.create_connection(("127.0.0.1", port), timeout=2) as c:
+                            c.sendall(b"x")
+                            answered = c.recv(10)
+                    except OSError:
+                        pass
+                time.sleep(0.005)
+            why = (f"answered {answered!r}; the replacement said {read(said)!r}, and "
+                   f"{fate()}; on the port: {_on_port(port)}; it printed: "
+                   f"{(read(out) or '')[-3000:]!r}")
+        finally:
+            old.wait(10)
+            with contextlib.suppress(Exception):         # ours: old.py started it
+                import psutil
+                psutil.Process(info["child"]).kill()
+    return taken, answered, read(said) or "", why
 
 
 # ---------------------------------------------------------------------------
@@ -1893,16 +1968,16 @@ def test_only_a_restart_takes_what_it_was_handed(monkeypatch):
 def test_the_port_is_never_free_during_a_restart_by_a_hub_of_before(tmp_path):
     """A hub of before 2026-12-18 hands its sockets over and exits: the
     replacement serves them once it has, and the port is never let go."""
-    taken, answered, said = _restart(tmp_path)
+    taken, answered, said, why = _restart(tmp_path)
     assert not taken, "another program could have taken the port"
-    assert answered == b"new" and said.startswith("taken"), said
+    assert answered == b"new" and said.startswith("taken"), why
 
 
 def test_without_the_hand_over_the_port_is_free_for_a_moment(tmp_path):
     """What the tests of the port guard against: the old exit-and-rebind,
     which the probe sees -- and so it would see the gap in any other."""
-    taken, answered, said = _restart(tmp_path, how="bind again")
-    assert answered == b"new" and said.startswith("bound")
+    taken, answered, said, why = _restart(tmp_path, how="bind again")
+    assert answered == b"new" and said.startswith("bound"), why
     assert taken, "the probe never saw the gap it is there to see"
 
 

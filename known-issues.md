@@ -1,25 +1,56 @@
 # Known issues / tech debt — orchestrator2
 
-## `test_without_the_hand_over_the_port_is_free_for_a_moment` failed once in a full suite run — OPEN (2026-12-19)
+## `test_without_the_hand_over_the_port_is_free_for_a_moment` failed once in a full suite run — FIXED (2026-12-19)
 
 `tests/test_restart_handover.py`. Seen once, in a full `pytest tests/` run
 through `tools/lowprio.py` (idle priority, the machine busy with other
 work): `assert answered == b"new"` failed with `answered` still `None`,
 so within `_restart`'s 40 s nothing answered `new` on the port. It passed
-five runs out of five straight after, about 2 s each. Nothing that
-failure ran had been changed: the review fixes of that day touched
-`loop_watchdog.py` and the tests of it and of `file_replace`.
+five runs out of five straight after. The test itself was at fault, twice
+over; the restart code was not.
 
-The cause is not known, because the assertion does not say what the
-replacement did: `said` (`bound 1`, or nothing if it never bound) is not
-in the message, nor whether the replacement process was still alive. Two
-readings fit. The replacement (`NEW`), at idle priority, may not have got
-through `import server`, its wait for the old hub's exit and its 0.3 s
-sleep in time. Or the port, which the old hub had from the system (port
-0) and then let go, may have been handed by Windows to another program as
-an ephemeral port, so the replacement's `_bind_port(..., wait_secs=20)`
-gave up. Next step: put `said` and `old`'s child's liveness in the
-assertion message, so that the next failure says which.
+- **The replacement died before it bound.** `NEW`, the made-up
+  replacement that binds the port again, waited for the old hub with
+  `psutil.Process(os.getppid()).wait(30)`. `OLD` exits 1 s after starting
+  it, and psutil raises `NoSuchProcess` for a process that has exited,
+  even while the test still holds a handle to it (checked): a replacement
+  slow to get through `import server`, as one at idle priority on a busy
+  machine can be, died there. Its traceback went nowhere, as it was
+  started with `CREATE_NO_WINDOW` and no standard handles. Reproduced with
+  the test pinned to one core beside six idle-priority spinning processes:
+  1 run in 8 failed so, with the traceback in the new message. (The hub's
+  own wait for an old hub, `_await_old_hub`, takes `NoSuchProcess` for
+  gone.)
+- **The probe could miss the gap.** It ran before the test read the old
+  hub's exit, so an exit between the two sent the loop into a connect,
+  which on Windows takes its whole 2 s timeout while nobody listens on
+  the port; the replacement bound 0.3 s after the exit, unseen, and
+  `assert taken` failed. With the test's own thread starved (a spinning
+  thread and `sys.setswitchinterval(0.2)`), 16 runs in 20 failed so.
+- **Not the ephemeral-port reading:** Windows hands out its dynamic ports
+  in order, `bind` to port 0 and `connect` alike from one pool (63860,
+  63861, ... in a row, measured), so a port just let go comes round again
+  only after some 16,000 others.
+
+Now the replacement binds again only once the test's probe has looked at
+the port with the old hub gone: the test reads the exit before it probes,
+and once a probe after it has found the port free it writes a file the
+replacement waits for (`looked`; a 10 s bound on the one side and 30 s on
+the other bound only a failure). The gap lasts until it is seen, however
+slowly either runs, and the test still fails where the port is never
+free. The replacement's output goes to a file, and both port tests'
+messages say what answered, what the replacement said, whether it still
+runs or how it exited (a handle held to it, on Windows), what holds the
+port, and what the replacement printed.
+
+Runs at idle priority through `tools/lowprio.py`, after the fix: 30 of 30
+of each port test unstarved; 20 of 20 of each with the test pinned to one
+core beside six spinners, and 12 of 12 of the bind-again test beside
+twelve, where the old replacement failed 3 of 12, each time with
+`NoSuchProcess`; 10 of 10 with the test's thread starved; 5 of 5 with
+both. With the probe made blind, the bind-again test fails at `assert
+taken`, as it does when the restart is a hand-over, which leaves no gap;
+and the never-free test fails on the exit-and-rebind.
 
 ## The loop watchdog's rewrite, reviewed: a timer `stop()` left running, a near stall taken for one, a stall's end lost at shutdown — FIXED (2026-12-19)
 
