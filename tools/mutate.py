@@ -10470,29 +10470,61 @@ LOOPWATCH_MUTATIONS = [
      "        return \"\"\n"),
 
     ("the end of a stall is never said, nor how long it was",
-     "                if self._stall_from is not None:\n",
-     "                if False:\n"),
+     "            if self._reported:\n",
+     "            if False:\n"),
+
+    ("a stall is never said while it lasts, so never with its stack",
+     "        if silent >= self.stall and not self._reported:\n",
+     "        if False:\n"),
 
     ("one stall is reported again at every look",
-     "            if self._stall_from is None:\n",
-     "            if True:\n"),
+     "        if silent >= self.stall and not self._reported:\n",
+     "        if silent >= self.stall:\n"),
 
     ("the heartbeat beats once, and a loop that answers is reported stuck",
      "            self._handle = self.loop.call_later(self.beat, self._beat)\n",
      "            pass\n"),
 
+    ("a beat does not end the silence the thread counts",
+     "            self._since = max(self._since, ended)\n",
+     "            pass\n"),
+
+    ("a stall over before the thread looked is never said",
+     "            elif ended - began >= self.stall:\n",
+     "            elif False:\n"),
+
     ("a loop between runs is reported stuck",
-     "            if not self.loop.is_running():\n",
-     "            if False:\n"),
+     "        if not self.loop.is_running():\n",
+     "        if False:\n"),
 
     ("a loop run again after a stop is reported stuck for the time it was "
      "stopped",
-     "                self._last = time.monotonic()\n                self._stall_from = None\n",
-     "                pass\n"),
+     "            self._since = now\n            self._reported = False\n",
+     "            pass\n"),
+
+    ("the beat that ends a stop counts the time stopped as a stall",
+     "            began = max(began, self._since)\n",
+     "            pass\n"),
 
     ("the thread outlives its loop",
-     "            if self.loop.is_closed():\n                return\n",
-     "            if False:\n                return\n"),
+     "        if self.loop.is_closed():\n            return False\n",
+     "        if False:\n            return False\n"),
+
+    ("a stall that ends as the watch stops is never said: stop() is no beat",
+     "        if self.loop.is_running() and threading.get_ident() == self._loop_thread:\n",
+     "        if False:\n"),
+
+    ("a stopped thread leaves without saying what the last beats told it",
+     "                return\n        self._take_beats()\n",
+     "                return\n"),
+
+    ("stop() on a stopped loop is a beat, its time stopped a stall",
+     "        if self.loop.is_running() and threading.get_ident() == self._loop_thread:\n",
+     "        if threading.get_ident() == self._loop_thread:\n"),
+
+    ("stop() from another thread is a beat, as if the stuck loop answered",
+     "        if self.loop.is_running() and threading.get_ident() == self._loop_thread:\n",
+     "        if self.loop.is_running():\n"),
 ]
 
 

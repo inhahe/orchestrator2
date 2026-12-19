@@ -1,22 +1,54 @@
 # Known issues / tech debt — orchestrator2
 
-## `test_a_stall_is_logged_with_the_stack_it_is_in` fails under load — OPEN (2026-12-19)
+## `test_a_stall_is_logged_with_the_stack_it_is_in` fails under load, and the watchdog misses a stall it does not look during — FIXED (2026-12-19)
 
 `tests/test_loop_watchdog.py`. Seen once in a full suite run through
 `tools/lowprio.py` (idle CPU priority) while the machine was busy with
-other work: the watchdog logged nothing at all (`said == []`), neither the
-stall nor the loop answering again. It passed three times out of three run
-alone straight after. The test stalls the loop for 0.9 s (`STALL * 3`)
-with a 0.3 s threshold, and the watchdog's daemon thread must wake (every
-`BEAT`, 0.05 s) and take the GIL inside that window to see it; a thread
-starved for the whole 0.9 s never sees a stall, as the loop has beaten
-again by the time it looks. Unrelated to the restart work it surfaced in.
-The proper fix makes the test independent of the scheduler: drive the
-watchdog's check from the test against a clock it sets (the thread's loop
-body as a method the test calls), or let the stall last until the
-watchdog has said it, with a generous timeout, rather than a fixed 0.9 s.
-Left for a task of its own: it surfaced in the last round of a batch
-whose fixes were to stay targeted.
+other work: the watchdog logged nothing at all (`said == []`). The test
+stalled the loop for a fixed 0.9 s with a 0.3 s threshold, and the
+watchdog's thread had to be given the CPU and the GIL inside that window;
+starved through it, it looked only after the loop had beaten again.
+
+The module had the same blind spot, not only the test:
+
+- **A stall the thread did not look during was never said at all.** The
+  thread was not starved only under test load: the hub shares the machine.
+  And a stall between `stall` and `stall + beat` long (1.0 to 1.25 s in the
+  hub) was said only if one of the thread's looks, 0.25 s apart, happened
+  to land in it.
+- **Two stalls with no look between them were taken for one.** The
+  second's stack was never logged, and the "answering again" length
+  spanned both and the time between.
+
+Fixed in `loop_watchdog.py`: each beat hands (the beat before, this one)
+to the thread through a deque, and the thread reads every beat. A stall it
+did not see is logged with its length and no stack once the beat that ends
+it arrives, and each stall's end is its own. `stop()` on the running loop
+is a last beat, and the stopped thread takes the beats left, so a shutdown
+stall that `stop()` ends is said too. The thread no longer writes the
+loop's beat time; the loop thread alone does. What stays as documented:
+a loop stopped and run again while the thread did not look is taken for a
+stall, as after the fact a stop and a block look the same. The hub's loop
+is not stopped while watched.
+
+Fixed in the tests: the watchdog takes a `clock`. Each test moves a fake
+one itself and waits on the thread's looks and log lines, bounded by
+`WAIT_S`, which only a failure waits out, instead of sleeping fixed
+lengths. A test holds the thread back to stand for a starved one. The
+module's other tests had the same timing assumption: "a loop that answers"
+failed if the loop thread itself was starved for 0.2 s, "not running"
+needed the thread gone within 0.2 s of the close, and "run again" needed
+the thread to look during a 0.6 s stop. One test keeps the real clock and
+asserts only that a held loop is said to be blocked.
+
+Checked under starvation made on purpose, without load on the machine: a
+pytest plugin that, during each test, spins a thread in pure Python with a
+0.2 s GIL switch interval. That fails the old tests at once:
+`said == []` exactly as first seen, plus "a loop that answers" reported
+and the "not running" thread still alive. Under it the new tests passed
+20 runs out of 20, and 40 out of 40 at idle priority with the machine at
+37 to 63% CPU. Mutation target `loopwatch`: 15 of 15 caught, `bigmsg` 2 of
+2.
 
 ## The restart hint's redesign, reviewed: an instruction no page could follow, a socket error cut off, a resize watch on the wrong box — FIXED (2026-12-19)
 
