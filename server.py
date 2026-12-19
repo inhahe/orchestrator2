@@ -605,11 +605,13 @@ class LaunchRefused(Exception):
 
 class JoinUnanswered(Exception):
     """A launch's request that its hub open the session got no answer from a
-    hub (_launch_into_hub): the connection failed or timed out, or what
-    answered was no hub by then -- one exiting, or starting again in its
-    splash.  Unlike a hub that answered that it could not open the
-    session, the hub may yet: the launch waits for it there, as for one
-    still starting (_port_for_launch)."""
+    hub (_launch_into_hub): the connection failed, dropped, or timed out
+    before the session was sent, or what answered was no hub by then -- one
+    exiting, or starting again in its splash.  Unlike a hub that answered
+    that it could not open the session, the hub may yet: the launch waits
+    for it there, as for one still starting (_port_for_launch).  Not a
+    session sent and its answer overdue (AnswerOverdue): the hub may open
+    that one yet, and is not asked again."""
 
 
 def _disk_names(sid: str, config_dir: str | None
@@ -5318,6 +5320,18 @@ class HubNotProved(Exception):
         return self.whoami is not None
 
 
+class AnswerOverdue(TimeoutError):
+    """The hub on this machine's *port* proved itself, was sent a request on
+    that connection, and did not answer it in time (_hub_urlopen): it has
+    the request, and may yet act on it -- so it must not be sent again as a
+    request that never arrived."""
+
+    def __init__(self, port: int) -> None:
+        super().__init__(f"the hub on port {port} was sent the request, and did not "
+                         "answer it in time")
+        self.port = port
+
+
 def _challenge(conn: Any, path: str, *,
                headers: dict[str, str] | None = None) -> tuple[Any, bool, str]:
     """GET *path* on the connection *conn* (_local_connection) with a fresh
@@ -5357,8 +5371,9 @@ def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = N
 
     Raises HubNotProved when the answer proves nothing (a starting hub's
     splash among them), ConnectionNotKept when the hub that proved itself
-    said it would not keep the connection for what follows, what a proved
-    hub failed with otherwise (an error of its own), and what the
+    said it would not keep the connection for what follows, AnswerOverdue
+    when what followed went and its answer did not come in time, what a
+    proved hub failed with otherwise (an error of its own), and what the
     connection raises -- one dropped in between among them."""
     import urllib.request
     with _local_connection(port, timeout) as conn:
@@ -5372,10 +5387,14 @@ def _hub_urlopen(port: int, path: str, *, timeout: float, data: bytes | None = N
             raise answer
         if not refused and data is None:
             return answer
-        return conn.open(urllib.request.Request(
-            f"http://127.0.0.1:{port}{path}", data=data, method="POST" if data else "GET",
-            headers={**(headers or {}),
-                     **({LOCAL_TOKEN_HEADER: token.hex()} if refused else {})}))
+        try:
+            return conn.open(urllib.request.Request(
+                f"http://127.0.0.1:{port}{path}", data=data,
+                method="POST" if data else "GET",
+                headers={**(headers or {}),
+                         **({LOCAL_TOKEN_HEADER: token.hex()} if refused else {})}))
+        except TimeoutError as exc:
+            raise AnswerOverdue(port) from exc
 
 
 def _not_kept_message(port: int) -> str:
@@ -10733,10 +10752,13 @@ def _launch_into_hub(
 ) -> str | None:
     """Ask a running hub to open a session; return its ``rid``.
 
-    None when the hub answered that it could not open it, saying why;
-    ``JoinUnanswered`` when no hub answered; ``LaunchRefused`` when the hub
-    declined it on purpose, or what answers as a hub did not prove it is
-    this user's (_hub_urlopen), and the launch must stop.
+    None when the hub answered that it could not open it, saying why --
+    an HTTP error of its own among those answers; ``JoinUnanswered`` when no
+    hub answered, the session never sent or the connection dropped;
+    ``LaunchRefused`` when the hub declined it on purpose, what answers as
+    a hub did not prove it is this user's (_hub_urlopen), or the hub was
+    sent the session and did not answer in time (AnswerOverdue), and the
+    launch must stop.
 
     ``bell_on`` is forwarded for the same reason ``model``/``effort`` are: a
     launch that finds a hub already running never builds its own ``Config``,
@@ -10792,8 +10814,10 @@ def _launch_into_hub(
         "auto_compact": auto_compact,
         "confirm_close": bool(confirm_close),
     }).encode("utf-8")
+    import urllib.error
     try:
-        with _hub_urlopen(port, "/api/session/launch", data=payload, timeout=60,
+        with _hub_urlopen(port, "/api/session/launch", data=payload,
+                          timeout=_JOIN_ANSWER_S,
                           headers={"Content-Type": "application/json"}) as resp:
             data = json.loads(resp.read().decode("utf-8", "replace"))
     except HubNotProved as exc:
@@ -10806,6 +10830,18 @@ def _launch_into_hub(
         raise JoinUnanswered(str(exc)) from exc
     except ConnectionNotKept as exc:
         raise LaunchRefused(_not_kept_message(port)) from exc
+    except AnswerOverdue as exc:
+        # The hub has the request and may open the session yet -- a new one,
+        # its prompt sent, for a --no-continue launch -- so it is neither
+        # asked again nor started beside.
+        raise LaunchRefused(_overdue_message(port)) from exc
+    except (urllib.error.HTTPError, ValueError) as exc:
+        # The hub answered -- an error of its own, or what is no answer of a
+        # hub's -- as one that could not open the session does: said, and
+        # not asked again.
+        log.warning("hub session launch failed: %s", exc)
+        print(f"Hub could not open the session: {exc}")
+        return None
     except Exception as exc:
         log.warning("hub session launch failed: %s", exc)
         raise JoinUnanswered(str(exc)) from exc
@@ -10832,6 +10868,20 @@ def _launch_into_hub(
 #: to answer there, and joins it (main): one still in its startup splash
 #: cannot be joined yet.
 _JOIN_WAIT = 30.0
+#: Seconds a launch waits for the hub's answer to its session
+#: (_launch_into_hub), its whole start: what the hub does before it answers.
+_JOIN_ANSWER_S = 60.0
+
+
+def _overdue_message(port: int) -> str:
+    """What a launch says when the hub on *port* was sent its session and
+    did not answer in time (AnswerOverdue)."""
+    return (f"The orchestrator2 hub on port {port} was asked to open this launch's "
+            f"session and did not answer within {_JOIN_ANSWER_S:.0f} seconds, so the "
+            "launch stops: the hub may open it yet, and asking again, or starting a "
+            "server beside it, could open it twice -- and send its --initial-prompt "
+            f"twice. Look for it in the hub's lobby (http://localhost:{port}) before "
+            "launching again.")
 #: Seconds a ``--detach`` launch waits for its headless child to start
 #: serving the port it handed it.
 _DETACH_START_WAIT = 20.0

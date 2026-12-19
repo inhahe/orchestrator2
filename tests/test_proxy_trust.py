@@ -1088,9 +1088,10 @@ class _KeepsOrCloses:
     a challenge, takes a launch, and counts its connections; with *closes*,
     it closes each after its first answer -- "saying so" in that answer
     (Connection: close), or "silently"; with *stalls*, it takes a launch
-    and answers it only after *stalls* seconds."""
+    and answers it only after *stalls* seconds; with *fails*, it answers a
+    launch with that HTTP status, an error of its own."""
 
-    def __init__(self, closes=False, stalls=0.0):
+    def __init__(self, closes=False, stalls=0.0, fails=None):
         import http.server
         import threading
         owner = self
@@ -1103,9 +1104,9 @@ class _KeepsOrCloses:
                 super().setup()
                 owner.connections += 1
 
-            def _answer(self, body):
+            def _answer(self, body, status=200):
                 nonce = self.headers.get("X-Orch2-Local-Challenge")
-                self.send_response(200)
+                self.send_response(status)
                 if nonce:
                     port = self.server.server_address[1]
                     self.send_header("X-Orch2-Local-Proof", server._local_proof(
@@ -1125,7 +1126,10 @@ class _KeepsOrCloses:
                 length = int(self.headers.get("Content-Length") or 0)
                 owner.requests.append(("POST", self.path, self.rfile.read(length)))
                 time.sleep(stalls)
-                self._answer(json.dumps({"ok": True, "rid": "s1"}).encode())
+                if fails:
+                    self._answer(b"Internal Server Error", fails)
+                else:
+                    self._answer(json.dumps({"ok": True, "rid": "s1"}).encode())
 
             def log_message(self, *a):
                 pass
@@ -1191,6 +1195,44 @@ def test_a_request_that_went_and_had_no_answer_is_no_connection_not_kept(
         assert [r[:2] for r in hub.requests] == [("GET", "/api/whoami"),
                                                 ("POST", "/api/session/launch")]
         assert hub.connections == 1
+    finally:
+        hub.stop()
+
+
+def test_a_launch_sent_to_a_hub_that_does_not_answer_in_time_is_not_sent_again(
+        monkeypatch, acct):
+    """For real: the hub took the session and has not answered -- its loop
+    held up past the launch's wait.  It may open the session yet, so the
+    launch stops, saying so; taken for no answer at all (JoinUnanswered),
+    the launch asked again every half-second while it waited for a hub,
+    and a --no-continue launch opened two sessions and sent its prompt
+    twice (Opus and Fable reviews of ``e2e3bbc..5c68577``)."""
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
+    monkeypatch.setattr(server, "_JOIN_ANSWER_S", 1.0)
+    hub = _KeepsOrCloses(stalls=3.0)
+    try:
+        with pytest.raises(server.LaunchRefused, match="did not answer within 1 seconds"):
+            server._launch_into_hub(hub.port, cwd=str(acct), resume=None, no_continue=True,
+                                    initial_prompt="once")
+        assert [r[:2] for r in hub.requests] == [("GET", "/api/whoami"),
+                                                ("POST", "/api/session/launch")]
+    finally:
+        hub.stop()
+
+
+def test_a_launch_the_hub_answers_with_an_error_is_answered_and_not_asked_again(
+        monkeypatch, acct, capsys):
+    """For real: an error of the hub's own (a 500) is its answer, as one that
+    could not open the session is -- said, and asked no more -- not no
+    answer, which the launch asks again for half a minute (Fable review)."""
+    server._write_secret(session.local_token_path(), TOKEN, replace=False)
+    monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
+    hub = _KeepsOrCloses(fails=500)
+    try:
+        assert server._launch_into_hub(hub.port, cwd=str(acct), resume=None,
+                                       no_continue=False) is None
+        assert "Hub could not open the session: HTTP Error 500" in capsys.readouterr().out
     finally:
         hub.stop()
 

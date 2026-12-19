@@ -13578,9 +13578,10 @@ PROXY_SERVER_MUTATIONS = [
      '        with _local_connection(port, _HUB_PROBE_TIMEOUT).open(__import__("urllib.request").request.Request(\n'
      '                f"http://127.0.0.1:{port}/api/running")) as resp:\n'),
     ("a launch's session asks for no proof and shows no token",
-     '        with _hub_urlopen(port, "/api/session/launch", data=payload, timeout=60,\n'
+     '        with _hub_urlopen(port, "/api/session/launch", data=payload,\n'
+     '                          timeout=_JOIN_ANSWER_S,\n'
      '                          headers={"Content-Type": "application/json"}) as resp:\n',
-     '        with _local_connection(port, 60).open(__import__("urllib.request").request.Request(\n'
+     '        with _local_connection(port, _JOIN_ANSWER_S).open(__import__("urllib.request").request.Request(\n'
      '                f"http://127.0.0.1:{port}/api/session/launch", data=payload,\n'
      '                headers={"Content-Type": "application/json"})) as resp:\n'),
     ("the hub's requests go through the proxy the system names",
@@ -13603,13 +13604,20 @@ PROXY_SERVER_MUTATIONS = [
      "            # would open another for this request.\n"
      "            raise ConnectionNotKept(self.port)\n",
      ""),
-    ("a launch whose hub did not keep the connection starts a hub of its own",
-     "    except ConnectionNotKept as exc:\n"
-     "        raise LaunchRefused(_not_kept_message(port)) from exc\n"
-     "    except Exception as exc:\n"
-     '        log.warning("hub session launch failed: %s", exc)\n',
-     "    except Exception as exc:\n"
-     '        log.warning("hub session launch failed: %s", exc)\n'),
+    ("a launch whose hub did not keep the connection is not stopped",
+     "    except ConnectionNotKept as exc:\n        raise LaunchRefused(_not_kept_message(port)) from exc\n"
+     "    except AnswerOverdue as exc:\n",
+     "    except AnswerOverdue as exc:\n"),
+    ("a session sent and not answered in time is sent again while the launch waits, "
+     "and opened twice",
+     "    except AnswerOverdue as exc:\n",
+     "    except ZeroDivisionError as exc:\n"),
+    ("a hub's HTTP error is taken for no answer, and the hub asked again for half a minute",
+     "    except (urllib.error.HTTPError, ValueError) as exc:\n",
+     "    except ValueError as exc:\n"),
+    ("a request sent whose answer timed out is not told from one never sent",
+     "        except TimeoutError as exc:\n            raise AnswerOverdue(port) from exc\n",
+     "        except ZeroDivisionError as exc:\n            raise AnswerOverdue(port) from exc\n"),
     ("a launch whose hub did not keep the connection takes it for no hub",
      "        except ConnectionNotKept as exc:\n"
      "            raise LaunchRefused(_not_kept_message(port)) from exc\n",

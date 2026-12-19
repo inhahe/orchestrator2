@@ -242,6 +242,12 @@ say, and taking it) either moves to a free port or refuses to start:
   browser wherever its hub is -- to a port the system picks, and says so,
   with what held its port.
 
+A hub of yours that took the launch's session and did not answer within a
+minute (busy, say) may still open it: the launch then stops and says so,
+rather than ask again or start a server of its own, either of which could
+open the session -- and send its `--initial-prompt` -- twice. Look for it in
+that hub's lobby before launching again.
+
 `--port 0` asks for any free port, chosen by the system: no port is busy then,
 and no hub is looked for on it. ⟳ Restart never moves a hub to another port:
 the new server serves the same one, or the restart is called off and the old

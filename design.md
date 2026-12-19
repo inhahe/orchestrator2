@@ -214,14 +214,25 @@ look or while waiting, and the launch goes on as below (it used to ask it
 again every half-second for the whole wait, after printing that it started
 "a separate server", which a launch that must keep its port then refused
 to do); one of another path namespace likewise. A join that got no answer
-at all -- the connection dropped or timed out, or what answered by then
-was no hub (`JoinUnanswered`): the hub stopped, or restarting, as the
-launch asked it -- is no hub's refusal: `_join_hub` says so (False), and
-the launch waits for the hub there, joining it, as for one in its splash,
-and says no hub of the user's could be joined if none answers by the end
-(Opus and Fable reviews of `d6364fe..e2e3bbc`: from 2026-12-18 it was taken
-for one that could not open the session, and a plain launch started a
-second hub beside it). Not joined: a launch that must keep its
+at all -- the connection dropped, or timed out before the session was
+sent, or what answered by then was no hub (`JoinUnanswered`): the hub
+stopped, or restarting, as the launch asked it -- is no hub's refusal:
+`_join_hub` says so (False), and the launch waits for the hub there,
+joining it, as for one in its splash, and says no hub of the user's could
+be joined if none answers by the end (Opus and Fable reviews of
+`d6364fe..e2e3bbc`: from 2026-12-18 it was taken for one that could not
+open the session, and a plain launch started a second hub beside it). Two
+failures are not that. A session sent on the proved connection whose
+answer did not come in 60 s (`_JOIN_ANSWER_S`; `_hub_urlopen` raises
+`AnswerOverdue`, a `TimeoutError`): the hub has it and may open it yet, so
+the launch stops (`LaunchRefused`, `_overdue_message`), pointing at the
+hub's lobby, rather than ask again every half-second or start a server
+beside it -- either could open the session twice, and a `--no-continue
+--initial-prompt` launch's prompt with it. And an HTTP error of the
+hub's, or an answer that is no JSON: the hub answered, as one that could
+not open the session does -- said, and asked no more (both until the Opus
+and Fable reviews of `e2e3bbc..5c68577` were `JoinUnanswered`, asked
+again for half a minute). Not joined: a launch that must keep its
 port (`_launch_keeps_its_port`) -- external access on, `--trust-tailscale`,
 or `--port` given (`Config.port_given`: argparse's default is None, so
 `--port 8420` typed is given; there is no environment variable for the port)

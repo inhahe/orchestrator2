@@ -81,6 +81,18 @@ experiment) before it was fixed or dismissed:
   never lets go made every refresh take a second per session. A read
   refused through that whole second now leaves the file unread for 30 s;
   one refused on the loop is still read again at once.
+- **A launch's session sent to a hub that answered late was sent again**
+  (`_launch_into_hub`, both reviews). Every failure of the join became
+  `JoinUnanswered`, which the launch answers by asking again every
+  half-second for up to 30 s -- right for a hub exiting before the request
+  reached it, wrong for one that took the session and did not answer
+  within 60 s (its loop held up): it opened the session when it got to it,
+  and the next ask opened another, a `--no-continue --initial-prompt`
+  launch's prompt sent twice. A hub's HTTP error (422, 500) was asked
+  again the same way. Now a session sent whose answer timed out stops the
+  launch, saying the hub may open it yet (`AnswerOverdue`); an HTTP error,
+  or an answer that is no JSON, is the hub's answer, said once.
+  `tests/test_proxy_trust.py`; mutation target `proxy-server`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
