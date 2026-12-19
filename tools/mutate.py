@@ -14466,11 +14466,19 @@ FILE_REPLACE_MUTATIONS = [
      "        except BeingReplaced:\n            pass\n",
      ""),
     ("a temporary file a write that died long ago left is taken for a rename under way",
-     "                    if now - entry.stat().st_mtime < _FRESH_TMP_S:\n",
+     "                    if abs(now - entry.stat().st_mtime) < _FRESH_TMP_S:\n",
      "                    if True:\n"),
+    ("a temporary file written before the clock was set back is taken for a rename "
+     "under way until the clock catches up",
+     "                    if abs(now - entry.stat().st_mtime) < _FRESH_TMP_S:\n",
+     "                    if now - entry.stat().st_mtime < _FRESH_TMP_S:\n"),
     ("another file's temporary file is taken for this one's rename",
-     '                if not other.endswith(".tmp") or not other.startswith(name + "."):\n',
-     '                if not other.endswith(".tmp"):\n'),
+     '                if other != older and not (other.endswith(".tmp")\n'
+     '                                           and other.startswith(name + ".")):\n',
+     '                if other != older and not other.endswith(".tmp"):\n'),
+    ("an older hub's temporary file for an index is not taken for a rename under way",
+     '                if other != older and not (other.endswith(".tmp")\n',
+     '                if not (other.endswith(".tmp")\n'),
     ("a rename that ended before the look beside it is taken for no file",
      "    # beside it: once more, which raises FileNotFoundError if there is none.\n"
      "    return open_shared(file, mode, **kwargs)\n",

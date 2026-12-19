@@ -20,6 +20,17 @@ experiment) before it was fixed or dismissed:
   went through it. Now sized in UTF-16 units, with room for the NUL.
   `tests/test_file_replace.py` (each padding, one and two such characters,
   and what Windows is handed); mutation target `file-replace`.
+- **An older hub's rename over an index was not seen as under way**
+  (`file_replace._replace_under_way`, Opus). Hubs of code from before
+  2026-12-18 -- the one serving the user now among them -- write the title,
+  rename-pin and integrity indexes through `<stem>.tmp`
+  (`.orchestrator2_renames.tmp`), not the `<name>.tmp` the look matched and
+  this file, design.md and a test said they used: a read in that gap took
+  the pins for no file. Both names count now.
+- **A temporary file left before the clock was set back counted as fresh**
+  (Opus): the age had no floor, and a missing file beside one written "in
+  the future" waited a second and then read as unreadable on every read
+  until the clock caught up. Ten seconds either side of now, now.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
@@ -258,9 +269,10 @@ mutation target `pins`.
 
 Found with the entry above. The rename pins, the title index and the
 integrity index (`~/.orchestrator2_*.json`, one file for every hub of the
-user's) were each written to `<name>.tmp` beside the file and renamed over
-it, and so were a record store's records (two hubs on one account), the
-queue, background tasks and a session's copy. Two writers at once wrote
+user's) were each written to `<stem>.tmp` beside the file
+(`.orchestrator2_renames.tmp`) and renamed over it, and a record store's
+records (two hubs on one account), the queue, background tasks and a
+session's copy to `<name>.tmp`. Two writers at once wrote
 into the one temporary file: one renamed the other's into place, perhaps
 half-written -- a pin table cut off mid-JSON is read as empty, and the next
 pin saves over the rest -- and the other's rename found nothing, so its
@@ -445,7 +457,8 @@ seconds beside it is a rename under way** (`file_replace.BeingReplaced`):
 waited out off the event loop like a refusal, raised as one on it -- the
 rename pins are then not saved over -- never as no file. A miss with none
 beside it opens once more, in case the rename ended before the look, and is
-no file at once. Older hubs' `<name>.tmp` counts too. 600,000 reads through
+no file at once. Older hubs' `<name>.tmp` and `<stem>.tmp` count too (the
+latter, the indexes', only since the Opus review of `e2e3bbc..5c68577`). 600,000 reads through
 `open_retrying` against a writer renaming without pause: none missed (nine
 misses waited out), and no rename refused. design.md §3 `file_replace.py`;
 `tests/test_file_replace.py` (the file missing with a temporary file beside

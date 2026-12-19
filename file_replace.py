@@ -252,20 +252,24 @@ def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
 
 def _replace_under_way(path: str | os.PathLike) -> bool:
     """Whether a write's temporary file sits beside the file *path*, written
-    in the last ``_FRESH_TMP_S`` seconds: a rename over *path* under way.
-    Named as ``temp_beside`` names it, or ``<name>.tmp``, as hubs of older
-    code name theirs."""
+    within ``_FRESH_TMP_S`` seconds of now -- either side of it: a clock set
+    back puts an old one's time ahead -- a rename over *path* under way.
+    Named as ``temp_beside`` names it, or as hubs of older code name theirs:
+    ``<name>.tmp``, and ``<stem>.tmp`` for the title, rename-pin and
+    integrity indexes."""
     p = Path(path)
     name = os.path.normcase(p.name)
+    older = os.path.normcase(p.with_suffix(".tmp").name)
     now = time.time()
     try:
         with os.scandir(p.parent) as entries:
             for entry in entries:
                 other = os.path.normcase(entry.name)
-                if not other.endswith(".tmp") or not other.startswith(name + "."):
+                if other != older and not (other.endswith(".tmp")
+                                           and other.startswith(name + ".")):
                     continue
                 with contextlib.suppress(OSError):
-                    if now - entry.stat().st_mtime < _FRESH_TMP_S:
+                    if abs(now - entry.stat().st_mtime) < _FRESH_TMP_S:
                         return True
     except OSError:
         pass

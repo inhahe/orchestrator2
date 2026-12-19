@@ -706,11 +706,17 @@ def test_a_file_missing_while_a_rename_over_it_is_under_way_is_read_once_done(tm
     assert slept == [file_replace._WAIT_S]
 
 
+@pytest.mark.parametrize("tmp_name", ["kept.json.tmp", "kept.tmp"],
+                         ids=["a record's", "an index's"])
 def test_a_temporary_file_as_older_hubs_name_theirs_is_a_rename_under_way(tmp_path,
-                                                                         monkeypatch):
-    """``<name>.tmp``: a hub of code from before 2026-12-18 renaming over a
-    file every hub of the user's shares, the rename pins say."""
-    kept, tmp = _being_replaced(tmp_path, "kept.json.tmp")
+                                                                         monkeypatch,
+                                                                         tmp_name):
+    """A hub of code from before 2026-12-18 renaming over a file every hub
+    of the user's shares, the rename pins say: its record stores, queue,
+    background tasks and copies wrote ``<name>.tmp``, and its title,
+    rename-pin and integrity indexes ``<stem>.tmp``
+    (``.orchestrator2_renames.tmp``)."""
+    kept, tmp = _being_replaced(tmp_path, tmp_name)
     slept = _the_rename_ends_at_the_first_wait(monkeypatch, tmp, kept)
     assert json.loads(_read(kept)) == {"new": 1} and slept == [file_replace._WAIT_S]
 
@@ -742,18 +748,21 @@ def test_a_rename_under_way_that_does_not_end_is_given_up_on(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize("beside", ["nothing", "a write that died long ago",
+                                    "a write that died before the clock was set back",
                                     "another file's write"])
 def test_a_file_that_is_not_there_is_none_at_once(tmp_path, monkeypatch, beside):
     """A miss is looked into only as far as a listing of its folder: with no
     temporary file of a write of the last few seconds beside it, the file
-    is not there, and no second is spent finding that out."""
+    is not there, and no second is spent finding that out -- nor while the
+    clock catches up with one written before it was set back."""
     kept = tmp_path / "kept.json"
     if beside != "nothing":
         tmp = file_replace.temp_beside(kept if "died" in beside else tmp_path / "other.json")
         tmp.write_text("{}", encoding="utf-8")
         if "died" in beside:
-            long_ago = time.time() - 2 * file_replace._FRESH_TMP_S
-            os.utime(tmp, (long_ago, long_ago))
+            off = 2 * file_replace._FRESH_TMP_S
+            then = time.time() + (off if "set back" in beside else -off)
+            os.utime(tmp, (then, then))
     slept = _no_waits(monkeypatch)
     with pytest.raises(FileNotFoundError):
         _read(kept)
