@@ -33,8 +33,8 @@ shape how:
   thing at a time in the order asked, so a removal is never overtaken by an
   earlier write nor overtakes a later one -- the last of those waiting made
   for them all, each being the file's whole or its removal, the last
-  removal among them first; each waited out; and what is asked and not yet done is what this hub's reads find
-  (``open_retrying``).
+  removal among them first; each waited out; and what is asked and not
+  yet done is what this hub's reads find (``open_retrying``).
   A removal refused for good empties the file in place instead, which every
   reader of these files takes for none.  The lanes run on threads that end
   with the process: the hub waits for them before it exits (``drain``).

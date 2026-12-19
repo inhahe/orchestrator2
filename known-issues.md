@@ -80,6 +80,26 @@ or dismissed:
   the file's title and leaves the pin to the next lookup.
   `tests/test_session_titles.py`; mutation target `pins`.
 
+Checked and not changed:
+
+- **A session's deletion waits for every lane in the hub, not its own
+  records' alone**, and re-asks every removal that failed for good. A lane
+  holds work for milliseconds -- a refusal waited out a second at most --
+  so every lane is empty at once almost always, and the wait is off the
+  loop, five seconds at most, and logged now when not met. Waiting on the
+  session's own paths would guarantee no more: a lane of its own stuck on
+  a file that does not answer fails it the same way. A removal re-asked is
+  one more chance for it, costing about a second.
+- **The integrity index is read twice per check, and the title index again
+  at each flush.** The second read is what keeps the entries another hub
+  wrote meanwhile (2f06e2f); passing the first on would lose them. It
+  comes only after a transcript scan, which costs far more than parsing
+  the index, or with a title to flush; an mtime check would be code for a
+  small file's parse.
+- **The title index never shrinks.** It never did: entries of deleted
+  transcripts were never pruned, before this batch or since, and cost only
+  their bytes.
+
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 
 Found by an Opus `max` and a Fable `xhigh` review of `e2e3bbc..5c68577`,

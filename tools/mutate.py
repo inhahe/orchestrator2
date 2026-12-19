@@ -14922,7 +14922,7 @@ BUSY_PORT_MUTATIONS = [
      "    print(f\"Port {cfg.port} is {busy}, so orchestrator2 starts on port {actual} instead.\")\n",
      "    print(f\"Port {cfg.port} is busy, so orchestrator2 starts on port {actual} instead.\")\n"),
     ("--port 0 is served as port 0, not the port the system picked",
-     "            config = dataclasses.replace(config, port=actual)\n",
+     "                config = dataclasses.replace(config, port=actual)\n",
      ""),
     ("a --port 0 the system has none to give for is waited on as a port held",
      "                if config.port == 0:\n                    raise\n",
