@@ -76,16 +76,20 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from file_replace import replace_retrying  # noqa: E402
+from file_replace import replace_unless_open  # noqa: E402
 
 
 def put_in_place(tmp: Path, path: Path) -> bool:
     """Rename the verified rewrite *tmp* over the transcript *path*, waiting
-    out another process holding either open for a moment (replace_retrying).
-    Whether it was; if not -- held longer, or refused for good -- *tmp*, as
-    large as the transcript, is removed, and what happened is said."""
+    out another process holding either open for a moment
+    (replace_unless_open).  Refused while anything holds the transcript
+    open, however it shares it: a running CLI -- Node shares deletion --
+    would go on appending to the file renamed away, and what it wrote would
+    be lost.  Whether it was; if not -- held longer, or refused for good --
+    *tmp*, as large as the transcript, is removed, and what happened is
+    said."""
     try:
-        replace_retrying(tmp, path)
+        replace_unless_open(tmp, path)
     except OSError as exc:
         print(f"\nREPLACE FAILED -- original left untouched: {exc}")
         try:

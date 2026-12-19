@@ -23,12 +23,14 @@ def held_open_error(winerror: int = 5) -> OSError:
     return OSError(None, "in use", None, winerror)
 
 
-def refuse_replace(monkeypatch, refusals: int, error=held_open_error, *, each=False):
-    """file_replace's rename, refused with *error()* the first *refusals*
-    times -- of each destination, with *each* -- then done; and
-    file_replace's waits between tries, recorded and made instant.  (the
-    destinations refused, the waits)."""
-    real, refused, slept = file_replace._rename, [], []
+def refuse_replace(monkeypatch, refusals: int, error=held_open_error, *, each=False,
+                   which: str = "_rename"):
+    """file_replace's rename -- *which*: its POSIX one, or ``_replace``, the
+    ``os.replace`` of replace_unless_open -- refused with *error()* the
+    first *refusals* times -- of each destination, with *each* -- then
+    done; and file_replace's waits between tries, recorded and made
+    instant.  (the destinations refused, the waits)."""
+    real, refused, slept = getattr(file_replace, which), [], []
 
     def rename(src, dst):
         if (refused.count(dst) if each else len(refused)) < refusals:
@@ -36,7 +38,7 @@ def refuse_replace(monkeypatch, refusals: int, error=held_open_error, *, each=Fa
             raise error()
         real(src, dst)
 
-    monkeypatch.setattr(file_replace, "_rename", rename)
+    monkeypatch.setattr(file_replace, which, rename)
     monkeypatch.setattr(file_replace.time, "sleep", slept.append)
     return refused, slept
 

@@ -258,6 +258,22 @@ def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     _retrying(_rename, src, dst)
 
 
+#: ``os.replace``, which ``replace_unless_open`` renames with: a module
+#: attribute, so that a test can stand in a refusal.
+_replace = os.replace
+
+
+def replace_unless_open(src: str | os.PathLike, dst: str | os.PathLike) -> None:
+    """Rename the file *src* over *dst* with ``os.replace``'s own semantics,
+    which any handle at all on *dst* refuses, however it shares it --
+    waiting out one held for a moment (``_retrying``: about a second, off
+    an event loop).  For a file whose writer must not go on writing, unseen,
+    into the file renamed away: a transcript its CLI holds open sharing
+    deletion, as Node opens files, which ``replace_retrying``'s POSIX rename
+    would pass (the repair tool's rewrite)."""
+    _retrying(_replace, src, dst)
+
+
 def _replace_under_way(path: str | os.PathLike) -> bool:
     """Whether a write's temporary file sits beside the file *path*, written
     within ``_FRESH_TMP_S`` seconds of now -- either side of it: a clock set

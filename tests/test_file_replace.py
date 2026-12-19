@@ -580,6 +580,25 @@ def test_a_removal_of_a_file_one_of_our_reads_holds_is_made_at_once(tmp_path, mo
 
 
 @WINDOWS_ONLY
+def test_a_rename_unless_open_is_refused_by_a_handle_that_shares_deletion(tmp_path,
+                                                                         monkeypatch):
+    """For real: replace_unless_open, for a file whose writer must not write
+    on unseen into the file renamed away -- the repair tool's transcript --
+    is refused by any handle on it, one sharing deletion too, as os.replace
+    is; and waits a moment's hold out."""
+    new, kept = _files(tmp_path)
+    slept = _no_waits(monkeypatch)
+    with held(kept, 0x1 | 0x2 | 0x4):
+        with pytest.raises(PermissionError):
+            file_replace.replace_unless_open(new, kept)
+    assert len(slept) == file_replace._TRIES - 1
+    assert kept.read_text(encoding="utf-8") == "old" and new.exists()
+    with held_for_a_moment(monkeypatch, kept, 0x1 | 0x2 | 0x4):
+        file_replace.replace_unless_open(new, kept)
+    assert kept.read_text(encoding="utf-8") == "new"
+
+
+@WINDOWS_ONLY
 def test_a_holder_sharing_as_open_does_still_refuses_and_is_waited_out(tmp_path,
                                                                       monkeypatch):
     """For real: a virus scanner, or a hub of older code, holds the file as

@@ -157,6 +157,20 @@ experiment) before it was fixed or dismissed:
   the lanes. The deletion lets the lanes finish first now (five seconds at
   most). `tests/test_move_delete_original.py`; mutation target
   `movewhole-trash`.
+- **The repair tool put its rewrite in place under a running CLI**
+  (`tools/repair_session_jsonl.py`, both reviews). Its `put_in_place`
+  relied on the rename being refused while anything held the transcript
+  open ("a CLI or another program holding it open"); renamed with POSIX
+  semantics, as every file kept whole now is, a writer sharing deletion --
+  Node's default -- no longer refused it, and the CLI went on appending to
+  the file renamed away, everything it wrote after lost unseen. The tool
+  renames with `os.replace`'s semantics now (`file_replace.replace_unless_open`),
+  waiting a moment's hold out as before. design.md no longer says its
+  temporary file is named by `temp_beside` (Opus): it keeps its fixed
+  name, which the next run writes over rather than leave a second
+  transcript-sized file beside the first. `tests/test_repair_session_jsonl.py`,
+  `tests/test_file_replace.py`; mutation targets `file-replace-repair`,
+  `file-replace`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

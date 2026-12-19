@@ -486,10 +486,33 @@ def test_meta_records_without_a_uuid_survive_the_rewrite(tmp_path, monkeypatch):
 #
 # A CLI reading the transcript holds it open, and Windows refuses the rename
 # over it (ERROR_SHARING_VIOLATION) until it lets go: the repair waits that
-# out (file_replace.replace_retrying) rather than stop at a traceback.
+# out (file_replace.replace_unless_open) rather than stop at a traceback.
 
 def _held_open_twice(monkeypatch):
-    return refuse_replace(monkeypatch, 2, lambda: held_open_error(32))[0]
+    return refuse_replace(monkeypatch, 2, lambda: held_open_error(32), which="_replace")[0]
+
+
+@WINDOWS_ONLY
+def test_a_rewrite_is_not_put_in_place_while_a_cli_holds_the_transcript(tmp_path,
+                                                                         monkeypatch,
+                                                                         capsys):
+    """For real: a CLI writing the transcript holds it open sharing deletion,
+    as Node opens files.  Renamed over with POSIX semantics -- every other
+    file the hub keeps whole is (file_replace._rename) -- the rewrite took
+    the name and the CLI went on appending to the file renamed away, all it
+    wrote lost unseen (Opus and Fable reviews of ``e2e3bbc..5c68577``).  It
+    is refused, as os.replace refuses any handle on the file, and said."""
+    import file_replace
+    from refusals import held
+    p = build(tmp_path, [rec("a"), b"\x00" * 500 + TITLE, rec("b", "a")])
+    before = p.read_bytes()
+    monkeypatch.setattr(file_replace.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(sys, "argv", ["repair", str(p), "--apply",
+                                      "--backup-dir", str(tmp_path / "b")])
+    with held(p, 0x1 | 0x2 | 0x4):                 # sharing reading, writing, deletion
+        assert R.main() == 1
+    assert p.read_bytes() == before
+    assert "REPLACE FAILED -- original left untouched" in capsys.readouterr().out
 
 
 @WINDOWS_ONLY
@@ -531,7 +554,7 @@ def test_a_rewrite_that_cannot_be_put_in_place_is_removed_and_said(tmp_path, mon
     before = p.read_bytes()
     # Naming a folder: for good on Windows too (file_replace.held_open).
     refused, _slept = refuse_replace(monkeypatch, 10 ** 6, lambda: PermissionError(
-        13, "Permission denied", str(tmp_path)))
+        13, "Permission denied", str(tmp_path)), which="_replace")
     monkeypatch.setattr(sys, "argv", args + ["--backup-dir", str(tmp_path / "b")])
     assert R.main() == 1
     assert len(refused) == 1 and p.read_bytes() == before
