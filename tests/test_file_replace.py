@@ -609,6 +609,46 @@ def test_any_other_refusal_of_the_rename_is_raised_naming_both_files(tmp_path, m
 
 
 @WINDOWS_ONLY
+@pytest.mark.parametrize("folder", ["emoji-\U0001F600", "emoji-\U0001F600\U0001F601"],
+                         ids=["one past the BMP", "two past the BMP"])
+def test_a_path_with_characters_past_the_bmp_is_renamed_to_its_own_name(tmp_path, monkeypatch,
+                                                                        folder):
+    """For real: an emoji in the home folder's name, or the account's, takes
+    two UTF-16 units of the name Windows is given.  Sized by characters, the
+    name had no room for the NUL Windows reads it to, and the rename landed on
+    a name read past the buffer ("rrrr.json" and garbage, the file itself
+    never updated) or was refused (WinError 123), by what lay after the
+    structure; with two, ctypes refused it (ValueError, which no caller's
+    ``except OSError`` catches).  What is past the buffer is chance, so what
+    Windows is handed is looked at too: the whole name, a NUL after it inside
+    the buffer, and its length in UTF-16 bytes.  A name of each length
+    modulo 4 meets each padding of the structure."""
+    import ctypes
+    real, given = file_replace._set_info, []
+
+    def set_info(handle, cls, info, size):
+        info = info._obj                        # the FILE_RENAME_INFO byref() passed
+        room = dict(type(info)._fields_)["FileName"]._length_
+        given.append((info.FileName, room, info.FileNameLength))
+        return real(handle, cls, ctypes.byref(info), size)
+
+    monkeypatch.setattr(file_replace, "_set_info", set_info)
+    where = tmp_path / folder
+    where.mkdir()
+    for n in range(4, 8):
+        kept = where / f"{'r' * n}.json"
+        kept.write_text("old", encoding="utf-8")
+        new = where / f"{'r' * n}.json.tmp"
+        new.write_text("new", encoding="utf-8")
+        file_replace._rename(new, kept)
+        name, room, length = given[-1]
+        units = len(str(kept).encode("utf-16-le")) // 2
+        assert (name, length) == (str(kept), 2 * units) and room > units, kept.name
+        assert kept.read_text(encoding="utf-8") == "new", kept.name
+    assert sorted(p.name for p in where.iterdir()) == [f"{'r' * n}.json" for n in range(4, 8)]
+
+
+@WINDOWS_ONLY
 def test_a_file_is_read_as_open_reads_it(tmp_path):
     """Its bytes as they are; as text, decoded, its line ends made "\\n": the
     C runtime's descriptor on the handle is a binary one, and Python's own

@@ -1,5 +1,26 @@
 # Known issues / tech debt — orchestrator2
 
+## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
+
+Found by an Opus `max` and a Fable `xhigh` review of `e2e3bbc..5c68577`,
+each finding checked against the code (and, where it could be, by
+experiment) before it was fixed or dismissed:
+
+- **A path with a character past the BMP was renamed onto garbage**
+  (`file_replace._rename`, both reviews). The `FILE_RENAME_INFO` name was
+  sized by characters, and an emoji in the home folder's name, or the
+  account's, takes two UTF-16 units. Measured (build 26300): Windows reads
+  the name to its NUL, whatever `FileNameLength` says, and with one such
+  character the buffer had no room for that NUL -- where the structure had
+  no padding after it, the rename landed on the name followed by whatever
+  lay past the buffer (`rrrr.json䈘皇翽`), reporting success, the file itself
+  never updated, or was refused (WinError 123); with two, ctypes raised
+  `ValueError`, which no caller's `except OSError` catches. Every file kept
+  whole -- records, the queue, the pins, the indexes, secrets, copies --
+  went through it. Now sized in UTF-16 units, with room for the NUL.
+  `tests/test_file_replace.py` (each padding, one and two such characters,
+  and what Windows is handed); mutation target `file-replace`.
+
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
 Found with the reads below. `RecordStore.clear` (a wakeup's record when it

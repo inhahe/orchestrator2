@@ -196,13 +196,19 @@ if sys.platform == "win32":
         handle = _create(src_s, _DELETE | _SYNCHRONIZE, _OPEN_REPARSE_POINT, dst_s)
         try:
             name = os.path.abspath(dst_s)
+            # Its length in UTF-16 units, which a character past the BMP (an
+            # emoji in a folder's name) takes two of, and room for the NUL
+            # after it: Windows reads the name to that NUL, not by
+            # FileNameLength -- past the buffer, onto a name of garbage, when
+            # there is none.
+            units = len(name.encode("utf-16-le")) // 2
 
             class _Info(ctypes.Structure):          # FILE_RENAME_INFO, its name inline
                 _fields_ = [("Flags", wintypes.DWORD), ("RootDirectory", wintypes.HANDLE),
                             ("FileNameLength", wintypes.DWORD),
-                            ("FileName", ctypes.c_wchar * (len(name) + 1))]
+                            ("FileName", ctypes.c_wchar * (units + 1))]
 
-            info = _Info(_REPLACE_IF_EXISTS | _POSIX_SEMANTICS, None, len(name) * 2, name)
+            info = _Info(_REPLACE_IF_EXISTS | _POSIX_SEMANTICS, None, units * 2, name)
             if _set_info(handle, _FILE_RENAME_INFO_EX, ctypes.byref(info),
                          ctypes.sizeof(info)):
                 return
