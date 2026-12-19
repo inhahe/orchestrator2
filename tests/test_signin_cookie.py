@@ -266,6 +266,30 @@ def test_a_key_file_held_open_for_a_moment_is_replaced_all_the_same(acct, caplog
     assert [p.name for p in path.parent.iterdir()] == ["sign-in-key"]
 
 
+def test_a_key_missing_while_another_hub_renames_a_new_one_over_it_is_read(acct,
+                                                                         monkeypatch):
+    """Another hub of the account replacing the key (/sign-out-all) as this
+    one starts: while its rename is under way the file is missing, the
+    write's temporary file beside it.  Taken for no key by a look before
+    the read, this hub made its own in the gap, the other's rename landed
+    over it, and this hub signed browsers in under a key no other hub
+    accepts (Fable review of ``e2e3bbc..5c68577``).  Read once the rename
+    is done, as every file kept whole is (file_replace.open_retrying)."""
+    path = session.signin_key_path()
+    path.parent.mkdir(parents=True)
+    theirs = bytes(range(server._SECRET_BYTES))
+    tmp = file_replace.temp_beside(path)
+    tmp.write_bytes(theirs.hex().encode("ascii") + b"\n")
+
+    def rename_done(_secs):
+        if tmp.exists():
+            os.replace(tmp, path)
+
+    monkeypatch.setattr(file_replace.time, "sleep", rename_done)
+    assert server._signin_key() == theirs
+    assert [p.name for p in path.parent.iterdir()] == ["sign-in-key"]
+
+
 @WINDOWS_ONLY
 def test_a_key_file_held_open_for_a_moment_is_read_all_the_same(acct, caplog,
                                                                 monkeypatch):

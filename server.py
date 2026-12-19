@@ -4003,15 +4003,18 @@ def _read_secret(path: Path) -> bytes | None:
     as hex digits.  None when there is none there: no file, or one that is
     not a regular file or holds anything else.  Raises OSError when the
     file cannot be read -- after about a second, while Windows refuses
-    because another process holds it open (open_retrying), off the event
-    loop."""
+    because another process holds it open, or another hub's rename of a
+    new one over it is under way (open_retrying), off the event loop."""
     try:
         if not stat.S_ISREG(os.stat(path).st_mode):
             return None
     except FileNotFoundError:
+        pass            # none -- or missing while renamed over, which the open tells
+    try:
+        with open_retrying(path, "rb") as f:
+            data = f.read(4 * _SECRET_BYTES)
+    except FileNotFoundError:
         return None
-    with open_retrying(path, "rb") as f:
-        data = f.read(4 * _SECRET_BYTES)
     try:
         secret = bytes.fromhex(data.decode("ascii").strip())
     except ValueError:              # UnicodeDecodeError among them

@@ -13259,6 +13259,14 @@ TAILSCALE_COMMANDS_MUTATIONS = [
 # key signs every browser out, a restart signs nobody out, and the cookie of
 # before is refused and dropped.  tests/test_signin_cookie.py.
 SIGNIN_SERVER_MUTATIONS = [
+    ("a key missing while another hub renames a new one over it is taken for none, "
+     "and this hub's own made in the gap",
+     "    except FileNotFoundError:\n"
+     "        pass            # none -- or missing while renamed over, which the open tells\n",
+     "    except FileNotFoundError:\n        return None\n"),
+    ("a key file that is not there is taken for one that cannot be read",
+     "            data = f.read(4 * _SECRET_BYTES)\n    except FileNotFoundError:\n",
+     "            data = f.read(4 * _SECRET_BYTES)\n    except ZeroDivisionError:\n"),
     ("the key's read is not tried again, and a run held off it for a moment "
      "signs browsers in under a key of its own",
      '    with open_retrying(path, "rb") as f:\n',

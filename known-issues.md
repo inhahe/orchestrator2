@@ -125,6 +125,15 @@ experiment) before it was fixed or dismissed:
   new server." until someone dismissed it. Its time up, it is marked so,
   and not given back. `tests/test_restart_notice.py`; mutation target
   `restart-notice`.
+- **A sign-in key or local token read in another hub's rename gap was
+  taken for none** (`server._read_secret`, Fable; the Opus review dropped
+  it, taking the rename for atomic -- this project measured the name
+  missing while a rename over it is under way). Its `os.stat` before the
+  read answered "no file" in that gap, so the hub made a key of its own,
+  linked it into the gap, and the other hub's rename landed over it: this
+  hub signed browsers in under a key no other hub, nor its own next start,
+  accepts. The open decides now, as for every file kept whole.
+  `tests/test_signin_cookie.py`; mutation target `signin-server`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
