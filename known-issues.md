@@ -1,5 +1,61 @@
 # Known issues / tech debt — orchestrator2
 
+## The loop watchdog's rewrite, reviewed: a timer `stop()` left running, a near stall taken for one, a stall's end lost at shutdown — FIXED (2026-12-19)
+
+Found by an Opus `xhigh` review of `10c3804..58629db`, the watchdog's
+rewrite and the two file-replace test fixes above; each finding checked
+against the code before it was fixed or dismissed.
+
+- **`stop()` left the beat's timer running.** It beat before it set the
+  stop, so its beat set a new timer going, and the cancel that followed
+  cancelled that one: the timer already pending ran up to 0.25 s later, on
+  the stopped watch. `stop()` now cancels the pending timer first, and its
+  beat sets none going. `test_a_stop_on_the_loop_ends_its_heartbeat`.
+- **`stop()` from another thread cancelled the loop's timer there**, which
+  asyncio does not allow off the loop's thread: it races the beat that
+  replaces the timer, and the loop's count of cancelled timers. It leaves
+  the timer alone now, and the next beat sees the stop and is the last.
+  `test_a_stop_anywhere_but_on_the_running_loop_is_no_beat` records the
+  thread every cancel runs on.
+- **A silence just short of a stall could be reported as one.** A look took
+  the beats, then read the time: a beat that came between (the loop
+  answering at 0.99 s) went unseen, and the silence was counted on past it,
+  with the stack of whatever the loop did next. The time is read before the
+  beats now. A beat the loop has timed but not yet handed over can still be
+  missed, but the loop is then inside the beat, and the stack says so.
+  `test_a_beat_that_comes_as_the_thread_takes_the_beats_is_no_stall`.
+- **The end of a stall that `stop()` said could be lost** when the loop
+  stopped, or was closed, in the middle of a look: the look took the beats
+  before `stop()`'s came, then found the loop stopped and dropped the stall
+  it had reported, or closed, and left without the last beats. Whether the
+  loop runs is read first now: a loop seen stopped has handed over every
+  beat it made, and the last beat of one seen running is taken by the
+  stopped thread. `test_a_stall_stop_ends_is_logged_though_the_loop_ends_as_the_thread_looks`
+  (stopped, and closed).
+- **"Over before the watchdog looked"** was said of a stall the thread had
+  looked in, too early to see a stall: the usual case, a stall of 1.0 to
+  1.25 s. It says "over before the watchdog caught it" now.
+  `test_a_stall_the_thread_looked_in_too_early_is_said_uncaught`.
+- **The tests' handler took every watchdog's words**, a hub's left running
+  by another test among them. It takes its own dog's thread's alone.
+  `test_a_watch_hears_its_own_dog_alone`.
+- **`_the_rename_ends_at_the_first_wait`** (`tests/test_file_replace.py`)
+  still renamed the temporary file it had just written with a bare
+  `os.replace`: the scanner race fixed in the two tests above, on the
+  source this time (`WinError 32`), raised from inside the faked wait. It
+  renames with `replace_retrying` on real waits now. Proved with a plugin
+  that holds each `*.tmp` written open for 0.3 s: the bare rename fails all
+  three tests that use it with `WinError 32`, the new one passes them.
+
+Dismissed: a stall the loop is stopped in, by the stalled callback, is not
+said to end, but the hub's loop is not stopped while watched; a full
+backlog would drop the beat that ended a stall, but only after the thread
+was kept off the CPU for four minutes while its own process's loop thread
+ran, which the GIL hands over to within 5 ms of being asked (design.md now
+states the limit); and the `os.replace` fallback test checks
+`set(replaced) == {kept}` on purpose, as under `replace_retrying` a
+refused try is tried again.
+
 ## Two file-replace tests renamed over a file a scanner was reading — FIXED (2026-12-19)
 
 Found by a full suite run: `test_a_file_system_that_cannot_rename_so_is_renamed_by_os_replace[1]`

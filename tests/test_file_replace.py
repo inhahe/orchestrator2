@@ -768,11 +768,16 @@ def _the_rename_ends_at_the_first_wait(monkeypatch, tmp, kept):
     """file_replace's waits, recorded and made instant; the first ends the
     rename under way.  The waits."""
     slept: list[float] = []
+    sleep = time.sleep
 
     def rename_done(secs):
         slept.append(secs)
         if tmp.exists():
-            os.replace(tmp, kept)
+            # As the writer renames: waiting out, on real waits, a scanner
+            # still reading the file it has just written.
+            with monkeypatch.context() as m:
+                m.setattr(file_replace.time, "sleep", sleep)
+                file_replace.replace_retrying(tmp, kept)
 
     monkeypatch.setattr(file_replace.time, "sleep", rename_done)
     return slept
