@@ -8,10 +8,10 @@ A heartbeat callback on the loop notes the time every ``beat`` seconds and
 hands each beat to a daemon thread, which looks every ``beat`` seconds too.
 When the loop has been silent for ``stall`` seconds, the thread logs the loop
 thread's stack as it is at that moment, once per stall, and how long the
-stall lasted once the loop answers again.  The thread may not look while a
-stall lasts -- it is not given the CPU (the hub shares the machine), or the
-stall falls between two looks -- and the beat that ends the stall still tells
-it: it then logs the stall's length without a stack.  The thread needs the
+stall lasted once the loop answers again.  The thread may not catch a stall
+-- it is not given the CPU (the hub shares the machine), or the stall ends
+before the first look past its ``stall`` seconds -- and the beat that ends
+the stall still tells it: it then logs the stall's length without a stack.  The thread needs the
 GIL to look, so a stall inside one C call that holds it (``json.dumps`` of a
 huge message) is seen only as the call returns, and the stack is then its
 caller's.
@@ -80,18 +80,24 @@ class LoopWatchdog:
 
     def stop(self) -> None:
         """Stop watching.  Called on the running loop, as the hub calls it,
-        it is a beat too, so a stall that ends there is still said."""
-        if self.loop.is_running() and threading.get_ident() == self._loop_thread:
-            self._beat()
+        it is a beat too, so a stall that ends there is still said.  From
+        another thread it leaves the beat's timer alone, which asyncio lets
+        only the loop's own thread touch: the next beat sees the stop and is
+        the last."""
+        if threading.get_ident() == self._loop_thread:
+            if self._handle is not None:
+                self._handle.cancel()
+            if self.loop.is_running():
+                self._beat(again=False)
         self._stop.set()
-        if self._handle is not None:
-            self._handle.cancel()
 
-    def _beat(self) -> None:
+    def _beat(self, again: bool = True) -> None:
+        """Hand the thread a beat; with *again*, unless the watch is stopped,
+        the next is due a beat later."""
         now = self._clock()
         self._beats.append((self._last, now))
         self._last = now
-        if not self._stop.is_set():
+        if again and not self._stop.is_set():
             self._handle = self.loop.call_later(self.beat, self._beat)
 
     def _watch(self) -> None:
@@ -102,16 +108,18 @@ class LoopWatchdog:
 
     def _look(self) -> bool:
         """Look at the loop once; False once it is closed."""
-        self._take_beats()
+        # In this order: a loop seen stopped has handed over every beat it
+        # made before it stopped, and a beat that comes after the time is
+        # read is no part of the silence counted to that time.
+        running = self.loop.is_running()
         now = self._clock()
-        if self.loop.is_closed():
-            return False
-        if not self.loop.is_running():
+        self._take_beats()
+        if not running:
             # Stopped, not blocked: no beats are due, and its silence
             # starts again when it runs again.
             self._since = now
             self._reported = False
-            return True
+            return not self.loop.is_closed()
         silent = now - self._since
         if silent >= self.stall and not self._reported:
             self._reported = True
@@ -121,7 +129,7 @@ class LoopWatchdog:
 
     def _take_beats(self) -> None:
         """Say what the beats since the last look tell: that the stall
-        reported is over, or that one came and went between two looks."""
+        reported is over, or that one came and went uncaught."""
         while self._beats:
             began, ended = self._beats.popleft()
             # Silence from before the loop was seen stopped is no stall.
@@ -132,7 +140,7 @@ class LoopWatchdog:
                             ended - began)
             elif ended - began >= self.stall:
                 log.warning("event loop was blocked for %.1f s, over before "
-                            "the watchdog looked: where is not known",
+                            "the watchdog caught it: where is not known",
                             ended - began)
             self._since = max(self._since, ended)
 

@@ -1136,17 +1136,25 @@ py-spy from outside:
   daemon thread through a deque, and the thread looks every 0.25 s. A loop
   silent for 1 s is logged once per stall, with the loop thread's stack as
   it is then (`sys._current_frames`), and again with the stall's length once
-  the loop answers. A stall the thread did not look during -- it was not
-  given the CPU, or the stall fell between two looks -- is logged with its
-  length and no stack when the beat that ends it reaches the thread, so
-  every silence of 1 s is said, and each on its own. A loop that is not
-  running is not stuck, and its silence starts again when it runs (a stop
-  the thread did not look during is taken for a stall; the hub's loop is
-  not stopped while watched); a closed one ends the thread. The thread
-  needs the GIL to look, so a stall inside one C call that holds it is seen
-  as the call returns, with its caller's stack. It is stopped last at
-  shutdown, which is when the hub's slowest awaits run, and `stop()` on the
-  loop is a last beat, so a shutdown stall it ends is still said.
+  the loop answers. A stall the thread did not catch while it lasted -- it
+  was not given the CPU, or the stall ended before the first look past its
+  second -- is logged with its length and no stack when the beat that ends
+  it reaches the thread, so every silence of 1 s is said, and each on its
+  own (unless the thread falls `BACKLOG` beats, four minutes, behind, when
+  the oldest are dropped). Each look reads whether the loop runs, then the
+  time, then the beats: a beat taken in the look is no part of the silence
+  counted to that time, and a loop seen stopped has handed over every beat
+  it made. A loop that is not running is not stuck, and its silence starts
+  again when it runs (a stop the thread did not look during is taken for a
+  stall; the hub's loop is not stopped while watched); a closed one ends
+  the thread. The thread needs the GIL to look, so a stall inside one C
+  call that holds it is seen as the call returns, with its caller's stack.
+  It is stopped last at shutdown, which is when the hub's slowest awaits
+  run, and `stop()` on the loop cancels the beat's timer and is a last
+  beat, so a shutdown stall it ends is still said, even when the loop stops
+  in the middle of a look. From another thread `stop()` leaves the timer
+  alone, which asyncio lets only the loop's thread touch, and the next beat
+  is the last.
 
 Tests: `tests/test_loop_watchdog.py` (the watchdog goes by a clock the test
 moves, and the test waits for its thread's looks and words, holding the

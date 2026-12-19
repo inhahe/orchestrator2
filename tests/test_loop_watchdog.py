@@ -32,6 +32,9 @@ LOGGER = "orchestrator2.watchdog"
 BEAT = 0.05
 STALL = 0.3
 WAIT_S = 30.0
+# A stall the thread did not catch while it lasted, of so many seconds.
+UNCAUGHT = ("event loop was blocked for %.1f s, over before the watchdog "
+            "caught it: where is not known")
 
 
 class _Clock:
@@ -60,19 +63,26 @@ class _Watch(logging.Handler):
         self.said: list[str] = []
         self.looks = 0
         self._cond = threading.Condition()
-        self._held = self._parked = self._skip = False
-        look = self.dog._look
+        # Where the thread is to wait (hold): None, "look" or "beats".
+        self._held: str | None = None
+        self._parked = self._skip = False
+        look, take = self.dog._look, self.dog._take_beats
+
+        def park(where: str) -> bool:
+            """As the thread, with _cond held: wait while held at *where*."""
+            if self._held != where:
+                return False
+            self._parked = True
+            self._cond.notify_all()
+            self._cond.wait_for(lambda: self._held is None)
+            self._parked = False
+            return True
 
         def counted() -> bool:
             with self._cond:
-                if self._held:
-                    self._parked = True
-                    self._cond.notify_all()
-                    self._cond.wait_for(lambda: not self._held)
-                    self._parked = False
-                    if self._skip:
-                        self._skip = False
-                        return True
+                if park("look") and self._skip:
+                    self._skip = False
+                    return True
             try:
                 return look()
             finally:
@@ -80,10 +90,20 @@ class _Watch(logging.Handler):
                     self.looks += 1
                     self._cond.notify_all()
 
+        def taken() -> None:
+            take()
+            with self._cond:
+                park("beats")
+
         self.dog._look = counted
+        self.dog._take_beats = taken
         logging.getLogger(LOGGER).addHandler(self)
 
     def emit(self, record: logging.LogRecord) -> None:
+        # Every watchdog logs to one logger, and its thread alone logs:
+        # another's -- a hub's, left by another test -- is not this one's.
+        if record.thread != self.dog.thread.ident:
+            return
         with self._cond:
             self.said.append(record.getMessage())
             self._cond.notify_all()
@@ -100,19 +120,20 @@ class _Watch(logging.Handler):
             want = self.looks + n
         self.wait_until(lambda: self.looks >= want, f"{n} looks")
 
-    def hold(self) -> None:
-        """Keep the thread from looking, as a CPU busy with other work
-        would: return once it waits before its next look."""
+    def hold(self, where: str = "look") -> None:
+        """Keep the thread from going on, as a CPU busy with other work
+        would: return once it waits before its next look, or with *where*
+        "beats", once its next look has taken the beats."""
         with self._cond:
-            self._held = True
+            self._held = where
         self.wait_until(lambda: self._parked, "thread held")
 
     def release(self, look: bool = True) -> None:
         """Let the thread go on; with *look* false it skips the look it was
         held before."""
         with self._cond:
-            self._skip = self._parked and not look
-            self._held = False
+            self._skip = self._parked and self._held == "look" and not look
+            self._held = None
             self._cond.notify_all()
 
 
@@ -200,8 +221,23 @@ def test_a_stall_the_thread_did_not_see_is_logged_when_the_loop_answers(watch):
     assert len(said) == 3, said
     assert said[0].startswith("event loop blocked for 0.9 s so far, in:\n")
     assert said[1] == "event loop answering again after 0.9 s"
-    assert said[2].startswith("event loop was blocked for 0.6 s, over before "
-                              "the watchdog looked")
+    assert said[2] == UNCAUGHT % 0.6
+
+
+def test_a_stall_the_thread_looked_in_too_early_is_said_uncaught(watch):
+    """A look in a stall's first ``stall`` seconds sees only a silence, and
+    the loop answers before the next: looked in, but not caught."""
+    async def body(w):
+        w.clock.advance(STALL * 0.7)
+        w.wait_looks(2)
+        w.hold()
+        w.clock.advance(STALL * 0.7)
+        await _answer()
+        w.release()
+        w.wait_until(lambda: w.said, "stall said")
+        w.wait_looks(2)
+
+    assert _watched(watch, body).said == [UNCAUGHT % 0.4]
 
 
 def test_a_stall_that_ends_as_the_watch_stops_is_logged(watch):
@@ -214,9 +250,49 @@ def test_a_stall_that_ends_as_the_watch_stops_is_logged(watch):
         w.release(look=False)
         w.dog.thread.join(WAIT_S)
 
-    said = _watched(watch, body).said
-    assert len(said) == 1, said
-    assert said[0].startswith("event loop was blocked for 0.6 s, over before")
+    assert _watched(watch, body).said == [UNCAUGHT % 0.6]
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["stopped", "closed"])
+def test_a_stall_stop_ends_is_logged_though_the_loop_ends_as_the_thread_looks(watch,
+                                                                             closed):
+    """stop() ends a stall already reported, and the loop stops -- and is
+    closed, as asyncio.run closes it -- while the thread is part way through
+    a look: the thread still says the stall is over."""
+    loop = asyncio.new_event_loop()
+    made = []
+
+    async def stall_then_stop():
+        made.append(watch(loop))
+        w = made[0]
+        w.dog.start()
+        w.clock.advance(STALL * 3)
+        w.wait_until(lambda: w.said, "stall said")
+        w.hold("beats")
+        w.dog.stop()
+
+    try:
+        loop.run_until_complete(stall_then_stop())
+        if closed:
+            loop.close()
+        made[0].release()
+        made[0].dog.thread.join(WAIT_S)
+    finally:
+        loop.close()
+    said = made[0].said
+    assert said[1:] == ["event loop answering again after 0.9 s"], said
+
+
+def test_a_stop_on_the_loop_ends_its_heartbeat(watch):
+    """No beat comes after it: the beat's timer is cancelled, not left to
+    run on a watch nobody reads."""
+    async def body(w):
+        w.dog.stop()
+        w.dog.thread.join(WAIT_S)
+        await asyncio.sleep(BEAT * 3)       # past when the next beat was due
+        assert not w.dog._beats, "a beat after stop()"
+
+    _watched(watch, body)
 
 
 def test_a_loop_that_answers_is_not_reported(watch):
@@ -226,6 +302,21 @@ def test_a_loop_that_answers_is_not_reported(watch):
             w.wait_looks(2)
             await _answer()
         w.wait_looks(2)
+
+    assert _watched(watch, body).said == []
+
+
+def test_a_beat_that_comes_as_the_thread_takes_the_beats_is_no_stall(watch):
+    """The loop answers just short of a stall while the thread takes the
+    beats, and goes on: what the thread counts is the silence up to its
+    look, not one that runs on past the beat it has yet to take."""
+    async def body(w):
+        w.hold("beats")
+        w.clock.advance(STALL * 0.9)
+        await _answer()                     # short of a stall
+        w.clock.advance(STALL * 0.2)        # past one, counted from before it
+        w.release()
+        w.wait_looks(3)
 
     assert _watched(watch, body).said == []
 
@@ -280,18 +371,34 @@ def test_a_loop_run_again_after_a_stop_is_not_reported(watch):
     assert made[0].said == []
 
 
-def test_a_stop_anywhere_but_on_the_running_loop_is_no_beat(watch):
+def test_a_stop_anywhere_but_on_the_running_loop_is_no_beat(watch, monkeypatch):
     """stop() says the loop answered only when the loop calls it: not from
     another thread while the loop is stuck, nor from the loop's thread while
-    it is stopped."""
+    it is stopped.  From another thread it leaves the beat's timer alone,
+    which asyncio lets only the loop's thread touch, and the heartbeat ends
+    at its next beat."""
+    cancelled_on = []
+    cancel = asyncio.TimerHandle.cancel
+
+    def recorded(handle):
+        cancelled_on.append(threading.current_thread())
+        cancel(handle)
+
+    monkeypatch.setattr(asyncio.TimerHandle, "cancel", recorded)
+
     async def body(w):
         w.hold()
         w.clock.advance(STALL * 2)
         other = threading.Thread(target=w.dog.stop)
         other.start()
         other.join(WAIT_S)
+        assert other not in cancelled_on, "a timer cancelled off the loop's thread"
         w.release(look=False)
         w.dog.thread.join(WAIT_S)
+        await asyncio.sleep(BEAT * 3)       # the beat that was due: the last
+        beats = len(w.dog._beats)
+        await asyncio.sleep(BEAT * 3)
+        assert len(w.dog._beats) == beats, "the heartbeat went on"
 
     assert _watched(watch, body).said == []
 
@@ -312,6 +419,18 @@ def test_a_stop_anywhere_but_on_the_running_loop_is_no_beat(watch):
     finally:
         loop.close()
     assert made[0].said == []
+
+
+def test_a_watch_hears_its_own_dog_alone(watch):
+    """Every watchdog logs to one logger: what another says -- a hub's, left
+    by another test -- is not what this one said."""
+    async def body(w):
+        other = threading.Thread(target=logging.getLogger(LOGGER).warning,
+                                 args=("event loop blocked for 9.9 s so far",))
+        other.start()
+        other.join(WAIT_S)
+
+    assert _watched(watch, body).said == []
 
 
 def test_on_the_real_clock_a_held_loop_is_logged(watch):

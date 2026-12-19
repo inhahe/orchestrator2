@@ -10489,13 +10489,27 @@ LOOPWATCH_MUTATIONS = [
      "            self._since = max(self._since, ended)\n",
      "            pass\n"),
 
-    ("a stall over before the thread looked is never said",
+    ("a stall the thread did not catch is never said",
      "            elif ended - began >= self.stall:\n",
      "            elif False:\n"),
 
     ("a loop between runs is reported stuck",
-     "        if not self.loop.is_running():\n",
+     "        if not running:\n",
      "        if False:\n"),
+
+    ("the time is read after the beats: a beat taken meanwhile, short of a "
+     "stall, leaves the silence counted from before it",
+     "        now = self._clock()\n        self._take_beats()\n",
+     "        self._take_beats()\n        now = self._clock()\n"),
+
+    ("the loop is looked at after the beats: one stopped meanwhile drops the "
+     "end of a stall stop() said",
+     "        running = self.loop.is_running()\n"
+     "        now = self._clock()\n"
+     "        self._take_beats()\n",
+     "        now = self._clock()\n"
+     "        self._take_beats()\n"
+     "        running = self.loop.is_running()\n"),
 
     ("a loop run again after a stop is reported stuck for the time it was "
      "stopped",
@@ -10507,24 +10521,45 @@ LOOPWATCH_MUTATIONS = [
      "            pass\n"),
 
     ("the thread outlives its loop",
-     "        if self.loop.is_closed():\n            return False\n",
-     "        if False:\n            return False\n"),
+     "            return not self.loop.is_closed()\n",
+     "            return True\n"),
 
     ("a stall that ends as the watch stops is never said: stop() is no beat",
-     "        if self.loop.is_running() and threading.get_ident() == self._loop_thread:\n",
-     "        if False:\n"),
+     "                self._beat(again=False)\n",
+     "                pass\n"),
 
     ("a stopped thread leaves without saying what the last beats told it",
      "                return\n        self._take_beats()\n",
      "                return\n"),
 
     ("stop() on a stopped loop is a beat, its time stopped a stall",
-     "        if self.loop.is_running() and threading.get_ident() == self._loop_thread:\n",
-     "        if threading.get_ident() == self._loop_thread:\n"),
+     "            if self.loop.is_running():\n",
+     "            if True:\n"),
 
     ("stop() from another thread is a beat, as if the stuck loop answered",
-     "        if self.loop.is_running() and threading.get_ident() == self._loop_thread:\n",
-     "        if self.loop.is_running():\n"),
+     "        if threading.get_ident() == self._loop_thread:\n",
+     "        if True:\n"),
+
+    ("stop() leaves the beat's timer to run on a stopped watch",
+     "            if self._handle is not None:\n                self._handle.cancel()\n",
+     "            pass\n"),
+
+    ("stop()'s beat sets another going, which nothing cancels",
+     "                self._beat(again=False)\n",
+     "                self._beat()\n"),
+
+    ("stop() from another thread cancels the loop's timer there, which "
+     "asyncio allows only on the loop's thread",
+     "        if threading.get_ident() == self._loop_thread:\n"
+     "            if self._handle is not None:\n",
+     "        if self._handle is not None:\n"
+     "            self._handle.cancel()\n"
+     "        if threading.get_ident() == self._loop_thread:\n"
+     "            if self._handle is not None:\n"),
+
+    ("the heartbeat outlives a stop from another thread",
+     "        if again and not self._stop.is_set():\n",
+     "        if again:\n"),
 ]
 
 
