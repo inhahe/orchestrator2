@@ -273,10 +273,10 @@ def _title_index(tmp_path, monkeypatch):
     monkeypatch.setattr(session, "_title_index", {"k": {"title": "t"}})
 
     def flush():
-        session._title_index_dirty = True      # changed since the last flush
+        session._title_index_dirty = {"k"}     # scanned since the last flush
         session.flush_title_index()
 
-    monkeypatch.setattr(session, "_title_index_dirty", True)
+    monkeypatch.setattr(session, "_title_index_dirty", {"k"})
     return flush, lambda: _read_json(path) == {"k": {"title": "t"}}
 
 

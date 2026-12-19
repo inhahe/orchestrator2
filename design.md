@@ -6512,8 +6512,12 @@ each file once, records `(size, custom, ai)` in `~/.orchestrator2_title_index.js
 and thereafter rescans only the bytes appended since — which is exactly where a
 new rename lands. The index is a pure cache: deleting it costs one rescan.
 Every hub of the user's keeps its titles in that one file, so a flush writes
-this hub's table over what the file holds then (`flush_title_index`), not
-over the whole of it; and a file there that cannot be read -- refused on the
+the entries this hub has scanned since its last flush over what the file
+holds then (`flush_title_index`, `_title_index_dirty`), not its whole table
+over the whole of it -- an entry it only loaded, written back, would be
+older than one another hub has scanned on since, which that hub's next
+start then scans again from there (its whole table until the Opus review
+of `5c68577..d27429f`); and a file there that cannot be read -- refused on the
 event loop, where the first lookup usually is, or another hub's flush
 renaming over it -- is empty for this run's lookups, each title scanned once
 more, and never saved over: a flush that cannot read it writes nothing and

@@ -39,7 +39,7 @@ def _isolate_title_index(monkeypatch, tmp_path):
     or write the real ``~/.orchestrator2_title_index.json`` /
     ``~/.orchestrator2_renames.json``."""
     monkeypatch.setattr(session_mod, "_title_index", {}, raising=False)
-    monkeypatch.setattr(session_mod, "_title_index_dirty", False, raising=False)
+    monkeypatch.setattr(session_mod, "_title_index_dirty", set(), raising=False)
     monkeypatch.setattr(
         session_mod, "_TITLE_INDEX_PATH", tmp_path / "_title_index.json",
         raising=False,
@@ -202,9 +202,33 @@ def test_a_title_index_that_cannot_be_read_as_it_flushes_is_flushed_later(
     refuse_open(monkeypatch, file_replace._TRIES, suffix="_title_index.json")
     session_mod.flush_title_index()
     assert json.loads(idx_path.read_bytes()) == _OTHERS
-    assert session_mod._title_index_dirty is True
+    assert session_mod._title_index_dirty == {str(jsonl)}
     session_mod.flush_title_index()                  # let go by now
     assert json.loads(idx_path.read_bytes())[str(jsonl)]["custom"] == "mine"
+
+
+def test_a_flush_puts_back_no_entry_this_hub_only_loaded(tmp_path: Path,
+                                                         monkeypatch) -> None:
+    """This hub loaded X's entry at its start, another hub has scanned X on
+    and flushed since, and this hub flushes a title it scanned: its whole
+    table written over the file's put X's entry back as this hub had loaded
+    it -- the other hub's next start scanned X again from there, the
+    transcript scan the index exists to spare (Opus review of
+    ``5c68577..d27429f``).  A flush writes what this hub scanned, only."""
+    idx_path = tmp_path / "_title_index.json"
+    other = "C:/elsewhere/x.jsonl"
+    idx_path.write_text(json.dumps({other: {"size": 10, "mtime": 1.0, "custom": "X",
+                                            "ai": None}}), encoding="utf-8")
+    monkeypatch.setattr(session_mod, "_title_index", None)
+    assert session_mod._load_title_index()[other]["size"] == 10     # this hub's start
+    scanned_on = {"size": 5000, "mtime": 2.0, "custom": "X", "ai": "summary"}
+    idx_path.write_text(json.dumps({other: scanned_on}), encoding="utf-8")
+    jsonl = _write_session(tmp_path, "slug", "sid1",
+                           [{"type": "custom-title", "customTitle": "mine"}])
+    assert session_mod._resolve_title(jsonl) == "mine"
+    session_mod.flush_title_index()
+    kept = json.loads(idx_path.read_bytes())
+    assert kept[other] == scanned_on and kept[str(jsonl)]["custom"] == "mine"
 
 
 # ---------------------------------------------------------------------------

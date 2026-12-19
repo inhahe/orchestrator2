@@ -63,6 +63,14 @@ or dismissed:
   it looks first again and joins; with nothing to join it signs in and
   then binds, and a hub found that could not open the session is not asked
   again. `tests/test_busy_port.py`; mutation target `busy-port`.
+- **A title index flush put back entries the hub had only loaded**
+  (`session.flush_title_index`). It wrote this hub's whole table over the
+  file's entries (2f06e2f): an entry loaded at its start and never touched
+  since went back over a newer one another hub had scanned and flushed,
+  and that hub's next start scanned the transcript again from the old size
+  -- hundreds of MB, for a busy session, the scan the index exists to
+  spare. A flush writes only the entries this hub has scanned since its
+  last now. `tests/test_session_titles.py`; mutation target `indexes`.
 
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 

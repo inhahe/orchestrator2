@@ -992,7 +992,9 @@ def recorded_cwd(jsonl: Path) -> str | None:
 _TITLE_INDEX_PATH = Path.home() / ".orchestrator2_title_index.json"
 _title_index: dict[str, dict[str, Any]] | None = None
 _title_index_lock = threading.Lock()
-_title_index_dirty = False
+#: The index's entries this hub has scanned since its last flush: the only
+#: ones it writes, over the file's.
+_title_index_dirty: set[str] = set()
 
 
 def _read_title_index() -> dict[str, dict[str, Any]]:
@@ -1021,25 +1023,26 @@ def _load_title_index() -> dict[str, dict[str, Any]]:
 
 
 def flush_title_index() -> None:
-    """Persist the title index if it changed, through its lane
-    (file_replace.write_whole), over what the file holds now: every hub of
-    the user's keeps its titles there, and one that could not read it -- or
-    read it before another hub added to it -- must not save over what it
-    does not know.  A file that cannot be read now is not written: the
-    flush is tried again next time."""
+    """Persist the entries this hub has scanned since its last flush, through
+    the index's lane (file_replace.write_whole), over what the file holds
+    now: every hub of the user's keeps its titles there, and one that could
+    not read it -- or read it before another hub scanned on -- must not save
+    over what it does not know, nor put back an entry it only loaded, older
+    than the one another hub has written since.  A file that cannot be read
+    now is not written: the flush is tried again next time."""
     global _title_index_dirty
     with _title_index_lock:
         if not _title_index_dirty or _title_index is None:
             return
-        snapshot = dict(_title_index)
-        _title_index_dirty = False
+        scanned = {k: _title_index[k] for k in _title_index_dirty if k in _title_index}
+        _title_index_dirty = set()
     try:
         write_whole(_TITLE_INDEX_PATH,
-                    json.dumps({**_read_title_index(), **snapshot}).encode("utf-8"))
+                    json.dumps({**_read_title_index(), **scanned}).encode("utf-8"))
     except OSError:
         # Couldn't persist — keep the in-memory index; retry on next flush.
         with _title_index_lock:
-            _title_index_dirty = True
+            _title_index_dirty |= scanned.keys()
 
 
 def _scan_titles(jsonl: Path, start: int) -> tuple[str | None, str | None]:
@@ -1283,11 +1286,10 @@ def _resolve_title_raw(jsonl: Path) -> tuple[str | None, str | None]:
     new_custom, new_ai = _scan_titles(jsonl, prev_size)
     custom = new_custom or prev_custom
     ai = new_ai or prev_ai
-    global _title_index_dirty
     with _title_index_lock:
         idx[key] = {"size": size, "mtime": st.st_mtime,
                     "custom": custom, "ai": ai}
-        _title_index_dirty = True
+        _title_index_dirty.add(key)
     return custom, ai
 
 

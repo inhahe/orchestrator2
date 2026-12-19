@@ -14767,8 +14767,18 @@ PINS_MUTATIONS = [
 # tests/test_session_titles.py, tests/test_session_integrity.py.
 INDEXES_MUTATIONS = [
     ("a title index flush saves this hub's table over every hub's",
-     "                    json.dumps({**_read_title_index(), **snapshot}).encode(\"utf-8\"))\n",
-     "                    json.dumps(snapshot).encode(\"utf-8\"))\n"),
+     "                    json.dumps({**_read_title_index(), **scanned}).encode(\"utf-8\"))\n",
+     "                    json.dumps(scanned).encode(\"utf-8\"))\n"),
+    ("a title index flush puts back the entries this hub only loaded, older than "
+     "another hub's",
+     "        scanned = {k: _title_index[k] for k in _title_index_dirty if k in _title_index}\n",
+     "        scanned = dict(_title_index)\n"),
+    ("a title index flush that cannot be written forgets what it was to write",
+     "            _title_index_dirty |= scanned.keys()\n",
+     "            pass\n"),
+    ("a title scanned is never flushed",
+     "        _title_index_dirty.add(key)\n",
+     "        pass\n"),
     ("a title index that cannot be read fails every title lookup",
      "    except OSError:\n        _title_index = {}\n",
      "    except ZeroDivisionError:\n        _title_index = {}\n"),
