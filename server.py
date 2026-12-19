@@ -12941,6 +12941,15 @@ def main() -> None:
     # --detach launch's child, whose launch bound the port for it: what
     # answers there now is itself.  Each serves the port it was started for
     # (below).
+    #
+    # A --detach launch signs in first, blocking, in this visible terminal,
+    # so that the headless child it starts is signed in and pops no login
+    # window of its own (it skips this, with --skip-auto-login) -- before
+    # its port is bound: held through a sign-in, minutes, with nothing
+    # serving it, the port would turn another launch away meanwhile to wait
+    # on a hub that never answers, and then start a second one elsewhere.
+    if config.detach:
+        _ensure_logged_in(block=True, api_key=config.api_key)
     sock: _socket.socket | None = None
     hub = None
     if not config.take_over and not detach_child:
@@ -12981,14 +12990,11 @@ def main() -> None:
         if _sid:
             config = dataclasses.replace(config, resume=_sid)
 
-    # Signed in before anything is bound: a --detach launch blocking, in this
-    # visible terminal, so that the headless child it starts is signed in and
-    # pops no login window of its own (it skips this, with
-    # --skip-auto-login); any other launch without blocking: the login window
-    # opens and startup goes on, and the worker's connect-retry succeeds once
-    # the credentials appear.
+    # A --detach launch signed in before its bind, above; any other launch
+    # signs in without blocking: the login window opens and startup goes
+    # on, and the worker's connect-retry succeeds once the credentials
+    # appear.
     if config.detach:
-        _ensure_logged_in(block=True, api_key=config.api_key)
         # The child logs these too, but nobody sees its console.
         for note in _external_auth_notes(config):
             print(note, file=sys.stderr)

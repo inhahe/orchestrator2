@@ -14727,6 +14727,11 @@ FILE_REPLACE_PICKER_MUTATIONS = [
 # what holds the port; --port 0 is a port the system picks.
 # tests/test_busy_port.py.
 BUSY_PORT_MUTATIONS = [
+    ("a --detach launch starts its headless child signed out, binding its port with "
+     "no sign-in first",
+     "    if config.detach:\n        _ensure_logged_in(block=True, api_key=config.api_key)\n"
+     "    sock: _socket.socket | None = None\n",
+     "    sock: _socket.socket | None = None\n"),
     ("a hub of the user's that could not open the session is said as no hub, its port to be freed",
      "    elif hub:\n        # A hub of the user's that could not open the session, and said why:\n",
      "    elif False:\n        # A hub of the user's that could not open the session, and said why:\n"),

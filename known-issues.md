@@ -93,6 +93,13 @@ experiment) before it was fixed or dismissed:
   launch, saying the hub may open it yet (`AnswerOverdue`); an HTTP error,
   or an answer that is no JSON, is the hub's answer, said once.
   `tests/test_proxy_trust.py`; mutation target `proxy-server`.
+- **A signed-out `--detach` launch held its port, unserved, through its
+  sign-in** (`main`, Fable; the comment saying "Signed in before anything is
+  bound", Opus). Binding first (5c68577) moved the bind ahead of the
+  blocking sign-in, up to five minutes: a launch meanwhile found the port
+  busy, waited half a minute for a hub that never answered, and moved or
+  refused. A `--detach` launch signs in before its bind now.
+  `tests/test_busy_port.py`; mutation target `busy-port`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

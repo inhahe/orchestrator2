@@ -412,6 +412,28 @@ def test_a_launch_on_a_free_port_does_not_wait_on_a_look(monkeypatch, tmp_path):
     assert took < 1.0, f"the launch took {took:.2f} s to serve"
 
 
+def test_a_detach_launch_signs_in_before_it_binds_its_port(monkeypatch, tmp_path):
+    """Signed out, a --detach launch waits in its terminal for the sign-in,
+    minutes.  Bound first, its port was held through them with nothing
+    serving it: another launch meanwhile found the port busy, waited half a
+    minute for a hub that never answered, and started a second one
+    elsewhere -- or refused, under --port or external access (Fable review
+    of ``e2e3bbc..5c68577``).  It signs in first, and binds after."""
+    order = []
+    monkeypatch.setattr(server, "_ensure_logged_in",
+                        lambda **kw: order.append(("sign in", kw.get("block"))))
+    bind, _asked = _held()
+
+    def binding(host, port, wait_secs=0.0):
+        order.append("bind")
+        return bind(host, port, wait_secs)
+
+    ended = _launch(monkeypatch, tmp_path, ["--detach", "--port", "8431"], bind=binding,
+                    looks=False, served=[])
+    assert isinstance(ended, _Served), ended
+    assert order == [("sign in", True), "bind"], order
+
+
 def test_a_detach_launch_given_port_0_hands_its_child_the_port_picked(monkeypatch, tmp_path):
     cfg = parse_args(["--cwd", str(tmp_path), "--detach", "--port", "0"])
     argv = server._detach_child_argv(["server.py", "--detach", "--port", "0"], cfg, 52123)

@@ -283,11 +283,16 @@ longer binds first itself). A bind fails only for something holding the
 port: a server-side TIME_WAIT of a hub just gone does not make a
 `SO_EXCLUSIVEADDRUSE` bind fail (checked on build 26300). Since the port
 is held from that bind, it is held through everything the launch does
-before serving -- the session check under its name, the sign-in a
-`--detach` launch waits for (up to 5 min, when not signed in), the
-dependency pre-flight -- and a launch started meanwhile finds it held and
-waits for this hub to come up, as for one in its splash (up to
-`_JOIN_WAIT`, then refusing or moving as for any busy port). A restart's
+before serving -- the session check under its name, the dependency
+pre-flight -- and a launch started meanwhile finds it held and waits for
+this hub to come up, as for one in its splash (up to `_JOIN_WAIT`, then
+refusing or moving as for any busy port). But not through the sign-in a
+`--detach` launch waits for in its terminal (up to 5 min, when not signed
+in), which minutes long would send such a launch elsewhere, or refuse it,
+having waited for a hub that does not answer: a `--detach` launch signs in
+before its bind (Fable review of `e2e3bbc..5c68577`; a launch signed in
+costs a file's look, `auth.is_logged_in`). Any other launch signs in after
+it, without blocking. A restart's
 replacement and a `--detach` child neither bind early nor look. The
 suite binds the default port nowhere, IPv4 or `[::1]`, not even to see
 whether it is free (`tests/conftest.py`, `_no_bind_of_the_default_port`),
