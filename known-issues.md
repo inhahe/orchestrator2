@@ -184,6 +184,53 @@ experiment) before it was fixed or dismissed:
   `tests/test_session_cost.py`; mutation targets `settle-files`,
   `loopkeep-server`, `restart-handover`, `cost-bridge`, `cost-session`.
 
+Checked and not changed:
+
+- **Reads that stay on the event loop, tried once** (Opus, rated
+  "plausible"): a re-key after a trim, `/move`'s read of the original's
+  wakeup, and a session's queue read as it opens after a restart each take
+  a refused read for "nothing there". Every hub's reads of these files
+  share everything, this hub's own pending writes are read as asked
+  (`open_retrying`), and each record is written by its session's bridge
+  alone, the restart's hand-over ordering the old hub's: only a third
+  program locking the file for reading at that moment would trigger it,
+  which the review's own verifier rated less likely still. design.md lists
+  these reads as on the loop on purpose; should one need it, `read_json`
+  now tells unreadable from absent.
+- **A re-key's write and clear can land in either order** (Opus): two
+  files, two lanes. Only a hard kill in the milliseconds between them
+  matters -- every orderly exit drains both -- and then either order loses
+  something (both records: the old loop run in the transcript the session
+  left; neither: the wakeup dropped), so no order is the safe one to
+  impose, and imposing one would put a wait on the loop.
+- **`open_shared` can close a descriptor twice** (Opus, a finder's, not in
+  its final list): only when `open()` fails after taking the descriptor,
+  for an invalid encoding or newline argument; every caller passes fixed,
+  valid ones.
+- **Writes a hub's exit can still lose** (Opus, rated low): every exit
+  drains the lanes for five seconds, and a lane now makes only the last of
+  what waits; what is left is a hard kill (the restart's exit deadline)
+  cutting a write short, which only writing everything synchronously on
+  the loop would avoid.
+- **The other `asyncio.to_thread` wrappers around saves** (Opus cleanup):
+  only `_keep_cost`'s went. The rest -- a move's record of the original
+  kept, its queue cleared, its copy's cost record -- make a move's steps
+  wait for their writes in order, which a hub stopped between two steps
+  relies on (the moved record must be down before the original goes to
+  the Recycle Bin), and cost nothing worth the change.
+
+Every fix's test was run with that fix undone and failed. Full suite at
+idle priority: 3892 passed, 3 skipped (3861 and 3 before). Mutation sweep
+at idle priority, whole targets file-replace, -session, -store, -wakeup,
+-repair, pins, indexes, queue, lostbg-session, recstore, cost-session,
+cost-bridge, movewhole-trash, busy-port, settle-files, loopkeep-server and
+restart-notice, and the added or re-anchored mutants of restart-handover,
+proxy-server, signin-server and apikey-bridge: 243/244, the survivor
+recstore's "one unreadable file costs every other session its schedule"
+-- rewritten for `read_json`, which took over the corrupt-file case its
+test covered, and nothing read a record that cannot be read. A test of
+one (a folder where a record should be) now does: recstore 4/4.
+
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
 Found with the reads below. `RecordStore.clear` (a wakeup's record when it

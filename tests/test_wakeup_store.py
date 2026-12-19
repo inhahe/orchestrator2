@@ -242,6 +242,16 @@ def test_unreadable_records_do_not_stop_the_scan():
     assert [r["prompt"] for r in iter_pending_wakeups()] == ["good"]
 
 
+def test_a_record_that_cannot_be_read_does_not_stop_the_scan():
+    """Nor one that cannot be read at all -- a folder where a record should
+    be, which the scan's glob lists and the read refuses for good: it costs
+    only itself (record_store._read), never every other loop."""
+    save_wakeup(CWD, SID, due_at=NOW + 600, prompt="good", armed_at=NOW)
+    wakeup_file_for(CWD, "aaaa-bbbb").mkdir()
+
+    assert [r["prompt"] for r in iter_pending_wakeups()] == ["good"]
+
+
 def test_records_come_back_in_due_order():
     """The resurrection cap means order decides who comes back; soonest-due is
     the only defensible priority."""
