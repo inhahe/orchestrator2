@@ -32,6 +32,11 @@ or dismissed:
   names of 32 random bits and asserted them all distinct, which fails with
   nothing wrong once in about 8,600 runs -- a catch, to a mutation sweep:
   100 now, once in about 870,000. Mutation target `file-replace`.
+- **`replace_unless_open` promised what only Windows gives**: any handle
+  on the file refuses its rename there alone; elsewhere a rename passes an
+  open writer, as the repair tool's always did. Its docstring,
+  `put_in_place`'s and design.md say so: there, the tool's SAFETY note
+  (shut the hub down, and with it the CLI) is all there is.
 
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 

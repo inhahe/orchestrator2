@@ -266,12 +266,14 @@ _replace = os.replace
 
 def replace_unless_open(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     """Rename the file *src* over *dst* with ``os.replace``'s own semantics,
-    which any handle at all on *dst* refuses, however it shares it --
-    waiting out one held for a moment (``_retrying``: about a second, off
-    an event loop).  For a file whose writer must not go on writing, unseen,
-    into the file renamed away: a transcript its CLI holds open sharing
-    deletion, as Node opens files, which ``replace_retrying``'s POSIX rename
-    would pass (the repair tool's rewrite)."""
+    which on Windows any handle at all on *dst* refuses, however it shares
+    it -- waiting out one held for a moment (``_retrying``: about a second,
+    off an event loop).  For a file whose writer must not go on writing,
+    unseen, into the file renamed away: a transcript its CLI holds open
+    sharing deletion, as Node opens files, which ``replace_retrying``'s
+    POSIX rename would pass (the repair tool's rewrite).  Elsewhere a
+    rename is never refused for a handle on *dst*, and nothing here keeps
+    a writer from going on in the file renamed away."""
     _retrying(_replace, src, dst)
 
 
