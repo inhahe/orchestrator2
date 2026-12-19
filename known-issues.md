@@ -1,5 +1,26 @@
 # Known issues / tech debt — orchestrator2
 
+## `test_without_the_hand_over_the_port_is_free_for_a_moment` failed once in a full suite run — OPEN (2026-12-19)
+
+`tests/test_restart_handover.py`. Seen once, in a full `pytest tests/` run
+through `tools/lowprio.py` (idle priority, the machine busy with other
+work): `assert answered == b"new"` failed with `answered` still `None`,
+so within `_restart`'s 40 s nothing answered `new` on the port. It passed
+five runs out of five straight after, about 2 s each. Nothing that
+failure ran had been changed: the review fixes of that day touched
+`loop_watchdog.py` and the tests of it and of `file_replace`.
+
+The cause is not known, because the assertion does not say what the
+replacement did: `said` (`bound 1`, or nothing if it never bound) is not
+in the message, nor whether the replacement process was still alive. Two
+readings fit. The replacement (`NEW`), at idle priority, may not have got
+through `import server`, its wait for the old hub's exit and its 0.3 s
+sleep in time. Or the port, which the old hub had from the system (port
+0) and then let go, may have been handed by Windows to another program as
+an ephemeral port, so the replacement's `_bind_port(..., wait_secs=20)`
+gave up. Next step: put `said` and `old`'s child's liveness in the
+assertion message, so that the next failure says which.
+
 ## The loop watchdog's rewrite, reviewed: a timer `stop()` left running, a near stall taken for one, a stall's end lost at shutdown — FIXED (2026-12-19)
 
 Found by an Opus `xhigh` review of `10c3804..58629db`, the watchdog's
