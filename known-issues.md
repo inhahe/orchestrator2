@@ -112,6 +112,11 @@ experiment) before it was fixed or dismissed:
   never started -- the case the README says calls a restart off. Either
   failure calls it off now. `tests/test_restart_handover.py`; mutation
   target `restart-handover`.
+- **A restart made the replacement's command line twice to start it**
+  (Fable, cost only): `_restart_in_place` called `launch()` twice back to
+  back for a copy to add to, re-reading `sys.argv`, copying the
+  environment and collecting every session's key again. A copy of the
+  first now.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

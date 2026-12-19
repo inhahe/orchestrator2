@@ -12145,7 +12145,7 @@ async def _restart_in_place(port: int, popen: dict[str, Any], *,
     if _exiting:
         return {"ok": False, "error": "Not restarted: this server is shutting down."}
     launched = launch()
-    args, env = launch()                # its own: added to below, as launched is not
+    args, env = list(launched[0]), dict(launched[1])    # added to below; launched is not
     key = secrets.token_bytes(_SECRET_BYTES)
     env[LAUNCH_KEY_ENV] = key.hex()     # what it proves it holds once it serves
     mine, theirs = _socket.socketpair()

@@ -554,7 +554,7 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None
 
     def launch():
         launches.append(1)
-        return later() if later is not None and len(launches) > 2 else (["new"], {})
+        return later() if later is not None and len(launches) > 1 else (["new"], {})
 
     def stop_accepting():
         events.append("stopped")
@@ -614,6 +614,17 @@ def test_the_old_hub_stops_accepting_only_once_the_replacement_is_ready(monkeypa
     answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}))
     assert answer == {"ok": True, "message": "restarting", "port": 8431}
     assert events == ["stopped", "go", "leaving"], events
+
+
+def test_what_the_replacement_is_started_with_is_made_once_and_once_to_compare(monkeypatch):
+    """Its command line and environment, every session's key among them,
+    are made once to start it and once more when it is ready, to see that
+    nothing changed meanwhile -- not twice to start it, for a copy the
+    first already gives (Fable review of ``e2e3bbc..5c68577``)."""
+    compared = []
+    answer, _events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}),
+                                later=lambda: (compared.append(1), (["new"], {}))[1])
+    assert answer["ok"] is True and compared == [1]
 
 
 def test_a_replacement_that_fails_before_it_is_ready_is_never_handed_the_port(monkeypatch):
