@@ -296,7 +296,7 @@ def _session_record(tmp_path, monkeypatch):
 def _integrity_index(tmp_path, monkeypatch):
     path = tmp_path / "integrity.json"
     monkeypatch.setattr(session, "_INTEGRITY_INDEX_PATH", path)
-    return (lambda: session._save_integrity_index({"a": 1}),
+    return (lambda: session._keep_integrity_entry("a", 1),
             lambda: _read_json(path) == {"a": 1})
 
 
@@ -493,7 +493,7 @@ def _rename_pins_read(tmp_path, monkeypatch):
 
 def _integrity_index_read(tmp_path, monkeypatch):
     path = _kept_table(tmp_path, monkeypatch, "_INTEGRITY_INDEX_PATH", None)
-    return path, lambda: session._load_integrity_index() == {"k": {"title": "t"}}
+    return path, lambda: session._read_integrity_index() == {"k": {"title": "t"}}
 
 
 _READERS = {"a session record": _session_record_read,

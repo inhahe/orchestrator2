@@ -134,6 +134,19 @@ experiment) before it was fixed or dismissed:
   hub signed browsers in under a key no other hub, nor its own next start,
   accepts. The open decides now, as for every file kept whole.
   `tests/test_signin_cookie.py`; mutation target `signin-server`.
+- **A title or integrity index that could not be read was saved over**
+  (both reviews for the title index; Opus for the integrity index). The
+  title index's first read is usually on the event loop, tried once:
+  refused there, or met mid-rename by another hub's flush, it was cached
+  as empty, every transcript was scanned again -- the lobby freeze the
+  index exists to spare -- and the next flush saved this hub's few titles
+  over every hub's. The integrity check read the index when it began and
+  saved it whole when it ended: over another hub's scans made meanwhile,
+  or, its read refused, over all of them. Now a flush writes this hub's
+  table over what the file holds then, and writes nothing when it cannot
+  read it; a check sets its one entry in the index as the file has it.
+  `tests/test_session_titles.py`, `tests/test_session_integrity.py`; new
+  mutation target `indexes`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

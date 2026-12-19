@@ -597,3 +597,40 @@ def test_several_holes_in_a_single_scan_are_all_recorded(monkeypatch, tmp_path):
     report = check_session_integrity(sid)
     assert report is not None
     assert len(report["holes"]) == 2, report["holes"]
+
+
+def test_a_check_keeps_the_scans_another_hub_made_meanwhile(monkeypatch, tmp_path):
+    """Every hub of the user's keeps its sessions' scans in the one index.
+    Read when a check began and saved whole when it ended, the index lost
+    another hub's scan made in between, and that session's transcript was
+    read whole again at its next check.  A check sets its own entry in the
+    index as the file has it then (Opus review of ``e2e3bbc..5c68577``)."""
+    sid, p = _damaged(tmp_path)
+    _isolate(monkeypatch, tmp_path, p)
+    index = tmp_path / "_integrity.json"
+    real_scan = session_mod.find_nul_holes
+
+    def scan_while_another_hub_keeps_one(path, start=0):
+        index.write_text(json.dumps({"theirs": {"scanned": 7, "holes": []}}),
+                         encoding="utf-8")
+        return real_scan(path, start)
+
+    monkeypatch.setattr(session_mod, "find_nul_holes", scan_while_another_hub_keeps_one)
+    assert check_session_integrity(sid) is not None
+    kept = json.loads(index.read_bytes())
+    assert kept["theirs"] == {"scanned": 7, "holes": []} and sid in kept
+
+
+def test_an_index_that_cannot_be_read_is_not_saved_over(monkeypatch, tmp_path):
+    """Taken for empty, every other session's scan was saved over with this
+    one's, and each read whole again at its next check (Opus review)."""
+    import file_replace
+    from refusals import refuse_open
+    sid, p = _damaged(tmp_path)
+    _isolate(monkeypatch, tmp_path, p)
+    index = tmp_path / "_integrity.json"
+    index.write_text(json.dumps({"theirs": {"scanned": 7, "holes": []}}), encoding="utf-8")
+    refuse_open(monkeypatch, 10 ** 6, suffix="_integrity.json")
+    assert check_session_integrity(sid) is not None      # scanned afresh
+    assert file_replace.drain(10)
+    assert json.loads(index.read_bytes()) == {"theirs": {"scanned": 7, "holes": []}}

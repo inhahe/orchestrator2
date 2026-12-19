@@ -995,25 +995,38 @@ _title_index_lock = threading.Lock()
 _title_index_dirty = False
 
 
+def _read_title_index() -> dict[str, dict[str, Any]]:
+    """The title index as its file has it now: empty if there is none, or it
+    holds no table.  Raises OSError if it is there and cannot be read
+    (file_replace.read_json)."""
+    data = read_json(_TITLE_INDEX_PATH)
+    return ({k: v for k, v in data.items() if isinstance(v, dict)}
+            if isinstance(data, dict) else {})
+
+
 def _load_title_index() -> dict[str, dict[str, Any]]:
-    """Lazily load the on-disk title index (path → {size, mtime, custom, ai})."""
+    """Lazily load the on-disk title index (path → {size, mtime, custom, ai}).
+    One that cannot be read -- Windows refusing it on the event loop, where
+    the first lookup is, or another hub's rename over it under way -- is
+    empty for this run, each title scanned once more; never saved over for
+    that (``flush_title_index``)."""
     global _title_index
     if _title_index is not None:
         return _title_index
     try:
-        data = read_json(_TITLE_INDEX_PATH)
+        _title_index = _read_title_index()
     except OSError:
-        data = None
-    _title_index = (
-        {k: v for k, v in data.items() if isinstance(v, dict)}
-        if isinstance(data, dict) else {}
-    )
+        _title_index = {}
     return _title_index
 
 
 def flush_title_index() -> None:
     """Persist the title index if it changed, through its lane
-    (file_replace.write_whole)."""
+    (file_replace.write_whole), over what the file holds now: every hub of
+    the user's keeps its titles there, and one that could not read it -- or
+    read it before another hub added to it -- must not save over what it
+    does not know.  A file that cannot be read now is not written: the
+    flush is tried again next time."""
     global _title_index_dirty
     with _title_index_lock:
         if not _title_index_dirty or _title_index is None:
@@ -1021,7 +1034,8 @@ def flush_title_index() -> None:
         snapshot = dict(_title_index)
         _title_index_dirty = False
     try:
-        write_whole(_TITLE_INDEX_PATH, json.dumps(snapshot).encode("utf-8"))
+        write_whole(_TITLE_INDEX_PATH,
+                    json.dumps({**_read_title_index(), **snapshot}).encode("utf-8"))
     except OSError:
         # Couldn't persist — keep the in-memory index; retry on next flush.
         with _title_index_lock:
@@ -2134,18 +2148,23 @@ _REC_TYPE_RE = re.compile(
 _SIDECHAIN_RE = re.compile(rb'"isSidechain":true')
 
 
-def _load_integrity_index() -> dict[str, Any]:
-    try:
-        data = read_json(_INTEGRITY_INDEX_PATH)
-    except OSError:
-        return {}
+def _read_integrity_index() -> dict[str, Any]:
+    """The integrity index as its file has it now: empty if there is none, or
+    it holds no table.  Raises OSError if it is there and cannot be read
+    (file_replace.read_json)."""
+    data = read_json(_INTEGRITY_INDEX_PATH)
     return data if isinstance(data, dict) else {}
 
 
-def _save_integrity_index(index: dict[str, Any]) -> None:
-    """Persist the integrity index through its lane (file_replace.write_whole);
-    a failure is logged there, and costs only a rescan."""
+def _keep_integrity_entry(session_id: str, entry: dict[str, Any]) -> None:
+    """Make *entry* *session_id*'s in the integrity index as its file has it
+    now -- every hub of the user's keeps its sessions' there -- through its
+    lane (file_replace.write_whole).  An index that cannot be read is not
+    saved over: it would lose every other session's scan.  A failure is
+    logged there, and costs only a rescan."""
     try:
+        index = _read_integrity_index()
+        index[session_id] = entry
         write_whole(_INTEGRITY_INDEX_PATH, json.dumps(index).encode("utf-8"))
     except (OSError, TypeError, ValueError):
         pass
@@ -2392,8 +2411,12 @@ def check_session_integrity(
         return None
 
     with _integrity_lock:
-        index = _load_integrity_index()
-        entry = index.get(session_id) if isinstance(index.get(session_id), dict) else None
+        try:
+            entry = _read_integrity_index().get(session_id)
+        except OSError:
+            entry = None                # scanned afresh
+        if not isinstance(entry, dict):
+            entry = None
         try:
             fingerprint = _file_fingerprint(path)
         except OSError:
@@ -2428,9 +2451,8 @@ def check_session_integrity(
         holes = holes + find_nul_holes(path, scanned)
 
         if not holes:
-            index[session_id] = {"scanned": size, "holes": [], "hole_at": None,
-                                 "fingerprint": fingerprint}
-            _save_integrity_index(index)
+            _keep_integrity_entry(session_id, {"scanned": size, "holes": [], "hole_at": None,
+                                               "fingerprint": fingerprint})
             return None
 
         # A hole is present.  Whether it *currently* costs the model anything
@@ -2442,8 +2464,8 @@ def check_session_integrity(
         report = analyze_session_chain(path)
         report["holes"] = holes
         report["hole_at"] = holes[0]
-        index[session_id] = {**report, "scanned": size, "fingerprint": fingerprint}
-        _save_integrity_index(index)
+        _keep_integrity_entry(session_id, {**report, "scanned": size,
+                                           "fingerprint": fingerprint})
         if not report.get("abandoned_records"):
             return None
         return {**report, "path": str(path), "session_id": session_id}

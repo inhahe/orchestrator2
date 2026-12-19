@@ -161,6 +161,52 @@ def test_index_persists_and_reloads(tmp_path: Path, monkeypatch) -> None:
     assert reloaded[str(jsonl)]["custom"] == "persisted title"
 
 
+_OTHERS = {"C:/elsewhere/a.jsonl": {"size": 10, "mtime": 1.0, "custom": "A", "ai": None},
+           "C:/elsewhere/b.jsonl": {"size": 20, "mtime": 2.0, "custom": None, "ai": "B"}}
+
+
+def test_a_title_index_that_cannot_be_read_is_not_saved_over(tmp_path: Path,
+                                                             monkeypatch) -> None:
+    """First looked up on the event loop as another hub's flush renames over
+    it, or a scanner holds it: taken for empty -- every transcript scanned
+    again, which the index exists to spare -- and the next flush saved this
+    hub's few titles over every hub's (Opus and Fable reviews of
+    ``e2e3bbc..5c68577``).  Empty for this run's lookups; the flush writes
+    over what the file holds."""
+    idx_path = tmp_path / "_title_index.json"
+    idx_path.write_text(json.dumps(_OTHERS), encoding="utf-8")
+    monkeypatch.setattr(session_mod, "_title_index", None)
+    refused, _slept = refuse_open(monkeypatch, 1, suffix="_title_index.json")
+
+    async def first_looked_up_on_the_loop():
+        return session_mod._load_title_index()
+
+    assert asyncio.run(first_looked_up_on_the_loop()) == {} and len(refused) == 1
+    jsonl = _write_session(tmp_path, "slug", "sid1",
+                           [{"type": "custom-title", "customTitle": "mine"}])
+    assert session_mod._resolve_title(jsonl) == "mine"
+    session_mod.flush_title_index()
+    kept = json.loads(idx_path.read_bytes())
+    assert {k: kept[k] for k in _OTHERS} == _OTHERS and kept[str(jsonl)]["custom"] == "mine"
+
+
+def test_a_title_index_that_cannot_be_read_as_it_flushes_is_flushed_later(
+        tmp_path: Path, monkeypatch) -> None:
+    """Not written over what cannot be read; kept to flush next time."""
+    import file_replace
+    idx_path = tmp_path / "_title_index.json"
+    idx_path.write_text(json.dumps(_OTHERS), encoding="utf-8")
+    jsonl = _write_session(tmp_path, "slug", "sid1",
+                           [{"type": "custom-title", "customTitle": "mine"}])
+    assert session_mod._resolve_title(jsonl) == "mine"
+    refuse_open(monkeypatch, file_replace._TRIES, suffix="_title_index.json")
+    session_mod.flush_title_index()
+    assert json.loads(idx_path.read_bytes()) == _OTHERS
+    assert session_mod._title_index_dirty is True
+    session_mod.flush_title_index()                  # let go by now
+    assert json.loads(idx_path.read_bytes())[str(jsonl)]["custom"] == "mine"
+
+
 # ---------------------------------------------------------------------------
 # read/write with config_dir scoping
 # ---------------------------------------------------------------------------

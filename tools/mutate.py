@@ -103,6 +103,10 @@ Targets:
              a rename is pinned in the pin file as it is, keeping the
              pins another hub made since; one that cannot be read is
              neither saved over nor kept as an empty table
+  indexes    session.py x test_session_titles.py + test_session_integrity.py
+             the title and integrity indexes, every hub's: one that
+             cannot be read is not saved over, and a write keeps what
+             the file holds
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -14589,8 +14593,8 @@ FILE_REPLACE_SESSION_MUTATIONS = [
      "            (lambda p, d: p.write_bytes(d))(path, json.dumps({\"cwd\": cwd, "
      "\"session_id\": session_id,\n"),
     ("the title index is written there and then, its refusal not waited out",
-     '        write_whole(_TITLE_INDEX_PATH, json.dumps(snapshot).encode("utf-8"))\n',
-     '        _TITLE_INDEX_PATH.write_bytes(json.dumps(snapshot).encode("utf-8"))\n'),
+     "        write_whole(_TITLE_INDEX_PATH,\n",
+     "        (lambda p, d: p.write_bytes(d))(_TITLE_INDEX_PATH,\n"),
     ("the rename pins are written there and then, their refusal not waited out",
      '        write_whole(_RENAME_PIN_PATH, json.dumps(pins, indent=1).encode("utf-8"))\n',
      '        _RENAME_PIN_PATH.write_bytes(json.dumps(pins, indent=1).encode("utf-8"))\n'),
@@ -14602,14 +14606,14 @@ FILE_REPLACE_SESSION_MUTATIONS = [
      '        data = json.loads(path.read_text(encoding="utf-8"))\n'
      "    except OSError:\n        return []\n"),
     ("the title index's read is not tried again",
-     "        data = read_json(_TITLE_INDEX_PATH)\n",
-     '        data = json.loads(_TITLE_INDEX_PATH.read_text(encoding="utf-8"))\n'),
+     "    data = read_json(_TITLE_INDEX_PATH)\n",
+     '    data = json.loads(_TITLE_INDEX_PATH.read_text(encoding="utf-8"))\n'),
     ("the rename pins' read is not tried again",
      "        data = read_json(_RENAME_PIN_PATH)\n",
      '        data = json.loads(_RENAME_PIN_PATH.read_text(encoding="utf-8"))\n'),
     ("the integrity index's read is not tried again",
-     "        data = read_json(_INTEGRITY_INDEX_PATH)\n",
-     '        data = json.loads(_INTEGRITY_INDEX_PATH.read_text(encoding="utf-8"))\n'),
+     "    data = read_json(_INTEGRITY_INDEX_PATH)\n",
+     '    data = json.loads(_INTEGRITY_INDEX_PATH.read_text(encoding="utf-8"))\n'),
 ]
 
 FILE_REPLACE_STORE_MUTATIONS = [
@@ -14719,6 +14723,28 @@ PINS_MUTATIONS = [
      "another hub made since",
      "        kept = _read_rename_pins()\n",
      "        kept = _load_rename_pins()\n"),
+]
+
+# The title and integrity indexes are every hub's of the user's: one that
+# cannot be read is not saved over, and a write keeps what the file holds.
+# tests/test_session_titles.py, tests/test_session_integrity.py.
+INDEXES_MUTATIONS = [
+    ("a title index flush saves this hub's table over every hub's",
+     "                    json.dumps({**_read_title_index(), **snapshot}).encode(\"utf-8\"))\n",
+     "                    json.dumps(snapshot).encode(\"utf-8\"))\n"),
+    ("a title index that cannot be read fails every title lookup",
+     "    except OSError:\n        _title_index = {}\n",
+     "    except ZeroDivisionError:\n        _title_index = {}\n"),
+    ("a session's scan is kept in an index of its own, every other session's lost",
+     "        index = _read_integrity_index()\n        index[session_id] = entry\n",
+     "        index = {}\n        index[session_id] = entry\n"),
+    ("an integrity index that cannot be read is saved over with one scan",
+     "        index = _read_integrity_index()\n        index[session_id] = entry\n",
+     "        try:\n            index = _read_integrity_index()\n        except OSError:\n"
+     "            index = {}\n        index[session_id] = entry\n"),
+    ("a check of a session whose index cannot be read fails, unscanned",
+     "            entry = _read_integrity_index().get(session_id)\n        except OSError:\n",
+     "            entry = _read_integrity_index().get(session_id)\n        except ZeroDivisionError:\n"),
 ]
 
 FILE_REPLACE_PICKER_MUTATIONS = [
@@ -17334,6 +17360,8 @@ TARGETS = {
                             "tests/test_repair_session_jsonl.py",
                             FILE_REPLACE_REPAIR_MUTATIONS, "pytest"),
     "pins": ("session.py", "tests/test_session_titles.py", PINS_MUTATIONS, "pytest"),
+    "indexes": ("session.py", "tests/test_session_titles.py tests/test_session_integrity.py",
+                INDEXES_MUTATIONS, "pytest"),
     "panelrows-tools": ("tool_manager.py", "tests/test_panel_rows.py",
                         PANELROWS_TOOLS_MUTATIONS, "pytest"),
     "panelrows-state": ("state.py", "tests/test_panel_rows.py",
