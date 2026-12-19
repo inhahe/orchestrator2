@@ -48,6 +48,7 @@ import concurrent.futures
 import contextlib
 import errno
 import io
+import json
 import logging
 import os
 import secrets
@@ -319,6 +320,23 @@ def open_retrying(file: str | os.PathLike, mode: str = "r", **kwargs: Any) -> IO
         return io.TextIOWrapper(data, encoding=kwargs.get("encoding"),
                                 errors=kwargs.get("errors"), newline=kwargs.get("newline"))
     return _retrying(_open_whole, file, mode, **kwargs)
+
+
+def read_json(file: str | os.PathLike) -> Any:
+    """What *file*, a file the hub keeps whole, holds, parsed as JSON (UTF-8,
+    read through ``open_retrying``): None when there is no file, or what it
+    holds is not JSON -- an emptied one (``remove``) among them.  Raises
+    OSError when it is there and cannot be read -- refused, or being renamed
+    over: on an event loop at once, off one after about a second -- which a
+    caller that saves what it read must never take for none: saved over,
+    the file's contents would be lost."""
+    try:
+        with open_retrying(file, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except ValueError:                  # not JSON, UnicodeDecodeError among them
+        return None
 
 
 # ---------------------------------------------------------------------------

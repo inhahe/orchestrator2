@@ -52,6 +52,16 @@ experiment) before it was fixed or dismissed:
   `write_whole`'s and `remove`'s docstrings now say so, and that a failed
   write leaves the hub reading the file as it is (Opus: "find *data* from
   now on" promised more than a failed write keeps).
+- **Cleanups the Opus review named.** The write-beside-and-rename was
+  written out by hand three times in `session.py` (the title, rename-pin
+  and integrity indexes), and a pin dropped on the event loop was tried
+  once there, its refusal losing the drop: all three go through their
+  lanes now (`write_whole`). Seven readers repeated `open_retrying` +
+  `json.load` with their own idea of what a failure means: one reader,
+  `file_replace.read_json`, tells a file not there or holding no JSON
+  (None) from one that cannot be read (`OSError`). And
+  `save_persisted_queue` / `save_persisted_bg_tasks` and their loaders were
+  copies of each other: `_keep_scoped` and `_load_scoped` now.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

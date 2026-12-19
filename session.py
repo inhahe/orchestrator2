@@ -23,8 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import (discard, open_retrying, open_shared, remove, replace_retrying,
-                          temp_beside, write_whole)
+from file_replace import open_shared, read_json, remove, write_whole
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -166,38 +165,17 @@ def load_persisted_queue(cwd: str, session_id: str | None = None, *,
         # the file, instead of depending on every call site to ask correctly.
         # A --no-continue session has no id, so it can never inherit anything.
         return []
-    path = queue_file_for_cwd(cwd, session_id, config_dir)
-    try:
-        with open_retrying(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, dict):
-        return []
-    if data.get("session_id") != session_id:
-        return []
-    saved_at = data.get("saved_at")
-    if not isinstance(saved_at, (int, float)):
-        return []
-    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:
-        return []
-    items = data.get("queue")
-    if not isinstance(items, list):
-        return []
+    items = _load_scoped(queue_file_for_cwd(cwd, session_id, config_dir),
+                         session_id, "queue", max_age_s)
     return [x for x in items if isinstance(x, str)]
 
 
 def save_persisted_queue(cwd: str, items: Any,
                          session_id: str | None = None,
                          config_dir: str | None = None) -> None:
-    """Atomically write *session_id*'s pending-prompt queue for *cwd* to disk.
-
-    When *items* is empty the file is removed so stale empties don't linger:
-    a queue left behind is sent again when the session next opens.  Both go
-    through the file's lane (file_replace.write_whole, file_replace.remove):
-    in the order asked, off the event loop, a refusal waited out.  Failures
-    are logged there and swallowed — persistence must never break queue
-    operations.
+    """Atomically write *session_id*'s pending-prompt queue for *cwd* to disk
+    (``_keep_scoped``): removed when *items* is empty, so stale empties don't
+    linger -- a queue left behind is sent again when the session next opens.
 
     *session_id* is read at save time rather than bound once, so a session
     acquires persistence the moment it has an identity, without extra plumbing.
@@ -207,14 +185,44 @@ def save_persisted_queue(cwd: str, items: Any,
     """
     if session_id is None:
         return
-    path = queue_file_for_cwd(cwd, session_id, config_dir)
-    lst = [str(x) for x in items]
+    _keep_scoped(queue_file_for_cwd(cwd, session_id, config_dir), cwd, session_id,
+                 "queue", [str(x) for x in items])
+
+
+def _load_scoped(path: Path, session_id: str, key: str, max_age_s: float) -> list:
+    """The list *key* of the record at *path* -- a session's queue, or its
+    background tasks -- or [] for anything that is not unambiguously
+    *session_id*'s own recent work: no record, or one that cannot be read
+    (file_replace.read_json), one of another id, one older than *max_age_s*
+    seconds (0: any age), or one with no list there."""
     try:
-        if not lst:
+        data = read_json(path)
+    except OSError:
+        return []
+    if not isinstance(data, dict) or data.get("session_id") != session_id:
+        return []
+    saved_at = data.get("saved_at")
+    if not isinstance(saved_at, (int, float)):
+        return []
+    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:
+        return []
+    items = data.get(key)
+    return items if isinstance(items, list) else []
+
+
+def _keep_scoped(path: Path, cwd: str, session_id: str, key: str, items: list) -> None:
+    """Keep *items* as the list *key* of *session_id*'s record at *path*, for
+    ``_load_scoped`` -- removed when there are none, so nothing left behind
+    is acted on again -- through the file's lane (file_replace.write_whole,
+    file_replace.remove): in the order asked, off the event loop, a refusal
+    waited out.  Failures are logged there and swallowed: keeping a record
+    must never break what it records."""
+    try:
+        if not items:
             remove(path)
         else:
             write_whole(path, json.dumps({"cwd": cwd, "session_id": session_id,
-                                          "queue": lst, "saved_at": time.time()}
+                                          key: items, "saved_at": time.time()}
                                          ).encode("utf-8"))
     except OSError:
         pass
@@ -299,13 +307,12 @@ def bg_task_items(tasks: Any) -> list[dict]:
 def save_persisted_bg_tasks(cwd: str, tasks: Any,
                             session_id: str | None = None,
                             config_dir: str | None = None) -> None:
-    """Atomically mirror *session_id*'s live background tasks for *cwd*.
+    """Atomically mirror *session_id*'s live background tasks for *cwd*
+    (``_keep_scoped``, as the queue).
 
     *tasks* is the ``State.background_tasks`` mapping. When it is empty the
     file is removed, so a session that finishes its work leaves nothing to
-    report. Through the file's lane, as the queue (``save_persisted_queue``).
-    Failures are logged there and swallowed: persistence must never break
-    task bookkeeping.
+    report.
 
     ``started_at`` is ``time.monotonic()``, which means nothing in another
     process, so it is converted to wall-clock on the way out. Without that the
@@ -314,17 +321,8 @@ def save_persisted_bg_tasks(cwd: str, tasks: Any,
     """
     if session_id is None:
         return
-    path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)
-    items = bg_task_items(tasks)
-    try:
-        if not items:
-            remove(path)
-        else:
-            write_whole(path, json.dumps({"cwd": cwd, "session_id": session_id,
-                                          "tasks": items, "saved_at": time.time()}
-                                         ).encode("utf-8"))
-    except OSError:
-        pass
+    _keep_scoped(bg_tasks_file_for_cwd(cwd, session_id, config_dir), cwd, session_id,
+                 "tasks", bg_task_items(tasks))
 
 
 def load_persisted_bg_tasks(cwd: str, session_id: str | None = None, *,
@@ -338,24 +336,8 @@ def load_persisted_bg_tasks(cwd: str, session_id: str | None = None, *,
     """
     if session_id is None:
         return []
-    path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)
-    try:
-        with open_retrying(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return []
-    if not isinstance(data, dict):
-        return []
-    if data.get("session_id") != session_id:
-        return []
-    saved_at = data.get("saved_at")
-    if not isinstance(saved_at, (int, float)):
-        return []
-    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:
-        return []
-    items = data.get("tasks")
-    if not isinstance(items, list):
-        return []
+    items = _load_scoped(bg_tasks_file_for_cwd(cwd, session_id, config_dir),
+                         session_id, "tasks", max_age_s)
     return [x for x in items if isinstance(x, dict) and x.get("task_id")]
 
 
@@ -1019,32 +1001,28 @@ def _load_title_index() -> dict[str, dict[str, Any]]:
     if _title_index is not None:
         return _title_index
     try:
-        with open_retrying(_TITLE_INDEX_PATH, encoding="utf-8") as f:
-            data = json.load(f)
-        _title_index = (
-            {k: v for k, v in data.items() if isinstance(v, dict)}
-            if isinstance(data, dict) else {}
-        )
-    except (OSError, ValueError):
-        _title_index = {}
+        data = read_json(_TITLE_INDEX_PATH)
+    except OSError:
+        data = None
+    _title_index = (
+        {k: v for k, v in data.items() if isinstance(v, dict)}
+        if isinstance(data, dict) else {}
+    )
     return _title_index
 
 
 def flush_title_index() -> None:
-    """Persist the title index if it changed (atomic replace)."""
+    """Persist the title index if it changed, through its lane
+    (file_replace.write_whole)."""
     global _title_index_dirty
     with _title_index_lock:
         if not _title_index_dirty or _title_index is None:
             return
         snapshot = dict(_title_index)
         _title_index_dirty = False
-    tmp = temp_beside(_TITLE_INDEX_PATH)
     try:
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(snapshot, f)
-        replace_retrying(tmp, _TITLE_INDEX_PATH)
+        write_whole(_TITLE_INDEX_PATH, json.dumps(snapshot).encode("utf-8"))
     except OSError:
-        discard(tmp)
         # Couldn't persist — keep the in-memory index; retry on next flush.
         with _title_index_lock:
             _title_index_dirty = True
@@ -1127,17 +1105,13 @@ def _read_rename_pins() -> dict[str, dict[str, Any]] | None:
     """The pin table (jsonl path → {title, stale, at}) as its file has it
     now: empty if there is none, or it holds no table.  None if it is there
     but cannot be read -- Windows refusing it for a moment on the event
-    loop, where that is not waited out (open_retrying) -- which must not be
-    taken for an empty table: saved over, it would lose every pin."""
+    loop, where that is not waited out (file_replace.read_json) -- which
+    must not be taken for an empty table: saved over, it would lose every
+    pin."""
     try:
-        with open_retrying(_RENAME_PIN_PATH, encoding="utf-8") as f:
-            data = json.load(f)
-    except FileNotFoundError:
-        return {}
+        data = read_json(_RENAME_PIN_PATH)
     except OSError:
         return None
-    except ValueError:
-        return {}
     return {
         k: v for k, v in data.items()
         if isinstance(v, dict) and isinstance(v.get("title"), str)
@@ -1158,19 +1132,17 @@ def _load_rename_pins() -> dict[str, dict[str, Any]]:
 
 
 def _save_rename_pins(pins: dict[str, dict[str, Any]]) -> None:
-    """Persist the pin table (atomic replace).
+    """Persist the pin table through its lane (file_replace.write_whole): off
+    the event loop, a refusal waited out, a failure logged there.
 
     Unlike the title *index* — a derived cache that can be rebuilt by rescanning
     — this file is the only record of a user's rename, so it is written through
     immediately rather than batched behind a dirty flag.
     """
-    tmp = temp_beside(_RENAME_PIN_PATH)
     try:
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(pins, f, indent=1)
-        replace_retrying(tmp, _RENAME_PIN_PATH)
+        write_whole(_RENAME_PIN_PATH, json.dumps(pins, indent=1).encode("utf-8"))
     except OSError:
-        discard(tmp)
+        pass
 
 
 def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
@@ -1406,15 +1378,13 @@ def _load_session_record(kind: str, session_id: str,
 
     A read refused while another writer replaces the file (Windows refuses
     access to a file being renamed over) is tried again, off an event loop
-    (file_replace.open_retrying), where the hub reads these: read as nothing,
+    (file_replace.read_json), where the hub reads these: read as nothing,
     the record would be saved over with the figures of a session starting
     afresh.
     """
-    path = _session_record_file(kind, session_id, config_dir)
     try:
-        with open_retrying(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
+        data = read_json(_session_record_file(kind, session_id, config_dir))
+    except OSError:
         return None
     if not isinstance(data, dict) or data.get("session_id") != session_id:
         return None
@@ -2142,21 +2112,19 @@ _SIDECHAIN_RE = re.compile(rb'"isSidechain":true')
 
 def _load_integrity_index() -> dict[str, Any]:
     try:
-        with open_retrying(_INTEGRITY_INDEX_PATH, encoding="utf-8") as f:
-            data = json.load(f)
-        return data if isinstance(data, dict) else {}
-    except Exception:
+        data = read_json(_INTEGRITY_INDEX_PATH)
+    except OSError:
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _save_integrity_index(index: dict[str, Any]) -> None:
-    tmp = temp_beside(_INTEGRITY_INDEX_PATH)
+    """Persist the integrity index through its lane (file_replace.write_whole);
+    a failure is logged there, and costs only a rescan."""
     try:
-        with tmp.open("w", encoding="utf-8") as f:
-            json.dump(index, f)
-        replace_retrying(tmp, _INTEGRITY_INDEX_PATH)
-    except Exception:
-        discard(tmp)
+        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(index).encode("utf-8"))
+    except (OSError, TypeError, ValueError):
+        pass
 
 
 def find_nul_hole(path: Path, start: int = 0) -> int | None:

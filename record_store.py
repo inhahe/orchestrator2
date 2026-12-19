@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from file_replace import open_retrying, remove, write_whole
+from file_replace import read_json, remove, write_whole
 
 
 def _sanitize(s: str) -> str:
@@ -29,16 +29,16 @@ def _sanitize(s: str) -> str:
 
 def _read(path: Path) -> Any:
     """What the record file *path* holds, parsed; None when there is none
-    there or it is not JSON -- an empty file, which a removal Windows
-    refused leaves (file_replace.remove), among them.  A read Windows
-    refuses for a moment -- a virus scanner holding the record, a rename
-    over it under way -- is tried again (open_retrying), off an event loop
-    only: read as none, a wakeup or a resume is dropped.  A write or a
-    clear this hub has asked for is read as made, landed or not."""
+    there, it is not JSON -- an empty file, which a removal Windows refused
+    leaves (file_replace.remove), among them -- or it cannot be read.  A
+    read Windows refuses for a moment -- a virus scanner holding the
+    record, a rename over it under way -- is tried again
+    (file_replace.read_json), off an event loop only: read as none, a
+    wakeup or a resume is dropped.  A write or a clear this hub has asked
+    for is read as made, landed or not."""
     try:
-        with open_retrying(path, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (OSError, ValueError):
+        return read_json(path)
+    except OSError:
         return None
 
 

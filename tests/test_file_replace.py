@@ -341,7 +341,8 @@ def test_every_file_the_hub_keeps_whole_waits_a_refusal_out(tmp_path, monkeypatc
 #: The files written through a lane (file_replace.write_whole), which this
 #: hub writes one write at a time: another writer at once is another hub.
 _IN_A_LANE = {"the queue", "background tasks", "a session record",
-              "a record store's record"}
+              "a record store's record", "the title index", "rename pins",
+              "the integrity index"}
 
 
 @pytest.mark.parametrize("keeper", list(_KEEPERS))
@@ -683,6 +684,32 @@ def test_it_only_reads(tmp_path):
         file_replace.open_retrying(tmp_path / "f.json", "w")
 
 
+@pytest.mark.parametrize("there", [None, b"", b"{not json", b"\xff\xfe{}"],
+                         ids=["no file", "emptied", "not JSON", "not UTF-8"])
+def test_a_kept_file_with_nothing_to_read_reads_as_none(tmp_path, there):
+    """None for no file, or one holding no JSON -- an emptied one, which a
+    removal refused for good leaves, among them (file_replace.read_json)."""
+    path = tmp_path / "kept.json"
+    if there is not None:
+        path.write_bytes(there)
+    assert file_replace.read_json(path) is None
+
+
+@WINDOWS_ONLY
+def test_a_kept_file_that_cannot_be_read_is_never_read_as_none(tmp_path, monkeypatch):
+    """Refused for longer than its second: raised, for a reader that saves
+    what it read -- the rename pins, the title and integrity indexes -- not
+    to take it for none, and save over it.  Read once let go, and parsed."""
+    path = tmp_path / "kept.json"
+    path.write_text('{"k": 1}', encoding="utf-8")
+    refuse_open(monkeypatch, 10 ** 6)
+    with pytest.raises(PermissionError):
+        file_replace.read_json(path)
+    monkeypatch.undo()
+    refuse_open(monkeypatch, 1)
+    assert file_replace.read_json(path) == {"k": 1}
+
+
 # ---------------------------------------------------------------------------
 # A rename under way: the file missing, the write's temporary file beside it
 # ---------------------------------------------------------------------------
@@ -818,6 +845,25 @@ def test_the_rename_pins_read_on_the_loop_as_another_hub_renames_over_them(tmp_p
         return session._read_rename_pins()
 
     assert asyncio.run(on_the_loop()) is None
+
+
+@WINDOWS_ONLY
+@pytest.mark.parametrize("keeper", ["the title index", "rename pins", "the integrity index"])
+def test_the_shared_indexes_written_on_the_loop_wait_a_refusal_out_off_it(tmp_path,
+                                                                         monkeypatch, keeper):
+    """A pin dropped as the session list resolves a title on the event loop
+    (session._apply_rename_pin), say: written there, tried once, a refusal
+    lost the drop, and the stale pin came back at the next start.  Through
+    the file's lane now, which waits the refusal out on its own thread."""
+    save, saved = _KEEPERS[keeper](tmp_path, monkeypatch)
+    refused, _slept = refuse_replace(monkeypatch, 2, lambda: held_open_error(32))
+
+    async def on_the_loop():
+        save()
+
+    asyncio.run(on_the_loop())
+    assert file_replace.drain(10)
+    assert len(refused) == 2 and saved(), keeper
 
 
 # ---------------------------------------------------------------------------

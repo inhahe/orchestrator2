@@ -604,22 +604,23 @@ QUEUE_MUTATIONS = [
      '            / f"{_sanitize_cwd(resolved)}.json")'),
 
     ("the recorded session id is not checked on load",
-     '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("queue")',
-     '    if False:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("queue")'),
+     '    if not isinstance(data, dict) or data.get("session_id") != session_id:\n'
+     '        return []\n',
+     '    if not isinstance(data, dict):\n        return []\n'),
 
     ("the session id is not recorded, so nothing can be checked against it",
      'json.dumps({"cwd": cwd, "session_id": session_id,\n'
-     '                                          "queue": lst,',
+     '                                          key: items,',
      'json.dumps({"cwd": cwd,\n'
-     '                                          "queue": lst,'),
+     '                                          key: items,'),
 
     ("a queue never goes stale",
-     '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("queue")',
-     '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if False:\n        return []\n    items = data.get("queue")'),
+     '    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n',
+     '    if False:\n'),
 
     ("an undated file is treated as fresh",
-     '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("queue")',
-     '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if False:\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("queue")'),
+     '    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0',
+     '    if False:\n        return []\n    if max_age_s > 0'),
 
     ("the age cap is so tight an ordinary restart loses the queue",
      "QUEUE_MAX_AGE_S = 24 * 3600",
@@ -632,8 +633,8 @@ QUEUE_MUTATIONS = [
      "        # No session, nothing to restore *into*."),
 
     ("a queue is saved for a session with no identity to restore it into",
-     '    if session_id is None:\n        return\n    path = queue_file_for_cwd(cwd, session_id, config_dir)\n',
-     '    path = queue_file_for_cwd(cwd, session_id, config_dir)\n'),
+     '    if session_id is None:\n        return\n    _keep_scoped(queue_file_for_cwd(',
+     '    _keep_scoped(queue_file_for_cwd('),
 
     ("non-string queue entries are trusted",
      "    return [x for x in items if isinstance(x, str)]",
@@ -2312,17 +2313,18 @@ LOSTBG_SESSION_MUTATIONS = [
 
     ("another session's record is read, spending a turn on work this session "
      "never started",
-     '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("tasks")',
-     '    if False:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("tasks")'),
+     '    if not isinstance(data, dict) or data.get("session_id") != session_id:\n'
+     '        return []\n',
+     '    if not isinstance(data, dict):\n        return []\n'),
 
     ("a week-old record is restored and reported as if it just happened",
-     '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n        return []\n    items = data.get("tasks")',
-     '    if data.get("session_id") != session_id:\n        return []\n    saved_at = data.get("saved_at")\n    if not isinstance(saved_at, (int, float)):\n        return []\n    if False:\n        return []\n    items = data.get("tasks")'),
+     '    if max_age_s > 0 and (time.time() - saved_at) > max_age_s:\n',
+     '    if False:\n'),
 
     ("a session with no id reads the shared \"new\" slot, inheriting another "
      "session's dead tasks",
-     "    if session_id is None:\n        return []\n    path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)",
-     "    path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)"),
+     "    if session_id is None:\n        return []\n    items = _load_scoped(bg_tasks_file_for_cwd(",
+     "    items = _load_scoped(bg_tasks_file_for_cwd("),
 
     ("an emptied registry leaves its file behind, so a session that finished "
      "its work still reports it as lost",
@@ -3557,9 +3559,9 @@ RECSTORE_MUTATIONS = [
      "                continue\n",
      ""),
 
-    ("one corrupt file costs every other session its schedule",
-     "    except (OSError, ValueError):\n        return None\n",
-     "    except OSError:\n        return None\n"),
+    ("one unreadable file costs every other session its schedule",
+     "    try:\n        return read_json(path)\n    except OSError:\n        return None\n",
+     "    return read_json(path)\n"),
 
     ("clearing a record does nothing, leaving one that runs the same turn "
      "again on the next start",
@@ -9383,16 +9385,9 @@ COST_SESSION_MUTATIONS = [
      '                    json.dumps({**record,\n'),
 
     ("a record being replaced is read as none, and saved over",
-     '        with open_retrying(path, "r", encoding="utf-8") as f:\n'
-     "            data = json.load(f)\n"
-     "    except (OSError, ValueError):\n"
-     "        return None\n"
-     '    if not isinstance(data, dict) or data.get("session_id") != session_id:\n',
-     '        with open(path, "r", encoding="utf-8") as f:\n'
-     "            data = json.load(f)\n"
-     "    except (OSError, ValueError):\n"
-     "        return None\n"
-     '    if not isinstance(data, dict) or data.get("session_id") != session_id:\n'),
+     "        data = read_json(_session_record_file(kind, session_id, config_dir))\n",
+     "        data = json.loads(_session_record_file(kind, session_id, config_dir)\n"
+     '                          .read_text(encoding="utf-8"))\n'),
 
     ("another session's saved total is taken for this one's",
      '            or rec.get("sessionId") != session_id:\n',
@@ -14423,6 +14418,16 @@ FILE_REPLACE_MUTATIONS = [
     ("a refused read is not tried again",
      "    return _retrying(_open_whole, file, mode, **kwargs)\n",
      "    return _open_whole(file, mode, **kwargs)\n"),
+    ("a kept file that is not there is taken for one that cannot be read",
+     "    except FileNotFoundError:\n        return None\n    except ValueError:  ",
+     "    except ValueError:  "),
+    ("a kept file holding no JSON raises past every reader",
+     "    except ValueError:                  # not JSON, UnicodeDecodeError among them\n"
+     "        return None\n",
+     ""),
+    ("a kept file that cannot be read is taken for none, and saved over",
+     "    except FileNotFoundError:\n        return None\n    except ValueError:  ",
+     "    except OSError:\n        return None\n    except ValueError:  "),
     ("two writes at once share one temporary file",
      '    return path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")\n',
      '    return path.with_name(path.name + ".tmp")\n'),
@@ -14554,65 +14559,41 @@ FILE_REPLACE_SESSION_MUTATIONS = [
     ("a transcript's directory is read with open(), refusing a move's Recycle Bin",
      '        with open_shared(jsonl, "r", encoding="utf-8", errors="replace") as f:\n',
      '        with jsonl.open(encoding="utf-8", errors="replace") as f:\n'),
-    ("an emptied queue is removed there and then, out of order with its writes",
-     "        if not lst:\n            remove(path)\n",
-     "        if not lst:\n            path.unlink(missing_ok=True)\n"),
-    ("emptied background tasks are removed there and then, out of order with "
-     "their writes",
+    ("an emptied queue or background tasks are removed there and then, out of "
+     "order with their writes",
      "        if not items:\n            remove(path)\n",
      "        if not items:\n            path.unlink(missing_ok=True)\n"),
     ("a moved record is removed there and then, out of order with its writes",
      '    return bool(remove(_session_record_file("moved", session_id, config_dir)))\n',
      '    _session_record_file("moved", session_id, config_dir).unlink(missing_ok=True)\n'
      "    return True\n"),
-    ("the queue is written there and then, out of order with its removal",
-     "            write_whole(path, json.dumps({\"cwd\": cwd, \"session_id\": session_id,\n"
-     "                                          \"queue\"",
-     "            (lambda p, d: p.write_bytes(d))(path, json.dumps({\"cwd\": cwd, \"session_id\": session_id,\n"
-     "                                          \"queue\""),
-    ("the title index's rename is not tried again",
-     "        replace_retrying(tmp, _TITLE_INDEX_PATH)\n",
-     "        os.replace(tmp, _TITLE_INDEX_PATH)\n"),
-    ("the rename pins' rename is not tried again",
-     "        replace_retrying(tmp, _RENAME_PIN_PATH)\n",
-     "        os.replace(tmp, _RENAME_PIN_PATH)\n"),
-    ("the integrity index's rename is not tried again",
-     "        replace_retrying(tmp, _INTEGRITY_INDEX_PATH)\n",
-     "        os.replace(tmp, _INTEGRITY_INDEX_PATH)\n"),
-    ("the title index's writes at once share one temporary file",
-     "    tmp = temp_beside(_TITLE_INDEX_PATH)\n",
-     '    tmp = _TITLE_INDEX_PATH.with_suffix(".tmp")\n'),
-    ("the title index's failed write is left beside it",
-     "        discard(tmp)\n        # Couldn't persist",
-     "        # Couldn't persist"),
-    ("the rename pins' writes at once share one temporary file",
-     "    tmp = temp_beside(_RENAME_PIN_PATH)\n",
-     '    tmp = _RENAME_PIN_PATH.with_suffix(".tmp")\n'),
-    ("the integrity index's writes at once share one temporary file",
-     "    tmp = temp_beside(_INTEGRITY_INDEX_PATH)\n",
-     '    tmp = _INTEGRITY_INDEX_PATH.with_suffix(".tmp")\n'),
-    ("the integrity index's failed write is left beside it",
-     "    except Exception:\n        discard(tmp)\n",
-     "    except Exception:\n        pass\n"),
-    ("the queue's read is not tried again",
-     "    path = queue_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
-     '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
-     "    path = queue_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
-     '        with open(path, "r", encoding="utf-8") as f:\n'),
-    ("the background tasks' read is not tried again",
-     "    path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
-     '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
-     "    path = bg_tasks_file_for_cwd(cwd, session_id, config_dir)\n    try:\n"
-     '        with open(path, "r", encoding="utf-8") as f:\n'),
+    ("the queue and background tasks are written there and then, out of order "
+     "with their removal",
+     "            write_whole(path, json.dumps({\"cwd\": cwd, \"session_id\": session_id,\n",
+     "            (lambda p, d: p.write_bytes(d))(path, json.dumps({\"cwd\": cwd, "
+     "\"session_id\": session_id,\n"),
+    ("the title index is written there and then, its refusal not waited out",
+     '        write_whole(_TITLE_INDEX_PATH, json.dumps(snapshot).encode("utf-8"))\n',
+     '        _TITLE_INDEX_PATH.write_bytes(json.dumps(snapshot).encode("utf-8"))\n'),
+    ("the rename pins are written there and then, their refusal not waited out",
+     '        write_whole(_RENAME_PIN_PATH, json.dumps(pins, indent=1).encode("utf-8"))\n',
+     '        _RENAME_PIN_PATH.write_bytes(json.dumps(pins, indent=1).encode("utf-8"))\n'),
+    ("the integrity index is written there and then, its refusal not waited out",
+     '        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(index).encode("utf-8"))\n',
+     '        _INTEGRITY_INDEX_PATH.write_bytes(json.dumps(index).encode("utf-8"))\n'),
+    ("the queue's and background tasks' read is not tried again",
+     "        data = read_json(path)\n    except OSError:\n        return []\n",
+     '        data = json.loads(path.read_text(encoding="utf-8"))\n'
+     "    except OSError:\n        return []\n"),
     ("the title index's read is not tried again",
-     '        with open_retrying(_TITLE_INDEX_PATH, encoding="utf-8") as f:\n',
-     '        with _TITLE_INDEX_PATH.open(encoding="utf-8") as f:\n'),
+     "        data = read_json(_TITLE_INDEX_PATH)\n",
+     '        data = json.loads(_TITLE_INDEX_PATH.read_text(encoding="utf-8"))\n'),
     ("the rename pins' read is not tried again",
-     '        with open_retrying(_RENAME_PIN_PATH, encoding="utf-8") as f:\n',
-     '        with _RENAME_PIN_PATH.open(encoding="utf-8") as f:\n'),
+     "        data = read_json(_RENAME_PIN_PATH)\n",
+     '        data = json.loads(_RENAME_PIN_PATH.read_text(encoding="utf-8"))\n'),
     ("the integrity index's read is not tried again",
-     '        with open_retrying(_INTEGRITY_INDEX_PATH, encoding="utf-8") as f:\n',
-     '        with _INTEGRITY_INDEX_PATH.open(encoding="utf-8") as f:\n'),
+     "        data = read_json(_INTEGRITY_INDEX_PATH)\n",
+     '        data = json.loads(_INTEGRITY_INDEX_PATH.read_text(encoding="utf-8"))\n'),
 ]
 
 FILE_REPLACE_STORE_MUTATIONS = [
@@ -14624,8 +14605,8 @@ FILE_REPLACE_STORE_MUTATIONS = [
      "            self.path_for(cwd, session_id).write_bytes(data.encode(\"utf-8\"))\n"),
     ("a record store's read is not tried again, and a wakeup or a resume is "
      "dropped",
-     '        with open_retrying(path, "r", encoding="utf-8") as f:\n',
-     '        with open(path, "r", encoding="utf-8") as f:\n'),
+     "        return read_json(path)\n",
+     '        return json.loads(path.read_text(encoding="utf-8"))\n'),
 ]
 
 SETTLE_FILES_MUTATIONS = [
@@ -14691,8 +14672,8 @@ FILE_REPLACE_REPAIR_MUTATIONS = [
 # as an empty table.  tests/test_session_titles.py.
 PINS_MUTATIONS = [
     ("a pin file that cannot be read is taken for an empty table, and saved over",
-     "    except OSError:\n        return None\n    except ValueError:\n        return {}\n",
-     "    except (OSError, ValueError):\n        return {}\n"),
+     "        data = read_json(_RENAME_PIN_PATH)\n    except OSError:\n        return None\n",
+     "        data = read_json(_RENAME_PIN_PATH)\n    except OSError:\n        return {}\n"),
     ("a pin file refused once is kept as an empty table for the rest of the run",
      "        if pins is None:\n            return {}\n        _rename_pins = pins\n",
      "        if pins is None:\n            pins = {}\n        _rename_pins = pins\n"),
