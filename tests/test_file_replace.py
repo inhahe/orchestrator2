@@ -1141,23 +1141,36 @@ def test_a_transcript_the_hub_reads_can_be_moved_away_meanwhile(tmp_path, monkey
     assert opened and moved_away.exists() and not jsonl.exists(), reader
 
 
-def test_a_lane_makes_every_write_asked_of_it_in_order(tmp_path, monkeypatch):
-    """Each one, not only the last: what a caller waits for is its own
-    write, and a removal says whether the file it found was there."""
+def test_a_lane_makes_the_last_of_what_waits_for_all_of_it(tmp_path, monkeypatch):
+    """Each op is the file's whole or its removal, so the last of those
+    waiting leaves the file as making each in turn would, and is made for
+    them all: a file refused for a second a rename -- a virus scanner on
+    each write -- is a second behind at most, not a second per write asked
+    meanwhile, which a hub exiting with five seconds to drain may not have,
+    leaving an older state than the last on disk (Fable review of
+    ``e2e3bbc..5c68577``).  Never out of order: what is asked while that
+    one is made is made after it.  Every op asked is answered, with the
+    outcome of the one made for it."""
+    import queue
     path = tmp_path / "f.json"
-    real, let_go, made = file_replace._rename, threading.Event(), []
+    real, entered, gate, made = file_replace._rename, queue.Queue(), threading.Semaphore(0), []
 
     def rename(src, dst):
-        assert let_go.wait(10)
+        entered.put(Path(src).read_bytes())
+        assert gate.acquire(timeout=10)
         made.append(Path(src).read_bytes())
         real(src, dst)
 
     monkeypatch.setattr(file_replace, "_rename", rename)
-
-    async def on_the_loop():
-        for data in (b"1", b"2", b"3"):
-            file_replace.write_whole(path, data)
-
-    asyncio.run(on_the_loop())
-    let_go.set()
-    assert file_replace.drain(10) and made == [b"1", b"2", b"3"]
+    asked = [file_replace._lanes.submit(path, b"1")]
+    assert entered.get(timeout=10) == b"1"
+    asked += [file_replace._lanes.submit(path, data) for data in (b"2", None, b"3")]
+    gate.release()
+    assert entered.get(timeout=10) == b"3"          # the removal between, made for
+    asked.append(file_replace._lanes.submit(path, b"4"))
+    gate.release()
+    assert entered.get(timeout=10) == b"4"
+    gate.release()
+    assert file_replace.drain(10)
+    assert made == [b"1", b"3", b"4"] and path.read_bytes() == b"4"
+    assert [op.result(timeout=0) for op in asked] == [True] * 5

@@ -40,6 +40,18 @@ experiment) before it was fixed or dismissed:
   and its temporary file did not, and every write failed, only logged.
   Now 8 random hex digits, 14 characters more; the sign-in key and local
   token, which named theirs by pid and 8 hex digits, use `temp_beside` too.
+- **A lane made every write asked of it, though only the last counts**
+  (Fable). A file refused for a second a rename -- a scanner on each write
+  -- fell a second behind per write asked meanwhile (a session's cost and
+  queue are saved often), and a hub exiting with five seconds to drain
+  left an older record than its last: stale cost figures, or a queue whose
+  sent prompts are sent again at the next start. `session._off_the_loop`,
+  which the lanes replaced, had skipped superseded writes. Each op is the
+  file's whole or its removal, so the lane now makes the last of those
+  waiting for them all, each answered with its outcome; never out of order.
+  `write_whole`'s and `remove`'s docstrings now say so, and that a failed
+  write leaves the hub reading the file as it is (Opus: "find *data* from
+  now on" promised more than a failed write keeps).
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

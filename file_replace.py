@@ -31,8 +31,10 @@ shape how:
   queue, background tasks, a session's records -- is written and removed
   through its **lane** (``write_whole``, ``remove``): off the loop, one
   thing at a time in the order asked, so a removal is never overtaken by an
-  earlier write nor overtakes a later one; each waited out; and what is
-  asked and not yet done is what this hub's reads find (``open_retrying``).
+  earlier write nor overtakes a later one -- the last of those waiting made
+  for them all, each being the file's whole or its removal; each waited
+  out; and what is asked and not yet done is what this hub's reads find
+  (``open_retrying``).
   A removal refused for good empties the file in place instead, which every
   reader of these files takes for none.  The lanes run on threads that end
   with the process: the hub waits for them before it exits (``drain``).
@@ -329,7 +331,8 @@ _REMOVED = object()
 
 class _Op:
     """One write (*data*, the file's whole) or removal (*data* None) of
-    *path* asked of its lane; *done* says when it has been made."""
+    *path* asked of its lane; *done* says when it has been made -- or a
+    later one, made for it -- and how that went."""
 
     __slots__ = ("path", "data", "done")
 
@@ -361,12 +364,12 @@ def _emptied(path: Path) -> bool:
 
 class _Lanes:
     """For each file, the writes and removals asked of it and not yet made,
-    in order, made one at a time by a thread of that lane's own while there
-    are any; and the files whose removal failed for good, which this hub
-    takes for removed all the same.
+    in order, made by a thread of that lane's own while there are any -- the
+    last of those waiting, for them all; and the files whose removal failed
+    for good, which this hub takes for removed all the same.
 
-    The op being made stays first in its lane until it has been, so what the
-    lane will leave -- its last op -- is known throughout (``staged``).  The
+    The ops being made for stay in their lane until made, so what the lane
+    will leave -- its last op -- is known throughout (``staged``).  The
     threads are daemons: one stuck on a file that does not answer (a network
     share) must not keep the process from exiting, and the hub waits for
     them, for a while, before it exits (``drain``)."""
@@ -408,7 +411,7 @@ class _Lanes:
             return _REMOVED if key in self._unremoved else None
 
     def _run(self, key: str) -> None:
-        """Make the ops of lane *key*, oldest first, until it is empty."""
+        """Make what lane *key* is asked until it is empty, in order."""
         was, _on_a_lane.flag = getattr(_on_a_lane, "flag", False), True
         try:
             self._make_all(key)
@@ -417,8 +420,15 @@ class _Lanes:
 
     def _make_all(self, key: str) -> None:
         while True:
+            # Each op is the file's whole or its removal, so the last of
+            # those waiting leaves the file as making each in turn would: it
+            # is made for them all, and they end with it.  A file refused
+            # for a second a rename -- a virus scanner on each write -- is
+            # then a second behind at most, not a second per write asked
+            # meanwhile, which a hub exiting (drain) may not have.
             with self._lock:
-                op = self._lanes[key][0]
+                lane = self._lanes[key]
+                op, ops = lane[-1], len(lane)
             try:
                 result, unremoved = _make(op), False
                 error = None
@@ -429,7 +439,7 @@ class _Lanes:
                 unremoved = op.data is None
             with self._lock:
                 lane = self._lanes[key]
-                lane.popleft()
+                made = [lane.popleft() for _ in range(ops)]
                 if unremoved:
                     self._unremoved[key] = op.path
                 elif error is None:
@@ -437,10 +447,11 @@ class _Lanes:
                 if not lane:
                     del self._lanes[key]
                     self._settled.notify_all()
-            if error is None:
-                op.done.set_result(result)
-            else:
-                op.done.set_exception(error)
+            for each in made:
+                if error is None:
+                    each.done.set_result(result)
+                else:
+                    each.done.set_exception(error)
             if not lane:
                 return
 
@@ -506,10 +517,12 @@ def write_whole(path: str | os.PathLike, data: bytes) -> None:
     """Make *data* the whole of the file *path* -- written beside it and
     renamed over it, its folder made if need be -- through *path*'s lane:
     after whatever was asked of it before, off the event loop, a refusal
-    waited out.  Off an event loop this returns once it is done, raising
-    OSError if it could not be; on one (or a lane's own thread) it returns
-    at once, and a failure is only logged.  This hub's reads of *path* find
-    *data* from now on."""
+    waited out.  Off an event loop this returns once it is done -- or a
+    write or removal asked after it, which leaves the file as it would have
+    -- raising OSError if it could not be; on one (or a lane's own thread)
+    it returns at once, and a failure is only logged.  This hub's reads of
+    *path* find *data* from now on until something else is asked of it, or
+    the write fails: then the file as it is."""
     done = _lanes.submit(path, data)
     if _may_wait():
         done.result()
@@ -520,9 +533,10 @@ def remove(path: str | os.PathLike) -> bool | None:
     one: in order with its writes, a refusal waited out, and -- refused for
     good -- the file emptied in place instead, which its readers take for
     none.  Off an event loop, whether there was one, once it is done
-    (raising OSError if it could neither be removed nor emptied); None on
-    one, or on a lane's own thread.  This hub's reads of *path* find none
-    from now on."""
+    (raising OSError if it could neither be removed nor emptied) -- what a
+    write or removal asked after it, and made for it, found; None on one,
+    or on a lane's own thread.  This hub's reads of *path* find none from
+    now on, until something else is asked of it."""
     done = _lanes.submit(path, None)
     return done.result() if _may_wait() else None
 
