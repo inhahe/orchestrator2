@@ -1,5 +1,23 @@
 # Known issues / tech debt — orchestrator2
 
+## `test_a_stall_is_logged_with_the_stack_it_is_in` fails under load — OPEN (2026-12-19)
+
+`tests/test_loop_watchdog.py`. Seen once in a full suite run through
+`tools/lowprio.py` (idle CPU priority) while the machine was busy with
+other work: the watchdog logged nothing at all (`said == []`), neither the
+stall nor the loop answering again. It passed three times out of three run
+alone straight after. The test stalls the loop for 0.9 s (`STALL * 3`)
+with a 0.3 s threshold, and the watchdog's daemon thread must wake (every
+`BEAT`, 0.05 s) and take the GIL inside that window to see it; a thread
+starved for the whole 0.9 s never sees a stall, as the loop has beaten
+again by the time it looks. Unrelated to the restart work it surfaced in.
+The proper fix makes the test independent of the scheduler: drive the
+watchdog's check from the test against a clock it sets (the thread's loop
+body as a method the test calls), or let the stall last until the
+watchdog has said it, with a generous timeout, rather than a fixed 0.9 s.
+Left for a task of its own: it surfaced in the last round of a batch
+whose fixes were to stay targeted.
+
 ## The restart hint's redesign, reviewed: an instruction no page could follow, a socket error cut off, a resize watch on the wrong box — FIXED (2026-12-19)
 
 Found by an Opus `xhigh` review of `a38abe3..2e70d61`, which made the
