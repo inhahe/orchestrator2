@@ -8780,6 +8780,9 @@ MOVEWHOLE_COPY_MUTATIONS = [
 ]
 
 MOVEWHOLE_TRASH_MUTATIONS = [
+    ("a session's records are gathered before its bridge's last saves land, one left behind",
+     "    drain(_SETTLE_RECORDS_S)\n    sid = jsonl.stem\n",
+     "    sid = jsonl.stem\n"),
     ("the folder and the rewind backups stay behind",
      "    for path in restorable[1:]:\n",
      "    for path in []:\n"),

@@ -326,6 +326,34 @@ def test_what_will_not_go_is_said(sess, monkeypatch):
     assert len(left) == 2 and all("in use" in x for x in left)
 
 
+@pytest.mark.parametrize("how", ["trashed", "discarded"])
+def test_a_record_its_bridge_saved_a_moment_before_goes_with_the_session(
+        sess, recycle_bin, monkeypatch, how):
+    """A move's original, or a copy that could not start, is deleted just
+    after its bridge stopped on the event loop, which asked its last saves
+    of the session's records of their lanes and did not wait.  Gathered
+    before one landed, it was left behind: a record of a session that is
+    gone, which a restore from the Recycle Bin then collides with (Opus and
+    Fable reviews of ``e2e3bbc..5c68577``).  The lanes finish first."""
+    import threading
+    import file_replace
+    cfg = str(sess["src_cfg"])
+    real, let_go = file_replace._rename, threading.Event()
+
+    def slow(src, dst):
+        assert let_go.wait(10)
+        real(src, dst)
+
+    monkeypatch.setattr(file_replace, "_rename", slow)
+    file_replace._lanes.submit(session._session_record_file("costs", OLD, cfg),
+                               json.dumps({"key_spent": 1.0, "session_id": OLD}).encode())
+    threading.Timer(0.3, let_go.set).start()
+    delete = trash_session if how == "trashed" else session.discard_session
+    assert delete(sess["jsonl"], cfg) == []
+    assert file_replace.drain(10)
+    assert _hub_records(cfg, OLD) == []
+
+
 def test_a_copy_nobody_has_seen_is_deleted_whole(sess, recycle_bin):
     """What a move discards when its copy will not start: everything, and
     none of it to the Recycle Bin, where it would only puzzle."""

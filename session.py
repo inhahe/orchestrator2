@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import on_event_loop, open_shared, read_json, remove, write_whole
+from file_replace import drain, on_event_loop, open_shared, read_json, remove, write_whole
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -1700,6 +1700,11 @@ def discard_session(jsonl: Path, config_dir: str | None = None) -> list[str]:
     return _delete(restorable + disposable)
 
 
+#: The longest a session's deletion waits for what the hub has asked of its
+#: files' lanes (file_replace.drain).
+_SETTLE_RECORDS_S = 5.0
+
+
 def _session_files(jsonl: Path, config_dir: str | None
                    ) -> tuple[list[Path], list[Path]]:
     """The files of the session whose transcript is *jsonl*, in account
@@ -1707,7 +1712,14 @@ def _session_files(jsonl: Path, config_dir: str | None
     folder, its ``file-history`` and every record the hub keeps named for its
     id: cost, compaction, queue, background tasks, where it was moved -- and
     what is of no use without it: the CLI's ``session-env`` for it).  Those
-    that exist, but for the transcript, which is always first."""
+    that exist, but for the transcript, which is always first.
+
+    Off the event loop, once the files' lanes have made what was asked of
+    them (file_replace.drain): its bridge, stopped on the loop a moment
+    before, asked its last saves of them and did not wait, and one landing
+    after the look would leave a record of a session that is gone -- or a
+    newer one beside the one sent to the Recycle Bin."""
+    drain(_SETTLE_RECORDS_S)
     sid = jsonl.stem
     acct = account_dir(config_dir)
     restorable = [jsonl] + [p for p in (jsonl.with_suffix(""), acct / "file-history" / sid)

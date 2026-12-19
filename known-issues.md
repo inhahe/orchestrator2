@@ -147,6 +147,16 @@ experiment) before it was fixed or dismissed:
   read it; a check sets its one entry in the index as the file has it.
   `tests/test_session_titles.py`, `tests/test_session_integrity.py`; new
   mutation target `indexes`.
+- **A session deleted just after its bridge stopped could leave a record
+  behind** (`trash_session`, `discard_session`, both reviews). The bridge,
+  stopped on the event loop, asks its last saves (queue, background tasks,
+  cost) of their lanes and does not wait; the deletion gathered the
+  session's records with a glob at once, and a save landing after it was
+  left behind -- a record of a session that is gone, which a restore from
+  the Recycle Bin then collides with. These writes were synchronous before
+  the lanes. The deletion lets the lanes finish first now (five seconds at
+  most). `tests/test_move_delete_original.py`; mutation target
+  `movewhole-trash`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
