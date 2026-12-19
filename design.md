@@ -905,7 +905,10 @@ restart the hub to pick up a change" was the case it was built for. Now
 it, all through one function that stops every session's bridge and then lets
 the files settle (`_stop_sessions_for_exit`): written out in each until the
 Opus review of `e2e3bbc..5c68577`, Ctrl+C's stopping the primary session's
-alone, every other session's last saves never asked for. Every other stop is a session ending (the lobby's ×, the idle timer,
+alone, every other session's last saves never asked for. The bridges stop all
+at once: each reaps a CLI, which can take seconds, and a restart's old hub is
+ended at `_RESTART_EXIT_DEADLINE` (30 s), which one after another a hub of many
+sessions would outrun (Opus review of `5c68577..d27429f`). Every other stop is a session ending (the lobby's ×, the idle timer,
 `/move`, `/quit`, `/cwd` or `/resume` leaving a session) and still erases it,
 because keeping it would bring back, at the next start, a session the user
 shut. `test_loops_survive_restart.py` pins the split by walking `server.py`'s

@@ -248,8 +248,9 @@ def test_every_hub_exit_keeps_loops_and_nothing_else_does():
     assert HUB_EXITS <= set(_calls(STOP_FOR_EXIT)), HUB_EXITS - set(_calls(STOP_FOR_EXIT))
 
 
-def test_the_hubs_exit_stops_every_sessions_bridge_keeping_its_loop(monkeypatch):
-    """One whose stop fails costs only itself; the files settle after."""
+def test_the_hubs_exit_stops_every_sessions_bridge_keeping_its_loop(monkeypatch, caplog):
+    """One whose stop fails costs only itself, and is said in the log; the
+    files settle after."""
     stopped, order = [], []
 
     class Bridge:
@@ -272,6 +273,44 @@ def test_the_hubs_exit_stops_every_sessions_bridge_keeping_its_loop(monkeypatch)
     asyncio.run(server._stop_sessions_for_exit())
     assert stopped == [(rid, {"hub_exiting": True}) for rid in ("s1", "s2", "s3")]
     assert order == ["settled"]
+    assert [(r.levelname, r.getMessage()) for r in caplog.records
+            if "could not stop" in r.getMessage()] == [
+        ("ERROR", "could not stop s2's bridge as the hub exits")]
+
+
+def test_the_hubs_exit_stops_its_sessions_bridges_all_at_once(monkeypatch, caplog):
+    """Each stop reaps a CLI, which can take seconds, and a restart's old
+    hub is ended at its exit deadline: one after another, a hub of many
+    sessions outran it, its later sessions never stopped nor their files
+    settled (Opus review of ``5c68577..d27429f``).  Here the first stop
+    ends only once the last has begun, which one after another it never
+    does; the files settle once every stop has ended."""
+    begun, order = set(), []
+
+    class Bridge:
+        def __init__(self, name):
+            self.name = name
+
+        async def stop(self, **kw):
+            begun.add(self.name)
+            if self.name == "s1":
+                for _ in range(100):
+                    if "s3" in begun:
+                        break
+                    await asyncio.sleep(0.01)
+                else:
+                    raise TimeoutError("s3's stop never began while s1's ran")
+            order.append(self.name)
+
+    async def settle():
+        order.append("settled")
+
+    monkeypatch.setattr(server, "runtimes", {rid: SimpleNamespace(rid=rid, bridge=Bridge(rid))
+                                             for rid in ("s1", "s2", "s3")})
+    monkeypatch.setattr(server, "_settle_files", settle)
+    asyncio.run(server._stop_sessions_for_exit())
+    assert not [r for r in caplog.records if "could not stop" in r.getMessage()]
+    assert set(order[:3]) == {"s1", "s2", "s3"} and order[3:] == ["settled"]
 
 
 # --------------------------------------------------------------------------

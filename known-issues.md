@@ -45,6 +45,16 @@ or dismissed:
   later left behind unseen. Refused on the loop now, and a wait not met is
   logged. `tests/test_move_delete_original.py`; mutation target
   `movewhole-trash`.
+- **A hub's exit stopped its sessions one after another**
+  (`server._stop_sessions_for_exit`). Each stop reaps a CLI, which can take
+  seconds, and a restart's old hub is ended at its 30 s deadline: a hub of
+  many sessions could outrun it, its later sessions never stopped nor
+  their last saves settled. The lobby's Shut down, the auto-shutdown and
+  the restart did so before this batch; Ctrl+C, which stopped the primary
+  alone, joined them in it. They stop all at once now, one failing still
+  costing only itself, and said in the log.
+  `tests/test_loops_survive_restart.py`; mutation targets `settle-files`,
+  `loopkeep-server`.
 
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 

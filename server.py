@@ -7710,13 +7710,18 @@ async def _stop_sessions_for_exit() -> None:
     the auto-shutdown, a restart's old hub, Ctrl+C -- its scheduled loop
     restored at the next start (SDKBridge.stop), one that fails to stop
     costing only itself; then let what their stops asked of the files'
-    lanes be made (_settle_files)."""
-    for rt in list(runtimes.values()):
-        if rt.bridge is not None:
-            try:
-                await rt.bridge.stop(hub_exiting=True)
-            except Exception:
-                log.exception("could not stop %s's bridge as the hub exits", rt.rid)
+    lanes be made (_settle_files).  All at once: each reaps a CLI, which can
+    take seconds, and a restart's old hub is ended at
+    _RESTART_EXIT_DEADLINE, which one after another a hub of many sessions
+    would outrun -- its later sessions never stopped, nor their files
+    settled."""
+    stopping = [rt for rt in runtimes.values() if rt.bridge is not None]
+    outcomes = await asyncio.gather(*(rt.bridge.stop(hub_exiting=True) for rt in stopping),
+                                    return_exceptions=True)
+    for rt, outcome in zip(stopping, outcomes):
+        if isinstance(outcome, BaseException):
+            log.error("could not stop %s's bridge as the hub exits", rt.rid,
+                      exc_info=outcome)
     await _settle_files()
 
 

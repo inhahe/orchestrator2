@@ -4727,8 +4727,8 @@ LOOPKEEP_SERVER_MUTATIONS = [
     # auto-shutdown, Ctrl+C -- stops its sessions through one function
     # (_stop_sessions_for_exit), which settle-files checks each calls.
     ("a hub's exit erases every session's loop",
-     "                await rt.bridge.stop(hub_exiting=True)\n",
-     "                await rt.bridge.stop()\n"),
+     "rt.bridge.stop(hub_exiting=True) for rt in stopping",
+     "rt.bridge.stop() for rt in stopping"),
 
     ("closing a session from the lobby keeps its loop, so it comes back",
      "            await rt.bridge.stop(idle_teardown=idle)\n        except asyncio.CancelledError:",
@@ -14658,16 +14658,23 @@ SETTLE_FILES_MUTATIONS = [
      "    await _stop_sessions_for_exit()\n    # Last, so that a shutdown that stalls says where.\n",
      "    await _settle_files()\n    # Last, so that a shutdown that stalls says where.\n"),
     ("the hub's exit waits for its files before its bridges' stops ask their last saves",
-     "            except Exception:\n"
-     "                log.exception(\"could not stop %s's bridge as the hub exits\", rt.rid)\n"
-     "    await _settle_files()\n",
-     "            except Exception:\n"
-     "                log.exception(\"could not stop %s's bridge as the hub exits\", rt.rid)\n"),
-    ("one session's bridge that fails to stop leaves the rest unstopped",
-     "            except Exception:\n"
-     "                log.exception(\"could not stop %s's bridge as the hub exits\", rt.rid)\n",
-     "            except ZeroDivisionError:\n"
-     "                log.exception(\"could not stop %s's bridge as the hub exits\", rt.rid)\n"),
+     "                      exc_info=outcome)\n    await _settle_files()\n",
+     "                      exc_info=outcome)\n"),
+    ("one session's bridge that fails to stop leaves the files unsettled, its error "
+     "raised past the hub's exit",
+     "                                    return_exceptions=True)\n",
+     "                                    return_exceptions=False)\n"),
+    ("a session's bridge that fails to stop as the hub exits is not said in the log",
+     "            log.error(\"could not stop %s's bridge as the hub exits\", rt.rid,\n",
+     "            log.debug(\"could not stop %s's bridge as the hub exits\", rt.rid,\n"),
+    ("the hub's exit stops its sessions' bridges one after another, a hub of many "
+     "outrunning a restart's exit deadline",
+     "    outcomes = await asyncio.gather(*(rt.bridge.stop(hub_exiting=True) for rt in stopping),\n"
+     "                                    return_exceptions=True)\n",
+     "    outcomes = []\n"
+     "    for rt in stopping:\n"
+     "        outcomes += await asyncio.gather(rt.bridge.stop(hub_exiting=True),\n"
+     "                                         return_exceptions=True)\n"),
     ("a hub's exit waits for none of its files' lanes",
      "    if not await asyncio.to_thread(file_replace.drain, _SETTLE_FILES_S):\n",
      "    if not True:\n"),
