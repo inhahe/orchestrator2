@@ -14,6 +14,7 @@ const Status = (() => {
   let elAgent, elAgentSep, elAgentLabel;
   let elToggleCount;
   let elCollapseCheck;
+  let elRestartHint;
 
   // This tab's last session title, for a reload of it (see update()).
   const TITLE_KEY = 'orch2.title';
@@ -53,6 +54,7 @@ const Status = (() => {
     elAgentSep    = document.getElementById('status-agent-sep');
     elAgentLabel  = document.getElementById('status-agent-label');
     elToggleCount = document.getElementById('sidebar-toggle-count');
+    elRestartHint = document.getElementById('restart-hint');
     elCollapseCheck = document.getElementById('collapse-tools-check');
     if (elCollapseCheck) {
       // Restore persisted value.
@@ -312,6 +314,28 @@ const Status = (() => {
     }
   }
 
+  // --- A restart of the hub (server._restart_hint) -------------------------
+  //
+  // A turn running when a ⟳ Restart's new server takes over is cut off, and
+  // Restart lives in the lobby: so while one is under way every session tab
+  // says so, on a line of its own above the status bar -- which scrolls
+  // sideways on a phone, and would hide it -- until the restart goes through
+  // (the tab reloads) or is called off, which it says briefly, the lobby's
+  // band keeping the whole notice.  *hint* is the hub's: {state, text}, or
+  // null for nothing to say; one this page cannot read is none.
+  const RESTART_HINT_REST = 'The whole notice is in ☰ Sessions until it is dismissed there.';
+
+  function restart(hint) {
+    if (!elRestartHint) return;
+    const ok = !!hint && typeof hint === 'object' && typeof hint.text === 'string'
+      && hint.text !== '';
+    const state = ok ? String(hint.state || '') : '';
+    _set(elRestartHint, 'textContent', ok ? hint.text : '');
+    if (elRestartHint.dataset.state !== state) elRestartHint.dataset.state = state;
+    _set(elRestartHint, 'title', state === 'called_off' ? RESTART_HINT_REST : '');
+    _set(elRestartHint, 'hidden', !ok);
+  }
+
   // --- Scheduled wakeup (/loop) -------------------------------------------
   //
   // The loop injects prompts into the conversation on a timer, from outside
@@ -561,5 +585,5 @@ const Status = (() => {
     return String(n);
   }
 
-  return { init, update };
+  return { init, update, restart };
 })();

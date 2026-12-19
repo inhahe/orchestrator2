@@ -131,6 +131,27 @@ html, body {
    on the session.  Hidden entirely when nothing is armed (see index.html). */
 #status-loop { color: var(--indicator-bg-wait); }
 
+/* A restart of the hub under way, or just called off (status.js restart):
+   a line of its own above the status bar, wrapping, since the bar scrolls
+   sideways on a phone.  The colours of the lobby's restart band: the accent
+   under way, amber called off. */
+.restart-hint {
+  margin: 0 0 4px;
+  padding: 3px 8px;
+  border-left: 3px solid var(--accent, #7aa2f7);
+  border-radius: 3px;
+  background: rgba(122, 162, 247, 0.10);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.restart-hint[data-state="called_off"] {
+  border-left-color: var(--system-warning, #e0af68);
+  background: rgba(224, 175, 104, 0.10);
+}
+.restart-hint[hidden] { display: none; }
+
 .status-checkbox {
   display: inline-flex;
   align-items: center;

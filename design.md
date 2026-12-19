@@ -4356,7 +4356,7 @@ reconnection and dispatches every inbound message type to a module:
 |---|---|
 | `app.js` | WS connect/reconnect, message router, URL/`?rid=` handling, global keys |
 | `chat.js` | Message stream: text, tool calls, thinking blocks, results |
-| `status.js` | Top status bar from `status_update` |
+| `status.js` | Top status bar from `status_update`, and the line above it saying a hub restart is under way (§9, *And every session tab*) |
 | `favicon.js` | The tab's icon: a dot in the colour of the session's state (below) |
 | `panels.js` | Live tool / background-task / todo panels from `panel_update` |
 | `lobby.js` | `☰ Sessions` overlay (§8) |
@@ -5800,7 +5800,9 @@ Server → client:
 `attached {session}`,
 `session_closed {rid, message}`, `lobby_notice {message}`,
 `session_elsewhere {session_id, holder_pid, started, port, cwd, account}`,
-`link_confirm {request, message}`.
+`link_confirm {request, message}`. A session tab's whole status snapshot,
+`status_update {status, panels, restart}`, carries the restart's hint (§9,
+"A restart never changes the port", *And every session tab*).
 
 The lobby's links that open or start a session carry the hub's link token
 (`session_list`'s `link`; `lobby.js` `_withLink`), so the tab they open does
@@ -7485,12 +7487,14 @@ whose request was lost, and every other tab -- a second user, the same
 user on a phone -- never heard, nor that one was under way. The hub that
 serves on is the one that knows, so it keeps the notice of its last
 restart in memory (`_restart_notice`: `id`, `state`, `at`, `message`,
-`detail`; `_new_restart_notice` makes one, replacing the one before) and
-every `session_list` carries it (`restart`, `_restart_notice_payload`,
-which adds `when`, the time of day by the hub's clock, worded as it is
+`detail`, and `since`, when by the event loop's clock, for the session
+tabs' hint below; `_new_restart_notice` makes one, replacing the one
+before) and every `session_list` carries it (`restart`,
+`_restart_notice_payload`: its `_RESTART_NOTICE_SENT` fields, `since` not
+among them, and `when`, the time of day by the hub's clock, worded as it is
 sent -- `state.fmt_reset_time`, so one of yesterday says its date -- as
 a halt's age is): pushed to every lobby when it changes
-(`_tell_lobbies_of_restart`, the session list's own push, whose failure
+(`_tell_tabs_of_restart`, by the session list's own push, whose failure
 is logged and stops nothing), and so in the first list of every lobby
 that opens or reconnects after, the quick landing one included. It is
 read as the payload is made, after the scans it waits on: a tick's list
@@ -7550,13 +7554,47 @@ the reason comes "here". **A hub of before** sends no `restart`: the page
 draws no band, sends no dismissal -- such a hub would answer the type in
 the chat -- and says its own restart in its notice bar as before; a
 `session_list` without the key drops the band, as when such a hub has
-taken over. A notice it cannot read is none. **Session tabs** carry
-nothing of it: Restart lives in the lobby, a session tab opens the lobby
-over its chat to reach it (and so gets the notice with the list), a
-restart that goes through reloads it anyway, and one called off changes
-nothing for its session. Pinned by `tests/test_restart_notice.py` and
-`tests/lobby_restart_notice.test.js`; mutation targets `restart-notice`
-and `restart-notice-lobby`.
+taken over. A notice it cannot read is none. Pinned by
+`tests/test_restart_notice.py` and `tests/lobby_restart_notice.test.js`;
+mutation targets `restart-notice` and `restart-notice-lobby`.
+
+*And every session tab.* A turn running when the replacement takes over
+is cut off, and Restart lives in the lobby: until 2026-12-18 a session tab
+said nothing of a restart under way (asked for that day). Now every
+session's tabs are told the notice as a short hint (`_restart_hint`:
+`state` and `text`, cut to `_RESTART_HINT_CHARS`, 200), in their status
+snapshot (`status_update`'s `restart`, `_status_snapshot`, the one the
+ticker sends, and a tab is sent as it attaches, `_send_initial_state`, or
+resumes, `_resume_ws`), None for nothing to say and never missing; the
+`status_update`s the bridge and the rest of the hub send carry no such key,
+and the page keeps its hint through them. A change is pushed with the
+lobbies' (`_tell_tabs_of_restart`: each session's snapshot by `_send_status`,
+which the ticker sends by too, so the next tick does not send it again;
+a session not yet made is passed over, and one whose tabs cannot be told
+is logged and stops neither the others nor the restart).
+- Under way: "Restarting the server… a turn started now may be cut off
+  when the new one takes over." (`_RESTART_HINT_STARTING`), until the tab
+  reloads onto the new server or the restart is called off.
+- Called off: its message, why, for `_RESTART_HINT_SECS` (60 s) by the
+  event loop's clock (`since`; the ticker's next snapshot drops it), or
+  until a lobby dismisses the notice (pushed) or a new restart replaces it:
+  briefly, as the lobbies' band says it all until dismissed. A restart
+  refused that gives back the notice of before gives the tabs back its
+  hint, if its minute is not up.
+- The new server's "Restarted" is none: the old hub's tabs reloaded onto
+  it have nothing to be warned of.
+
+The page (`status.js`, `restart`) shows it on a line of its own above the
+status bar (`#restart-hint`; the status bar scrolls sideways on a phone and
+would hide it), in the band's colours, with a tooltip saying the whole
+notice is in ☰ Sessions when one is called off; it reads `restart` only from
+a `status_update` that has the key (`app.js`), and drops the hint on every
+`attached` (the snapshot after it brings it back), so **a hub of before**,
+which never sends the key, shows none -- nor leaves one standing when it
+takes over without a reload. A hint it cannot read is none. Pinned by
+`tests/test_restart_hint.py` and `tests/session_restart_hint.test.js`;
+mutation targets `restart-hint`, `restart-hint-status` and
+`restart-hint-app`.
 
 *A hub shut down meanwhile.* A replacement reads any end of its old hub
 before go as a crash and takes the port, so that a hub that dies

@@ -245,7 +245,7 @@ def test_a_restart_whose_request_ends_as_it_tells_the_lobbies_leaves_none_under_
         pushed.append(server._restart_notice)
         raise asyncio.CancelledError()
 
-    monkeypatch.setattr(server, "_tell_lobbies_of_restart", cancelled)
+    monkeypatch.setattr(server, "_tell_tabs_of_restart", cancelled)
     monkeypatch.setattr(server, "_restart_in_place",
                         lambda *a, **k: pytest.fail("went on to restart"))
     with pytest.raises(asyncio.CancelledError):

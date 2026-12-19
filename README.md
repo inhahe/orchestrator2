@@ -138,7 +138,10 @@ one starts its sessions once the old one has stopped theirs. Meanwhile
 **every lobby says a restart is under way** -- in a band above the session
 lists, "Starting the new server… this one serves until it is ready.", with
 the time it began -- and its Restart button waits, in every tab and on every
-device: a second restart would be refused. If the new
+device: a second restart would be refused. **Every session tab says so too**,
+on a line above its status bar: "Restarting the server… a turn started now
+may be cut off when the new one takes over." -- a turn still running when
+the new server takes over is cut off. If the new
 server fails to start (it has two minutes) -- an error in its code, say,
 even in the part that runs the sessions -- can't take the port, or doesn't
 prove it is serving it within 20 seconds of being handed it, the restart is
@@ -147,7 +150,9 @@ stopped, the old one goes on serving the same port, and **every lobby says
 why** in that band ("Restart called off: the new server could not start: …
 This server goes on serving port 8420."), as does the log -- not only the
 tab that asked, but every other tab, and any lobby opened later, until
-someone clicks **Dismiss**, which clears it in all of them. The next restart
+someone clicks **Dismiss**, which clears it in all of them. Every session
+tab says why on that line above its status bar for a minute (or until the
+Dismiss), the lobby keeping the whole notice. The next restart
 replaces it; the server keeps it in memory, so shutting it down forgets it.
 It is called off too
 if what the new server was started to take over changed while it started

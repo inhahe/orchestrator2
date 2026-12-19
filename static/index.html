@@ -109,6 +109,9 @@
 
       <!-- Input bar (inside chat-area so it aligns naturally) -->
       <div id="input-bar">
+    <!-- What the hub says of a restart under way, or just called off
+         (status.js restart): hidden otherwise, and for a hub of before. -->
+    <div id="restart-hint" class="restart-hint" role="status" hidden></div>
     <div id="status-bar">
       <button id="sidebar-toggle" class="sidebar-toggle"
               title="Show the side panels: tools, background tasks, queued prompts, todos">&#9881;<span class="sidebar-toggle-label"> Panels</span><span id="sidebar-toggle-count" class="sidebar-toggle-count" hidden>0</span></button>

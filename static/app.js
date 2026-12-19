@@ -860,6 +860,10 @@ const App = (() => {
         Panels.agentTexts({});
       }
       _socketAttached = true;
+      // What the hub says of a restart comes in the snapshot that follows
+      // every attach; a hub of before says nothing, and the hint of the hub
+      // before it -- a restart into older code -- goes.
+      Status.restart(null);
       // A resumed attach is followed by everything this tab missed, back to
       // back, up to the hub's position now (msg.seq).  Drawn a message at a
       // time, a long backlog takes seconds, repainting all the way, so
@@ -948,6 +952,9 @@ const App = (() => {
       if (msg.panels) {
         Panels.update(msg.panels);
       }
+      // What the hub says of a restart (server._restart_hint) rides its
+      // whole snapshots alone: an update without the key leaves the hint.
+      if ('restart' in msg) Status.restart(msg.restart);
       return;
     }
 

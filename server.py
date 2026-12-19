@@ -1972,21 +1972,7 @@ async def _tick_runtime(rt: SessionRuntime) -> bool:
         except Exception:
             log.debug("CLI name refresh failed", exc_info=True)
 
-    # The signature is the text the tabs would be sent, so the snapshot is
-    # encoded once whether or not it goes out (a snapshot is not numbered:
-    # rt.broadcast sends this very text).
-    out = ws_channel.Outgoing({
-        "type": "status_update",
-        "status": state_to_status_dict(st, cfg),
-        "panels": state_to_panels_dict(st),
-    })
-    sig = out.text
-    sent = False
-    if sig != rt.last_status_sig or (now - rt.last_status_sent) >= _STATUS_HEARTBEAT_SECONDS:
-        rt.last_status_sig = sig
-        rt.last_status_sent = now
-        await rt.broadcast(out)
-        sent = True
+    sent = await _send_status(rt, now)
 
     # Keep every live session visible from every account (addendum §1).  This
     # is what makes the *already shipped* ListAgents/SendMessage description
@@ -2030,6 +2016,38 @@ async def _tick_runtime(rt: SessionRuntime) -> bool:
         st.pending_bell = None
         await rt.broadcast({"type": "bell", "event": event})
     return sent
+
+
+def _status_snapshot(st: Any, cfg: Any) -> dict[str, Any]:
+    """A session's whole status snapshot, the ``status_update`` its tabs are
+    sent as they attach or resume and by the ticker: its status bar
+    (*st* and *cfg*'s), its panels, and what its tabs say of a ⟳ Restart
+    (``restart``, _restart_hint) -- None for nothing, never missing: a
+    status_update without the key -- every other one the hub sends, and
+    every one from a hub of before -- leaves the page's hint as it was."""
+    return {
+        "type": "status_update",
+        "status": state_to_status_dict(st, cfg),
+        "panels": state_to_panels_dict(st),
+        "restart": _restart_hint(),
+    }
+
+
+async def _send_status(rt: SessionRuntime, now: float) -> bool:
+    """Send *rt*'s tabs its status snapshot, unless it is the one they were
+    last sent and the heartbeat is not yet due at *now* (time.monotonic());
+    whether it went.  *rt* has a state and a config."""
+    # The signature is the text the tabs would be sent, so the snapshot is
+    # encoded once whether or not it goes out (a snapshot is not numbered:
+    # rt.broadcast sends this very text).
+    out = ws_channel.Outgoing(_status_snapshot(rt.state, rt.config))
+    sig = out.text
+    if sig == rt.last_status_sig and (now - rt.last_status_sent) < _STATUS_HEARTBEAT_SECONDS:
+        return False
+    rt.last_status_sig = sig
+    rt.last_status_sent = now
+    await rt.broadcast(out)
+    return True
 
 
 async def _status_ticker() -> None:
@@ -6416,14 +6434,15 @@ async def api_restart() -> dict[str, Any]:
         return {"ok": False, "error": "Not restarted: a restart is already under way."}
     async with _restart_lock:
         # Every lobby is told that one is under way -- why Restart is
-        # refused meanwhile -- and then, if it is called off, why
-        # (_restart_called_off); one that goes through reloads every tab
+        # refused meanwhile -- and every session tab, that a turn started
+        # now may be cut off; and then, if it is called off, why
+        # (_restart_called_off).  One that goes through reloads every tab
         # (_leave_for_the_replacement), and is left under way until then.
         before = _restart_notice
         starting = _new_restart_notice("starting", _RESTART_STARTING)
         answer: dict[str, Any] | None = None
         try:
-            await _tell_lobbies_of_restart()
+            await _tell_tabs_of_restart()
             # This hub a restart's replacement whose old hub is still
             # stopping its CLIs: the next replacement waits only for this
             # one to exit, and would start its own on sessions that hub
@@ -6438,7 +6457,7 @@ async def api_restart() -> dict[str, Any]:
             if _restart_notice is starting and not (answer or {}).get("ok"):
                 _restart_notice = None if (before or {}).get("expired") else before
         if not answer.get("ok"):
-            await _tell_lobbies_of_restart()
+            await _tell_tabs_of_restart()
         return answer
 
 
@@ -7810,11 +7829,7 @@ async def _resume_ws(ws: WebSocket, rt: SessionRuntime,
                          "epoch": rt.epoch, "seq": rt.seq, "resumed": True,
                          "hears": HUB_HEARS})
     if state is not None and config is not None:
-        ws_channel.send(ws, {
-            "type": "status_update",
-            "status": state_to_status_dict(state, config),
-            "panels": state_to_panels_dict(state),
-        })
+        ws_channel.send(ws, _status_snapshot(state, config))
     for msg in missed:
         ws_channel.send(ws, msg)
     rt.add_client(ws)
@@ -8369,13 +8384,8 @@ async def _send_initial_state(ws: WebSocket) -> None:
     await send_to(ws, {"type": "attached", "session": rt.meta(),
                        "epoch": rt.epoch, "seq": rt.seq, "hears": HUB_HEARS})
 
-    # Status + panels.
-    panels = state_to_panels_dict(state)
-    await send_to(ws, {
-        "type": "status_update",
-        "status": state_to_status_dict(state, config),
-        "panels": panels,
-    })
+    # Status + panels, and what the tab says of a ⟳ Restart.
+    await send_to(ws, _status_snapshot(state, config))
     # What the background agents have said, for their rows (--bg-agent-
     # messages): first nothing, so that a tab that showed another session
     # drops that one's; then each agent's latest, as its row shows it, a
@@ -11676,7 +11686,8 @@ def _let_go_of_completion_port(sock: _socket.socket) -> None:
 # Anything else -- the replacement exits, says it cannot, or neither says
 # nor proves it in time -- calls the restart off: the old hub stops the
 # replacement by its pid, accepts again if it had stopped (_accept_again),
-# and tells the tab that asked why, and every lobby (_restart_notice).
+# and tells the tab that asked why, and every lobby and session tab
+# (_restart_notice).
 
 #: Seconds a ⟳ Restart's replacement has to say it is ready, the old hub
 #: serving meanwhile: it starts as any hub does, imports and all, on a
@@ -11700,14 +11711,29 @@ _restart_lock = asyncio.Lock()
 #: own, which the dismissal names; ``state``, "starting" while one is under
 #: way (api_restart), "called_off" once one has been (_restart_called_off),
 #: or "restarted" in the replacement one made (lifespan); ``at``, when, in
-#: epoch seconds; ``message`` and ``detail``, what it says.  In memory: the
-#: hub that serves on is the one that knows, and a replacement knows nothing
-#: of its old hub's.  Lobbies read it through _restart_notice_payload.
+#: epoch seconds; ``since``, when, by the event loop's clock; ``message``
+#: and ``detail``, what it says.  In memory: the hub that serves on is the
+#: one that knows, and a replacement knows nothing of its old hub's.
+#: Lobbies read it through _restart_notice_payload, session tabs through
+#: _restart_hint.
 _restart_notice: dict[str, Any] | None = None
 _restart_notice_ids = itertools.count(1)
+#: What of a notice a lobby is sent, with ``when`` (_restart_notice_payload).
+_RESTART_NOTICE_SENT = ("id", "state", "at", "message", "detail")
 #: The longest a notice's message, or its detail, may be: it rides every
 #: session_list, which every lobby is sent every two seconds.
 _RESTART_NOTICE_CHARS = 1000
+#: What a session tab says while a restart is under way (_restart_hint): a
+#: turn running when the new server takes over is cut off.
+_RESTART_HINT_STARTING = ("Restarting the server… a turn started now may be cut off "
+                          "when the new one takes over.")
+#: Seconds a session tab says why a restart was called off (_restart_hint),
+#: by the event loop's clock: briefly, the lobbies' band keeping the whole
+#: notice until it is dismissed.
+_RESTART_HINT_SECS = 60.0
+#: The longest a session tab's hint may be: it rides the status snapshot
+#: every session's tabs are sent.
+_RESTART_HINT_CHARS = 200
 #: Seconds a replacement's lobbies say it is the new server (_say_restarted):
 #: the old hub's tabs, reloaded onto it, see it; a lobby opened later has no
 #: need to.
@@ -11732,7 +11758,7 @@ def _new_restart_notice(state: str, message: str, detail: str = "") -> dict[str,
     notice before it, if any, goes.  Returns it."""
     global _restart_notice
     _restart_notice = {"id": next(_restart_notice_ids), "state": state,
-                       "at": time.time(),
+                       "at": time.time(), "since": time.monotonic(),
                        "message": _truncate(message, _RESTART_NOTICE_CHARS),
                        "detail": _truncate(detail, _RESTART_NOTICE_CHARS)}
     return _restart_notice
@@ -11764,28 +11790,59 @@ def _restart_notice_payload() -> dict[str, Any] | None:
     notice = _restart_notice
     if notice is None:
         return None
-    return dict(notice, when=fmt_reset_time(int(notice["at"])))
+    return {**{key: notice[key] for key in _RESTART_NOTICE_SENT},
+            "when": fmt_reset_time(int(notice["at"]))}
 
 
-async def _tell_lobbies_of_restart() -> None:
-    """Show every lobby the restart's notice now, rather than at the next
-    tick; a failure to is logged, and the restart goes on."""
+def _restart_hint() -> dict[str, str] | None:
+    """What a session's tabs say of the restart's notice (their status
+    snapshot's ``restart``): ``state`` and ``text``, cut to
+    _RESTART_HINT_CHARS.  One under way says that a turn started now may be
+    cut off; one called off, why, for _RESTART_HINT_SECS by the event loop's
+    clock -- the lobbies' band says it all until dismissed; else None, the
+    new server's "Restarted" among them: the old hub's tabs reloaded onto
+    it have nothing to be warned of."""
+    notice = _restart_notice
+    if notice is None:
+        return None
+    if notice["state"] == "starting":
+        return {"state": "starting", "text": _RESTART_HINT_STARTING}
+    if (notice["state"] == "called_off"
+            and time.monotonic() - notice["since"] < _RESTART_HINT_SECS):
+        return {"state": "called_off",
+                "text": _truncate(notice["message"], _RESTART_HINT_CHARS)}
+    return None
+
+
+async def _tell_tabs_of_restart() -> None:
+    """Show every tab the restart's notice now, rather than at the next
+    tick: every lobby its band (the session list), and every session's tabs
+    their hint (a status snapshot, _restart_hint).  A failure to tell any of
+    them is logged, and the restart and the others go on."""
     try:
         await _push_session_list()
     except Exception:
         log.exception("could not tell the lobbies of the restart")
+    for rt in list(runtimes.values()):
+        if rt.state is None or rt.config is None:
+            continue
+        try:
+            await _send_status(rt, time.monotonic())
+        except Exception:
+            log.exception("could not tell session %s's tabs of the restart", rt.rid)
 
 
 async def _dismiss_restart_notice(notice_id: Any) -> None:
     """A lobby's Dismiss of the restart's notice *notice_id*: gone, for
-    every lobby -- unless a newer one has replaced it, which stays to be
-    dismissed in turn, or it is one under way, which ends by itself."""
+    every lobby and every session tab still saying it -- unless a newer one
+    has replaced it, which stays to be dismissed in turn, or it is one under
+    way, which ends by itself."""
     global _restart_notice
     notice = _restart_notice
     if notice is None or notice["id"] != notice_id or notice["state"] == "starting":
         return
     _restart_notice = None
-    await _tell_lobbies_of_restart()
+    await _tell_tabs_of_restart()
 
 
 def _stop_the_restart_with_the_hub() -> None:
