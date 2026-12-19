@@ -8769,8 +8769,14 @@ MOVEWHOLE_COPY_MUTATIONS = [
 
 MOVEWHOLE_TRASH_MUTATIONS = [
     ("a session's records are gathered before its bridge's last saves land, one left behind",
-     "    drain(_SETTLE_RECORDS_S)\n    sid = jsonl.stem\n",
-     "    sid = jsonl.stem\n"),
+     "    if not drain(_SETTLE_RECORDS_S):\n",
+     "    if not True:\n"),
+    ("a session deleted on the event loop stalls every tab while its files' lanes finish",
+     "    assert not on_event_loop(), \"a session's files are gathered off the event loop\"\n",
+     ""),
+    ("a session's files gathered before its lanes finished, one left behind, says nothing",
+     "        log.warning(\"gathering session %s's files with writes or removals of the hub's \"\n",
+     "        log.debug(\"gathering session %s's files with writes or removals of the hub's \"\n"),
     ("the folder and the rewind backups stay behind",
      "    for path in restorable[1:]:\n",
      "    for path in []:\n"),

@@ -37,6 +37,14 @@ or dismissed:
   open writer, as the repair tool's always did. Its docstring,
   `put_in_place`'s and design.md say so: there, the tool's SAFETY note
   (shut the hub down, and with it the CLI) is all there is.
+- **A session deleted on the event loop would stall every tab, and a wait
+  not met said nothing** (`session._session_files`). Its wait for the
+  files' lanes, up to five seconds, was kept off the loop by its two
+  callers' `asyncio.to_thread` and a docstring's word; and when the wait
+  ran out, it gathered the records all the same in silence, a save landing
+  later left behind unseen. Refused on the loop now, and a wait not met is
+  logged. `tests/test_move_delete_original.py`; mutation target
+  `movewhole-trash`.
 
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 

@@ -6131,10 +6131,12 @@ Otherwise `session.trash_session` sends the transcript to the Recycle Bin
 every hub record named for the id (`orchestrator2/*/*<id>*.json`: cost,
 compaction, queue, background tasks, the moved record) -- gathered once the
 files' lanes have made what was asked of them (`_session_files`,
-`file_replace.drain`, five seconds at most), as the session's bridge,
-stopped on the loop, asked its last saves and did not wait: gathered first,
-a save landing after was left behind, a record of a session gone (Opus and
-Fable reviews of `e2e3bbc..5c68577`; `discard_session` the same). Restoring the session
+`file_replace.drain`, five seconds at most, a wait not met said in the log;
+off the event loop, which the wait would stall, and refused on it), as the
+session's bridge, stopped on the loop, asked its last saves and did not wait:
+gathered first, a save landing after was left behind, a record of a session
+gone (Opus and Fable reviews of `e2e3bbc..5c68577`; `discard_session` the
+same). Restoring the session
 from the bin restores all of that. The moved record is first saved again
 without `delete`, so that a session restored from the bin is not deleted again
 at the next start. The CLI's `session-env/<id>`, of no use

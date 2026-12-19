@@ -354,6 +354,47 @@ def test_a_record_its_bridge_saved_a_moment_before_goes_with_the_session(
     assert _hub_records(cfg, OLD) == []
 
 
+@pytest.mark.parametrize("how", ["trashed", "discarded"])
+def test_a_session_is_never_deleted_on_the_event_loop(sess, recycle_bin, how):
+    """Its deletion waits for the lanes of the hub's files, up to five
+    seconds, which on the loop would stall every tab: refused there, before
+    anything is touched (Opus review of ``5c68577..d27429f``)."""
+    delete = trash_session if how == "trashed" else session.discard_session
+
+    async def on_the_loop():
+        delete(sess["jsonl"], str(sess["src_cfg"]))
+
+    with pytest.raises(AssertionError):
+        asyncio.run(on_the_loop())
+    assert sess["jsonl"].exists() and recycle_bin == []
+
+
+def test_a_deletion_whose_lanes_do_not_finish_in_time_says_so(sess, recycle_bin,
+                                                              monkeypatch, caplog):
+    """It goes on after its wait, and a record landing later is left behind:
+    said in the log, not passed over (Opus review of ``5c68577..d27429f``)."""
+    import threading
+    import file_replace
+    cfg = str(sess["src_cfg"])
+    real, let_go = file_replace._rename, threading.Event()
+
+    def held(src, dst):
+        assert let_go.wait(10)
+        real(src, dst)
+
+    monkeypatch.setattr(file_replace, "_rename", held)
+    monkeypatch.setattr(session, "_SETTLE_RECORDS_S", 0.05)
+    file_replace._lanes.submit(session._session_record_file("costs", OLD, cfg),
+                               json.dumps({"key_spent": 1.0, "session_id": OLD}).encode())
+    try:
+        assert trash_session(sess["jsonl"], cfg) == []
+    finally:
+        let_go.set()
+    assert file_replace.drain(10)
+    assert [r.levelname for r in caplog.records
+            if "left behind" in r.getMessage()] == ["WARNING"]
+
+
 def test_a_copy_nobody_has_seen_is_deleted_whole(sess, recycle_bin):
     """What a move discards when its copy will not start: everything, and
     none of it to the Recycle Bin, where it would only puzzle."""

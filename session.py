@@ -1718,9 +1718,14 @@ def _session_files(jsonl: Path, config_dir: str | None
     them (file_replace.drain): its bridge, stopped on the loop a moment
     before, asked its last saves of them and did not wait, and one landing
     after the look would leave a record of a session that is gone -- or a
-    newer one beside the one sent to the Recycle Bin."""
-    drain(_SETTLE_RECORDS_S)
+    newer one beside the one sent to the Recycle Bin.  On the loop the
+    wait would stall every tab, so it is refused there."""
+    assert not on_event_loop(), "a session's files are gathered off the event loop"
     sid = jsonl.stem
+    if not drain(_SETTLE_RECORDS_S):
+        log.warning("gathering session %s's files with writes or removals of the hub's "
+                    "files not made after %.0fs: a record of it landing later is left "
+                    "behind", sid, _SETTLE_RECORDS_S)
     acct = account_dir(config_dir)
     restorable = [jsonl] + [p for p in (jsonl.with_suffix(""), acct / "file-history" / sid)
                             if p.exists()]
