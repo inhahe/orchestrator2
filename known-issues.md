@@ -26,7 +26,8 @@ All in `tests/test_restart_handover.py`.
   whole 2 s on Windows; in `_hand_over`, `_who_answers` waits up to 5 s for
   an answer while nobody accepts, the hand-over's own critical moment.
   Both probe from a thread of their own now (`_probing`), as
-  `tests/test_detach_identity.py` did.
+  `tests/test_detach_identity.py` did, whose port test uses `_probing` now
+  too (a probe made to find the port always free fails it).
 - **The failure messages reached two assertions of four**, and were built
   on every run, a system-wide `net_connections` scan among it. `_restart`
   and `_hand_over` are context managers now, yielding with the

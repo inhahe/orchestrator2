@@ -798,7 +798,7 @@ def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
     probe binding the port as another program would never can, from the
     launch's bind on; and the launch opens the browser there once the child
     proves itself, at the host its proof names."""
-    from tests.test_restart_handover import _another_program_binds
+    from tests.test_restart_handover import _probing
     script, said = tmp_path / "child.py", tmp_path / "said.txt"
     script.write_text(CHILD.format(root=ROOT), encoding="utf-8")
     monkeypatch.setattr(server, "config", None)
@@ -810,19 +810,12 @@ def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
     monkeypatch.setattr(server, "_local_connection", _REAL_LOCAL_CONNECTION)
     monkeypatch.setattr(server, "_detach_child_argv", lambda argv, cfg, port: [
         sys.executable, str(script), str(port), str(said)])
-    real_bind, stop, gaps, watchers, bound = server._bind_port, threading.Event(), [], [], []
-
-    def watch(port):
-        while not stop.is_set():
-            if _another_program_binds(port):
-                gaps.append(port)
-            time.sleep(0.005)
+    real_bind, probes, frees, bound = server._bind_port, contextlib.ExitStack(), [], []
 
     def bind(host, port, **kw):
         got = real_bind("127.0.0.1", port, **kw)    # this machine's alone: no firewall asks
         bound.append(got[1])
-        watchers.append(threading.Thread(target=watch, args=(got[1],), daemon=True))
-        watchers[-1].start()
+        frees.append(probes.enter_context(_probing(got[1])))
         return got
 
     monkeypatch.setattr(server, "_bind_port", bind)
@@ -838,9 +831,7 @@ def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
         with pytest.raises(SystemExit) as ei:
             server.main()
     finally:
-        stop.set()
-        for watcher in watchers:
-            watcher.join(10)
+        probes.close()
         for child in children:                      # ours: started just above
             with contextlib.suppress(Exception):
                 child.kill()
@@ -851,7 +842,7 @@ def test_the_port_is_never_free_from_the_launchs_bind_to_its_child_serving(
     assert ei.value.code == 0, out
     assert len(opened) == 1, out
     assert opened[0].startswith(f"http://{host}:{bound[0]}/?rid=default&t="), opened
-    assert not gaps, "another program could have taken the port"
+    assert not any(free.is_set() for free in frees), "another program could have taken the port"
     assert said.read_text(encoding="utf-8") == ("2" if host == "localhost" else "1")
 
 
