@@ -15761,6 +15761,18 @@ RESTART_HINT_APP_MUTATIONS = [
      ""),
 ]
 
+# The chat follows its bottom when its box changes size: the restart's hint
+# above the status bar, a prompt grown, the window.
+# tests/hidden_window.test.js.
+CHAT_RESIZE_MUTATIONS = [
+    ("a box that changes size is not followed, the newest lines left below the fold",
+     "      new ResizeObserver(() => _scrollToBottom()).observe(elMessages);\n",
+     ""),
+    ("a resize pulls a reader down to the bottom",
+     "      new ResizeObserver(() => _scrollToBottom()).observe(elMessages);\n",
+     "      new ResizeObserver(() => _followToBottom()).observe(elMessages);\n"),
+]
+
 HOSTNAMES_APP_MUTATIONS = [
     ("the page does not know the refusal of a misaddressed socket",
      "    4421: { label: 'not a name of the hub',\n",
@@ -17564,6 +17576,8 @@ TARGETS = {
                             RESTART_HINT_STATUS_MUTATIONS, "node"),
     "restart-hint-app": ("static/app.js", "tests/session_restart_hint.test.js",
                          RESTART_HINT_APP_MUTATIONS, "node"),
+    "chat-resize": ("static/chat.js", "tests/hidden_window.test.js",
+                    CHAT_RESIZE_MUTATIONS, "node"),
     "busy-port": ("server.py", "tests/test_busy_port.py", BUSY_PORT_MUTATIONS, "pytest"),
     "busy-port-config": ("config.py", "tests/test_busy_port.py",
                          BUSY_PORT_CONFIG_MUTATIONS, "pytest"),

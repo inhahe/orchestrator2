@@ -22,7 +22,7 @@
  * keeps getting frames, which is the "sometimes it's already up to date".
  *
  * These tests drive the real chat.js in jsdom with frames suppressed, which is
- * what a hidden window actually is.  Run by tests/test_hidden_window.py.
+ * what a hidden window actually is.  Run by tests/test_frontend_js.py.
  */
 
 const fs = require('fs');
@@ -129,6 +129,16 @@ function makePage({ hidden = false } = {}) {
     return { top, bottom: top + ROW_H, height: ROW_H };
   };
 
+  // jsdom has no ResizeObserver.  What watches the list's box is kept, and
+  // resize() calls it back, as a browser does when the box changes size.
+  const boxWatchers = [];
+  win.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { if (target === el) boxWatchers.push(this); }
+    unobserve() {}
+    disconnect() {}
+  };
+
   // A message shape chat.js does not recognise is dropped with a warning, and
   // a dropped message appends nothing -- which would let every cap assertion
   // below pass against an empty list.  Turn that into a hard failure so the
@@ -167,6 +177,10 @@ function makePage({ hidden = false } = {}) {
       }
     },
     pendingTimers() { return timers.filter(Boolean).length; },
+    /** The list's box changed size, nothing in it having changed. */
+    resize() {
+      for (const w of boxWatchers) w.callback([{ target: el }], w);
+    },
     timerDelays() { return timers.filter(Boolean).map(t => t.ms); },
     setHidden(v) {
       _hidden = v;
@@ -436,6 +450,31 @@ test('a finger dragging the content down stops it too', () => {
   p.send(10);
   p.flushFrames();
   assert(p.scrollWrites === 0, `scrolled ${p.scrollWrites} times after a drag up`);
+});
+
+// The box the list is shown in changes size with what is around it: a prompt
+// grown to several lines, the line above the status bar saying a restart is
+// under way, the window, a side panel.  The scroll position stays as it was,
+// so what a follower sees of the bottom shrinks, though no message came.
+test('a box that changes size keeps a follower at the bottom', () => {
+  const p = makePage({ hidden: false });
+  p.send(20);
+  p.flushFrames();
+  p.resetCounters();
+  p.resize();
+  p.flushFrames();
+  assert(p.scrollWrites === 1, `${p.scrollWrites} scroll writes on a resize, not 1`);
+});
+
+test('a box that changes size leaves a reader where they are', () => {
+  const p = makePage({ hidden: false });
+  p.send(20);
+  p.flushFrames();
+  wheelUp(p);
+  p.resetCounters();
+  p.resize();
+  p.flushFrames();
+  assert(p.scrollWrites === 0, `a reader was scrolled ${p.scrollWrites} times by a resize`);
 });
 
 test('a user message from elsewhere does not drag a reader back down', () => {

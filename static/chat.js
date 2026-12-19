@@ -559,6 +559,17 @@ const Chat = (() => {
     // transition itself has to be an event we handle.  See _onVisibilityChange.
     document.addEventListener('visibilitychange', _onVisibilityChange);
 
+    // The list's box changes size with what is around it -- a prompt grown to
+    // several lines, the line above the status bar saying a restart is under
+    // way, the window, a side panel, a phone's keyboard -- and a scroll
+    // position kept as it was leaves the newest lines below the fold.  So a
+    // resize scrolls as a message does: a tab following the bottom stays
+    // there, one reading stays where it is.  The box, not its content: a
+    // message adds no call.
+    if (typeof ResizeObserver === 'function') {
+      new ResizeObserver(() => _scrollToBottom()).observe(elMessages);
+    }
+
     // Stop following the moment the user reaches for older text -- not when the
     // throttled check below gets round to it.  That check runs 60 ms after the
     // scroll, and a message landing inside those 60 ms scrolled back to the

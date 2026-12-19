@@ -54,16 +54,23 @@ to every tab when it changes; design.md §9, *And every session tab*.
 - Cleanups: the test module's docstring no longer narrates history; the
   `.restart-hint[hidden]` rule, which the browser's own `[hidden]` already
   made, is gone, and the hint's state is set through status.js's `_set`.
+- **Nothing re-pinned the chat when the hint changed the input bar's
+  height** -- nor at any other change of `#messages`' size: a prompt grown
+  to several lines, the window, a side panel, a phone's keyboard. The
+  newest lines went below the fold until the next message. A resize
+  scrolls as a message does now (a `ResizeObserver`), in a commit of its
+  own. `tests/hidden_window.test.js`; mutation target `chat-resize`.
+- **Five copies of the status snapshot's dict in server.py**, pre-dating
+  the batch, call `_status_snapshot` now, in a commit of their own. That
+  they would have carried the hint no longer matters.
 
 Checked and not changed:
 
-- **Nothing re-pinned the chat when the hint changed the input bar's
-  height** -- true, and true of every change of `#messages`' size (a
-  growing prompt, the window, a side panel); fixed for all of them in a
-  commit of its own, below.
-- **Five copies of the status snapshot's dict in server.py** -- true, and
-  pre-dating the batch; they call `_status_snapshot` now, in a commit of
-  its own. That they would have carried the hint no longer matters.
+- **The status-only `status_update`s** (the bridge's at a connect's start,
+  the hub's last at shutdown) can still take a full snapshot's place in a
+  slow tab's queue, its panels with it. Not worth a change: the connect's
+  sets `connecting`, so the ticker's next snapshot differs and goes out,
+  panels and all, within two seconds; the shutdown's is the last.
 
 ## The review fixes, reviewed: a removal a failed write skipped, and more — FIXED (2026-12-18)
 

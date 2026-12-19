@@ -4862,6 +4862,16 @@ between: the drip, and the view pinned to the bottom throughout. Now:
   following. Coming back down re-arms it through that check, as before. The
   check itself no longer reads a burst as the user leaving (§7, *A resumed
   backlog is drawn in one go*).
+- **A resize of the list's box scrolls as a message does** (`chat.js` `init`,
+  a `ResizeObserver` on `#messages` calling `_scrollToBottom`). The box
+  changes size with what is around it -- a prompt grown to several lines,
+  the line above the status bar saying a restart is under way (§9), the
+  window, a side panel, a phone's keyboard -- and the scroll position kept
+  as it was left the newest lines below the fold until the next message
+  (Opus review of `851f4ed..a38abe3`, for the restart's line). A follower
+  stays at the bottom, a reader where they are; it watches the box, not
+  its content, so a message adds no call. `tests/hidden_window.test.js`;
+  mutation target `chat-resize`.
 - **Only a prompt typed in this tab forces the view down.** `app.js` marks its
   echo `local`; every other `user_message` — a queued prompt starting, a
   loop wakeup, a peer's message, another tab's prompt, any of them from a

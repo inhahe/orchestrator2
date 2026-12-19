@@ -582,7 +582,9 @@ test('a wait that ends after its block closed draws nothing', () => {
 test('a closed block stops watching its width', () => {
   const p = makePage({ room: 640 }).hear(use('s1')).hear(shots('s1', 1));
   p.toggle(p.block('s1'));
-  const [watch] = p.observers;
+  // The list's, not the chat's own (chat.js init watches #messages).
+  const watch = p.observers.find((o) => o.target && o.target.classList.contains('image-list'));
+  assert(watch, 'nothing watches the list');
 
   p.toggle(p.block('s1'));
   p.setRoom(1200);
