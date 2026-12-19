@@ -274,8 +274,11 @@ among them. Now a launch that starts a hub binds its port first, as
 `_bind_port` binds (`SO_EXCLUSIVEADDRUSE`, listening at once). Bound,
 nothing holds the port, so there is no hub to join and nothing is looked
 for: from `main()`'s start to serving, a launch on a free port took
-~1010 ms and now under 1 ms (stood-in serving, the real bind and look;
-`tests/test_busy_port.py` measures it). The socket is kept and is the one
+~1010 ms and now under 1 ms (stood-in serving, the real bind and look,
+measured once; `tests/test_busy_port.py` fails any look on a port the
+launch bound, rather than time the launch -- a wall-clock bound failed
+under a sweep at idle priority with nothing wrong, Fable review of
+`e2e3bbc..5c68577`). The socket is kept and is the one
 served -- or handed to a `--detach` launch's child -- never let go of for a
 second bind another program could beat. Only a port found held is looked
 at, joined, waited on, refused or moved off (`_port_for_launch`, which no

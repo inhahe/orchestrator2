@@ -55,7 +55,7 @@ def _held(*ports):
 
 def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
             looks=True, first_look=False, opens="s7", asked=None, requests=None,
-            looked=None, probe=None, served=None):
+            looked=None, served=None):
     """Run main() on *argv*, its binds by *bind* (None: the real one), what
     holds a port named *holder* (None: the real lookup), and a hub of the
     user's that answers on its port from the second look on if *hub* (from
@@ -64,8 +64,7 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
     session as *opens* (None: it cannot), each launch into it put in the
     list *asked* -- or, with *requests*, answers each launch's request to it
     (_hub_urlopen) as the next of them does: an exception raised, or what it
-    answers.  With *probe*, that looks instead (the real _probe_hub, say).
-    Time is made up: each of the launch's waits is as long as it asks.
+    answers.  Time is made up: each of the launch's waits is as long as it asks.
     With *served*, the launch goes on to the sockets it serves, the first of
     them -- its port's -- put in that list.  (How it ended: the SystemExit,
     or _Served.)"""
@@ -78,8 +77,6 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
         if not looks:
             pytest.fail(f"looked for a hub on port {port}")
         seen.append(port)
-        if probe is not None:
-            return probe(port)
         return hub if first_look or len(seen) > 1 else None
 
     def launch(port, **kw):
@@ -376,9 +373,12 @@ def test_a_port_0_the_system_has_none_to_give_is_not_waited_on(monkeypatch, tmp_
 
 def test_a_launch_on_a_free_port_serves_the_socket_it_bound_first(monkeypatch, tmp_path):
     """For real: the launch binds its port before anything else.  Bound, the
-    port is free, so no hub is there to look for; and that socket is the one
-    served, kept from the bind on -- never let go of for a second bind,
-    which another program could beat to the port."""
+    port is free, so no hub is there to look for -- the look took its whole
+    second on every launch that started a hub, as Windows refuses a connect
+    to a port nothing listens on only after about 2 s; any look fails this
+    test -- and that socket is the one served, kept from the bind on --
+    never let go of for a second bind, which another program could beat to
+    the port."""
     bound, served = [], []
     port = _free_port()
     try:
@@ -390,26 +390,6 @@ def test_a_launch_on_a_free_port_serves_the_socket_it_bound_first(monkeypatch, t
     assert isinstance(ended, _Served), ended
     assert [p for _sock, p in bound] == [port] and server.config.port == port
     assert served == [bound[0][0]], "it served another socket than the one it bound"
-
-
-def test_a_launch_on_a_free_port_does_not_wait_on_a_look(monkeypatch, tmp_path):
-    """For real, with the real look: it took its whole second on every
-    launch that started a hub, as Windows refuses a connect to a port
-    nothing listens on only after about 2 s (on Linux at once, where the
-    test above tells the look apart).  The bind tells a free port at once,
-    so the launch serves well within that second."""
-    bound = []
-    port = _free_port()
-    started = time.perf_counter()
-    try:
-        ended = _launch(monkeypatch, tmp_path, ["--port", str(port)],
-                        bind=_bound_here(bound), probe=server._probe_hub)
-    finally:
-        took = time.perf_counter() - started
-        for sock, _port in bound:
-            sock.close()
-    assert isinstance(ended, _Served), ended
-    assert took < 1.0, f"the launch took {took:.2f} s to serve"
 
 
 def test_a_detach_launch_signs_in_before_it_binds_its_port(monkeypatch, tmp_path):

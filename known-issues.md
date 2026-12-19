@@ -100,6 +100,11 @@ experiment) before it was fixed or dismissed:
   busy, waited half a minute for a hub that never answered, and moved or
   refused. A `--detach` launch signs in before its bind now.
   `tests/test_busy_port.py`; mutation target `busy-port`.
+- **A test timed a real launch against a wall-clock second** (Fable):
+  under a mutation sweep at idle priority it could fail with nothing wrong,
+  which the sweep counts as a mutant caught. The test beside it already
+  fails on any look at a port the launch bound, which is what the second
+  stood for; the timed one is gone.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
