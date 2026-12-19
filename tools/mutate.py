@@ -4723,24 +4723,12 @@ LOOPKEEP_BRIDGE_MUTATIONS = [
 ]
 
 LOOPKEEP_SERVER_MUTATIONS = [
-    ("the lobby's Shut down erases every session's loop",
-     "                # Scheduled loops come back at the next start (SDKBridge.stop).\n"
+    # Every hub exit -- the lobby's Shut down, its Restart, the no-tabs
+    # auto-shutdown, Ctrl+C -- stops its sessions through one function
+    # (_stop_sessions_for_exit), which settle-files checks each calls.
+    ("a hub's exit erases every session's loop",
      "                await rt.bridge.stop(hub_exiting=True)\n",
      "                await rt.bridge.stop()\n"),
-
-    ("the lobby's Restart erases every session's loop",
-     "                # restore was built for (SDKBridge.stop).\n"
-     "                await rt.bridge.stop(hub_exiting=True)\n",
-     "                await rt.bridge.stop()\n"),
-
-    ("the no-tabs auto-shutdown erases every session's loop",
-     "                    # A hub exit, so scheduled loops survive it (SDKBridge.stop).\n"
-     "                    await rt.bridge.stop(hub_exiting=True)\n",
-     "                    await rt.bridge.stop()\n"),
-
-    ("Ctrl+C erases the primary session's loop",
-     "        await bridge.stop(hub_exiting=True)\n",
-     "        await bridge.stop()\n"),
 
     ("closing a session from the lobby keeps its loop, so it comes back",
      "            await rt.bridge.stop(idle_teardown=idle)\n        except asyncio.CancelledError:",
@@ -7716,10 +7704,10 @@ APIKEY_BRIDGE_MUTATIONS = [
 
     ("results between turns are added up",
      '            take_cost(state, msg)\n'
-     '            await self._keep_cost()\n'
+     '            self._keep_cost()\n'
      '            subtype = getattr(msg, "subtype", None) or "unknown"',
      '            state.total_cost_usd += msg.total_cost_usd or 0\n'
-     '            await self._keep_cost()\n'
+     '            self._keep_cost()\n'
      '            subtype = getattr(msg, "subtype", None) or "unknown"'),
 
     ("a turn's results are added up",
@@ -9387,6 +9375,10 @@ EFFORT_SERVER_MUTATIONS = [
 # What each CLI spent counts once across the session's CLIs and hubs, by
 # what each version restores.  tests/test_session_cost.py.
 COST_SESSION_MUTATIONS = [
+    ("a session record is written there and then, on the event loop its bridge asks on",
+     "        write_whole(_session_record_file(kind, session_id, config_dir),\n",
+     "        (lambda p, d: p.parent.mkdir(parents=True, exist_ok=True) or p.write_bytes(d))(\n"
+     "            _session_record_file(kind, session_id, config_dir),\n"),
     ("a session record is kept without its session's id, and read back as none",
      '                    json.dumps({**record, "session_id": session_id,\n',
      '                    json.dumps({**record,\n'),
@@ -9534,8 +9526,8 @@ COST_BRIDGE_MUTATIONS = [
      "                reported = 0.0\n"),
 
     ("key spend is not kept",
-     '                "key_spent": st.key_cost_usd, "cli_on_key"',
-     '                "cli_on_key"'),
+     '            "key_spent": st.key_cost_usd, "cli_on_key"',
+     '            "cli_on_key"'),
 
     ("kept key spend is not taken back",
      '        st.key_cost_usd = max(0.0, number("key_spent") or 0.0)\n',
@@ -9581,10 +9573,6 @@ COST_BRIDGE_MUTATIONS = [
      "            if self._cost_settle_due and sid and old_sid and sid != old_sid:\n",
      "            if sid and old_sid and sid != old_sid:\n"),
 
-    ("the session's cost is written on the event loop",
-     "            await asyncio.to_thread(save_session_cost, st.session_id, {\n",
-     "            save_session_cost(st.session_id, {\n"),
-
     ("a state from scratch ignores what the hub kept",
      "        if st.cost_reported is None and st.cost_mark_size is None:\n"
      "            self._take_kept_cost(sid, cfg_dir)\n",
@@ -9592,12 +9580,12 @@ COST_BRIDGE_MUTATIONS = [
 
     ("a turn's result is not kept",
      "                    take_cost(state, msg)\n"
-     "                    await self._keep_cost()\n",
+     "                    self._keep_cost()\n",
      "                    take_cost(state, msg)\n"),
 
     ("a result between turns is not kept",
      "            take_cost(state, msg)\n"
-     "            await self._keep_cost()\n"
+     "            self._keep_cost()\n"
      '            subtype = getattr(msg, "subtype", None) or "unknown"',
      "            take_cost(state, msg)\n"
      '            subtype = getattr(msg, "subtype", None) or "unknown"'),
@@ -14639,18 +14627,29 @@ FILE_REPLACE_STORE_MUTATIONS = [
 ]
 
 SETTLE_FILES_MUTATIONS = [
-    ("the lobby's Shut down exits before its files' lanes are done",
-     "                pass\n    await _settle_files()\n    # Schedule a hard exit",
-     "                pass\n    # Schedule a hard exit"),
-    ("the auto-shutdown exits before its files' lanes are done",
-     "        await _settle_files()\n        os._exit(0)\n",
+    ("the lobby's Shut down stops no session's bridge, nor waits for its files' lanes",
+     "        pass\n    await _stop_sessions_for_exit()\n    # Schedule a hard exit",
+     "        pass\n    # Schedule a hard exit"),
+    ("the auto-shutdown stops no session's bridge, nor waits for its files' lanes",
+     "        await _stop_sessions_for_exit()\n        os._exit(0)\n",
      "        os._exit(0)\n"),
-    ("a restart's old hub exits before its files' lanes are done",
-     "    await _settle_files()\n    # Time for the restart's answer",
+    ("a restart's old hub stops no session's bridge, nor waits for its files' lanes",
+     "    await _stop_sessions_for_exit()\n    # Time for the restart's answer",
      "    # Time for the restart's answer"),
-    ("Ctrl+C's exit does not wait for the files' lanes",
-     "    await _settle_files()\n    # Last, so that a shutdown that stalls says where.\n",
-     "    # Last, so that a shutdown that stalls says where.\n"),
+    ("Ctrl+C stops no session's bridge, its last saves never asked",
+     "    await _stop_sessions_for_exit()\n    # Last, so that a shutdown that stalls says where.\n",
+     "    await _settle_files()\n    # Last, so that a shutdown that stalls says where.\n"),
+    ("the hub's exit waits for its files before its bridges' stops ask their last saves",
+     "            except Exception:\n"
+     "                log.exception(\"could not stop %s's bridge as the hub exits\", rt.rid)\n"
+     "    await _settle_files()\n",
+     "            except Exception:\n"
+     "                log.exception(\"could not stop %s's bridge as the hub exits\", rt.rid)\n"),
+    ("one session's bridge that fails to stop leaves the rest unstopped",
+     "            except Exception:\n"
+     "                log.exception(\"could not stop %s's bridge as the hub exits\", rt.rid)\n",
+     "            except ZeroDivisionError:\n"
+     "                log.exception(\"could not stop %s's bridge as the hub exits\", rt.rid)\n"),
     ("a hub's exit waits for none of its files' lanes",
      "    if not await asyncio.to_thread(file_replace.drain, _SETTLE_FILES_S):\n",
      "    if not True:\n"),
@@ -15188,11 +15187,9 @@ RESTART_HANDOVER_MUTATIONS = [
     ("the old hub's tabs are not told it is going",
      "        await broadcast({\"type\": \"server_restart\", \"reason\": \"Server restarting…\"})\n",
      "        pass\n"),
-    ("the old hub's leaving erases its loops",
-     "                await rt.bridge.stop(hub_exiting=True)\n            except Exception:\n"
-     "                pass\n    # Before the replacement",
-     "                await rt.bridge.stop(hub_exiting=False)\n            except Exception:\n"
-     "                pass\n    # Before the replacement"),
+    ("the old hub's leaving stops none of its sessions, which the replacement restores",
+     "    await _stop_sessions_for_exit()\n    # Time for the restart's answer",
+     "    # Time for the restart's answer"),
     ("the old hub does not exit once it has stopped its sessions",
      "    asyncio.get_running_loop().call_later(0.5, lambda: os._exit(0))\n\n\n# Every record",
      "\n\n# Every record"),

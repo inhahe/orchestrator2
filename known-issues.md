@@ -171,6 +171,18 @@ experiment) before it was fixed or dismissed:
   transcript-sized file beside the first. `tests/test_repair_session_jsonl.py`,
   `tests/test_file_replace.py`; mutation targets `file-replace-repair`,
   `file-replace`.
+- **Ctrl+C stopped the primary session's bridge alone** (found with the
+  Opus review's cleanup of the four hub exits, each of which wrote out
+  "stop every session, then let the files settle"). The lobby's Shut down,
+  the auto-shutdown and a restart's old hub stopped every session; Ctrl+C's
+  lifespan stopped `bridge`, the primary's, and no other session's last
+  saves were asked for. All four call `_stop_sessions_for_exit` now, the
+  lifespan after cancelling its ticker (whose session list could still
+  flush a file). And `_keep_cost`'s thread and lock, which kept its writes
+  in order, went: asked on the loop, its writes go through the record's
+  lane, in the order asked. `tests/test_loops_survive_restart.py`,
+  `tests/test_session_cost.py`; mutation targets `settle-files`,
+  `loopkeep-server`, `restart-handover`, `cost-bridge`, `cost-session`.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 

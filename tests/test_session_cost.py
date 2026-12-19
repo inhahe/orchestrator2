@@ -441,7 +441,7 @@ def test_key_spend_is_kept_across_the_hub(tmp_path):
     s.st.cli_on_key = True
     _cli(s, OLD, [0.25])
     assert s.st.key_cost_usd == pytest.approx(0.75)
-    asyncio.run(s.br._keep_cost())
+    _keep(s.br)
     kept = load_session_cost(SID, s.cfg_dir)
     assert kept["key_spent"] == pytest.approx(0.75)
     assert kept["cli_on_key"] is True
@@ -493,20 +493,47 @@ def test_a_cost_record_refused_for_good_is_not_waited_for(tmp_path, monkeypatch)
 def test_what_the_hub_knows_is_kept_with_each_result(tmp_path):
     s = _bridge(tmp_path)
     _cli(s, OLD, [0.0105])
-    asyncio.run(s.br._keep_cost())
+    _keep(s.br)
     kept = load_session_cost(SID, s.cfg_dir)
     assert kept["reported"] == 0.0105 and kept["restores"] is False
 
 
+def _keep(br):
+    """*br* keeps its cost as it does, asked on the event loop; once the
+    record's lane has written it."""
+    import file_replace
+
+    async def on_the_loop():
+        br._keep_cost()
+
+    asyncio.run(on_the_loop())
+    assert file_replace.drain(10)
+
+
 def test_keeping_it_writes_off_the_event_loop(tmp_path, monkeypatch):
+    """Asked on the loop every tab shares, written by the record's lane on a
+    thread of its own -- in the order asked, so no lock is needed to keep
+    the last figure last."""
     import threading
+    import file_replace
     s = _bridge(tmp_path)
     _cli(s, OLD, [0.0105])
-    writers = []
-    monkeypatch.setattr(sdk_bridge, "save_session_cost",
-                        lambda *_a, **_k: writers.append(threading.get_ident()))
-    asyncio.run(s.br._keep_cost())
-    assert writers and writers[0] != threading.get_ident()
+    writers, real = [], file_replace._make
+
+    def make(op):
+        writers.append(threading.get_ident())
+        return real(op)
+
+    monkeypatch.setattr(file_replace, "_make", make)
+
+    async def on_the_loop():
+        s.br._keep_cost()
+        return threading.get_ident()
+
+    loop_thread = asyncio.run(on_the_loop())
+    assert file_replace.drain(10)
+    assert writers and loop_thread not in writers
+    assert load_session_cost(SID, s.cfg_dir)["reported"] == 0.0105
 
 
 def _sdk_result(cost):
@@ -601,7 +628,7 @@ def test_a_cli_that_started_another_session_starts_its_cost_afresh(tmp_path, mon
     other = "c0570000-0000-0000-0000-000000000002"
     s = _bridge(tmp_path)
     _cli(s, OLD, [0.04])
-    asyncio.run(s.br._keep_cost())
+    _keep(s.br)
     s.br._cost_settle_due = True        # as connect() leaves it
     init = types.SimpleNamespace(subtype="init", data={
         "session_id": other, "claude_code_version": OLD, "apiKeySource": "none"})

@@ -2333,10 +2333,6 @@ async def lifespan(app: FastAPI):
 
     # --- Shutdown ---
     await _broadcast_shutdown("Server shutting down.")
-    if bridge:
-        # The hub is exiting, not this session closing: its loop is restored
-        # at the next start (SDKBridge.stop).
-        await bridge.stop(hub_exiting=True)
     if _ticker_task and not _ticker_task.done():
         # asyncio.wait, NOT `await task` inside `except asyncio.CancelledError: pass`:
         # that cannot tell the ticker's cancellation from one aimed at *us*, so it
@@ -2357,7 +2353,9 @@ async def lifespan(app: FastAPI):
         for _t in _mdone:
             if not _t.cancelled() and _t.exception() is not None:
                 log.debug("model-cache loop exited with %r", _t.exception())
-    await _settle_files()
+    # Every session, not the primary's alone, as every other exit does; after
+    # the ticker, whose session list could still flush a file meanwhile.
+    await _stop_sessions_for_exit()
     # Last, so that a shutdown that stalls says where.
     _loop_watchdog.stop()
 
@@ -6172,14 +6170,7 @@ async def api_shutdown() -> dict[str, Any]:
         await _broadcast_shutdown("Server shut down from the lobby.")
     except Exception:
         pass
-    for rt in list(runtimes.values()):
-        if rt.bridge is not None:
-            try:
-                # Scheduled loops come back at the next start (SDKBridge.stop).
-                await rt.bridge.stop(hub_exiting=True)
-            except Exception:
-                pass
-    await _settle_files()
+    await _stop_sessions_for_exit()
     # Schedule a hard exit after a short delay so the response gets sent.
     asyncio.get_event_loop().call_later(0.5, lambda: os._exit(0))
     return {"ok": True, "message": "shutting down"}
@@ -7714,6 +7705,21 @@ async def _settle_files() -> None:
                     "after %.0fs", _SETTLE_FILES_S)
 
 
+async def _stop_sessions_for_exit() -> None:
+    """Stop every session's bridge as the hub exits -- the lobby's Shut down,
+    the auto-shutdown, a restart's old hub, Ctrl+C -- its scheduled loop
+    restored at the next start (SDKBridge.stop), one that fails to stop
+    costing only itself; then let what their stops asked of the files'
+    lanes be made (_settle_files)."""
+    for rt in list(runtimes.values()):
+        if rt.bridge is not None:
+            try:
+                await rt.bridge.stop(hub_exiting=True)
+            except Exception:
+                log.exception("could not stop %s's bridge as the hub exits", rt.rid)
+    await _settle_files()
+
+
 async def _shutdown_after_grace() -> None:
     """Wait for the grace period, then exit if no tabs reconnected -- for
     good once it begins: a tab that connects while the sessions stop does
@@ -7731,14 +7737,7 @@ async def _shutdown_after_grace() -> None:
         _stop_the_restart_with_the_hub()
         # Let every runtime's bridge clean up, then hard-exit.  os._exit
         # avoids blocking on uvicorn's graceful-shutdown timeout.
-        for rt in list(runtimes.values()):
-            if rt.bridge is not None:
-                try:
-                    # A hub exit, so scheduled loops survive it (SDKBridge.stop).
-                    await rt.bridge.stop(hub_exiting=True)
-                except Exception:
-                    pass
-        await _settle_files()
+        await _stop_sessions_for_exit()
         os._exit(0)
 
 
@@ -12224,16 +12223,9 @@ async def _leave_for_the_replacement() -> None:
         await broadcast({"type": "server_restart", "reason": "Server restarting…"})
     except Exception:
         pass
-    for rt in list(runtimes.values()):
-        if rt.bridge is not None:
-            try:
-                # The replacement restores every scheduled loop -- the case the
-                # restore was built for (SDKBridge.stop).
-                await rt.bridge.stop(hub_exiting=True)
-            except Exception:
-                pass
-    # Before the replacement, which waits for this hub's exit, reads them.
-    await _settle_files()
+    # The replacement restores every scheduled loop -- the case the restore
+    # was built for -- and reads the files once this hub has exited.
+    await _stop_sessions_for_exit()
     # Time for the restart's answer to reach the tab that asked.
     asyncio.get_running_loop().call_later(0.5, lambda: os._exit(0))
 

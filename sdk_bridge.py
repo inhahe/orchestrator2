@@ -1187,7 +1187,6 @@ class SDKBridge:
         # (_settle_cost_sync).
         self._cost_prev_on_key: bool | None = None
         self._cost_resume_target: str | None = None
-        self._keep_cost_lock = asyncio.Lock()
         # Monotonic stamp of the last background-task liveness probe.
         self._bg_probe_at: float = 0.0
         # The in-flight /btw fork, and a counter for naming them.  One at
@@ -2633,7 +2632,7 @@ class SDKBridge:
             self.state.cost_reported = None
             # Nor is it known what the new CLI starts from.
             self.state.key_cost_base = None
-        await self._keep_cost()
+        self._keep_cost()
 
     def _settle_cost_sync(self, version: Any, sid: str) -> None:
         """``_settle_cost``'s work, file I/O included: off the loop.
@@ -2739,25 +2738,23 @@ class SDKBridge:
         on_key = kept.get("cli_on_key")
         self._cost_prev_on_key = on_key if isinstance(on_key, bool) else None
 
-    async def _keep_cost(self) -> None:
+    def _keep_cost(self) -> None:
         """Keep what the hub knows of the session's cost, for when its state
         is next made from scratch: reopened, or brought back by a restart.
 
-        The write runs in a thread, off the loop every tab shares.  The lock
-        keeps two writes in the order they were asked for; each takes the
-        figures as they are once it has the lock, so the last write is the
-        latest figure.
+        Through the record's lane (session.save_session_cost): asked on the
+        loop, written off it, in the order asked -- each with the figures as
+        they are when it is asked, so the last write is the latest figure.
         """
-        async with self._keep_cost_lock:
-            st = self.state
-            if not st.session_id:
-                return
-            await asyncio.to_thread(save_session_cost, st.session_id, {
-                "reported": st.cost_reported, "carried": st.cost_carried,
-                "mark_size": st.cost_mark_size, "mark_saved": st.cost_mark_saved,
-                "restores": st.cost_restores,
-                "key_spent": st.key_cost_usd, "cli_on_key": cli_bills_key(st),
-            }, getattr(self.config, "config_dir", None))
+        st = self.state
+        if not st.session_id:
+            return
+        save_session_cost(st.session_id, {
+            "reported": st.cost_reported, "carried": st.cost_carried,
+            "mark_size": st.cost_mark_size, "mark_saved": st.cost_mark_saved,
+            "restores": st.cost_restores,
+            "key_spent": st.key_cost_usd, "cli_on_key": cli_bills_key(st),
+        }, getattr(self.config, "config_dir", None))
 
     def _warn_if_foreign_task(self, what: str) -> None:
         """Log loudly if an SDK teardown is running off the worker task.
@@ -4195,7 +4192,7 @@ class SDKBridge:
             elif isinstance(raw_model_usage, dict):
                 state.last_usage = raw_model_usage
             take_cost(state, msg)
-            await self._keep_cost()
+            self._keep_cost()
             subtype = getattr(msg, "subtype", None) or "unknown"
             state.last_result_subtype = subtype
 
@@ -7032,7 +7029,7 @@ class SDKBridge:
                     state.compact_during_last_turn = False
                     # The running total, compaction included.
                     take_cost(state, msg)
-                    await self._keep_cost()
+                    self._keep_cost()
 
                     if not was_compact:
                         # Real end of turn — book metrics.

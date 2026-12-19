@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+from types import SimpleNamespace
 import os
 import sys
 from pathlib import Path
@@ -182,11 +183,14 @@ def test_a_restart_brings_the_loop_back(hub, monkeypatch):
 # Which stops are which
 # --------------------------------------------------------------------------
 
-#: The four ways the whole hub goes down.  Every bridge stop inside them keeps
-#: the loop; every other bridge stop is a session closing and must not.
-#: A restart's old hub leaves once its replacement serves (_leave_for_the_replacement).
+#: The four ways the whole hub goes down, each through the one stop of every
+#: session's bridge as the hub exits (STOP_FOR_EXIT), whose stops keep the
+#: loop; every other bridge stop is a session closing and must not.  A
+#: restart's old hub leaves once its replacement serves
+#: (_leave_for_the_replacement); Ctrl+C is the lifespan's.
 HUB_EXITS = {"lifespan", "api_shutdown", "_leave_for_the_replacement",
              "_shutdown_after_grace"}
+STOP_FOR_EXIT = "_stop_sessions_for_exit"
 
 
 def _bridge_stops():
@@ -215,55 +219,79 @@ def _bridge_stops():
     return found
 
 
-def test_every_hub_exit_keeps_loops_and_nothing_else_does():
-    """Pins the split in both directions.  A hub exit that erases loops is the
-    bug; a session close that keeps one brings back a session the user shut,
-    running a turn nobody asked for."""
-    stops = _bridge_stops()
-
-    assert {fn for fn, _ in stops} >= HUB_EXITS, \
-        "a hub exit no longer stops its bridges where this test looks"
-    wrong = [(fn, keeps) for fn, keeps in stops if keeps != (fn in HUB_EXITS)]
-    assert not wrong, wrong
-
-
-# --------------------------------------------------------------------------
-# A loop ended just before the hub exits stays ended
-# --------------------------------------------------------------------------
-
-def _settles():
-    """{function: line of its _settle_files call} in server.py."""
+def _calls(name):
+    """{function: line of its first call of *name*} in server.py."""
     tree = ast.parse(SERVER_PY.read_text(encoding="utf-8"))
     found = {}
     for fn in ast.walk(tree):
         if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
             for node in ast.walk(fn):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
-                        and node.func.id == "_settle_files":
+                        and node.func.id == name:
                     found.setdefault(fn.name, node.lineno)
     return found
 
 
+def test_every_hub_exit_keeps_loops_and_nothing_else_does():
+    """Pins the split in both directions.  A hub exit that erases loops is the
+    bug; a session close that keeps one brings back a session the user shut,
+    running a turn nobody asked for.  And every hub exit stops every
+    session's bridge: Ctrl+C's stopped the primary session's alone, every
+    other session's last saves never asked for (Opus review of
+    ``e2e3bbc..5c68577``)."""
+    stops = _bridge_stops()
+
+    assert STOP_FOR_EXIT in {fn for fn, _ in stops}, \
+        "the hub's exit no longer stops its bridges where this test looks"
+    wrong = [(fn, keeps) for fn, keeps in stops if keeps != (fn == STOP_FOR_EXIT)]
+    assert not wrong, wrong
+    assert HUB_EXITS <= set(_calls(STOP_FOR_EXIT)), HUB_EXITS - set(_calls(STOP_FOR_EXIT))
+
+
+def test_the_hubs_exit_stops_every_sessions_bridge_keeping_its_loop(monkeypatch):
+    """One whose stop fails costs only itself; the files settle after."""
+    stopped, order = [], []
+
+    class Bridge:
+        def __init__(self, name, fails=False):
+            self.name, self.fails = name, fails
+
+        async def stop(self, **kw):
+            stopped.append((self.name, kw))
+            if self.fails:
+                raise RuntimeError("made up")
+
+    async def settle():
+        order.append("settled")
+
+    rts = {rid: SimpleNamespace(rid=rid, bridge=Bridge(rid, fails=rid == "s2"))
+           for rid in ("s1", "s2", "s3")}
+    rts["s4"] = SimpleNamespace(rid="s4", bridge=None)      # not started
+    monkeypatch.setattr(server, "runtimes", rts)
+    monkeypatch.setattr(server, "_settle_files", settle)
+    asyncio.run(server._stop_sessions_for_exit())
+    assert stopped == [(rid, {"hub_exiting": True}) for rid in ("s1", "s2", "s3")]
+    assert order == ["settled"]
+
+
+# --------------------------------------------------------------------------
+# A loop ended just before the hub exits stays ended
+# --------------------------------------------------------------------------
+
 def test_every_hub_exit_lets_its_files_settle_once_its_bridges_have_stopped():
     """A record's clear is made off the event loop (file_replace's lanes),
-    and so are the writes a bridge's stop asks for: each of the hub's four
-    exits waits for them (_settle_files) after stopping its bridges --
-    os._exit, or the end of the process, ends the lanes where they are."""
-    settles = _settles()
-    assert HUB_EXITS <= set(settles), HUB_EXITS - set(settles)
+    and so are the writes a bridge's stop asks for: the hub's exit waits for
+    them (_settle_files) after stopping its bridges -- os._exit, or the end
+    of the process, ends the lanes where they are."""
+    settles = _calls("_settle_files")
+    assert STOP_FOR_EXIT in settles
     tree = ast.parse(SERVER_PY.read_text(encoding="utf-8"))
-    stops = {}
-    for fn in ast.walk(tree):
-        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)) and fn.name in HUB_EXITS:
-            stops[fn.name] = max(
-                node.lineno for node in ast.walk(fn)
-                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "stop"
-                and ((isinstance(node.func.value, ast.Name) and node.func.value.id == "bridge")
-                     or (isinstance(node.func.value, ast.Attribute)
-                         and node.func.value.attr == "bridge")))
-    late = {fn for fn in HUB_EXITS if settles[fn] < stops[fn]}
-    assert not late, late
+    fn = next(f for f in ast.walk(tree)
+              if isinstance(f, ast.AsyncFunctionDef) and f.name == STOP_FOR_EXIT)
+    last_stop = max(node.lineno for node in ast.walk(fn)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "stop")
+    assert settles[STOP_FOR_EXIT] > last_stop
 
 
 @pytest.mark.parametrize("exit_by", ["api_shutdown", "_shutdown_after_grace"])
