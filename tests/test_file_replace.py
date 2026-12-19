@@ -630,8 +630,10 @@ def test_a_file_system_that_cannot_rename_so_is_renamed_by_os_replace(tmp_path, 
         real(src, dst)
 
     monkeypatch.setattr(os, "replace", replace)
-    file_replace._rename(new, kept)
-    assert replaced == [kept] and kept.read_text(encoding="utf-8") == "new"
+    # As the hub renames: waiting out a scanner still reading the file just
+    # written, which os.replace's rename is refused for.
+    file_replace.replace_retrying(new, kept)
+    assert set(replaced) == {kept} and kept.read_text(encoding="utf-8") == "new"
 
 
 @WINDOWS_ONLY
@@ -679,7 +681,7 @@ def test_a_path_with_characters_past_the_bmp_is_renamed_to_its_own_name(tmp_path
         kept.write_text("old", encoding="utf-8")
         new = where / f"{'r' * n}.json.tmp"
         new.write_text("new", encoding="utf-8")
-        file_replace._rename(new, kept)
+        file_replace.replace_retrying(new, kept)
         name, room, length = given[-1]
         units = len(str(kept).encode("utf-16-le")) // 2
         assert (name, length) == (str(kept), 2 * units) and room > units, kept.name

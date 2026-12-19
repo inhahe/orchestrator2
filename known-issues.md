@@ -1,5 +1,25 @@
 # Known issues / tech debt — orchestrator2
 
+## Two file-replace tests renamed over a file a scanner was reading — FIXED (2026-12-19)
+
+Found by a full suite run: `test_a_file_system_that_cannot_rename_so_is_renamed_by_os_replace[1]`
+failed with `PermissionError: [WinError 5]` renaming `kept.123.tmp` over
+`kept`, and passed five runs out of five straight after. The test writes
+`kept`, then at once calls `file_replace._rename`, whose fallback here is
+plain `os.replace`, which Windows refuses while any process holds the
+target open without sharing deletion, as a virus scanner reading a file
+just written does. The hub never calls `_rename` bare: `replace_retrying`
+and the write lanes wait such a refusal out (`_retrying`). The test was
+at fault, not the code.
+
+The test, and `test_a_path_with_characters_past_the_bmp_is_renamed_to_its_own_name`,
+which also renames files it has just written, now go through
+`replace_retrying`, as the hub does. `test_any_other_refusal_of_the_rename_is_raised_naming_both_files`
+stays bare: the refusal it fakes is one `_retrying` would wait out. Proved
+with a pytest plugin that opens `kept` with `open()` as soon as it is
+written and lets go 0.3 s later. The old tests fail under it with the same
+`WinError 5`, the new ones pass.
+
 ## `test_a_stall_is_logged_with_the_stack_it_is_in` fails under load, and the watchdog misses a stall it does not look during — FIXED (2026-12-19)
 
 `tests/test_loop_watchdog.py`. Seen once in a full suite run through
