@@ -106,7 +106,7 @@ def _denied_for_good(path: str | os.PathLike) -> bool:
         getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_READONLY)
 
 
-def _on_event_loop() -> bool:
+def on_event_loop() -> bool:
     """Whether this thread runs an asyncio event loop, which a wait here
     would stall -- and with it everything that loop serves."""
     try:
@@ -125,7 +125,7 @@ def _retrying(op: Callable[..., _T], *args: Any, **kwargs: Any) -> _T:
     there that wants the wait calls from a worker thread (a lane,
     ``asyncio.to_thread``).  Raises what the last try raised -- any other
     refusal at once."""
-    for _ in range(_TRIES - 1 if not _on_event_loop() else 0):
+    for _ in range(_TRIES - 1 if not on_event_loop() else 0):
         try:
             return op(*args, **kwargs)
         except BeingReplaced:
@@ -528,7 +528,7 @@ def _may_wait() -> bool:
     """Whether what a lane is asked here may be waited for: not on a thread
     running an event loop, which the wait would stall, nor on a lane's own,
     which would wait for itself."""
-    return not _on_event_loop() and not getattr(_on_a_lane, "flag", False)
+    return not on_event_loop() and not getattr(_on_a_lane, "flag", False)
 
 
 def write_whole(path: str | os.PathLike, data: bytes) -> None:

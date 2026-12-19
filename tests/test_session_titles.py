@@ -423,6 +423,88 @@ def test_a_pin_dropped_keeps_the_pins_another_hub_made_since(tmp_path: Path,
     assert str(jsonl) not in pins and pins[other]["title"] == "Kept"
 
 
+def test_a_pin_another_hub_made_since_is_not_dropped_for_this_hubs_old_one(
+        tmp_path: Path, monkeypatch) -> None:
+    """This hub pinned A1; another hub renames the session to B2 and then
+    B3, writing each title and its pin, and the CLI stamps B2 again, the
+    title it holds.  Judged against this hub's A1, B2 was a rename from
+    outside, and the pin was dropped from the file -- B3's, which it never
+    looked at -- so the CLI's stamps undid the rename in both hubs (Opus
+    and Fable reviews of ``e2e3bbc..5c68577``).  The pin in the file is
+    judged in its turn instead: B2 is stale to it, and B3 stands."""
+    cfg = _acct(tmp_path, monkeypatch)
+    sid = "15151515-1515-1515-1515-151515151515"
+    jsonl = _write_session(cfg, "slug", sid, [{"type": "custom-title", "customTitle": "A0"}])
+    session_mod.write_session_title(sid, "A1", str(cfg))
+    assert session_mod.title_from_jsonl(jsonl) == "A1"        # this hub's pin, kept
+    for title in ("B2", "B3", "B2"):                           # the other hub's, the CLI's
+        _cli_restamp(jsonl, title)
+    path = tmp_path / "_renames.json"
+    pins = json.loads(path.read_bytes())
+    pins[str(jsonl)] = {"title": "B3", "stale": ["A0", "A1", "B2"], "at": 2.0}
+    path.write_text(json.dumps(pins), encoding="utf-8")
+    assert session_mod.title_from_jsonl(jsonl) == "B3"
+    assert _pins_on_disk(tmp_path)[str(jsonl)]["title"] == "B3"
+    _cli_restamp(jsonl, "A1")                                  # a stamp older still
+    assert session_mod.title_from_jsonl(jsonl) == "B3"
+
+
+def test_a_title_looked_up_during_a_rename_does_not_drop_the_pin_it_replaces(
+        tmp_path: Path, monkeypatch) -> None:
+    """A rename appends its title, then pins it.  A lookup between the two
+    found the new title against the old pin, and dropped that pin -- with
+    the titles it had held stale, A0 here, which the new pin then lacked.
+    The rename holds the pin lock from its append to its pin, so the lookup
+    waits for the pin and judges it instead (Opus review)."""
+    import threading
+    cfg = _acct(tmp_path, monkeypatch)
+    sid = "16161616-1616-1616-1616-161616161616"
+    jsonl = _write_session(cfg, "slug", sid, [{"type": "custom-title", "customTitle": "A0"}])
+    session_mod.write_session_title(sid, "A1", str(cfg))
+    assert session_mod.title_from_jsonl(jsonl) == "A1"
+    real_pin, real_load, looked, judged = (session_mod._pin_rename,
+                                           session_mod._load_rename_pins, [], threading.Event())
+    lookup = threading.Thread(target=lambda: looked.append(session_mod.title_from_jsonl(jsonl)))
+
+    def load():
+        if threading.current_thread() is lookup:
+            judged.set()                        # the lookup, about to judge
+        return real_load()
+
+    def pin(*args):                             # the title appended, not yet pinned
+        lookup.start()
+        assert judged.wait(10)
+        lookup.join(1.0)                        # done by now only if it took no lock
+        real_pin(*args)
+
+    monkeypatch.setattr(session_mod, "_load_rename_pins", load)
+    monkeypatch.setattr(session_mod, "_pin_rename", pin)
+    session_mod.write_session_title(sid, "A2", str(cfg))
+    lookup.join(10)
+    assert looked == ["A2"]
+    kept = _pins_on_disk(tmp_path)[str(jsonl)]
+    assert kept["title"] == "A2" and set(kept["stale"]) == {"A0", "A1"}, kept
+
+
+def test_a_pin_table_refused_for_good_is_not_waited_on_for_every_title(
+        tmp_path: Path, monkeypatch) -> None:
+    """Off the event loop each read waits a refusal out for a second, and
+    the session list resolves a title per session: a pin file refused for
+    good -- an ACL, a holder that never lets go -- made every refresh take
+    a second per session (Fable review).  Left unread for a while once it
+    has held through that second; read again after."""
+    import file_replace
+    other = _another_hubs_pin(_acct(tmp_path, monkeypatch), tmp_path)
+    monkeypatch.setattr(session_mod, "_rename_pins", None, raising=False)
+    refused, _slept = refuse_open(monkeypatch, file_replace._TRIES, suffix="_renames.json")
+    for _ in range(3):
+        assert session_mod._load_rename_pins() == {}
+    assert len(refused) == file_replace._TRIES          # one read's tries, not three
+    monkeypatch.setattr(session_mod, "_rename_pins_failed_at",
+                        session_mod._rename_pins_failed_at - session_mod._PINS_REREAD_S)
+    assert session_mod._load_rename_pins()[other]["title"] == "Kept"
+
+
 def test_the_manual_append_is_compact_like_the_cli(tmp_path: Path, monkeypatch) -> None:
     """The CLI's external-writer check is
     ``line.startsWith('{"type":"custom-title"')`` — whitespace-sensitive — so a

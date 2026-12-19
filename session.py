@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import open_shared, read_json, remove, write_whole
+from file_replace import on_event_loop, open_shared, read_json, remove, write_whole
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -1098,7 +1098,17 @@ def _scan_titles(jsonl: Path, start: int) -> tuple[str | None, str | None]:
 # The escape hatch is to rename from orchestrator2.
 _RENAME_PIN_PATH = Path.home() / ".orchestrator2_renames.json"
 _rename_pins: dict[str, dict[str, Any]] | None = None
-_rename_pin_lock = threading.Lock()
+#: Held to read the pin file and save it changed, and by a rename from its
+#: record's append to its pin: a title looked up between the two would find
+#: the new title against the old pin, and drop the pin.
+_rename_pin_lock = threading.RLock()
+#: Seconds title resolution leaves a pin file it could not read off the event
+#: loop -- a refusal that held for the whole second waited out -- before it
+#: reads it again: the session list resolves a title per session, and a
+#: second each would make it take a second per session, every refresh.
+_PINS_REREAD_S = 30.0
+#: When title resolution last failed so (time.monotonic), or None.
+_rename_pins_failed_at: float | None = None
 
 
 def _read_rename_pins() -> dict[str, dict[str, Any]] | None:
@@ -1121,11 +1131,17 @@ def _read_rename_pins() -> dict[str, dict[str, Any]] | None:
 def _load_rename_pins() -> dict[str, dict[str, Any]]:
     """The pin table, read once and kept (``_read_rename_pins``), for
     resolving titles.  One that cannot be read is empty for now, and read
-    again at the next call."""
-    global _rename_pins
+    again at the next call -- or, refused for the whole second waited out
+    off the event loop, at the first call ``_PINS_REREAD_S`` on."""
+    global _rename_pins, _rename_pins_failed_at
     if _rename_pins is None:
+        failed = _rename_pins_failed_at
+        if failed is not None and time.monotonic() - failed < _PINS_REREAD_S:
+            return {}
         pins = _read_rename_pins()
         if pins is None:
+            if not on_event_loop():
+                _rename_pins_failed_at = time.monotonic()
             return {}
         _rename_pins = pins
     return _rename_pins
@@ -1185,27 +1201,34 @@ def _apply_rename_pin(key: str, custom: str | None) -> str | None:
     """Overlay the rename pin for *key* on the raw ``custom-title`` value."""
     global _rename_pins
     pins = _load_rename_pins()
-    pin = pins.get(key)
-    if pin is None:
-        return custom
-    title = pin.get("title")
-    if not isinstance(title, str):
-        return custom
-    if custom is None or custom == title or custom in set(pin.get("stale", [])):
-        return title
-    # A title we have neither written nor seen — someone renamed the session
-    # for real (``/rename`` inside the CLI, another tool).  Yield to it and
-    # forget the pin, so we don't keep overriding a fresher intent.  Dropped
-    # from the file as it has it now (_pin_rename); a file that cannot be
-    # read keeps it, to be dropped the same way when it is next found.
-    with _rename_pin_lock:
-        pins.pop(key, None)
-        kept = _read_rename_pins()
-        if kept is not None:
-            kept.pop(key, None)
-            _save_rename_pins(kept)
+    while True:
+        pin = pins.get(key)
+        if pin is None:
+            return custom
+        title = pin.get("title")
+        if not isinstance(title, str):
+            return custom
+        if custom is None or custom == title or custom in set(pin.get("stale", [])):
+            return title
+        # A title we have neither written nor seen — someone renamed the
+        # session for real (``/rename`` inside the CLI, another tool).  Yield
+        # to it and forget the pin, so we don't keep overriding a fresher
+        # intent: dropped from the file as it has it now (_pin_rename) -- if
+        # the pin there is the one judged.  One made since, by another hub or
+        # by this one's own rename, is judged in its turn, never dropped
+        # unseen.  A file that cannot be read keeps it, to be dropped the
+        # same way when it is next found.
+        with _rename_pin_lock:
+            kept = _read_rename_pins()
+            if kept is None:
+                pins.pop(key, None)
+                return custom
             _rename_pins = kept
-    return custom
+            if kept.get(key) == pin:
+                kept.pop(key)
+                _save_rename_pins(kept)
+                return custom
+        pins = kept
 
 
 def _resolve_title_raw(jsonl: Path) -> tuple[str | None, str | None]:
@@ -1997,14 +2020,15 @@ def _append_title(jsonl: Path, session_id: str, title: str) -> None:
         "sessionId": session_id,
     }
     heal_tail_before_append(jsonl)
-    with jsonl.open("a", encoding="utf-8") as f:
-        # Compact separators, byte-identical to the CLI's own JSON.stringify
-        # output.  Its external-writer check is
-        # ``line.startsWith('{"type":"custom-title"')`` — a space after the
-        # colon would defeat it outright, so this record has to be compact to
-        # have even a chance of being noticed.
-        f.write(json.dumps(record, separators=(",", ":")) + "\n")
-    _pin_rename(jsonl, title, prev)
+    with _rename_pin_lock:                  # appended and pinned as one
+        with jsonl.open("a", encoding="utf-8") as f:
+            # Compact separators, byte-identical to the CLI's own JSON.stringify
+            # output.  Its external-writer check is
+            # ``line.startsWith('{"type":"custom-title"')`` — a space after the
+            # colon would defeat it outright, so this record has to be compact to
+            # have even a chance of being noticed.
+            f.write(json.dumps(record, separators=(",", ":")) + "\n")
+        _pin_rename(jsonl, title, prev)
 
 
 # ---------------------------------------------------------------------------

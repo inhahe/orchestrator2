@@ -6504,19 +6504,33 @@ outside orchestrator2 is indistinguishable from a stale re-stamp and gets
 overridden; the escape hatch is to rename from orchestrator2.
 
 Unlike the title index, the pin file is the **only** record of a user decision,
-so it is written through immediately rather than batched behind a dirty flag.
+so it is written through immediately rather than batched behind a dirty flag
+(through its lane, `file_replace.write_whole`: a refusal waited out off the
+event loop, even for a pin dropped while a title is resolved on it).
 Every hub of the user's keeps its pins in that one file, so a pin is made, or
 dropped, in the table as the file has it then (`_read_rename_pins`), not as
-this hub first read it, which would lose the pins another hub made since. And
+this hub first read it, which would lose the pins another hub made since. A
+pin is dropped only if the file's pin for the session is the one judged: one
+made since -- another hub's rename, judged against this hub's older pin --
+is judged in its turn, and never dropped unseen (until the Opus and Fable
+reviews of `e2e3bbc..5c68577` it was, and the CLI's next stamp undid that
+rename in both hubs); the table read then becomes this hub's. And a rename
+holds the pin lock (`_rename_pin_lock`, reentrant) from its record's append
+to its pin, so a title looked up between the two, finding the new title
+against the old pin, waits for the new pin rather than drop the old one with
+the titles it held stale. And
 a file that is there but cannot be read -- Windows refusing it for a moment on
 the event loop, where `open_retrying` waits nothing out, or missing there
 while another hub's rename over it is under way (`file_replace.BeingReplaced`,
 §3) -- is never taken for an empty table: the rename is not pinned (a warning says so), nothing is saved
 over the file, and title resolution reads it again at its next call rather
-than keep an empty table for the run. Until 2026-12-18 such a read cached an
+than keep an empty table for the run -- or, refused through the whole second
+waited out off the loop, at the first call 30 s on (`_PINS_REREAD_S`), since
+the session list resolves a title per session and a second each would make
+every refresh take a second per session (Fable review). Until 2026-12-18 such a read cached an
 empty table, and the next rename saved over every pin. A hub still resolves
-titles from the table as it first read it: another hub's pins reach it at its
-next rename or start.
+titles from the table as it first read it, or last read to drop a pin:
+another hub's pins reach it then, at its next rename, or at its next start.
 
 Two smaller rules fall out of the same interop:
 

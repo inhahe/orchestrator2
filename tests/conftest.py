@@ -266,6 +266,8 @@ def _no_hub_state_in_a_real_account(monkeypatch, tmp_path_factory):
         return spare_dir() if _is_real_account(d.parent, suite_temp) else d
 
     monkeypatch.setattr(session, "_orch2_state_dir", state_dir)
+    # A pin file one test could not read is not left unread for the next.
+    monkeypatch.setattr(session, "_rename_pins_failed_at", None)
 
     # Wakeups, which a real hub would arm again at its start.
     real_wakeups = wakeup_store._state_dir

@@ -62,6 +62,25 @@ experiment) before it was fixed or dismissed:
   (None) from one that cannot be read (`OSError`). And
   `save_persisted_queue` / `save_persisted_bg_tasks` and their loaders were
   copies of each other: `_keep_scoped` and `_load_scoped` now.
+- **A hub dropped another hub's newer pin** (`session._apply_rename_pin`,
+  both reviews). It judged the file's title against the pin it had cached,
+  and dropped the session's pin from the file as the file had it then --
+  whatever pin that was. Another hub's rename to B2, judged against this
+  hub's A1, was "a rename from outside", and B2's pin went; the CLI's next
+  stamp of A1 undid the rename in both hubs. Within one hub, a title looked
+  up between a rename's append and its pin could drop the new pin the same
+  way, or drop the old one first with every title it held stale (Opus).
+  Now a pin is dropped only if the file's is the one judged -- one made
+  since is judged in its turn -- and a rename holds the pin lock from its
+  append to its pin. `tests/test_session_titles.py`; mutation target `pins`.
+- **A pin file refused for good was waited on for every title** (Fable).
+  An unreadable pin file is read again at the next title, so that a
+  moment's refusal on the event loop does not leave every pin ignored for
+  the run; but off the loop each read waits a refusal out for a second, and
+  the session list resolves a title per session, so an ACL or a holder that
+  never lets go made every refresh take a second per session. A read
+  refused through that whole second now leaves the file unread for 30 s;
+  one refused on the loop is still read again at once.
 
 ## A record cleared while another process reads it outlives its clear — FIXED (2026-12-18)
 
