@@ -1424,11 +1424,7 @@ async def _propagate_login_to_siblings(
         other.state.auth_error = False
         reset_rate_limit(other.state)
         try:
-            await other.broadcast({
-                "type": "status_update",
-                "status": state_to_status_dict(other.state, other.config),
-                "panels": state_to_panels_dict(other.state),
-            })
+            await other.broadcast(_status_snapshot(other.state, other.config))
         except Exception as exc:
             log.warning("sibling login-propagate broadcast failed: %r", exc)
     # After every sibling's reset: a tick during the broadcasts above would
@@ -1564,11 +1560,7 @@ async def _watch_login(rt: "SessionRuntime", method: str = "claudeai") -> None:
                 "data": {"message": f"Signed in to Claude{who}.{billed} "
                                     f"Run /connect to reconnect this session."},
             })
-            await rt.broadcast({
-                "type": "status_update",
-                "status": state_to_status_dict(state, config),
-                "panels": state_to_panels_dict(state),
-            })
+            await rt.broadcast(_status_snapshot(state, config))
             # The re-login rewrote the *shared* <config-dir>/.credentials.json,
             # so every OTHER live session on the same config dir is now
             # re-authenticated to this account too.  Propagate the account /
@@ -2725,11 +2717,7 @@ async def _load_runtime_title(
         return
     st.session_title = title
     try:
-        await rt.broadcast({
-            "type": "status_update",
-            "status": state_to_status_dict(st, cfg),
-            "panels": state_to_panels_dict(st),
-        })
+        await rt.broadcast(_status_snapshot(st, cfg))
         await _push_session_list()
     except Exception:
         log.debug("title publish failed for %s", sid, exc_info=True)
@@ -7591,13 +7579,8 @@ async def api_todos_clear() -> dict[str, Any]:
         t for t in state.current_todos
         if t.get("status") != "completed"
     ]
-    panels = state_to_panels_dict(state)
     _bcast = _default_runtime.broadcast if _default_runtime is not None else broadcast
-    await _bcast({
-        "type": "status_update",
-        "status": state_to_status_dict(state, config),
-        "panels": panels,
-    })
+    await _bcast(_status_snapshot(state, config))
     return {"ok": True}
 
 
@@ -9603,12 +9586,7 @@ async def _dispatch_ws_message(ws: WebSocket, msg: dict[str, Any]) -> None:
             for m in result.messages:
                 await send_to(ws, m)
             if result.state_updates:
-                panels = state_to_panels_dict(state)
-                await broadcast({
-                    "type": "status_update",
-                    "status": state_to_status_dict(state, config),
-                    "panels": panels,
-                })
+                await broadcast(_status_snapshot(state, config))
             if result.forward_to_sdk and result.forward_payload:
                 if kind == "rename":
                     await _forward_cli_command(rt, result.forward_payload)
