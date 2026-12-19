@@ -237,25 +237,52 @@ def test_the_hint_is_short(rt):
     assert text.startswith("Restart called off: xxx") and text.endswith("…")
 
 
+TROUBLE = ("[WinError 10048] Only one usage of each socket address "
+           "(protocol/network address/port) is normally permitted")
+
+
 def test_a_hub_that_cannot_accept_again_says_what_to_do_until_dismissed(rt):
     """Called off once it had stopped accepting, and unable to accept
     again: what to do comes first, so that the hint, cut short, still says
     it; and it is said until a lobby dismisses it, the hub being no better
     a minute later."""
-    trouble = ("[WinError 10048] Only one usage of each socket address "
-               "(protocol/network address/port) is normally permitted")
-    notice = server._restart_called_off(8420, "y" * 300, trouble=trouble)["restart"]
-    assert notice["message"].endswith(f"Called off: {'y' * 300}. "
-                                      f"Could not accept: {trouble}.")
+    notice = server._restart_called_off(8420, "y" * 300, trouble=TROUBLE)["restart"]
+    assert notice["message"].endswith(f"Could not accept: {TROUBLE}. "
+                                      f"Called off: {'y' * 300}.")
     hint = server._restart_hint()
     assert hint["state"] == "called_off"
     assert hint["text"].startswith(
-        "Restart called off, and this server could not accept on port 8420 again: "
-        "stop it (Shut down server) and start it again."), hint
+        "Restart called off, and this server could not accept on port 8420 again, "
+        "so nothing new reaches it"), hint
     server._restart_notice["since"] -= server._RESTART_HINT_SECS + 1
     assert server._restart_hint() == hint, "gone while the hub still cannot accept"
     _dismiss(notice["id"])
     assert server._restart_hint() is None
+
+
+def test_what_a_hub_that_cannot_accept_again_is_to_do_is_done_outside_every_page(rt):
+    """Nothing new reaches it -- a page's Shut down server is a request, on a
+    connection it never accepts -- so the hint names the hub's own process,
+    and whole, cut short as it is, the port and the pid as long as they
+    come."""
+    server._restart_called_off(65535, "y" * 300, trouble=TROUBLE)
+    text = server._restart_hint()["text"]
+    assert "not even Shut down server" in text, text
+    assert (f"end process {os.getpid()} (or Ctrl+C in its console) and start it again."
+            in text), text
+    end = "and start it again."
+    instruction = text[:text.index(end) + len(end)]
+    room = server._RESTART_HINT_CHARS - 1 - (len(instruction) - len(str(os.getpid())))
+    assert room >= len("4294967295"), f"a pid of {room} digits cuts the hint's instruction"
+
+
+def test_why_a_hub_cannot_accept_survives_a_long_reason(rt):
+    """The replacement's reason is its own words, of any length, and the
+    lobbies' notice is cut: why the hub cannot accept, the socket's error,
+    comes before it, so a long one cuts only itself."""
+    notice = server._restart_called_off(8420, "z" * 3000, trouble=TROUBLE)["restart"]
+    assert len(notice["message"]) == server._RESTART_NOTICE_CHARS
+    assert f"Could not accept: {TROUBLE}. Called off: zzz" in notice["message"]
 
 
 def test_the_new_server_gives_no_hint(rt):
@@ -333,8 +360,10 @@ def test_a_slow_tab_is_sent_the_newest_hint_alone(rt):
 
 
 def test_tabs_that_could_not_be_told_are_told_by_the_ticker(rt, monkeypatch):
-    """A push that fails is logged and stops nothing -- the restart goes
-    on -- and is not taken for sent: the ticker's next pass sends it."""
+    """A push whose broadcast raises is logged and stops nothing -- the
+    restart goes on -- and is not taken for sent: the ticker's next pass
+    sends it.  (A tab's own send failing is its socket closing, which
+    broadcast does not see: its next socket is sent the hint.)"""
     tab = _tab(rt)
     sends = server.broadcast
 

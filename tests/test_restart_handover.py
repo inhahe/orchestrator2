@@ -480,10 +480,11 @@ def test_a_called_off_restart_that_cannot_accept_again_says_so(monkeypatch):
     assert trouble == "made up: still bound to another process's completion port"
     answer = server._restart_called_off(8431, "made up", trouble=trouble)
     assert answer["error"] == (
-        "Restart called off, and this server could not accept on port 8431 again: stop "
-        "it (Shut down server) and start it again. It goes on running, its open tabs "
-        "keep their connections, but nothing new reaches it there. Called off: made up. "
-        f"Could not accept: {trouble}.")
+        "Restart called off, and this server could not accept on port 8431 again, so "
+        "nothing new reaches it, not even Shut down server: end process "
+        f"{os.getpid()} (or Ctrl+C in its console) and start it again. Its open tabs "
+        f"keep their connections meanwhile. Could not accept: {trouble}. Called off: "
+        "made up.")
 
 
 def test_two_restarts_called_off_in_a_row_each_accept_again(monkeypatch):

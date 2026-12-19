@@ -154,9 +154,11 @@ someone clicks **Dismiss**, which clears it in all of them. Every session
 tab says why on that line above its status bar for a minute (or until the
 Dismiss), and that the whole notice is in ☰ Sessions. Should the old server
 fail to accept on its port again once the restart is called off -- its open
-tabs keep working, but nothing new reaches it -- the notice says to shut it
-down and start it again, and every session tab keeps saying so until the
-Dismiss. The next restart
+tabs keep working, but nothing new reaches it: no new tab loads, and not
+even its own Shut down server or Restart button gets through -- the notice
+says to stop it from outside the browser (Ctrl+C in its console, or end its
+process, whose pid it gives) and start it again, and every session tab
+keeps saying so until the Dismiss. The next restart
 replaces it; the server keeps it in memory, so shutting it down forgets it.
 It is called off too
 if what the new server was started to take over changed while it started

@@ -15694,13 +15694,23 @@ RESTART_HINT_MUTATIONS = [
      "lasting=True)\n"),
     ("what a hub that cannot accept again is to do comes last, cut off the hint",
      "        error = (f\"Restart called off, and this server could not accept on port {port} \"\n"
-     "                 \"again: stop it (Shut down server) and start it again. It goes on \"\n"
-     "                 \"running, its open tabs keep their connections, but nothing new \"\n"
-     "                 f\"reaches it there. Called off: {why}. Could not accept: {trouble}.\")\n",
+     "                 \"again, so nothing new reaches it, not even Shut down server: end \"\n"
+     "                 f\"process {os.getpid()} (or Ctrl+C in its console) and start it again. \"\n"
+     "                 f\"Its open tabs keep their connections meanwhile. Could not accept: \"\n"
+     "                 f\"{trouble}. Called off: {why}.\")\n",
      "        error = (f\"Restart called off: {why}. And this server could not accept on \"\n"
-     "                 f\"port {port} again: {trouble}. It goes on running, its open tabs \"\n"
-     "                 \"keep their connections, but nothing new reaches it there: stop it \"\n"
-     "                 \"(Shut down server) and start it again.\")\n"),
+     "                 f\"port {port} again: {trouble}. Nothing new reaches it, not even \"\n"
+     "                 f\"Shut down server: end process {os.getpid()} (or Ctrl+C in its \"\n"
+     "                 \"console) and start it again.\")\n"),
+    ("a hub that cannot accept again sends the user to Shut down server, which cannot reach it",
+     "                 \"again, so nothing new reaches it, not even Shut down server: end \"\n"
+     "                 f\"process {os.getpid()} (or Ctrl+C in its console) and start it again. \"\n",
+     "                 \"again: stop it (Shut down server) and start it again. \"\n"),
+    ("a long reason cuts why the hub cannot accept off the lobbies' notice",
+     "                 f\"Its open tabs keep their connections meanwhile. Could not accept: \"\n"
+     "                 f\"{trouble}. Called off: {why}.\")\n",
+     "                 f\"Its open tabs keep their connections meanwhile. Called off: {why}. \"\n"
+     "                 f\"Could not accept: {trouble}.\")\n"),
 ]
 
 # The hint is a snapshot of its own in a slow tab's queue: the newest waits,

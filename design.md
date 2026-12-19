@@ -7593,7 +7593,11 @@ to `_RESTART_HINT_CHARS`, 200, a line or two), in a message of its own,
 status snapshot, and to every tab (the hub-wide `broadcast`, one encoding
 for all) whenever it changes (`_tell_session_tabs_of_restart`, which sends
 nothing when the hint is the one last sent, `_restart_hint_told`, and
-records it only once sent, so a push that failed is not taken for sent).
+records it once `broadcast` has queued it for every tab, so the ticker
+sends again a push whose `broadcast` raised; a tab's own send fails later,
+in its channel's writer, which `broadcast` does not see, and only on a
+socket that is closing, whose tab is sent the hint as its next one
+attaches or resumes).
 A change of the notice is pushed at once (`_tell_tabs_of_restart`: the
 tabs' hint first, then the lobbies' session list, whose scans can take
 seconds; a failure of either is logged and stops neither the other nor the
@@ -7619,9 +7623,22 @@ and encoded every session's snapshot, tabs or none.
   hint, if its minute is not up.
 - Called off, and this hub could not accept on its port again (`_accept_again`'s
   trouble): the notice is `lasting`, and its hint stays until a lobby
-  dismisses it, the hub being no better a minute later; its message says
-  what to do first ("stop it (Shut down server) and start it again"), then
-  why, so the hint, cut short, still says it.
+  dismisses it, the hub being no better a minute later. Nothing new
+  reaches the hub then, only its open sockets: no page load -- a desktop's
+  ☰ Sessions, which opens `/?lobby=1` -- and no request -- Shut down
+  server, Restart -- each a new connection left waiting in the port's
+  backlog (checked in headless Chromium, 2026-12-19: a page load and a
+  POST to a port nobody accepts on are never answered). An open lobby, or
+  a phone's in-page one, still shows the notice and can dismiss it, over
+  its socket. So its message says what to do first, outside every page
+  ("end process <pid> (or Ctrl+C in its console) and start it again",
+  `os.getpid()`), so that the hint, cut short, still says it whole; then
+  why the hub could not accept, the socket's error; and last why the
+  restart was called off, which may be the replacement's own words of any
+  length, so that the notice, cut to `_RESTART_NOTICE_CHARS`, still says
+  why it could not accept. Until the Opus review of `a38abe3..2e70d61` it
+  said "stop it (Shut down server)", which cannot reach such a hub, and
+  put the socket's error last, where a long reason cut it off.
 - The new server's "Restarted" is none: the old hub's tabs reloaded onto
   it have nothing to be warned of.
 

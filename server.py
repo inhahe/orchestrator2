@@ -11801,8 +11801,11 @@ async def _tell_session_tabs_of_restart() -> None:
     """Send every tab the restart's hint (``restart_hint {hint}``,
     _restart_hint) unless it is the one they were last sent: a message of
     its own, which no status_update queued after it for a slow tab can
-    replace (ws_channel's coalescing), and one encoding for them all.  A tab
-    that attaches or resumes is sent it then."""
+    replace (ws_channel's coalescing), and one encoding for them all.  It is
+    taken for told once broadcast has queued it for every tab, so the
+    ticker sends again one whose broadcast raised; a socket that then fails
+    to take it is closing, and its tab is sent the hint again as it
+    attaches or resumes on its next."""
     global _restart_hint_told
     hint = _restart_hint()
     if hint == _restart_hint_told:
@@ -12197,11 +12200,18 @@ def _restart_called_off(port: int, why: str, *, trouble: str | None = None,
     (``restart``).  *started*: the replacement got as far as starting,
     whose own record of why it stopped is in the log files."""
     if trouble:
-        # What to do first: every tab's hint of it is cut short.
+        # Nothing new reaches it: no page loads, and no request -- Shut down
+        # server's and Restart's among them -- each a connection left waiting
+        # in the port's backlog; only its open sockets do.  So what to do is
+        # done outside every page, and is said first, as every tab's hint of
+        # it is cut short; then why it cannot accept, before why the restart
+        # was called off, which may be the replacement's own words of any
+        # length: the notice is cut too (_RESTART_NOTICE_CHARS).
         error = (f"Restart called off, and this server could not accept on port {port} "
-                 "again: stop it (Shut down server) and start it again. It goes on "
-                 "running, its open tabs keep their connections, but nothing new "
-                 f"reaches it there. Called off: {why}. Could not accept: {trouble}.")
+                 "again, so nothing new reaches it, not even Shut down server: end "
+                 f"process {os.getpid()} (or Ctrl+C in its console) and start it again. "
+                 f"Its open tabs keep their connections meanwhile. Could not accept: "
+                 f"{trouble}. Called off: {why}.")
     else:
         error = f"Restart called off: {why}. This server goes on serving port {port}."
     log.error("%s", error)

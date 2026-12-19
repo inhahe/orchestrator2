@@ -1,6 +1,6 @@
 # Known issues / tech debt — orchestrator2
 
-## The restart hint's redesign, reviewed: a resize watch on the wrong box, and a keyboard it never saw — FIXED (2026-12-19)
+## The restart hint's redesign, reviewed: an instruction no page could follow, a socket error cut off, a resize watch on the wrong box — FIXED (2026-12-19)
 
 Found by an Opus `xhigh` review of `a38abe3..2e70d61`, which made the
 restart's hint a message of its own and kept the chat at its bottom when
@@ -25,6 +25,67 @@ fixed or dismissed.
   documentation, so the list's box does not change. Headless Chromium has
   no keyboard to check it with, so the claim is gone rather than made true;
   design.md §7 says so.
+- **A hub that could not accept again told the user to stop it with Shut
+  down server** (`_restart_called_off`), which cannot reach it: nothing
+  new does, no page load and no request, each a connection left in the
+  port's backlog -- in Chromium, a page load and a POST to a port nobody
+  accepts on were never answered. So a desktop's ☰ Sessions, where the
+  hint sends a session tab for the whole notice, opens a tab that hangs,
+  and the lobby's Shut down server and Restart buttons hang too. The
+  message now says to end the hub's process, giving its pid, or press
+  Ctrl+C in its console, then start it again -- whole within the hint's
+  200 characters, the port and the pid as long as they come.
+  `tests/test_restart_hint.py`, `tests/test_restart_handover.py` (proved
+  to fail with the old wording); mutation target `restart-hint`.
+- **A long reason cut why the hub could not accept off the lobbies'
+  notice.** The message ended "Called off: {why}. Could not accept:
+  {trouble}.", and is cut to 1000 characters: a replacement's reason,
+  its own words of any length, pushed the socket's error out. The error
+  comes first now, the reason last. `tests/test_restart_hint.py` (proved
+  to fail with the old order); mutation target `restart-hint`.
+- **"Records it only once sent, so a push that failed is not taken for
+  sent"** (design.md, and the section below) overstated it: the hub-wide
+  `broadcast` only queues a message for each tab, and a tab's send fails
+  later in its channel's writer, unseen. The order still covers a
+  `broadcast` that raises; a send that fails is a socket closing, whose
+  tab is sent the hint as its next socket attaches or resumes. The
+  docstring, design.md and the test's docstring say so now; no code
+  change.
+
+Checked and not changed:
+
+- **"`lasting` belongs to the hub's condition, not to one notice"**: a
+  second restart, called off before the hand-over, would replace the
+  lasting notice with one saying the hub goes on serving its port. Not
+  reachable as described: Restart is a POST, which a hub accepting on
+  nothing never receives (above). Only a hub that served one of its two
+  sockets (`0.0.0.0` and `[::1]`) again could hear it -- `_accept_again`
+  frees both of the completion port before it serves either, so only a
+  `create_server` failing on the second after the first would leave that
+  -- and that hub does serve its port on the other. Not worth a hub-wide
+  state.
+- **The lasting hint still says the whole notice is in ☰ Sessions**,
+  which on a desktop with no lobby open opens a tab that hangs. Left: the
+  hint now carries what to do whole, an open lobby or a phone's in-page
+  one does show the notice and can dismiss it, and the hint's own words
+  say nothing new reaches the hub. A Dismiss, or a shutdown, sent over a
+  session tab's socket would serve such a hub; that is a feature to ask
+  for, not a fix.
+- **Three copies of `{"type": "restart_hint", "hint": _restart_hint()}`**
+  (`_resume_ws`, `_send_initial_state`, `_tell_session_tabs_of_restart`).
+  One line each, beside three different sends, the last of which needs
+  the hint itself to compare: a helper would save no lines.
+- **`test_the_ticker_tells_the_tabs` patches the global `asyncio.sleep`**,
+  as the ticker tests of `test_move_account_limit.py` and
+  `test_shutdown_status.py` do. It cannot pass falsely: `_hub_going` is
+  read at the top of the loop, so a stray call ending the ticker early
+  still lets the pass tell the tabs, and a pass that did not tell them
+  fails. A sleep of the ticker's own, for tests, is code it does not need.
+- **The ticker, not a timer, ends a hint called off**: a dict compared
+  each two-second pass, which also sends again a push whose `broadcast`
+  raised; a `call_later` would need its task kept, and cancelled when a
+  notice is dismissed or replaced, to end the hint at most two seconds
+  sooner.
 
 ## The session tabs' restart hint, reviewed: lost to the next status_update, dropped by an attach, left on a hub gone — FIXED (2026-12-19)
 
@@ -57,7 +118,8 @@ to every tab when it changes; design.md §9, *And every session tab*.
   `tests/session_restart_hint.test.js`; mutation target `restart-hint-app`.
 - **A push that failed was taken for sent** (`_send_status` set the
   signature before its broadcast), so the ticker did not retry for 30 s.
-  `_tell_session_tabs_of_restart` records the hint only once sent.
+  `_tell_session_tabs_of_restart` records the hint only once its
+  `broadcast` returns (once queued, not sent: see the section above).
   `tests/test_restart_hint.py`; mutation target `restart-hint`.
 - **Every push built and encoded every session's snapshot**, tabs or none,
   on the event loop. One message now, one encoding, nothing per session.
@@ -70,7 +132,8 @@ to every tab when it changes; design.md §9, *And every session tab*.
   the socket error, before "stop it (Shut down server) and start it
   again", and went after 60 s while the hub stayed out of reach of
   anything new. The message says what to do first now, and its notice is
-  `lasting`: every tab says it until a lobby dismisses it.
+  `lasting`: every tab says it until a lobby dismisses it. (What it said
+  to do could not reach such a hub: corrected in the section above.)
   `tests/test_restart_hint.py`, `tests/test_restart_handover.py`; mutation
   target `restart-hint`.
 - **Where the whole notice is was said only in a tooltip**, which a phone
