@@ -320,9 +320,10 @@ const Status = (() => {
   // Restart lives in the lobby: so while one is under way every session tab
   // says so, on a line of its own above the status bar -- which scrolls
   // sideways on a phone, and would hide it -- until the restart goes through
-  // (the tab reloads) or is called off, which it says briefly, the lobby's
-  // band keeping the whole notice.  *hint* is the hub's: {state, text}, or
-  // null for nothing to say; one this page cannot read is none.
+  // (the tab reloads) or is called off, which it says, and that the lobby's
+  // band has the whole notice: in words, as a phone shows no tooltip.  *hint*
+  // is the hub's: {state, text}, or null for nothing to say; one this page
+  // cannot read is none.
   const RESTART_HINT_REST = 'The whole notice is in ☰ Sessions until it is dismissed there.';
 
   function restart(hint) {
@@ -330,9 +331,10 @@ const Status = (() => {
     const ok = !!hint && typeof hint === 'object' && typeof hint.text === 'string'
       && hint.text !== '';
     const state = ok ? String(hint.state || '') : '';
-    _set(elRestartHint, 'textContent', ok ? hint.text : '');
-    if (elRestartHint.dataset.state !== state) elRestartHint.dataset.state = state;
-    _set(elRestartHint, 'title', state === 'called_off' ? RESTART_HINT_REST : '');
+    const text = !ok ? '' : state === 'called_off' ? hint.text + ' ' + RESTART_HINT_REST
+      : hint.text;
+    _set(elRestartHint, 'textContent', text);
+    _set(elRestartHint.dataset, 'state', state);
     _set(elRestartHint, 'hidden', !ok);
   }
 

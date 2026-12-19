@@ -1,16 +1,19 @@
-"""Every session tab says when a ⟳ Restart is under way.
+"""Every tab says when a ⟳ Restart is under way.
 
 A turn started while one is under way is cut off when the new server takes
-over, and Restart lives in the lobby: until 2026-12-18 only lobby tabs knew
-one was happening.  So the hub's notice of its last restart
-(``server._restart_notice``, which every lobby is told) reaches every
-session's tabs too, as a short hint in their status snapshot
-(``status_update``'s ``restart``, ``server._restart_hint``): pushed when it
-changes, and in the snapshot a tab is sent as it attaches or resumes, and
-by the ticker after.  One under way says a turn started now may be cut
-off; one called off says why, briefly -- the lobby's band keeps the whole
-notice; the new server's "Restarted" is no hint, its tabs having reloaded
-onto it.  The page's side is ``tests/session_restart_hint.test.js``.
+over, and Restart lives in the lobby.  So what the hub says of its last
+restart (``server._restart_notice``, which every lobby is told) reaches
+every tab as a short hint of its own, ``restart_hint {hint}``
+(``server._restart_hint``): sent with every attach and resume, and to every
+tab whenever it changes -- at once when the notice does, and by the ticker
+when one called off has been said long enough.  A message of its own, so
+that the status snapshots queued after it for a slow tab, which replace
+one another, never replace it.  One under way says a turn started now may
+be cut off; one called off says why, briefly -- the lobby's band keeps the
+whole notice -- or, if the hub could no longer accept on its port, what to
+do, until it is dismissed; the new server's "Restarted" is no hint, its
+tabs having reloaded onto it.  The page's side is
+``tests/session_restart_hint.test.js``.
 """
 
 from __future__ import annotations
@@ -27,17 +30,22 @@ sys.path.insert(0, ROOT)
 import server                                        # noqa: E402
 import ws_channel                                    # noqa: E402
 from hubkit import FakeWS                            # noqa: E402
+from session_runtime import SessionRuntime           # noqa: E402
+from state import State                              # noqa: E402
 
 HINT = ("Restarting the server… a turn started now may be cut off when the new "
         "one takes over.")
 UNDER_WAY = {"state": "starting", "text": HINT}
+CALLED_OFF = {"state": "called_off", "text": (
+    "Restart called off: made up. This server goes on serving port 8420.")}
 
 
 @pytest.fixture
 def rt(hub, monkeypatch):
-    """The hub's one session (conftest's ``hub``), no lobby open, and no
-    picker; ``api_restart`` asked of it starts no replacement unless a test
-    says how."""
+    """The hub's one session (conftest's ``hub``), no tab connected, no
+    lobby open, and no picker; ``api_restart`` asked of it starts no
+    replacement unless a test says how."""
+    monkeypatch.setattr(server, "_ws_clients", set())
     monkeypatch.setattr(server, "lobby_clients", set())
     monkeypatch.setattr(server, "_lobby_watchers", set())
     monkeypatch.setattr(server, "_picker_mode", False)
@@ -45,18 +53,38 @@ def rt(hub, monkeypatch):
     return hub
 
 
-def _tab(rt):
-    """A tab open on *rt*'s session."""
-    ws = FakeWS()
+def _tab(rt, ws=None):
+    """A tab connected to the hub and open on *rt*'s session: *ws*, or a
+    new FakeWS."""
+    ws = ws or FakeWS()
+    server._ws_clients.add(ws)
     rt.add_client(ws)
     return ws
 
 
+def _session(rt, rid):
+    """Another session on the hub, sharing *rt*'s config."""
+    other = SessionRuntime(config=rt.config, state=State(), rid=rid)
+    server.runtimes[rid] = other
+    return other
+
+
 def _hints(ws):
-    """What *ws* was told of a restart, snapshot by snapshot, in order: a
-    status_update without the key says nothing of it."""
-    return [m["restart"] for m in ws.sent
-            if m.get("type") == "status_update" and "restart" in m]
+    """What *ws* was told of a restart, hint by hint, in order."""
+    return [m["hint"] for m in ws.sent if m.get("type") == "restart_hint"]
+
+
+class _SlowWS(FakeWS):
+    """A tab whose socket takes nothing until ``let_go`` is set: what the
+    hub sends it waits in its channel's queue."""
+
+    def __init__(self):
+        super().__init__()
+        self.let_go = asyncio.Event()
+
+    async def send_text(self, data):
+        await self.let_go.wait()
+        await super().send_text(data)
 
 
 def _restart_ending(monkeypatch, end, during=None):
@@ -71,22 +99,27 @@ def _restart_ending(monkeypatch, end, during=None):
     monkeypatch.setattr(server, "_restart_in_place", restart)
 
 
-def _called_off(why="the new server did not say it was ready within 120 s"):
+def _called_off(why="made up"):
     return lambda: server._restart_called_off(8420, why, started=True)
 
 
-def test_a_restart_under_way_reaches_an_open_session_tab(rt, monkeypatch):
+def _dismiss(notice_id):
+    asyncio.run(server._handle_lobby_message(
+        FakeWS(), {"type": "dismiss_restart_notice", "id": notice_id}))
+
+
+def test_a_restart_under_way_reaches_every_open_tab(rt, monkeypatch):
     """At once, before the replacement is started, and with no lobby open
     anywhere: the push is not the session list's."""
-    tab = _tab(rt)
+    tab, elsewhere = _tab(rt), _tab(_session(rt, "R2"))
     seen = []
 
     async def during():
-        seen.append(list(_hints(tab)))
+        seen.append((list(_hints(tab)), list(_hints(elsewhere))))
 
     _restart_ending(monkeypatch, lambda: {"ok": True}, during)
     asyncio.run(server.api_restart())
-    assert seen == [[UNDER_WAY]], seen
+    assert seen == [([UNDER_WAY], [UNDER_WAY])], seen
     # A restart that goes through stays under way until the hub leaves, its
     # tabs reloading onto the new server (server_restart).
     assert _hints(tab) == [UNDER_WAY]
@@ -94,8 +127,7 @@ def test_a_restart_under_way_reaches_an_open_session_tab(rt, monkeypatch):
 
 
 def test_a_session_tab_that_connects_meanwhile_is_told_too(rt, monkeypatch):
-    """With the snapshot a tab is sent as it attaches, and the one a tab
-    whose socket dropped is sent as it resumes."""
+    """With the attach, and with the resume of a tab whose socket dropped."""
     late, resumed = FakeWS(), FakeWS()
     resumed.query_params = {}
 
@@ -110,32 +142,58 @@ def test_a_session_tab_that_connects_meanwhile_is_told_too(rt, monkeypatch):
 
     _restart_ending(monkeypatch, _called_off(), during)
     asyncio.run(server.api_restart())
-    assert _hints(late)[0] == UNDER_WAY, late.sent
-    assert _hints(resumed)[0] == UNDER_WAY, resumed.sent
+    for ws in (late, resumed):
+        assert _hints(ws)[0] == UNDER_WAY, ws.sent
 
 
-def test_the_ticker_says_it_and_sends_again_when_it_changes(rt):
-    """The two-second snapshot carries it -- None for nothing to say, not
-    missing, which the page reads as a hub of before -- and one that
-    changed is sent though nothing else did."""
+def test_a_tab_is_told_once_of_each_change(rt):
+    """Telling the tabs again with nothing changed sends nothing: the
+    ticker does it every pass."""
     tab = _tab(rt)
 
     async def go():
-        await server._tick_runtime(rt)
+        await server._tell_session_tabs_of_restart()    # nothing to say
         server._new_restart_notice("starting", server._RESTART_STARTING)
-        await server._tick_runtime(rt)
-        await server._tick_runtime(rt)          # nothing changed: not sent
+        await server._tell_session_tabs_of_restart()
+        await server._tell_session_tabs_of_restart()    # nothing changed
 
     asyncio.run(go())
-    assert _hints(tab) == [None, UNDER_WAY], tab.sent
+    assert _hints(tab) == [UNDER_WAY], tab.sent
+
+
+def test_the_ticker_tells_the_tabs(rt, monkeypatch):
+    """Each pass, as it does each session's snapshot: what ends a hint
+    called off is no change anything pushes."""
+    tab = _tab(rt)
+    server._new_restart_notice("starting", server._RESTART_STARTING)
+
+    async def nothing(*a):
+        pass
+
+    monkeypatch.setattr(server, "_hub_going", False)
+    monkeypatch.setattr(server, "_lobby_targets", lambda: set())
+    monkeypatch.setattr(server, "_refresh_account_limits", lambda: None)
+    monkeypatch.setattr(server, "_probe_bg_stalls", nothing)
+    monkeypatch.setattr(server, "_tick_runtime", nothing)
+    naps = []
+
+    async def nap(_s):
+        naps.append(_s)
+        if len(naps) > 1:
+            server._hub_going = True
+
+    monkeypatch.setattr(server.asyncio, "sleep", nap)
+    asyncio.run(server._status_ticker())
+    assert _hints(tab) == [UNDER_WAY], tab.sent
 
 
 def test_a_restart_called_off_says_why_briefly_then_clears(rt, monkeypatch):
     """Pushed at once; and once _RESTART_HINT_SECS have gone by, by the
-    event loop's clock, the ticker's next snapshot says nothing -- the
-    lobby's band keeps the notice until it is dismissed."""
+    event loop's clock, the ticker's next pass says nothing -- the lobby's
+    band keeps the notice until it is dismissed."""
     tab = _tab(rt)
-    _restart_ending(monkeypatch, _called_off())
+    _restart_ending(monkeypatch, _called_off("the new server did not say it was ready "
+                                             "within 120 s"))
     answer = asyncio.run(server.api_restart())
     error = ("Restart called off: the new server did not say it was ready within 120 s. "
              "This server goes on serving port 8420.")
@@ -143,10 +201,10 @@ def test_a_restart_called_off_says_why_briefly_then_clears(rt, monkeypatch):
     assert _hints(tab) == [UNDER_WAY, {"state": "called_off", "text": error}], tab.sent
 
     server._restart_notice["since"] -= server._RESTART_HINT_SECS - 5
-    asyncio.run(server._tick_runtime(rt))
-    assert _hints(tab)[-1]["state"] == "called_off", "cleared before its time"
+    asyncio.run(server._tell_session_tabs_of_restart())
+    assert len(_hints(tab)) == 2, "cleared before its time"
     server._restart_notice["since"] -= 10
-    asyncio.run(server._tick_runtime(rt))
+    asyncio.run(server._tell_session_tabs_of_restart())
     assert _hints(tab)[-1] is None, tab.sent[-1]
     # ...while every lobby still has it, to dismiss.
     assert server._restart_notice_payload()["state"] == "called_off"
@@ -165,19 +223,39 @@ def test_its_time_is_the_event_loops(rt, monkeypatch):
 def test_one_dismissed_in_a_lobby_goes_from_every_session_tab(rt):
     tab = _tab(rt)
     notice = server._restart_called_off(8420, "made up")["restart"]
-    assert server._restart_hint()["state"] == "called_off"
-    asyncio.run(server._handle_lobby_message(
-        FakeWS(), {"type": "dismiss_restart_notice", "id": notice["id"]}))
-    assert _hints(tab) == [None], tab.sent
+    asyncio.run(server._tell_tabs_of_restart())
+    _dismiss(notice["id"])
+    assert _hints(tab) == [CALLED_OFF, None], tab.sent
 
 
 def test_the_hint_is_short(rt):
-    """It rides the snapshot every session's tabs are sent: a replacement's
-    long reason is cut, shorter than the lobby's notice."""
+    """A line or two above the status bar: a replacement's long reason is
+    cut, shorter than the lobby's notice."""
     server._restart_called_off(8420, "x" * 5000)
     text = server._restart_hint()["text"]
     assert len(text) == server._RESTART_HINT_CHARS < server._RESTART_NOTICE_CHARS
     assert text.startswith("Restart called off: xxx") and text.endswith("…")
+
+
+def test_a_hub_that_cannot_accept_again_says_what_to_do_until_dismissed(rt):
+    """Called off once it had stopped accepting, and unable to accept
+    again: what to do comes first, so that the hint, cut short, still says
+    it; and it is said until a lobby dismisses it, the hub being no better
+    a minute later."""
+    trouble = ("[WinError 10048] Only one usage of each socket address "
+               "(protocol/network address/port) is normally permitted")
+    notice = server._restart_called_off(8420, "y" * 300, trouble=trouble)["restart"]
+    assert notice["message"].endswith(f"Called off: {'y' * 300}. "
+                                      f"Could not accept: {trouble}.")
+    hint = server._restart_hint()
+    assert hint["state"] == "called_off"
+    assert hint["text"].startswith(
+        "Restart called off, and this server could not accept on port 8420 again: "
+        "stop it (Shut down server) and start it again."), hint
+    server._restart_notice["since"] -= server._RESTART_HINT_SECS + 1
+    assert server._restart_hint() == hint, "gone while the hub still cannot accept"
+    _dismiss(notice["id"])
+    assert server._restart_hint() is None
 
 
 def test_the_new_server_gives_no_hint(rt):
@@ -194,62 +272,130 @@ def test_the_new_server_gives_no_hint(rt):
 @pytest.mark.parametrize("before", ["called_off", "expired", None])
 def test_a_restart_refused_gives_the_tabs_back_what_they_had(rt, monkeypatch, before):
     """Refused inside the lock (the hub exiting): the notice of before is
-    put back, and every session tab is told -- not left under way."""
+    put back, and every tab is told -- not left under way."""
     if before == "called_off":
-        server._restart_called_off(8420, "the earlier")
+        server._restart_called_off(8420, "made up")
     elif before == "expired":
-        server._restart_called_off(8420, "the earlier")
+        server._restart_called_off(8420, "made up")
         server._restart_notice["since"] -= server._RESTART_HINT_SECS + 1
     tab = _tab(rt)
     _restart_ending(monkeypatch, lambda: {
         "ok": False, "error": "Not restarted: this server is shutting down."})
     asyncio.run(server.api_restart())
-    told = _hints(tab)
-    assert told[0] == UNDER_WAY and len(told) == 2, told
-    if before == "called_off":
-        assert told[-1] == {"state": "called_off", "text": (
-            "Restart called off: the earlier. This server goes on serving port 8420.")}
-    else:
-        assert told[-1] is None
+    assert _hints(tab) == [UNDER_WAY, CALLED_OFF if before == "called_off" else None]
 
 
-def test_a_tab_that_cannot_be_told_stops_nothing(rt, monkeypatch):
-    """One session's tabs failing to be sent it: the others are told, and
-    the restart goes on."""
-    from session_runtime import SessionRuntime
-    from state import State
-    other = SessionRuntime(config=rt.config, state=State(), rid="R2")
-    server.runtimes["R2"] = other
-    good = _tab(other)
+def test_a_slow_tab_keeps_it_through_the_status_updates_queued_after(rt):
+    """A tab behind on its socket holds one of each snapshot in its queue,
+    the newest: a status_update queued after the push -- the bridge's own,
+    with no panels, or any other -- takes the place of the session's last,
+    never of the hint."""
+    async def go():
+        tab = _tab(rt, _SlowWS())
+        ws_channel.register(tab)
+        try:
+            await rt.broadcast({"type": "assistant_text", "content": "a long one"})
+            await asyncio.sleep(0)          # the writer is stuck on it
+            server._new_restart_notice("starting", server._RESTART_STARTING)
+            await server._tell_tabs_of_restart()
+            await rt.broadcast({"type": "status_update", "status": {"busy": True}})
+            tab.let_go.set()
+            await asyncio.sleep(0.05)
+        finally:
+            ws_channel.unregister(tab)
+        return tab
 
-    async def broken(msg, **kw):
+    tab = asyncio.run(go())
+    assert _hints(tab) == [UNDER_WAY], tab.sent
+
+
+def test_a_slow_tab_is_sent_the_newest_hint_alone(rt):
+    """Of two hints waiting for a tab behind on its socket, only the newer
+    goes: the one it replaced says nothing that still holds."""
+    async def go():
+        tab = _tab(rt, _SlowWS())
+        ws_channel.register(tab)
+        try:
+            await rt.broadcast({"type": "assistant_text", "content": "a long one"})
+            await asyncio.sleep(0)
+            server._new_restart_notice("starting", server._RESTART_STARTING)
+            await server._tell_tabs_of_restart()
+            server._restart_called_off(8420, "made up")
+            await server._tell_tabs_of_restart()
+            tab.let_go.set()
+            await asyncio.sleep(0.05)
+        finally:
+            ws_channel.unregister(tab)
+        return tab
+
+    tab = asyncio.run(go())
+    assert _hints(tab) == [CALLED_OFF], tab.sent
+
+
+def test_tabs_that_could_not_be_told_are_told_by_the_ticker(rt, monkeypatch):
+    """A push that fails is logged and stops nothing -- the restart goes
+    on -- and is not taken for sent: the ticker's next pass sends it."""
+    tab = _tab(rt)
+    sends = server.broadcast
+
+    async def broken(msg):
         raise RuntimeError("made up")
 
-    monkeypatch.setattr(rt, "broadcast", broken)
-    _tab(rt)
+    monkeypatch.setattr(server, "broadcast", broken)
     started = []
     _restart_ending(monkeypatch, lambda: started.append(1) or {"ok": True})
     asyncio.run(server.api_restart())
-    assert started == [1]
-    assert _hints(good) == [UNDER_WAY]
+    assert started == [1] and _hints(tab) == []
+    monkeypatch.setattr(server, "broadcast", sends)
+    asyncio.run(server._tell_session_tabs_of_restart())
+    assert _hints(tab) == [UNDER_WAY], tab.sent
 
 
-def test_a_session_not_yet_made_is_passed_over(rt, caplog):
-    """A runtime with no state yet -- the default one of a hub waiting in its
-    picker -- has no snapshot to send: no error in the log for it."""
-    from session_runtime import SessionRuntime
+def test_the_tabs_are_told_before_the_lobbies_session_list_is_made(rt, monkeypatch):
+    """The list scans every account's disk and every process, which can
+    take seconds; what the tabs are sent is ready at once, and the restart
+    waits for both."""
+    tab = _tab(rt)
+    told_by_then = []
+
+    async def session_list(target=None):
+        told_by_then.append(list(_hints(tab)))
+
+    monkeypatch.setattr(server, "_push_session_list", session_list)
+    server._new_restart_notice("starting", server._RESTART_STARTING)
+    asyncio.run(server._tell_tabs_of_restart())
+    assert told_by_then == [[UNDER_WAY]]
+
+
+def test_telling_the_tabs_builds_no_session_snapshot(rt, monkeypatch):
+    """One message for every tab, whatever the sessions -- many of a hub's
+    have no tab open: no session's status or panels are made for it."""
+    tabs = [_tab(rt), _tab(_session(rt, "R2"))]
+    _session(rt, "R3")
+    made = []
+    monkeypatch.setattr(server, "state_to_status_dict", lambda *a: made.append(a) or {})
+    monkeypatch.setattr(server, "state_to_panels_dict", lambda *a: made.append(a) or {})
+    server._new_restart_notice("starting", server._RESTART_STARTING)
+    asyncio.run(server._tell_tabs_of_restart())
+    assert made == []
+    assert [_hints(t) for t in tabs] == [[UNDER_WAY], [UNDER_WAY]]
+
+
+def test_a_tab_on_a_session_not_yet_made_is_told_too(rt, caplog):
+    """A runtime with no state yet -- the default one of a hub waiting in
+    its picker: the hint needs none, and no error in the log."""
     bare = SessionRuntime(config=None, state=None, rid="R0")
     server.runtimes["R0"] = bare
-    _tab(bare)
-    tab = _tab(rt)
+    tabs = [_tab(bare), _tab(rt)]
+    server._new_restart_notice("starting", server._RESTART_STARTING)
     asyncio.run(server._tell_tabs_of_restart())
     assert not [r for r in caplog.records if r.levelname == "ERROR"], caplog.text
-    assert _hints(tab) == [None]
+    assert [_hints(t) for t in tabs] == [[UNDER_WAY], [UNDER_WAY]]
 
 
-def test_the_lobbies_are_not_sent_its_clock(rt):
-    """The notice keeps when it was made by the event loop's clock, for the
-    hint; a lobby is sent what it draws."""
-    server._restart_called_off(8420, "made up")
+def test_the_lobbies_are_sent_what_they_draw(rt):
+    """The notice keeps when it was made by the event loop's clock, and
+    whether its hint lasts, for the session tabs; a lobby is sent neither."""
+    server._restart_called_off(8420, "made up", trouble="made up too")
     assert set(server._restart_notice_payload()) == {
         "id", "state", "at", "message", "detail", "when"}

@@ -1,5 +1,70 @@
 # Known issues / tech debt — orchestrator2
 
+## The session tabs' restart hint, reviewed: lost to the next status_update, dropped by an attach, left on a hub gone — FIXED (2026-12-19)
+
+Found by an Opus `xhigh` review of `851f4ed..a38abe3`, which put the
+restart's hint on every session tab, each finding checked against the
+code before it was fixed or dismissed. The first five share a cause: the
+hint was a key of the status snapshot (`status_update`'s `restart`). It is
+a message of its own now, `restart_hint {hint}`, which ws_channel
+coalesces only with its own kind, sent with every attach and resume and
+to every tab when it changes; design.md §9, *And every session tab*.
+
+- **A slow tab lost the hint to the next status_update.** ws_channel keeps
+  one `status_update` waiting per tab, the newest, and the bridge and the
+  hub send them in many shapes without the key: queued after the snapshot
+  that carried the hint, one replaced it, and the ticker, its signature
+  matched, sent nothing more for up to 30 s -- "Restarting…" never shown,
+  or left up after a call-off. `tests/test_restart_hint.py` (proved
+  against `a38abe3`); mutation targets `restart-hint`,
+  `restart-hint-channel`.
+- **A session switched in place could lose the hint** (`app.js`). The page
+  dropped it on every `attached`, for a hub of before, and in-place
+  coalescing could move the next session's snapshot ahead of that
+  `attached`. The hint is the hub's, the same for every session: an attach
+  keeps it, and a new socket (`_connect`) drops it instead.
+  `tests/session_restart_hint.test.js`; mutation target `restart-hint-app`.
+- **A hub gone left "Restarting the server…" up** (`app.js`). After
+  `server_shutdown` the page ignores every `status_update`, so a shutdown
+  mid-restart, a refusal or a gave-up left the hint beside "server stopped".
+  `_stopReconnecting` drops it, and after it nothing more of it is heard.
+  `tests/session_restart_hint.test.js`; mutation target `restart-hint-app`.
+- **A push that failed was taken for sent** (`_send_status` set the
+  signature before its broadcast), so the ticker did not retry for 30 s.
+  `_tell_session_tabs_of_restart` records the hint only once sent.
+  `tests/test_restart_hint.py`; mutation target `restart-hint`.
+- **Every push built and encoded every session's snapshot**, tabs or none,
+  on the event loop. One message now, one encoding, nothing per session.
+  `tests/test_restart_hint.py` (proved against `a38abe3`).
+- **The tabs waited for the lobbies' session list** (`_tell_tabs_of_restart`),
+  whose scans of every account's disk can take seconds. The tabs are told
+  first. `tests/test_restart_hint.py`; mutation target `restart-hint`.
+- **A hub that could not accept again cut its instruction off the hint, and
+  stopped saying it after a minute.** The 200-character hint ended inside
+  the socket error, before "stop it (Shut down server) and start it
+  again", and went after 60 s while the hub stayed out of reach of
+  anything new. The message says what to do first now, and its notice is
+  `lasting`: every tab says it until a lobby dismisses it.
+  `tests/test_restart_hint.py`, `tests/test_restart_handover.py`; mutation
+  target `restart-hint`.
+- **Where the whole notice is was said only in a tooltip**, which a phone
+  does not show. It is in the hint's words now.
+  `tests/session_restart_hint.test.js`; mutation target
+  `restart-hint-status`.
+- Cleanups: the test module's docstring no longer narrates history; the
+  `.restart-hint[hidden]` rule, which the browser's own `[hidden]` already
+  made, is gone, and the hint's state is set through status.js's `_set`.
+
+Checked and not changed:
+
+- **Nothing re-pinned the chat when the hint changed the input bar's
+  height** -- true, and true of every change of `#messages`' size (a
+  growing prompt, the window, a side panel); fixed for all of them in a
+  commit of its own, below.
+- **Five copies of the status snapshot's dict in server.py** -- true, and
+  pre-dating the batch; they call `_status_snapshot` now, in a commit of
+  its own. That they would have carried the hint no longer matters.
+
 ## The review fixes, reviewed: a removal a failed write skipped, and more — FIXED (2026-12-18)
 
 Found by an Opus `xhigh` review of `5c68577..d27429f`, the fixes of the

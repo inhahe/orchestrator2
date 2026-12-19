@@ -261,6 +261,9 @@ const App = (() => {
     if (q.length) wsUrl += '?' + q.join('&');
     _hubHears = [];                // until this socket's hub says otherwise
     Panels.hubHears(_hubHears);
+    // Likewise what the hub said of a restart (restart_hint), which a hub of
+    // before never says.
+    Status.restart(null);
 
     // Don't flash the landing lobby while we wait for the open/new to attach.
     if (!rid && (openSid || newFlag)) Lobby.expectSession();
@@ -418,6 +421,7 @@ const App = (() => {
   function _stopReconnecting(label, message, band, subtype = 'error') {
     _serverShutdown = true;
     Status.update({ busy_label: label, busy_class: 'shutdown', connection: true });
+    Status.restart(null);          // a hub gone, or out of reach, restarts nothing
     _nothingRunning();
     Chat.handleMessage({ type: 'system_msg', subtype, data: { message } });
     Lobby.showConnection(band);
@@ -860,10 +864,6 @@ const App = (() => {
         Panels.agentTexts({});
       }
       _socketAttached = true;
-      // What the hub says of a restart comes in the snapshot that follows
-      // every attach; a hub of before says nothing, and the hint of the hub
-      // before it -- a restart into older code -- goes.
-      Status.restart(null);
       // A resumed attach is followed by everything this tab missed, back to
       // back, up to the hub's position now (msg.seq).  Drawn a message at a
       // time, a long backlog takes seconds, repainting all the way, so
@@ -952,9 +952,15 @@ const App = (() => {
       if (msg.panels) {
         Panels.update(msg.panels);
       }
-      // What the hub says of a restart (server._restart_hint) rides its
-      // whole snapshots alone: an update without the key leaves the hint.
-      if ('restart' in msg) Status.restart(msg.restart);
+      return;
+    }
+
+    // What the hub says of a restart (server._restart_hint), above the status
+    // bar: sent with every attach and whenever it changes, the same for every
+    // session, so a switch to another keeps it.  A hub that said it is going
+    // has nothing more to say, as for status_update.
+    if (type === 'restart_hint') {
+      if (!_serverShutdown) Status.restart(msg.hint);
       return;
     }
 

@@ -122,10 +122,13 @@ def _no_real_launch_record(monkeypatch, tmp_path_factory):
 def _no_restart_notice(monkeypatch):
     """The notice every lobby is told of the hub's last restart
     (server._restart_notice), which a restart a test calls off leaves: none
-    before each test, so that no test's session lists carry another's."""
+    before each test, so that no test's session lists carry another's; nor
+    any hint of it told to the tabs (server._restart_hint_told), so that
+    every test's tabs are told its own."""
     server = sys.modules.get("server")
     if server is not None:
         monkeypatch.setattr(server, "_restart_notice", None)
+        monkeypatch.setattr(server, "_restart_hint_told", None)
 
 
 #: What a test would have shown the user, had _no_window_shown not stopped

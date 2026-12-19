@@ -43,15 +43,17 @@ from typing import Any
 
 log = logging.getLogger("orchestrator.ws")
 
-# Message types that are *full snapshots* of some piece of session state.  When
-# more than one is queued for a client, only the newest matters, so we coalesce
-# in place (keeping queue position, replacing content).  Everything else is
-# ordered content and is delivered verbatim.
+# Message types that are *full snapshots* of some piece of session or hub
+# state.  When more than one is queued for a client, only the newest matters,
+# so we coalesce in place (keeping queue position, replacing content).  A
+# snapshot replaces only one of its own type: what one type says, no other may
+# drop.  Everything else is ordered content and is delivered verbatim.
 _COALESCE_TYPES: frozenset[str] = frozenset({
     "status_update",
     "panel_update",
     "queue_update",
     "session_list",
+    "restart_hint",
 })
 
 # A message this large is said in the log, with its type.  It is compressed

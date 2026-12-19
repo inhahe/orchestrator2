@@ -15549,11 +15549,13 @@ RESTART_NOTICE_MUTATIONS = [
      "        if not answer.get(\"ok\"):\n            await _tell_tabs_of_restart()\n",
      ""),
     ("a restart called off keeps no notice",
-     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"))\n",
+     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"), "
+     "lasting=bool(trouble))\n",
      ""),
     ("a restart called off keeps no detail",
-     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"))\n",
-     "    _new_restart_notice(\"called_off\", error)\n"),
+     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"), "
+     "lasting=bool(trouble))\n",
+     "    _new_restart_notice(\"called_off\", error, lasting=bool(trouble))\n"),
     ("the answer carries no notice for the tab that asked",
      "    answer[\"restart\"] = _restart_notice_payload()\n",
      ""),
@@ -15606,39 +15608,46 @@ RESTART_NOTICE_MUTATIONS = [
      "    return {key: notice[key] for key in _RESTART_NOTICE_SENT}\n"),
 ]
 
-# Every session tab is told of a restart under way, and why one was called
-# off, briefly: the hub's notice as a hint in the status snapshot, pushed
-# when it changes and in the snapshot a tab attaches or resumes with.
+# Every tab is told of a restart under way, and why one was called off: the
+# hub's notice as a hint of its own (restart_hint), sent with every attach
+# and resume, and to every tab whenever it changes.
 # tests/test_restart_hint.py.
 RESTART_HINT_MUTATIONS = [
-    ("the status snapshot says nothing of a restart",
-     "        \"restart\": _restart_hint(),\n",
-     ""),
     ("a tab that attaches is not told of a restart under way",
-     "    await send_to(ws, _status_snapshot(state, config))\n",
-     "    await send_to(ws, {\"type\": \"status_update\",\n"
-     "                       \"status\": state_to_status_dict(state, config),\n"
-     "                       \"panels\": state_to_panels_dict(state)})\n"),
-    ("a tab that resumes is not told of a restart under way",
-     "        ws_channel.send(ws, _status_snapshot(state, config))\n",
-     "        ws_channel.send(ws, {\"type\": \"status_update\",\n"
-     "                             \"status\": state_to_status_dict(state, config),\n"
-     "                             \"panels\": state_to_panels_dict(state)})\n"),
-    ("the session tabs are not pushed a change, learning it at the next tick",
-     "            await _send_status(rt, time.monotonic())\n",
-     "            pass\n"),
-    ("a session whose tabs cannot be told keeps the rest from being told",
-     "            log.exception(\"could not tell session %s's tabs of the restart\", rt.rid)\n",
-     "            log.exception(\"could not tell session %s's tabs of the restart\", rt.rid)\n"
-     "            break\n"),
-    ("a session whose tabs cannot be told stops the restart",
-     "        except Exception:\n"
-     "            log.exception(\"could not tell session %s's tabs of the restart\", rt.rid)\n",
-     "        except ZeroDivisionError:\n"
-     "            log.exception(\"could not tell session %s's tabs of the restart\", rt.rid)\n"),
-    ("a session not yet made is asked for its snapshot, an error in the log",
-     "        if rt.state is None or rt.config is None:\n            continue\n",
+     "    await send_to(ws, {\"type\": \"restart_hint\", \"hint\": _restart_hint()})\n",
      ""),
+    ("a tab that resumes is not told of a restart under way",
+     "    ws_channel.send(ws, {\"type\": \"restart_hint\", \"hint\": _restart_hint()})\n",
+     ""),
+    ("the tabs are not pushed a change, learning it at the next tick",
+     "    try:\n        await _tell_session_tabs_of_restart()\n",
+     "    try:\n        pass\n"),
+    ("a failure to tell the tabs stops the restart",
+     "    except Exception:\n        log.exception(\"could not tell the tabs of the restart\")\n",
+     "    except ZeroDivisionError:\n"
+     "        log.exception(\"could not tell the tabs of the restart\")\n"),
+    ("the tabs wait for the lobbies' session list, and its scans",
+     "    try:\n        await _tell_session_tabs_of_restart()\n    except Exception:\n"
+     "        log.exception(\"could not tell the tabs of the restart\")\n"
+     "    try:\n        await _push_session_list()\n    except Exception:\n"
+     "        log.exception(\"could not tell the lobbies of the restart\")\n",
+     "    try:\n        await _push_session_list()\n    except Exception:\n"
+     "        log.exception(\"could not tell the lobbies of the restart\")\n"
+     "    try:\n        await _tell_session_tabs_of_restart()\n    except Exception:\n"
+     "        log.exception(\"could not tell the tabs of the restart\")\n"),
+    ("the ticker never tells the tabs, one called off said until something else changes",
+     "            await _tell_session_tabs_of_restart()\n        except Exception:\n"
+     "            log.exception(\"restart hint ticker error\")\n",
+     "            pass\n        except Exception:\n"
+     "            log.exception(\"restart hint ticker error\")\n"),
+    ("a hint is sent again though nothing changed, every two seconds",
+     "    if hint == _restart_hint_told:\n        return\n",
+     ""),
+    ("a hint that could not be sent is taken for sent, and never sent",
+     "    await broadcast({\"type\": \"restart_hint\", \"hint\": hint})\n"
+     "    _restart_hint_told = hint\n",
+     "    _restart_hint_told = hint\n"
+     "    await broadcast({\"type\": \"restart_hint\", \"hint\": hint})\n"),
     ("a restart under way is not pushed to the session tabs",
      "        try:\n            await _tell_tabs_of_restart()\n",
      "        try:\n"),
@@ -15659,11 +15668,12 @@ RESTART_HINT_MUTATIONS = [
      "    if (notice[\"state\"] == \"called_off\"\n",
      "    if (notice[\"state\"] != \"starting\"\n"),
     ("one called off is said for ever",
-     "            and time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS):\n",
+     "            and (notice[\"lasting\"]\n"
+     "                 or time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS)):\n",
      "            and True):\n"),
     ("one called off is timed by the wall clock",
-     "            and time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS):\n",
-     "            and time.time() - notice[\"at\"] < _RESTART_HINT_SECS):\n"),
+     "                 or time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS)):\n",
+     "                 or time.time() - notice[\"at\"] < _RESTART_HINT_SECS)):\n"),
     ("a notice is not stamped by the event loop's clock",
      "                       \"at\": time.time(), \"since\": time.monotonic(),\n",
      "                       \"at\": time.time(), \"since\": time.time(),\n"),
@@ -15673,6 +15683,35 @@ RESTART_HINT_MUTATIONS = [
     ("the lobbies are sent the notice's clock too",
      "    return {**{key: notice[key] for key in _RESTART_NOTICE_SENT},\n",
      "    return {**notice,\n"),
+    ("a hub that cannot accept again says so for a minute, then nothing",
+     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"), "
+     "lasting=bool(trouble))\n",
+     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"))\n"),
+    ("every restart called off is said until it is dismissed",
+     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"), "
+     "lasting=bool(trouble))\n",
+     "    _new_restart_notice(\"called_off\", error, answer.get(\"detail\", \"\"), "
+     "lasting=True)\n"),
+    ("what a hub that cannot accept again is to do comes last, cut off the hint",
+     "        error = (f\"Restart called off, and this server could not accept on port {port} \"\n"
+     "                 \"again: stop it (Shut down server) and start it again. It goes on \"\n"
+     "                 \"running, its open tabs keep their connections, but nothing new \"\n"
+     "                 f\"reaches it there. Called off: {why}. Could not accept: {trouble}.\")\n",
+     "        error = (f\"Restart called off: {why}. And this server could not accept on \"\n"
+     "                 f\"port {port} again: {trouble}. It goes on running, its open tabs \"\n"
+     "                 \"keep their connections, but nothing new reaches it there: stop it \"\n"
+     "                 \"(Shut down server) and start it again.\")\n"),
+]
+
+# The hint is a snapshot of its own in a slow tab's queue: the newest waits,
+# and no other kind of snapshot takes its place.  tests/test_restart_hint.py.
+RESTART_HINT_CHANNEL_MUTATIONS = [
+    ("two hints wait for a slow tab, the first saying what no longer holds",
+     "    \"session_list\",\n    \"restart_hint\",\n})",
+     "    \"session_list\",\n})"),
+    ("a snapshot takes the place of one of another kind, a status_update the hint's",
+     "                if pending.type == mtype:\n",
+     "                if pending.type in _COALESCE_TYPES:\n"),
 ]
 
 # The page's side: the hint above the status bar.
@@ -15692,25 +15731,33 @@ RESTART_HINT_STATUS_MUTATIONS = [
      "      && hint.text !== '';\n",
      "      ;\n"),
     ("the hint's state is not marked, one called off drawn as one under way",
-     "    if (elRestartHint.dataset.state !== state) elRestartHint.dataset.state = state;\n",
+     "    _set(elRestartHint.dataset, 'state', state);\n",
      ""),
     ("one called off does not say where the whole notice is",
-     "    _set(elRestartHint, 'title', state === 'called_off' ? RESTART_HINT_REST : '');\n",
-     "    _set(elRestartHint, 'title', '');\n"),
+     "    const text = !ok ? '' : state === 'called_off' ? hint.text + ' ' + RESTART_HINT_REST\n"
+     "      : hint.text;\n",
+     "    const text = !ok ? '' : hint.text;\n"),
     ("one under way says the notice is in the lobby too",
-     "    _set(elRestartHint, 'title', state === 'called_off' ? RESTART_HINT_REST : '');\n",
-     "    _set(elRestartHint, 'title', ok ? RESTART_HINT_REST : '');\n"),
+     "    const text = !ok ? '' : state === 'called_off' ? hint.text + ' ' + RESTART_HINT_REST\n"
+     "      : hint.text;\n",
+     "    const text = !ok ? '' : hint.text + ' ' + RESTART_HINT_REST;\n"),
 ]
 
 RESTART_HINT_APP_MUTATIONS = [
-    ("the snapshot's hint is not heard",
-     "      if ('restart' in msg) Status.restart(msg.restart);\n",
+    ("the hub's hint is not heard",
+     "      if (!_serverShutdown) Status.restart(msg.hint);\n",
      ""),
-    ("an update that says nothing of a restart drops the hint",
-     "      if ('restart' in msg) Status.restart(msg.restart);\n",
-     "      Status.restart(msg.restart);\n"),
-    ("an attach keeps the hint of the hub before, a hub of before never ending it",
-     "      Status.restart(null);\n",
+    ("a hub that said it is going still puts a hint up",
+     "      if (!_serverShutdown) Status.restart(msg.hint);\n",
+     "      Status.restart(msg.hint);\n"),
+    ("a switch to another session drops the hint, and one queued before the attach",
+     "      _socketAttached = true;\n      // A resumed attach",
+     "      _socketAttached = true;\n      Status.restart(null);\n      // A resumed attach"),
+    ("a new socket keeps the hint of the hub before, a hub of before never ending it",
+     "    // before never says.\n    Status.restart(null);\n",
+     "    // before never says.\n"),
+    ("a hub gone, shut down, refusing the page or given up on, leaves its hint up",
+     "    Status.restart(null);          // a hub gone, or out of reach, restarts nothing\n",
      ""),
 ]
 
@@ -17511,6 +17558,8 @@ TARGETS = {
                              RESTART_NOTICE_LOBBY_MUTATIONS, "node"),
     "restart-hint": ("server.py", "tests/test_restart_hint.py",
                      RESTART_HINT_MUTATIONS, "pytest"),
+    "restart-hint-channel": ("ws_channel.py", "tests/test_restart_hint.py",
+                             RESTART_HINT_CHANNEL_MUTATIONS, "pytest"),
     "restart-hint-status": ("static/status.js", "tests/session_restart_hint.test.js",
                             RESTART_HINT_STATUS_MUTATIONS, "node"),
     "restart-hint-app": ("static/app.js", "tests/session_restart_hint.test.js",

@@ -1077,11 +1077,15 @@ Every socket gets a `ClientChannel` holding a `deque` and a dedicated writer
 task. `send()` enqueues and returns immediately; only the writer task awaits
 `ws.send_text`.
 
-**Snapshot coalescing.** `status_update`, `panel_update`, `queue_update` and
-`session_list` are full-state snapshots, so a newer one supersedes any still
-queued: `send()` replaces the pending message *in place* (preserving relative
-ordering) rather than appending. A slow client therefore never accumulates a
-stale backlog of status frames ahead of real content.
+**Snapshot coalescing.** `status_update`, `panel_update`, `queue_update`,
+`session_list` and `restart_hint` are full-state snapshots, so a newer one
+supersedes any still queued: `send()` replaces the pending message *in place*
+(preserving relative ordering) rather than appending. A slow client therefore
+never accumulates a stale backlog of status frames ahead of real content. A
+snapshot replaces only one of its own type, so whatever one type says, no
+other type can drop -- why a restart's hint is a message of its own, not a key
+of the `status_update`s the bridge and the hub send in many shapes (§9, *And
+every session tab*).
 
 Content messages (`assistant_text`, `tool_use`, `history`, …) are never
 coalesced — they're append-only and ordering matters.
@@ -5800,9 +5804,9 @@ Server → client:
 `attached {session}`,
 `session_closed {rid, message}`, `lobby_notice {message}`,
 `session_elsewhere {session_id, holder_pid, started, port, cwd, account}`,
-`link_confirm {request, message}`. A session tab's whole status snapshot,
-`status_update {status, panels, restart}`, carries the restart's hint (§9,
-"A restart never changes the port", *And every session tab*).
+`link_confirm {request, message}`, and to every tab, `restart_hint {hint}`,
+what it says of the hub's last restart above its status bar (§9, "A restart
+never changes the port", *And every session tab*).
 
 The lobby's links that open or start a session carry the hub's link token
 (`session_list`'s `link`; `lobby.js` `_withLink`), so the tab they open does
@@ -7487,11 +7491,11 @@ whose request was lost, and every other tab -- a second user, the same
 user on a phone -- never heard, nor that one was under way. The hub that
 serves on is the one that knows, so it keeps the notice of its last
 restart in memory (`_restart_notice`: `id`, `state`, `at`, `message`,
-`detail`, and `since`, when by the event loop's clock, for the session
-tabs' hint below; `_new_restart_notice` makes one, replacing the one
-before) and every `session_list` carries it (`restart`,
-`_restart_notice_payload`: its `_RESTART_NOTICE_SENT` fields, `since` not
-among them, and `when`, the time of day by the hub's clock, worded as it is
+`detail`, and for the session tabs' hint below, `since`, when by the event
+loop's clock, and `lasting`; `_new_restart_notice` makes one, replacing the
+one before) and every `session_list` carries it (`restart`,
+`_restart_notice_payload`: its `_RESTART_NOTICE_SENT` fields, `since` and
+`lasting` not among them, and `when`, the time of day by the hub's clock, worded as it is
 sent -- `state.fmt_reset_time`, so one of yesterday says its date -- as
 a halt's age is): pushed to every lobby when it changes
 (`_tell_tabs_of_restart`, by the session list's own push, whose failure
@@ -7560,41 +7564,61 @@ mutation targets `restart-notice` and `restart-notice-lobby`.
 
 *And every session tab.* A turn running when the replacement takes over
 is cut off, and Restart lives in the lobby: until 2026-12-18 a session tab
-said nothing of a restart under way (asked for that day). Now every
-session's tabs are told the notice as a short hint (`_restart_hint`:
-`state` and `text`, cut to `_RESTART_HINT_CHARS`, 200), in their status
-snapshot (`status_update`'s `restart`, `_status_snapshot`, the one the
-ticker sends, and a tab is sent as it attaches, `_send_initial_state`, or
-resumes, `_resume_ws`), None for nothing to say and never missing; the
-`status_update`s the bridge and the rest of the hub send carry no such key,
-and the page keeps its hint through them. A change is pushed with the
-lobbies' (`_tell_tabs_of_restart`: each session's snapshot by `_send_status`,
-which the ticker sends by too, so the next tick does not send it again;
-a session not yet made is passed over, and one whose tabs cannot be told
-is logged and stops neither the others nor the restart).
+said nothing of a restart under way (asked for that day). Now every tab is
+told the notice as a short hint (`_restart_hint`: `state` and `text`, cut
+to `_RESTART_HINT_CHARS`, 200, a line or two), in a message of its own,
+`restart_hint {hint}`, None for nothing to say: sent as a tab attaches
+(`_send_initial_state`) or resumes (`_resume_ws`), after the session's
+status snapshot, and to every tab (the hub-wide `broadcast`, one encoding
+for all) whenever it changes (`_tell_session_tabs_of_restart`, which sends
+nothing when the hint is the one last sent, `_restart_hint_told`, and
+records it only once sent, so a push that failed is not taken for sent).
+A change of the notice is pushed at once (`_tell_tabs_of_restart`: the
+tabs' hint first, then the lobbies' session list, whose scans can take
+seconds; a failure of either is logged and stops neither the other nor the
+restart), and the ticker tells the tabs each pass, which is what ends a
+hint called off. It was a key of the status snapshot at first (`restart`),
+and a review (Opus `xhigh`, of `851f4ed..a38abe3`) found what that cost: a
+slow tab's queue keeps one `status_update`, the newest (§5), and the
+bridge and the hub send them in many shapes without the key, so the
+snapshot that carried the hint could be replaced by one that did not, and
+the ticker, its signature matched, sent nothing more for up to 30 s; the
+page then dropped the hint on every `attached`, for a hub of before, which
+a session switched in place could run after the next session's snapshot
+had been moved ahead of it (§5's in-place coalescing); and each push built
+and encoded every session's snapshot, tabs or none.
 - Under way: "Restarting the server… a turn started now may be cut off
   when the new one takes over." (`_RESTART_HINT_STARTING`), until the tab
   reloads onto the new server or the restart is called off.
 - Called off: its message, why, for `_RESTART_HINT_SECS` (60 s) by the
-  event loop's clock (`since`; the ticker's next snapshot drops it), or
-  until a lobby dismisses the notice (pushed) or a new restart replaces it:
+  event loop's clock (`since`; the ticker's next pass drops it), or until a
+  lobby dismisses the notice (pushed) or a new restart replaces it:
   briefly, as the lobbies' band says it all until dismissed. A restart
   refused that gives back the notice of before gives the tabs back its
   hint, if its minute is not up.
+- Called off, and this hub could not accept on its port again (`_accept_again`'s
+  trouble): the notice is `lasting`, and its hint stays until a lobby
+  dismisses it, the hub being no better a minute later; its message says
+  what to do first ("stop it (Shut down server) and start it again"), then
+  why, so the hint, cut short, still says it.
 - The new server's "Restarted" is none: the old hub's tabs reloaded onto
   it have nothing to be warned of.
 
-The page (`status.js`, `restart`) shows it on a line of its own above the
-status bar (`#restart-hint`; the status bar scrolls sideways on a phone and
-would hide it), in the band's colours, with a tooltip saying the whole
-notice is in ☰ Sessions when one is called off; it reads `restart` only from
-a `status_update` that has the key (`app.js`), and drops the hint on every
-`attached` (the snapshot after it brings it back), so **a hub of before**,
-which never sends the key, shows none -- nor leaves one standing when it
-takes over without a reload. A hint it cannot read is none. Pinned by
-`tests/test_restart_hint.py` and `tests/session_restart_hint.test.js`;
-mutation targets `restart-hint`, `restart-hint-status` and
-`restart-hint-app`.
+The page (`status.js`, `restart`; `app.js`, `restart_hint`) shows it on a
+line of its own above the status bar (`#restart-hint`; the status bar
+scrolls sideways on a phone and would hide it), in the band's colours, and,
+called off, says in words that the whole notice is in ☰ Sessions (a phone
+shows no tooltip). The hint is the hub's, the same for every session: a
+session switched in place keeps it. It goes with the socket it came on --
+`_connect` drops it, as it drops what the hub hears, so **a hub of before**,
+which never sends one, shows none, nor leaves one standing when it takes
+over without a reload -- and with a hub gone (`_stopReconnecting`: shut
+down, refusing the page, given up on), after which, as for `status_update`,
+nothing more of it is heard until `/connect`. An old page ignores the type
+(chat.js warns of it in the console). A hint it cannot read is none. Pinned
+by `tests/test_restart_hint.py` and `tests/session_restart_hint.test.js`;
+mutation targets `restart-hint`, `restart-hint-channel`,
+`restart-hint-status` and `restart-hint-app`.
 
 *A hub shut down meanwhile.* A replacement reads any end of its old hub
 before go as a crash and takes the port, so that a hub that dies
