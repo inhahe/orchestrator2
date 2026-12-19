@@ -25,6 +25,13 @@ or dismissed:
   -- went past every caller's `except OSError`. Sized with `surrogatepass`
   now, one unit, as ctypes hands it on. `tests/test_file_replace.py`;
   mutation target `file-replace`.
+- **A temporary file's name is 13 characters longer than its file's, not
+  14** (`.`, 8 hex digits, `.tmp`), as `temp_beside`, design.md, this
+  file, b506de3's message and its test said; the test, bounding it at 14,
+  would have passed one more. It asks for 13 exactly now. And it drew 1000
+  names of 32 random bits and asserted them all distinct, which fails with
+  nothing wrong once in about 8,600 runs -- a catch, to a mutation sweep:
+  100 now, once in about 870,000. Mutation target `file-replace`.
 
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 
@@ -64,7 +71,7 @@ experiment) before it was fixed or dismissed:
   fixed `.tmp` had made them 4: for a directory of 135 to 165 characters,
   without long paths turned on, the record fit the 260 characters of a path
   and its temporary file did not, and every write failed, only logged.
-  Now 8 random hex digits, 14 characters more; the sign-in key and local
+  Now 8 random hex digits, 13 characters more; the sign-in key and local
   token, which named theirs by pid and 8 hex digits, use `temp_beside` too.
 - **A lane made every write asked of it, though only the last counts**
   (Fable). A file refused for a second a rename -- a scanner on each write

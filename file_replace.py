@@ -143,7 +143,7 @@ def temp_beside(path: Path) -> Path:
     two threads -- must not write into one temporary file, or one renames the
     other's into place half-written, and the other's rename finds nothing:
     32 random bits tell apart writes of one file that overlap, which last
-    milliseconds.  No more, as the name is the file's and 14 characters
+    milliseconds.  No more, as the name is the file's and 13 characters
     more, and a record named for a deep working directory must still fit
     the 255 characters Windows allows a name and, without long paths turned
     on, the 260 it allows a path."""

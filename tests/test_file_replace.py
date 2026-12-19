@@ -388,19 +388,22 @@ def test_a_write_given_up_on_leaves_nothing_beside_the_file(tmp_path, monkeypatc
 
 
 def test_a_temporary_files_name_is_its_files_and_little_more(tmp_path):
-    """Each write's own, and 14 characters longer than the file's.  A
+    """Each write's own, and 13 characters longer than the file's.  A
     uuid4's 32 hex digits made it 37 where the fixed ``.tmp`` had made it
     4: a queue, background-task or schedule record is named for its
     session's whole working directory, and for one of 135 to 165 characters
     the record still fit the 260 characters of a path while its temporary
     file did not -- every write failed, and was only logged (Fable and Opus
-    reviews of ``e2e3bbc..5c68577``)."""
+    reviews of ``e2e3bbc..5c68577``).  A hundred names, of 32 random bits:
+    two alike once in about 870,000 runs.  A thousand would be once in
+    about 8,600 -- a failure with nothing wrong, which a mutation sweep
+    counts as a catch (Opus review of ``5c68577..d27429f``)."""
     path = tmp_path / ("q" * 200 + ".json")
-    names = {file_replace.temp_beside(path).name for _ in range(1000)}
-    assert len(names) == 1000
+    names = {file_replace.temp_beside(path).name for _ in range(100)}
+    assert len(names) == 100
     for name in names:
         assert name.startswith(path.name + ".") and name.endswith(".tmp"), name
-        assert len(name) <= len(path.name) + 14, name
+        assert len(name) == len(path.name) + 13, name
 
 
 @WINDOWS_ONLY
