@@ -2213,8 +2213,9 @@ def _hand_over(tmp_path, how):
     try:
         port = json.loads(hub.stdout.readline())["port"]
         answer = []
-        reader = threading.Thread(
-            target=lambda: answer.append(json.loads(hub.stdout.readline())), daemon=True)
+        reader = threading.Thread(              # nothing, from a hub that died first
+            target=lambda: (line := hub.stdout.readline()) and answer.append(json.loads(line)),
+            daemon=True)
         reader.start()
         before, after, deadline = [], [], time.monotonic() + 120
         with contextlib.ExitStack() as owned:
