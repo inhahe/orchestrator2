@@ -1231,7 +1231,7 @@ def test_a_lane_makes_the_last_of_what_waits_for_all_of_it(tmp_path, monkeypatch
     assert entered.get(timeout=10) == b"1"
     asked += [file_replace._lanes.submit(path, data) for data in (b"2", None, b"3")]
     gate.release()
-    assert entered.get(timeout=10) == b"3"          # the removal between, made for
+    assert entered.get(timeout=10) == b"3"          # 2 made for by the removal, made first
     asked.append(file_replace._lanes.submit(path, b"4"))
     gate.release()
     assert entered.get(timeout=10) == b"4"
@@ -1239,3 +1239,35 @@ def test_a_lane_makes_the_last_of_what_waits_for_all_of_it(tmp_path, monkeypatch
     assert file_replace.drain(10)
     assert made == [b"1", b"3", b"4"] and path.read_bytes() == b"4"
     assert [op.result(timeout=0) for op in asked] == [True] * 5
+
+
+def test_a_removal_a_failed_write_was_to_make_for_is_made(tmp_path, monkeypatch):
+    """A record cleared and saved again before its lane got to them: the
+    lane made the save alone, for both, and when it failed -- a full disk,
+    a temporary name past the 260 characters of a path -- the record was
+    left as it had been before the clear, which the hub read back and acted
+    on again: a wakeup's turn run once more.  Made in turn, the clear leaves
+    no record (Opus review of ``5c68577..d27429f``).  The removal is made
+    first, and answered with what it found; the failure is the write's."""
+    path = tmp_path / "f.json"
+    real, entered, gate = file_replace._rename, threading.Event(), threading.Event()
+
+    def rename(src, dst):
+        data = Path(src).read_bytes()
+        if data == b"2":
+            raise OSError(None, "There is not enough space on the disk", str(src), 112,
+                          str(dst))
+        entered.set()
+        assert gate.wait(10)
+        real(src, dst)
+
+    monkeypatch.setattr(file_replace, "_rename", rename)
+    file_replace._lanes.submit(path, b"1")
+    assert entered.wait(10)                 # the lane busy: the next two wait together
+    removed = file_replace._lanes.submit(path, None)
+    written = file_replace._lanes.submit(path, b"2")
+    gate.set()
+    assert file_replace.drain(10)
+    assert not path.exists() and file_replace.read_json(path) is None
+    assert removed.result(timeout=0) is True
+    assert isinstance(written.exception(timeout=0), OSError)

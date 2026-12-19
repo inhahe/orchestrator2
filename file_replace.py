@@ -32,8 +32,8 @@ shape how:
   through its **lane** (``write_whole``, ``remove``): off the loop, one
   thing at a time in the order asked, so a removal is never overtaken by an
   earlier write nor overtakes a later one -- the last of those waiting made
-  for them all, each being the file's whole or its removal; each waited
-  out; and what is asked and not yet done is what this hub's reads find
+  for them all, each being the file's whole or its removal, the last
+  removal among them first; each waited out; and what is asked and not yet done is what this hub's reads find
   (``open_retrying``).
   A removal refused for good empties the file in place instead, which every
   reader of these files takes for none.  The lanes run on threads that end
@@ -399,8 +399,9 @@ def _emptied(path: Path) -> bool:
 class _Lanes:
     """For each file, the writes and removals asked of it and not yet made,
     in order, made by a thread of that lane's own while there are any -- the
-    last of those waiting, for them all; and the files whose removal failed
-    for good, which this hub takes for removed all the same.
+    last of those waiting, for them all, the last removal among them first;
+    and the files whose removal failed for good, which this hub takes for
+    removed all the same.
 
     The ops being made for stay in their lane until made, so what the lane
     will leave -- its last op -- is known throughout (``staged``).  The
@@ -459,10 +460,18 @@ class _Lanes:
             # is made for them all, and they end with it.  A file refused
             # for a second a rename -- a virus scanner on each write -- is
             # then a second behind at most, not a second per write asked
-            # meanwhile, which a hub exiting (drain) may not have.
+            # meanwhile, which a hub exiting (drain) may not have.  The last
+            # removal waiting, though, is made first, for the ops up to it:
+            # were the write after it to fail, the file would be left as it
+            # was before the removal -- a record cleared, read back and
+            # acted on again -- where making each in turn leaves none.  And
+            # a removal is answered with what it found, not what that write
+            # did.
             with self._lock:
                 lane = self._lanes[key]
-                op, ops = lane[-1], len(lane)
+                removals = [i for i, each in enumerate(lane) if each.data is None]
+                ops = removals[-1] + 1 if removals else len(lane)
+                op = lane[ops - 1]
             try:
                 result, unremoved = _make(op), False
                 error = None
@@ -567,8 +576,8 @@ def remove(path: str | os.PathLike) -> bool | None:
     one: in order with its writes, a refusal waited out, and -- refused for
     good -- the file emptied in place instead, which its readers take for
     none.  Off an event loop, whether there was one, once it is done
-    (raising OSError if it could neither be removed nor emptied) -- what a
-    write or removal asked after it, and made for it, found; None on one,
+    (raising OSError if it could neither be removed nor emptied) -- or what
+    a removal asked after it, and made for it, found; None on one,
     or on a lane's own thread.  This hub's reads of *path* find none from
     now on, until something else is asked of it."""
     done = _lanes.submit(path, None)

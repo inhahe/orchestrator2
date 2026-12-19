@@ -1,5 +1,24 @@
 # Known issues / tech debt — orchestrator2
 
+## The review fixes, reviewed: a removal a failed write skipped, and more — FIXED (2026-12-18)
+
+Found by an Opus `xhigh` review of `5c68577..d27429f`, the fixes of the
+section below, each finding checked against the code before it was fixed
+or dismissed:
+
+- **A removal a failed write was to make for was never made**
+  (`file_replace._Lanes._make_all`). A lane makes the last of the ops
+  waiting, for them all. A record cleared and saved again before its lane
+  got to them was made as the save alone, and when that failed -- a full
+  disk, a temporary name past the 260 characters of a path -- the record
+  was left as it had been before the clear, with nothing to say this hub
+  had removed it: read back and acted on again, a wakeup's turn run once
+  more. Made in turn, the clear leaves none. And the removal was answered
+  with the write's outcome, so `forget_moved` could say it removed a
+  record that was never there (a second finding). The last removal
+  waiting is made first now, for the ops up to it, and answered with what
+  it found. `tests/test_file_replace.py`; mutation target `file-replace`.
+
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 
 Found by an Opus `max` and a Fable `xhigh` review of `e2e3bbc..5c68577`,

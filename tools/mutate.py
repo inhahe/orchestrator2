@@ -14544,8 +14544,13 @@ FILE_REPLACE_MUTATIONS = [
      '        op = _Op(Path(path), data)\n        key = "every file"\n'),
     ("a lane makes each op waiting in its turn, a second each while its file is "
      "refused, the newest state last",
-     "                op, ops = lane[-1], len(lane)\n",
-     "                op, ops = lane[0], 1\n"),
+     "                ops = removals[-1] + 1 if removals else len(lane)\n"
+     "                op = lane[ops - 1]\n",
+     "                ops = 1\n                op = lane[0]\n"),
+    ("a removal waiting is made for by the write after it, the file left as it was "
+     "before the removal should that write fail, the removal answered with its outcome",
+     "                ops = removals[-1] + 1 if removals else len(lane)\n",
+     "                ops = len(lane)\n"),
     ("the ops a lane's last made for are never answered, their callers waiting for good",
      "                made = [lane.popleft() for _ in range(ops)]\n",
      "                made = [lane.popleft() for _ in range(ops)][-1:]\n"),
