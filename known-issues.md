@@ -1,5 +1,107 @@
 # Known issues / tech debt — orchestrator2
 
+## The port tests' fix, reviewed: a control that could not miss, a probe blind while the test connected, a replacement killed by a bare pid — FIXED (2026-12-19)
+
+Found by an Opus `xhigh` review of `0223efa..461ae04`, the fix below;
+each finding checked against the code before it was fixed or dismissed.
+All in `tests/test_restart_handover.py`.
+
+- **The bind-again control could not fail for a probe that misses a brief
+  gap.** Its replacement bound again only once the probe had found the
+  port free, so the gap lasted until it was seen. Now it binds again once
+  the old hub has let the port go, as a replacement of before did, and
+  then lets the port go itself, 50 ms at a time on its own clock, holding
+  it between for a random 10 to 50 ms (a steady one let a probe keep step
+  with the gaps, missing each), until the test has seen it free (the file
+  `seen`; 30 s bounds only a failure). Only how many gaps there are waits
+  for the probe, never how long one lasts. With a probe that sees no gap
+  shorter than 0.3 s, the control now fails, where the reviewed one
+  passed. Unstarved, the probe catches the old hub's own exit-and-rebind
+  (at most 0.2 s, `_bind_port`'s retry) and the replacement never lets
+  go; with the test's thread starved, in a scratch run of 12 it took 12
+  to 38 of the replacement's gaps (110 once, the test's main thread held
+  up in an import meanwhile).
+- **The probe shared a thread with the test's connects**, and was blind
+  through each: in `_restart`, a connect while nobody listens takes its
+  whole 2 s on Windows; in `_hand_over`, `_who_answers` waits up to 5 s for
+  an answer while nobody accepts, the hand-over's own critical moment.
+  Both probe from a thread of their own now (`_probing`), as
+  `tests/test_detach_identity.py` did.
+- **The failure messages reached two assertions of four**, and were built
+  on every run, a system-wide `net_connections` scan among it. `_restart`
+  and `_hand_over` are context managers now, yielding with the
+  replacement still there, and every assertion of the five tests asks
+  `got.why()`, which runs only on a failure.
+- **The cleanup could leak both processes**: `old.wait(10)` timing out
+  skipped the replacement's kill, and nothing killed the old hub; and the
+  watch was set up outside the `try`. Both helpers kill the replacement
+  first now, then the old hub if it has not left within 10 s (`_end`),
+  everything after the spawn inside the `try`.
+- **The replacement was killed by a bare pid**, which on POSIX may by then
+  be another process's. `_owning` kills it by the handle it holds on
+  Windows, and elsewhere by the `psutil.Process` made while it ran, which
+  refuses a pid reused; it no longer makes a `psutil.Process` on Windows
+  that it never used, and on POSIX it takes a zombie for ended, where
+  `is_running()` called it running. `_hand_over` killed its replacement by
+  a pid read once the test had ended, after the old hub had stopped it, in
+  two of its three tests: it is held from the moment it writes its pid.
+- **The replacement's output could be lost or misread**: block-buffered,
+  and in the code page's encoding, read as UTF-8. The made-up hubs run
+  with `PYTHONUNBUFFERED=1` and `PYTHONIOENCODING=utf-8`, which their
+  replacements inherit (`_child_env`).
+- **`_hand_over`'s replacement printed to nowhere** (`CREATE_NO_WINDOW`
+  and no standard handles), as `_restart`'s did before the fix below: its
+  output goes to a file too, which the messages of its three tests
+  report.
+- **`_on_port` repeated `server._port_holder`**: the message uses
+  `_port_holder`, which names what listens on the port; why a bind failed
+  the replacement's own output says.
+- **`looked.touch()` ran on every turn of the loop**: gone with
+  `_restart`'s `looked`; `seen` is touched once.
+
+Found meanwhile: **`test_a_replacement_that_never_proves_itself_leaves_the_old_hub_serving`
+could not see a replacement left running.** It looked for the
+replacement's pid after `_hand_over`'s cleanup had killed whatever had
+that pid. With the old hub made to leave its replacement running, the
+test failed only by chance: `NoSuchProcess`, from the process the cleanup
+was killing. It asks `got.fate()` now, before the cleanup.
+
+And two the probe's own thread brought, with the test's thread starved
+(a spinning thread, switch interval 0.2 s):
+
+- `test_a_replacement_that_cannot_start_leaves_the_old_hub_as_it_was`
+  failed 2 runs of 5, having seen nobody answer while the old hub served
+  on: the made-up old hub served for 3 s after a restart called off, and
+  the test, sharing the GIL with one thread more, looked only once, as the
+  hub left (the reviewed tests passed 10 of 10 so). The made-up hub serves
+  on now until the test has seen it answer since (the file `looked`; 30 s
+  bounds only a failure).
+- `test_a_replacement_that_never_proves_itself_leaves_the_old_hub_serving`
+  then failed 1 run of 15 on a free port: the old hub's own exit, which
+  had let the port go and was still not over 0.25 s on (its event loop
+  shutting down), where the quarter-second was all that told an exit from
+  a gap. A probe every 5 ms finds that moment where one every few seconds
+  seldom did. A free port counts now only if the test had not yet let
+  the old hub go when the probe found it (`looked`, read after the probe),
+  and the quarter-second stays for an old hub that leaves of itself.
+
+Runs at idle priority through `tools/lowprio.py`, after the fixes: of
+each port test, 30 of 30 unstarved, 20 of 20 pinned to one core beside
+six idle spinners and 12 of 12 beside twelve, 10 of 10 with the test's
+thread starved, 10 of 10 with both; of each hand-over test, 10 of 10
+unstarved, 4 of 4 beside twelve spinners, 8 of 8 starved, 5 of 5 with
+both. Each test fails when what it guards is broken: a blind probe, or
+one that sees no gap under 0.3 s, fails the control, the replacement
+having let the port go some 370 times in its 30 s; an old hub that hands
+no sockets over fails the never-free test, with the replacement's own
+warning in the message; and an old hub that leaves its replacement
+running fails the never-proves test on `got.fate()`.
+
+Not acted on: the review held that FIXED entries do not belong in this
+file. That is the user's decision for the whole file: `design.md` calls it
+"unsolved bugs, tech debt, and a log of notable fixes", and code, tests
+and `design.md` name eight FIXED entries by their titles.
+
 ## `test_without_the_hand_over_the_port_is_free_for_a_moment` failed once in a full suite run — FIXED (2026-12-19)
 
 `tests/test_restart_handover.py`. Seen once, in a full `pytest tests/` run
@@ -41,7 +143,8 @@ slowly either runs, and the test still fails where the port is never
 free. The replacement's output goes to a file, and both port tests'
 messages say what answered, what the replacement said, whether it still
 runs or how it exited (a handle held to it, on Windows), what holds the
-port, and what the replacement printed.
+port, and what the replacement printed. (The review above replaced the
+handshake: it let the probe set how long the gap lasted.)
 
 Runs at idle priority through `tools/lowprio.py`, after the fix: 30 of 30
 of each port test unstarved; 20 of 20 of each with the test pinned to one

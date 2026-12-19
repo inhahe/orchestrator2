@@ -7758,10 +7758,14 @@ bound the port again and, held, took a port the system picked, which
 nobody knew; before that day the port was free between the two --
 known-issues.md.) Tests: `tests/test_restart_handover.py` (two real
 processes running the hand-over's own code: a restart that works, a
-probe binding the port throughout -- a free port counted only while the
-old hub is still there a quarter-second later, as its own exit at the end
-of a called-off restart is no gap; one whose replacement never serves,
-one that cannot start; and
+probe binding the port throughout, from a thread of its own so that no
+connect of the test's blinds it -- a free port counted only before the
+test lets the old hub of a called-off restart go, and while it is still
+there a quarter-second later, as its own exit is no gap; one whose
+replacement never serves,
+one that cannot start; a hub of before's hand-over, and the control that
+shows the probe sees a gap it does not time, a replacement letting the
+port go 50 ms at a time on its own clock; and
 the protocol's steps and their order with the replacement made up: a hub
 changed meanwhile, shut down meanwhile by each of the three, an
 unforeseen failure, the queue restored once the old hub has gone, the
