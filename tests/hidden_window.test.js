@@ -129,15 +129,42 @@ function makePage({ hidden = false } = {}) {
     return { top, bottom: top + ROW_H, height: ROW_H };
   };
 
-  // jsdom has no ResizeObserver.  What watches the list's box is kept, and
-  // resize() calls it back, as a browser does when the box changes size.
+  // jsdom has no ResizeObserver.  What watches the list is kept, with the box
+  // it watches; resize() calls every one back, as a browser does when the
+  // list's box changes size.  A change of the list's padding changes its
+  // content box -- the default -- and not its border box, the list being
+  // sized by its flex parent and every box border-box: in a frame, the ones
+  // watching the content box are called back (Chromium does: checked
+  // 2026-12-19).  boxCalls counts the calls.
   const boxWatchers = [];
+  let boxCalls = 0;
+  const callBack = (w) => { boxCalls++; w.callback([{ target: el }], w); };
   win.ResizeObserver = class {
     constructor(callback) { this.callback = callback; }
-    observe(target) { if (target === el) boxWatchers.push(this); }
+    observe(target, options) {
+      if (target !== el) return;
+      this.box = (options && options.box) || 'content-box';
+      boxWatchers.push(this);
+    }
     unobserve() {}
     disconnect() {}
   };
+  let padding = null;
+  for (let o = Object.getPrototypeOf(el.style); o && !padding; o = Object.getPrototypeOf(o)) {
+    padding = Object.getOwnPropertyDescriptor(o, 'paddingBottom');
+  }
+  Object.defineProperty(el.style, 'paddingBottom', {
+    configurable: true,
+    get() { return padding.get.call(this); },
+    set(v) {
+      const was = padding.get.call(this);
+      padding.set.call(this, v);
+      if (padding.get.call(this) === was) return;
+      win.requestAnimationFrame(() => {
+        for (const w of boxWatchers) if (w.box === 'content-box') callBack(w);
+      });
+    },
+  });
 
   // A message shape chat.js does not recognise is dropped with a warning, and
   // a dropped message appends nothing -- which would let every cap assertion
@@ -160,7 +187,8 @@ function makePage({ hidden = false } = {}) {
     get children() { return el.children.length; },
     get layoutReads() { return layoutReads; },
     get scrollWrites() { return scrollWrites; },
-    resetCounters() { layoutReads = 0; scrollWrites = 0; },
+    get boxCalls() { return boxCalls; },
+    resetCounters() { layoutReads = 0; scrollWrites = 0; boxCalls = 0; },
     /** Discard every pending frame, as a browser may for a hidden page. */
     dropFrames() { frames.length = 0; },
     /** Deliver every pending frame (only possible while visible). */
@@ -179,7 +207,7 @@ function makePage({ hidden = false } = {}) {
     pendingTimers() { return timers.filter(Boolean).length; },
     /** The list's box changed size, nothing in it having changed. */
     resize() {
-      for (const w of boxWatchers) w.callback([{ target: el }], w);
+      for (const w of boxWatchers) callBack(w);
     },
     timerDelays() { return timers.filter(Boolean).map(t => t.ms); },
     setHidden(v) {
@@ -475,6 +503,23 @@ test('a box that changes size leaves a reader where they are', () => {
   p.resize();
   p.flushFrames();
   assert(p.scrollWrites === 0, `a reader was scrolled ${p.scrollWrites} times by a resize`);
+});
+
+// The gap held open below a collapse is the list's padding, which the gap
+// code writes as each message comes: that is no resize of the box the list
+// is shown in, and calling the scroll back for it would lay out the whole
+// list again for nothing, once a write, for as long as the gap is open.
+test('the gap\'s own padding is no resize', () => {
+  const p = makePage({ hidden: false });
+  p.openGap();
+  p.flushFrames();
+  assert(p.gapOpen, 'the harness opened no gap');
+  p.resetCounters();
+  p.send(1);
+  p.flushFrames();
+  assert(p.gapOpen, 'the gap closed: no padding was written while it was open');
+  assert(p.boxCalls === 0, `the gap's padding called the resize back ${p.boxCalls} times`);
+  assert(p.scrollWrites === 1, `${p.scrollWrites} scroll writes for one message, not 1`);
 });
 
 test('a user message from elsewhere does not drag a reader back down', () => {

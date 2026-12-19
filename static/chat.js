@@ -561,13 +561,14 @@ const Chat = (() => {
 
     // The list's box changes size with what is around it -- a prompt grown to
     // several lines, the line above the status bar saying a restart is under
-    // way, the window, a side panel, a phone's keyboard -- and a scroll
-    // position kept as it was leaves the newest lines below the fold.  So a
-    // resize scrolls as a message does: a tab following the bottom stays
-    // there, one reading stays where it is.  The box, not its content: a
-    // message adds no call.
+    // way, the window, a side panel -- and a scroll position kept as it was
+    // leaves the newest lines below the fold.  So a resize scrolls as a
+    // message does: a tab following the bottom stays there, one reading stays
+    // where it is.  Its border box, which its flex parent sets: a message does
+    // not change it, nor the padding the gap code writes, which changes the
+    // content box inside it -- watched, each write would call this back.
     if (typeof ResizeObserver === 'function') {
-      new ResizeObserver(() => _scrollToBottom()).observe(elMessages);
+      new ResizeObserver(() => _scrollToBottom()).observe(elMessages, { box: 'border-box' });
     }
 
     // Stop following the moment the user reaches for older text -- not when the

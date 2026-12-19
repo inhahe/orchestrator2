@@ -1,5 +1,31 @@
 # Known issues / tech debt — orchestrator2
 
+## The restart hint's redesign, reviewed: a resize watch on the wrong box, and a keyboard it never saw — FIXED (2026-12-19)
+
+Found by an Opus `xhigh` review of `a38abe3..2e70d61`, which made the
+restart's hint a message of its own and kept the chat at its bottom when
+its box changes size; each finding checked against the code, and the
+browser's part in headless Chromium against a fake socket, before it was
+fixed or dismissed.
+
+- **The chat's resize watch was called by the collapse gap's own padding**
+  (`chat.js` `init`). A `ResizeObserver` watches the content box unless
+  told otherwise, and under the global `box-sizing: border-box` the
+  padding the gap code writes changes that box: in Chromium, six padding
+  writes made six calls and six more frames, each laying out the whole
+  list to find the gap already right. It watches the border box now, which
+  the list's flex parent sets and which the hint's line and the window
+  still resize. `tests/hidden_window.test.js` (its fake observer now calls
+  a content-box watcher on a padding change, as Chromium does; proved to
+  fail with the fix reverted); mutation target `chat-resize`.
+- **A phone's keyboard was said to be handled**, in the comment,
+  design.md and the section below. The viewport meta has no
+  `interactive-widget=resizes-content`, without which Chrome on Android
+  and Safari on iOS shrink only the visual viewport, by their
+  documentation, so the list's box does not change. Headless Chromium has
+  no keyboard to check it with, so the claim is gone rather than made true;
+  design.md §7 says so.
+
 ## The session tabs' restart hint, reviewed: lost to the next status_update, dropped by an attach, left on a hub gone — FIXED (2026-12-19)
 
 Found by an Opus `xhigh` review of `851f4ed..a38abe3`, which put the
@@ -56,10 +82,11 @@ to every tab when it changes; design.md §9, *And every session tab*.
   made, is gone, and the hint's state is set through status.js's `_set`.
 - **Nothing re-pinned the chat when the hint changed the input bar's
   height** -- nor at any other change of `#messages`' size: a prompt grown
-  to several lines, the window, a side panel, a phone's keyboard. The
-  newest lines went below the fold until the next message. A resize
-  scrolls as a message does now (a `ResizeObserver`), in a commit of its
-  own. `tests/hidden_window.test.js`; mutation target `chat-resize`.
+  to several lines, the window, a side panel. The newest lines went below
+  the fold until the next message. A resize scrolls as a message does now
+  (a `ResizeObserver`), in a commit of its own. (It also claimed a phone's
+  keyboard, wrongly: see the section above.) `tests/hidden_window.test.js`;
+  mutation target `chat-resize`.
 - **Five copies of the status snapshot's dict in server.py**, pre-dating
   the batch, call `_status_snapshot` now, in a commit of their own. That
   they would have carried the hint no longer matters.

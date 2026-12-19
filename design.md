@@ -4866,12 +4866,23 @@ between: the drip, and the view pinned to the bottom throughout. Now:
   a `ResizeObserver` on `#messages` calling `_scrollToBottom`). The box
   changes size with what is around it -- a prompt grown to several lines,
   the line above the status bar saying a restart is under way (§9), the
-  window, a side panel, a phone's keyboard -- and the scroll position kept
-  as it was left the newest lines below the fold until the next message
-  (Opus review of `851f4ed..a38abe3`, for the restart's line). A follower
-  stays at the bottom, a reader where they are; it watches the box, not
-  its content, so a message adds no call. `tests/hidden_window.test.js`;
-  mutation target `chat-resize`.
+  window, a side panel -- and the scroll position kept as it was left the
+  newest lines below the fold until the next message (Opus review of
+  `851f4ed..a38abe3`, for the restart's line). A follower stays at the
+  bottom, a reader where they are. It watches the **border box**
+  (`box: 'border-box'`), which the list's flex parent sets, so neither a
+  message nor the padding the collapse gaps write calls it: the content
+  box, the default, is what that padding changes under the global
+  `box-sizing: border-box`, and watched, each gap write called the scroll
+  back, one more frame and whole-list layout a write (checked in headless
+  Chromium against a fake socket, 2026-12-19: six padding writes, six
+  calls and six frames; none on the border box, which the hint's line and
+  the window still resize; Opus review of `a38abe3..2e70d61`). **A phone's
+  keyboard is not among the resizes:** the viewport meta has no
+  `interactive-widget=resizes-content`, and without it Chrome on Android
+  (from 108) and Safari on iOS shrink only the visual viewport, leaving the
+  list's box as it was, by their documentation -- not checked on a phone.
+  `tests/hidden_window.test.js`; mutation target `chat-resize`.
 - **Only a prompt typed in this tab forces the view down.** `app.js` marks its
   echo `local`; every other `user_message` — a queued prompt starting, a
   loop wakeup, a peer's message, another tab's prompt, any of them from a

@@ -15762,15 +15762,18 @@ RESTART_HINT_APP_MUTATIONS = [
 ]
 
 # The chat follows its bottom when its box changes size: the restart's hint
-# above the status bar, a prompt grown, the window.
-# tests/hidden_window.test.js.
+# above the status bar, a prompt grown, the window; not when the gap's
+# padding changes the content box inside it.  tests/hidden_window.test.js.
 CHAT_RESIZE_MUTATIONS = [
     ("a box that changes size is not followed, the newest lines left below the fold",
-     "      new ResizeObserver(() => _scrollToBottom()).observe(elMessages);\n",
+     "      new ResizeObserver(() => _scrollToBottom()).observe(elMessages, { box: 'border-box' });\n",
      ""),
     ("a resize pulls a reader down to the bottom",
-     "      new ResizeObserver(() => _scrollToBottom()).observe(elMessages);\n",
-     "      new ResizeObserver(() => _followToBottom()).observe(elMessages);\n"),
+     "      new ResizeObserver(() => _scrollToBottom()).observe(elMessages, { box: 'border-box' });\n",
+     "      new ResizeObserver(() => _followToBottom()).observe(elMessages, { box: 'border-box' });\n"),
+    ("the content box is watched, the gap's every padding write called back",
+     "      new ResizeObserver(() => _scrollToBottom()).observe(elMessages, { box: 'border-box' });\n",
+     "      new ResizeObserver(() => _scrollToBottom()).observe(elMessages);\n"),
 ]
 
 HOSTNAMES_APP_MUTATIONS = [
