@@ -5,7 +5,7 @@
  */
 
 const Commands = (() => {
-  let elInput, elSendBtn, elInterruptBtn, elHint, elInputWrap;
+  let elInput, elSendBtn, elInterruptBtn, elInputWrap;
   let commandList = [];
   let acDropdown = null;
   let acIndex = -1;
@@ -41,7 +41,6 @@ const Commands = (() => {
     elInput        = document.getElementById('input-box');
     elSendBtn      = document.getElementById('send-btn');
     elInterruptBtn = document.getElementById('interrupt-btn');
-    elHint         = document.getElementById('input-hint');
     elInputWrap    = document.getElementById('input-wrap');
 
     // Create autocomplete dropdown.

@@ -1526,12 +1526,6 @@ html, body {
 }
 #interrupt-btn:hover { background: var(--red); }
 
-#input-hint {
-  font-size: 11px;
-  color: var(--text-muted);
-  padding: 4px 0 0;
-}
-
 .hidden { display: none !important; }
 
 /* ===================================================================
