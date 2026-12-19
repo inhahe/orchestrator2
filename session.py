@@ -1234,8 +1234,14 @@ def _apply_rename_pin(key: str, custom: str | None) -> str | None:
         # the pin there is the one judged.  One made since, by another hub or
         # by this one's own rename, is judged in its turn, never dropped
         # unseen.  A file that cannot be read keeps it, to be dropped the
-        # same way when it is next found.
-        with _rename_pin_lock:
+        # same way when it is next found.  The lock is not waited for on
+        # the event loop: a rename holds it from its append to its pin, off
+        # the loop, waiting out a refused pin file for a second or two --
+        # the title the file has now is shown, and the pin judged at the
+        # next lookup.
+        if not _rename_pin_lock.acquire(blocking=not on_event_loop()):
+            return custom
+        try:
             kept = _read_rename_pins()
             if kept is None:
                 pins.pop(key, None)
@@ -1245,6 +1251,8 @@ def _apply_rename_pin(key: str, custom: str | None) -> str | None:
                 kept.pop(key)
                 _save_rename_pins(kept)
                 return custom
+        finally:
+            _rename_pin_lock.release()
         pins = kept
 
 

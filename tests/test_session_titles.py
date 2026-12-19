@@ -556,6 +556,47 @@ def test_a_title_looked_up_during_a_rename_does_not_drop_the_pin_it_replaces(
     assert kept["title"] == "A2" and set(kept["stale"]) == {"A0", "A1"}, kept
 
 
+def test_a_title_looked_up_on_the_event_loop_does_not_wait_for_a_rename(
+        tmp_path: Path, monkeypatch) -> None:
+    """A rename holds the pin lock from its append to its pin, off the
+    loop, and waits out a refused pin file there -- its read, then its
+    lane's write -- for a second or two.  A title looked up on the event
+    loop meanwhile found the new title against the old pin and waited for
+    that lock, every tab frozen (Opus review of ``5c68577..d27429f``).  On
+    the loop it does not wait: the file's title is shown, and the pin left
+    to be judged at the next lookup."""
+    import threading
+    cfg = _acct(tmp_path, monkeypatch)
+    sid = "17171717-1717-1717-1717-171717171717"
+    jsonl = _write_session(cfg, "slug", sid, [{"type": "custom-title", "customTitle": "A0"}])
+    session_mod.write_session_title(sid, "A1", str(cfg))
+    held, looked = threading.Event(), threading.Event()
+
+    def renaming():                     # appended A2, not yet pinned: the lock held
+        with session_mod._rename_pin_lock:
+            _cli_restamp(jsonl, "A2")
+            held.set()
+            looked.wait(5)
+
+    rename = threading.Thread(target=renaming)
+    rename.start()
+    assert held.wait(10)
+
+    async def on_the_loop():
+        return session_mod.title_from_jsonl(jsonl)
+
+    import file_replace
+    try:
+        assert asyncio.run(on_the_loop()) == "A2"
+        # Not dropped: had it waited -- for the hold's five seconds here --
+        # it would have judged A1's pin and dropped it.
+        assert file_replace.drain(10)
+        assert _pins_on_disk(tmp_path)[str(jsonl)]["title"] == "A1"
+    finally:
+        looked.set()
+        rename.join(10)
+
+
 def test_a_pin_table_refused_for_good_is_not_waited_on_for_every_title(
         tmp_path: Path, monkeypatch) -> None:
     """Off the event loop each read waits a refusal out for a second, and

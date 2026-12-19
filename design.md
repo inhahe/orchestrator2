@@ -6570,7 +6570,10 @@ rename in both hubs); the table read then becomes this hub's. And a rename
 holds the pin lock (`_rename_pin_lock`, reentrant) from its record's append
 to its pin, so a title looked up between the two, finding the new title
 against the old pin, waits for the new pin rather than drop the old one with
-the titles it held stale. And
+the titles it held stale -- off the event loop. On it, the lookup does not
+wait (the rename, off the loop, may be waiting out a refused pin file for a
+second or two): it shows the title the file has and leaves the pin to the
+next lookup (waited for until the Opus review of `5c68577..d27429f`). And
 a file that is there but cannot be read -- Windows refusing it for a moment on
 the event loop, where `open_retrying` waits nothing out, or missing there
 while another hub's rename over it is under way (`file_replace.BeingReplaced`,

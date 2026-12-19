@@ -71,6 +71,14 @@ or dismissed:
   -- hundreds of MB, for a busy session, the scan the index exists to
   spare. A flush writes only the entries this hub has scanned since its
   last now. `tests/test_session_titles.py`; mutation target `indexes`.
+- **A title looked up on the event loop could wait on a rename**
+  (`session._apply_rename_pin`). A rename holds the pin lock from its
+  append to its pin (e129bef), off the loop, and there waits out a refused
+  pin file -- its read, then its lane's write -- for a second or two; a
+  lookup on the loop that found the new title against the old pin waited
+  for that lock, every tab frozen. On the loop it no longer waits: it shows
+  the file's title and leaves the pin to the next lookup.
+  `tests/test_session_titles.py`; mutation target `pins`.
 
 ## The file-sharing and bind-first batch, reviewed: a rename onto garbage, a join sent twice, and more — FIXED (2026-12-18)
 
