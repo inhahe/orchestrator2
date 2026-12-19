@@ -157,6 +157,10 @@ Targets:
              (The agent-comms package -- identity, registry, messaging, halt,
              its command line and halt tools -- has its own sweep and its own
              mutants: tools/mutate.py there.)
+  starve/    tools/starve.py, tools/stress.py x tests/test_stress_tool.py
+   stress    starving the tests on purpose: starved only while a test's
+             phase runs, spinners idle, pinned and never left behind; the
+             runner's counts, kept output and killed trees
 
 The first two are design.md section 7, "Nothing that must keep working may be
 gated on an animation frame"; the third is section 6d, "A reconnect is not free
@@ -16945,6 +16949,133 @@ LAZYDETAIL_CHAT_MUTATIONS = [
      "      (0 + (t.summary ? t.summary.text.length : 0)\n"),
 ]
 
+# tools/starve.py x tests/test_stress_tool.py: starving the tests on purpose
+# (design.md section 10, "Starving the tests on purpose").  The three marked
+# "outside lowprio.py" survive a sweep run under tools/lowprio.py, where every
+# process is idle already, so a priority neither set nor put back shows.
+STARVE_MUTATIONS = [
+    ("the switch interval is not put back after a phase",
+     "        # The interval first: the join would otherwise wait the long one out.\n"
+     "        sys.setswitchinterval(self._interval_before)\n",
+     ""),
+    ("stop() neither stops the spinning thread nor waits for it",
+     "        self._stop.set()\n"
+     "        # The interval first: the join would otherwise wait the long one out.\n"
+     "        sys.setswitchinterval(self._interval_before)\n"
+     "        self.thread.join()\n",
+     "        sys.setswitchinterval(self._interval_before)\n"),
+    ("the thread waits instead of spinning, and starves nothing",
+     "        while not stop.is_set():\n            pass\n",
+     "        stop.wait()\n"),
+    ("a test's setup is not starved",
+     "def pytest_runtest_setup(item: pytest.Item):\n    return (yield from _starving(item))\n",
+     "def pytest_runtest_setup(item: pytest.Item):\n    return (yield)\n"),
+    ("a test's call is not starved",
+     "def pytest_runtest_call(item: pytest.Item):\n    return (yield from _starving(item))\n",
+     "def pytest_runtest_call(item: pytest.Item):\n    return (yield)\n"),
+    ("a test's teardown is not starved",
+     "def pytest_runtest_teardown(item: pytest.Item):\n    return (yield from _starving(item))\n",
+     "def pytest_runtest_teardown(item: pytest.Item):\n    return (yield)\n"),
+
+    ("a spinner is not pinned of itself",
+     "        psutil.Process(p.pid).cpu_affinity([cpu])\n",
+     "        psutil.Process(p.pid)\n"),
+    ("a spinner is made at normal priority (caught outside lowprio.py)",
+     "        creationflags=subprocess.IDLE_PRIORITY_CLASS | subprocess.DETACHED_PROCESS)\n",
+     "        creationflags=subprocess.DETACHED_PROCESS)\n"),
+    ("a spinner ignores the end of its stdin",
+     "    \"threading.Thread(target=watch, daemon=True).start()\\n\"\n",
+     ""),
+    ("the test process is not pinned beside its spinners",
+     "            me.cpu_affinity([self.cpu])\n",
+     ""),
+    ("the test process is not lowered to idle (caught outside lowprio.py)",
+     "            me.nice(psutil.IDLE_PRIORITY_CLASS)\n",
+     ""),
+    ("the spinners are not put in kill-on-close jobs",
+     "                self.jobs.append(proc_guard.SessionJob.adopt(p.pid))\n",
+     "                self.jobs.append(None)\n"),
+    # Kept in the starver's lists: a spinner its Popen is dropped from ends
+    # of itself, its stdin closed with the dropped pipe.
+    ("the spinners are left running at the session's end",
+     "            if job is not None:\n                job.end()\n            end_spinner(p)\n"
+     "        self.spinners.clear()\n        self.jobs.clear()\n",
+     ""),
+    ("the test process's affinity is not put back",
+     "            me.cpu_affinity(affinity)\n",
+     ""),
+    ("the test process's priority is not put back (caught outside lowprio.py)",
+     "            me.nice(nice)\n",
+     ""),
+
+    ("a test's duration is its last phase's alone",
+     "        rec[\"duration\"] += report.duration\n",
+     "        rec[\"duration\"] = report.duration\n"),
+    ("a skipped test is reported passed",
+     "        elif report.skipped:\n            rec[\"outcome\"] = \"skipped\"\n",
+     ""),
+    ("a failure in setup or teardown is reported failed, not an error",
+     "            rec[\"outcome\"] = \"failed\" if report.when == \"call\" else \"error\"\n",
+     "            rec[\"outcome\"] = \"failed\"\n"),
+    ("a failed call whose teardown fails too is reported an error",
+     "        if rec[\"outcome\"] in (\"failed\", \"error\"):\n            return\n",
+     ""),
+    ("a collection error is not reported",
+     "    def pytest_collectreport(self, report: pytest.CollectReport) -> None:\n"
+     "        if report.failed:\n",
+     "    def pytest_collectreport(self, report: pytest.CollectReport) -> None:\n"
+     "        if False:\n"),
+    ("the report is not flushed as it goes",
+     "        self._file.flush()\n",
+     ""),
+    ("the spinners are not named in the report",
+     "            report.write({\"spinners\": cores.identities, \"cpu\": cores.cpu})\n",
+     "            pass\n"),
+]
+
+# tools/stress.py x tests/test_stress_tool.py: the runner.
+STRESS_MUTATIONS = [
+    ("a run pytest failed passes when no test it names did",
+     "        return self.rc != 0 or self.left > 0 or bool(self.bad_tests())\n",
+     "        return self.left > 0 or bool(self.bad_tests())\n"),
+    ("a failed test fails its run only through pytest's exit status",
+     "        return self.rc != 0 or self.left > 0 or bool(self.bad_tests())\n",
+     "        return self.rc != 0 or self.left > 0\n"),
+    ("a spinner left behind does not fail its run",
+     "        return self.rc != 0 or self.left > 0 or bool(self.bad_tests())\n",
+     "        return self.rc != 0 or bool(self.bad_tests())\n"),
+    ("the report's spinners are not read",
+     "            spinners += [(int(pid), float(created)) for pid, created in rec[\"spinners\"]]\n",
+     "            pass\n"),
+    ("spinners are not looked for after a run",
+     "    run.left = end_spinners(spinners)\n",
+     "    run.left = 0\n"),
+    ("a process that merely got a spinner's pid is killed",
+     "            if abs(p.create_time() - created) < 0.001:\n",
+     "            if True:\n"),
+    ("a timed-out run's descendants are left running",
+     "    for p in procs:\n        try:\n            p.kill()\n",
+     "    for p in []:\n        try:\n            p.kill()\n"),
+    ("the modes do not take turns",
+     "        for n in range(1, opts.runs + 1):\n            for mode in modes:\n",
+     "        for mode in modes:\n            for n in range(1, opts.runs + 1):\n"),
+    ("gil's runs are not given the interval",
+     "        args += [\"--starve-gil\", \"--starve-interval\", str(interval)]\n",
+     "        args += [\"--starve-gil\"]\n"),
+    ("a passing run's output is kept",
+     "                        f.unlink(missing_ok=True)\n",
+     "                        pass\n"),
+    ("a failing run's output is deleted too",
+     "                if not run.failed and not opts.keep_all:\n",
+     "                if not opts.keep_all:\n"),
+    ("every run a test ran in counts as a pass",
+     "                \"passed\": sum(o == \"passed\" for o, _ in ran),\n",
+     "                \"passed\": len(ran),\n"),
+    ("the exit status is 0 whatever failed",
+     "    return 1 if failed or interrupted else 0\n",
+     "    return 0\n"),
+]
+
 TARGETS = {
     "chat": ("static/chat.js", "tests/hidden_window.test.js",
              CHAT_MUTATIONS, "node"),
@@ -17319,6 +17450,10 @@ TARGETS = {
                        CONNBAND_LOBBY_MUTATIONS, "node"),
     "mutate-tool": ("tools/mutate.py", "tests/test_mutate_tool.py",
                     MUTATE_TOOL_MUTATIONS, "pytest"),
+    "starve": ("tools/starve.py", "tests/test_stress_tool.py",
+               STARVE_MUTATIONS, "pytest"),
+    "stress": ("tools/stress.py", "tests/test_stress_tool.py",
+               STRESS_MUTATIONS, "pytest"),
     "offloop": ("commands.py", "tests/test_off_loop_commands.py",
                 OFFLOOP_CMD_MUTATIONS, "pytest"),
     "offloop-server": ("server.py", "tests/test_off_loop_commands.py",

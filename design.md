@@ -137,7 +137,7 @@ Three layers, deliberately separated:
 | `copy_session_tui.py` | The full-screen `textual` wizards (`--resume` / `--copy` picker, standalone copy wizard). The only module that needs `textual` |
 | `static/` | Frontend ES modules — see §7 |
 | `tests/` | Pytest suite (offline; no real SDK) |
-| `tools/` | Diagnostics run by hand, not part of the suite: `measure_tab_cpu.py`, `probe_mutations.py`, `probe_animations.py`, `profile_idle_tab.py` (against a live hub; see §7 "An idle tab must cost nothing"), `probe_lobby_card.py` (renders the lobby's cards standalone and measures the title box — jsdom does no layout; §8), `probe_mobile_sidebar.py` (loads the real page at a phone viewport against a live hub and measures whether the panels are reachable; §8), `mutate.py` (the mutation sweep; §10), `npm_install.py` (installs the JS suites' dependencies where `node_modules`' junction points; §10), `lowprio.py` (runs a heavy job -- the suite, a mutation sweep, a browser measurement, a review -- at idle CPU, very low I/O and very low memory priority, its whole process tree, on a machine busy with other work), `agents.py` (the old path to agent-comms' command line, `python -m agent_comms`; §9a). The Playwright ones need an interpreter with Playwright and its Chromium: `C:\python314` (§10, "The Playwright tools") |
+| `tools/` | Diagnostics run by hand, not part of the suite: `measure_tab_cpu.py`, `probe_mutations.py`, `probe_animations.py`, `profile_idle_tab.py` (against a live hub; see §7 "An idle tab must cost nothing"), `probe_lobby_card.py` (renders the lobby's cards standalone and measures the title box — jsdom does no layout; §8), `probe_mobile_sidebar.py` (loads the real page at a phone viewport against a live hub and measures whether the panels are reachable; §8), `mutate.py` (the mutation sweep; §10), `starve.py` and `stress.py` (starving the tests of CPU on purpose -- a pytest plugin, and a runner that repeats tests under it and counts what fails -- to flush out the tests that pass only when given the CPU on time; §10, "Starving the tests on purpose"), `npm_install.py` (installs the JS suites' dependencies where `node_modules`' junction points; §10), `lowprio.py` (runs a heavy job -- the suite, a mutation sweep, a browser measurement, a review -- at idle CPU, very low I/O and very low memory priority, its whole process tree, on a machine busy with other work), `agents.py` (the old path to agent-comms' command line, `python -m agent_comms`; §9a). The Playwright ones need an interpreter with Playwright and its Chromium: `C:\python314` (§10, "The Playwright tools") |
 
 ---
 
@@ -8887,6 +8887,80 @@ expected `D:` in a path Windows resolves against the *current* drive), and was
 fixed so that it could run from the copy. `tests/test_mutate_tool.py` (31)
 drives the tool against small throwaway projects. Its mutation target,
 `mutate-tool` (33), sweeps the tool itself.
+
+**Starving the tests on purpose.** A test that passes only when it is given
+the CPU on time passes when run alone, and fails now and then in a full run
+at idle priority on a machine busy with other work, where nobody can make it
+fail again. Three were found in a row on 2026-12-19 (known-issues.md: the
+loop watchdog's stall test, and the restart hand-over's port tests twice),
+each by a throwaway plugin that starved the tests on purpose.
+`tools/starve.py` and `tools/stress.py` are those made permanent.
+
+`tools/starve.py` is a pytest plugin that does nothing unless loaded and
+asked (`-p tools.starve`, from the project's root). It has two kinds of
+starvation, used alone or together:
+
+- **GIL** (`--starve-gil`, `--starve-interval S`, default 0.2): through each
+  phase of each test (setup, call, teardown), a thread of the test process
+  spins in pure Python and the GIL's switch interval is 0.2 s instead of
+  5 ms. Each time one of the test's threads comes back for the GIL after a
+  blocking call, it may wait up to 0.2 s. Nothing outside the process is
+  loaded: this is what a busy machine does to a test's threads, without the
+  busy machine. After each phase the thread ends and the interval is put
+  back. The making of a phase's report is not starved: pytest's formatting
+  of a failure stats a file for each loaded module, and one starved report
+  took minutes.
+- **Cores** (`--starve-cores N`, `--starve-cpu C`; Windows): for the
+  session, the test process is pinned to one logical CPU (by default the
+  last it may use) at idle priority, and N processes spin there at idle
+  priority too. The hubs and CLIs the tests start inherit both. The tests
+  get about 1/(N+1) of that CPU, and none of what the machine's other work
+  wants. At the session's end the spinners are killed by their handles,
+  and the process's affinity and priority are put back. A test process
+  killed outright takes its spinners with it: each is in a kill-on-close
+  job of its own (`proc_guard.SessionJob`) that only the test process
+  holds, and each also exits by itself once its stdin, a pipe from the test
+  process, closes. The spinners have no console (`DETACHED_PROCESS`), so
+  each has no `conhost.exe` either.
+
+`--starve-report FILE` appends a JSON line per test (outcome, and duration
+from setup to teardown) and one naming the spinners. The runner reads it.
+
+`tools/stress.py` runs the given tests K times under each mode asked. Each
+run is one pytest process at idle priority through `tools/lowprio.py`. The
+modes take turns, so a change in the machine's load falls on all of them
+alike:
+
+```
+"$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" tools/stress.py --runs 10 --mode none,gil,cores tests/test_busy_port.py
+"$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" tools/stress.py --runs 1 tests/
+```
+
+The second command runs the whole suite once, GIL-starved (the default
+mode). The runner prints a line per run as it ends. Then, per mode, it
+prints how many runs failed and how long a run and its tests took (medians,
+and against the first mode), and each test that failed in any run, with
+its passes and median duration under each mode. **Read the durations**: a
+mode under which they did not grow starved nothing, and its passes prove
+nothing. A run fails if a test in it failed or errored, pytest exited
+non-zero, it timed out (`--timeout`, default an hour; its whole process
+tree is killed), or a spinner outlived it. Such a spinner is killed by its
+pid and creation time, never a process that got the pid since. A failing
+run's output is kept in `%TEMP%\orchestrator2-stress-*`: pytest's output,
+lowprio's log and the report, with `summary.json`. The last line printed
+is the verdict, and the exit status is 1 if any run failed.
+
+Reach for it in three cases: a test failed once in a full run and passes
+alone; a new test waits on threads, subprocesses, sockets or timers; or
+such a test was just fixed, and the fix must be shown to hold (N of N
+under each mode, durations grown). A test that fails only when starved
+assumes its threads are given the CPU on time. The hub shares the machine
+too, so the fix is in what the test or the code waits for, not in a longer
+wait. `tests/test_stress_tool.py` (13) checks the tool, and the mutation
+targets `starve` (22) and `stress` (13) sweep it. Three of `starve`'s
+mutants, which leave a priority unset or not put back, are caught only
+when the sweep runs outside `tools/lowprio.py`: under it every process is
+idle already.
 
 ---
 
