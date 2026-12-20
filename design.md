@@ -7428,7 +7428,9 @@ draws it):
    port, Windows 8.1 and later, and checks it removed by a trial port only
    a free socket can take). An association stays bound until the old
    hub's loop has finished the accept it cancelled, a turn of its loop
-   (checked), so `_free_of_completion_ports` tries again for up to 3 s.
+   (checked), so `_free_of_completion_ports` tries again for up to 3 s,
+   its last try one begun after them, as its thread may be held up past
+   them (like the old hub's waits, *Called off* below).
    The lifespan yields, and uvicorn serves the list main handed it
    (`_TakeOver.prepare`'s). What
    arrived since the old hub stopped waits in the socket's backlog.

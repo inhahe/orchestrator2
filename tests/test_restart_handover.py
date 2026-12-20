@@ -2030,6 +2030,28 @@ def test_a_socket_whose_completion_port_cannot_be_let_go_of_is_not_taken(
         kernel32.CloseHandle(other)
 
 
+def test_a_socket_freed_while_its_taker_was_held_up_past_its_wait_is_taken(monkeypatch):
+    """_free_of_completion_ports, like the old hub's waits: a try begun in
+    time finds the socket still bound, the thread is then held up past the
+    wait while the old hub's loop frees it, and one more try takes it,
+    rather than "the completion port stayed".  With no wait, one try."""
+    now, tries = _a_clock(monkeypatch), []
+
+    def let_go(sock):
+        tries.append(now[0])
+        if len(tries) == 1:
+            now[0] = 5.0            # held up past its 3 s
+            raise OSError("made up: still bound to the old hub's completion port")
+
+    monkeypatch.setattr(server, "_let_go_of_completion_port", let_go)
+    server._free_of_completion_ports([object()], wait_secs=3.0)
+    assert tries == [0.0, 5.0], tries
+    tries.clear()
+    with pytest.raises(OSError, match="made up: still bound"):
+        server._free_of_completion_ports([object()])
+    assert tries == [5.0], tries
+
+
 class _Unaskable(socket.socket):
     """A socket whose name cannot be asked once it is made: an unbound
     AF_UNIX one's is empty on Linux, and an unbound one's is refused on

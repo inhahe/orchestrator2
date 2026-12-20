@@ -1,5 +1,37 @@
 # Known issues / tech debt — orchestrator2
 
+## A socket freed while its taker was held up past the wait was given up on — FIXED (2026-12-20)
+
+Found while fixing the stress sweep's test 2 (below), the same flaw as
+the old hub's waits there, in `_free_of_completion_ports`. A replacement
+told go tries for up to 3 s to free the handed sockets of the old hub's
+completion port, which stays until the old hub's loop has finished the
+accept it cancelled. After a failed try it read the clock, and gave up
+once the 3 s had passed. A thread held up between a try begun in time and
+that reading (preempted on a busy machine) gave up without trying again,
+though the old hub's loop may have freed the socket meanwhile: "the
+completion port stayed", and the restart called off. `_accept_again`
+uses the same function. Now whether the wait is over is read before each
+try, so the last try is one begun after the wait (with no wait, one try,
+as before). `test_a_socket_freed_while_its_taker_was_held_up_past_its_wait_is_taken`
+(a made-up clock, which the first try moves past the 3 s) fails against
+the old code with the made-up "still bound" `OSError`. A new mutant pins
+it; restart-handover's completion-port mutants (14 to 17, 91, 95, 96)
+are 7 of 7 caught; all 134 anchors unique. Under `tools/stress.py`, the
+test and the three real-process hand-over tests that go through the
+function (a restart that works, one whose replacement never proves
+itself, a hub of before's) each passed 10 of 10 under none, gil (0.2 s)
+and cores. Full suite: 3988 passed, 3 skipped.
+
+Not changed: the 3 s itself is a bound on another process's loop turning
+(the old hub says go right after it stops accepting, and its loop
+finishes the cancelled accept at its next turn). Only a stall of the old
+hub's loop of over 3 s at that moment trips it. If the loop watchdog's
+log ever shows such stalls during a restart, lengthen the bound (it
+must stay well within the old hub's 20 s wait for the proof), or have
+the old hub free its kept sockets itself (`await asyncio.to_thread(_free_of_completion_ports, ...)`,
+its loop turning meanwhile) before it says go.
+
 ## The starved-restart fix, reviewed: an exit signal's last window, shutdowns run inside the restart, a made-up kill that left the channel open — FIXED (2026-12-20)
 
 Found by the Opus and Fable `xhigh` reviews of `5ebbb13..e2a9d6f`, the
@@ -240,7 +272,10 @@ nothing. `serves` notes whether the wait is over before each look
 (read, then probe), gives up only after such a look, and reads once more
 after it, so a failure said during that last probe is the answer too.
 `ready` gives up only when a read begun with no time left (a read with no
-wait) finds nothing. The test's waits are now bounds that only a failure
+wait) finds nothing. The cost: a replacement that never proves itself is
+called off up to 2 s later, as the last look's probe waits its 2 s for an
+answer nobody gives. The real-process never-proves test, with its 3 s
+wait, went from 11.0 s to 13.0 s. The test's waits are now bounds that only a failure
 waits out: `_in_place` waits 60 s for the ready and, by default, 60 s for
 the proof. `test_a_replacement_that_never_proves_itself_...` passes its
 1 s, as its timeout is what it tests. The test's own wait now ends on

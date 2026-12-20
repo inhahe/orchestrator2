@@ -11530,15 +11530,18 @@ def _free_of_completion_ports(socks: list | tuple, wait_secs: float = 0.0) -> No
     to *wait_secs* while one is still bound: a hub that has just stopped
     accepting on a socket stays bound to it until its event loop has
     finished the accept it cancelled (checked 2026-12-18), which takes it a
-    turn of its loop.  Raises what the last try raised."""
+    turn of its loop.  The last try is one begun after *wait_secs*, as this
+    thread may be held up past them (_Replacement.serves).  Raises what the
+    last try raised."""
     deadline = time.monotonic() + wait_secs
     for sock in socks:
         while True:
+            last = time.monotonic() >= deadline
             try:
                 _let_go_of_completion_port(sock)
                 break
             except OSError:
-                if time.monotonic() > deadline:
+                if last:
                     raise
                 time.sleep(0.02)
 
