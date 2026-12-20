@@ -7698,7 +7698,22 @@ nothing then; and an auto-shutdown, once it begins, is no longer called
 off by a tab that connects while the sessions stop (`_shutdown_after_grace`
 lets go of `_shutdown_timer`, which `_cancel_shutdown_timer` cancels):
 cancelled, it left a hub with its sessions stopped and `_exiting` set,
-refusing every restart as shutting down. A kill from outside -- Task
+refusing every restart as shutting down. The starved sweep (§10) found a
+fourth. The replacement may have sent an answer before it was stopped,
+and the hub reads it all the same. So `_restart_in_place` checks
+`_exiting` after each await of one (its `ready`, and its proof that it
+serves) before it acts on it. Until 2026-12-20 it did not. A `ready` on
+its way had the hub, which was shutting down, stop accepting and say go
+to the process it had stopped. A proof on its way had it answer
+"restarting" and leave for the dead replacement. Its tabs were then told
+`server_restart`, and waited for a new server that never comes. Only an
+exit signal can still come between a check and what follows it. Its
+handler runs between any two bytecodes of the event loop's thread, while
+Shut down server and the auto-shutdown run only at an await. After the
+first check that does no harm: the hub stops accepting, which uvicorn's
+shutdown then does anyway. After the second, the hub leaves for the
+replacement that the signal stopped. That window is a few bytecodes
+wide. A kill from outside -- Task
 Manager, the console window closed -- cannot be told from a crash, and
 is taken over.
 

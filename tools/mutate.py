@@ -15270,6 +15270,14 @@ RESTART_HANDOVER_MUTATIONS = [
     ("an exit signal handled as the replacement is started leaves it to take the port",
      "    if _exiting:\n        _stop_the_restart_with_the_hub()\n    stopped = None\n",
      "    stopped = None\n"),
+    ("a hub shut down as its replacement's ready was on its way stops accepting and says go",
+     "        if _exiting:\n            raise _CalledOff(\"this server is shutting down\")\n"
+     "        if launch() != launched:\n",
+     "        if launch() != launched:\n"),
+    ("a hub shut down as its replacement's proof was on its way leaves for it",
+     "        if _exiting:                    # as after ready()\n"
+     "            raise _CalledOff(\"this server is shutting down\")\n",
+     ""),
     ("a hub told to exit as it would accept again serves on",
      "            if _exiting:\n                server.close()\n                return None\n",
      ""),

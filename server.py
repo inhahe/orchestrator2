@@ -12268,6 +12268,13 @@ async def _restart_in_place(port: int, popen: dict[str, Any], *,
     stopped = None
     try:
         await rep.ready(_RESTART_READY_WAIT)
+        # An answer the replacement sent before this hub was shut down and
+        # stopped it (_stop_the_restart_with_the_hub) is read all the same.
+        # Acted on, its ready would have the hub stop accepting and say go
+        # to a process it stopped; its proof that it serves (below), leave
+        # for it, telling its tabs the restart happened.
+        if _exiting:
+            raise _CalledOff("this server is shutting down")
         if launch() != launched:
             raise _CalledOff(
                 "what the new server was started to take over changed while it started "
@@ -12276,6 +12283,8 @@ async def _restart_in_place(port: int, popen: dict[str, Any], *,
         stopped = _stop_accepting()
         rep.go()
         await rep.serves(port, key, _RESTART_SERVE_WAIT)
+        if _exiting:                    # as after ready()
+            raise _CalledOff("this server is shutting down")
     except Exception as exc:
         # Whatever stops the hand-over calls it off: this hub neither
         # leaving nor accepting would leave nobody to accept on the port.

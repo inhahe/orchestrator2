@@ -655,13 +655,12 @@ def test_two_restarts_called_off_in_a_row_each_accept_again(monkeypatch):
     current.close()
 
 
-def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None,
-              later=None, spawning=None):
+def _in_place(monkeypatch, replacement, *, proves=True, asking=None, later=None,
+              spawning=None):
     """Run _restart_in_place with a made-up replacement: *replacement*(its
     _Control, events) speaks for it on a real control channel, in a thread,
     and its launch proof answers if *proves* -- or as *asking*(port, key)
-    answers, if given -- and *during*(), if given, awaited a moment after
-    the restart starts; what the hub would start the replacement with once
+    answers, if given; what the hub would start the replacement with once
     it is ready is *later*() (None: what it did); *spawning*(), if given,
     runs as it is started, before it is.  What the hub did goes in events,
     in order -- "stopped" accepting, "go" as it says it, "accepting again",
@@ -720,11 +719,7 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, during=None
     monkeypatch.setattr(server, "_RESTART_READY_WAIT", 5.0)
 
     async def go():
-        restart = asyncio.create_task(server._restart_in_place(8431, {}, launch=launch))
-        if during is not None:
-            await asyncio.sleep(0.2)
-            await during()
-        answer = await restart
+        answer = await server._restart_in_place(8431, {}, launch=launch)
         await asyncio.sleep(0.05)               # the leaving, started
         return answer
 
@@ -911,15 +906,34 @@ def test_a_replacement_is_started_with_a_flag_code_of_before_refuses(monkeypatch
     assert parse_args(["--take-over"]).take_over and parse_args(["--wait-port"]).take_over
 
 
-@pytest.mark.parametrize("when", ["starting", "told go"])
+#: When the test below shuts the hub down: as it awaits one of the
+#: replacement's two answers (_Replacement.ready, its ready; .serves, its
+#: proof that it serves), "before" the answer comes, or "after" -- the hub
+#: has it, and has not yet acted on it.
+_SHUT_DOWN_WHEN = {
+    "starting": ("ready", "before"),
+    "ready on its way": ("ready", "after"),
+    "told go": ("serves", "before"),
+    "proof on its way": ("serves", "after"),
+}
+
+
+@pytest.mark.parametrize("when", list(_SHUT_DOWN_WHEN))
 @pytest.mark.parametrize("how", ["Shut down server", "auto-shutdown", "Ctrl+C"])
 def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypatch, how,
                                                                         when):
     """The replacement, still starting, would read the old hub's exit as a
     crash and take the port: the hub the user shut down, back.  It is
     stopped with the hub, there and then, and the restart called off
-    without accepting again -- had the hub stopped accepting already."""
-    exits, handled = [], []
+    without accepting again -- had the hub stopped accepting already.  An
+    answer of the replacement's that was on its way as the hub was shut
+    down is read all the same, and not acted on: its ready would have the
+    hub, shutting down, stop accepting and say go to a process it stopped;
+    its proof that it serves, leave for it, telling its tabs the restart
+    happened.  (In the hub such a shutdown runs while the hub awaits the
+    answer, which a thread has read already; here it runs once the answer
+    is in, before the hub goes on: the same, to the hub.)"""
+    exits, handled, stopped_with_it = [], [], []
 
     async def quiet(*_a, **_k):
         pass
@@ -930,7 +944,7 @@ def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypa
     monkeypatch.setattr(server, "_ws_clients", set())
     monkeypatch.setattr(server, "_SHUTDOWN_GRACE_SECONDS", 0)
 
-    async def during():
+    async def shut_down():
         rep = server._handing_over_to
         if how == "Shut down server":
             await server.api_shutdown()
@@ -941,13 +955,26 @@ def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypa
                 handle_exit=lambda sig, frame: handled.append(sig))
             server._stop_the_restart_on_exit_signal(uvicorn_server)
             uvicorn_server.handle_exit(2, None)
-        assert rep is not None and rep.proc.poll() is not None, "the replacement was left"
+        # Recorded, not asserted: run within the restart, an assertion would
+        # be caught there as a hand-over failed, which stops the replacement.
+        stopped_with_it.append(rep is not None and rep.proc.poll() is not None)
 
+    step, at = _SHUT_DOWN_WHEN[when]
+    awaited = getattr(server._Replacement, step)
+
+    async def with_a_shutdown(self, *args):
+        if at == "before":
+            await shut_down()
+        await awaited(self, *args)
+        if at == "after":
+            await shut_down()
+
+    monkeypatch.setattr(server._Replacement, step, with_a_shutdown)
     said = () if when == "starting" else ({"ready": "handed"},)
-    answer, events = _in_place(monkeypatch, _says_then_waits(*said), proves=False,
-                               during=during)
+    answer, events = _in_place(monkeypatch, _says_then_waits(*said))
+    assert stopped_with_it == [True], "the replacement was left"
     assert answer == {"ok": False, "error": "Restart called off: this server is shutting down."}
-    assert events == ([] if when == "starting" else ["stopped", "go"]) + ["killed"], events
+    assert events == (["stopped", "go"] if step == "serves" else []) + ["killed"], events
     assert handled == ([2] if how == "Ctrl+C" else []), "uvicorn was not told"
     assert server._handing_over_to is None
 
@@ -964,13 +991,21 @@ def test_a_hub_told_to_exit_as_its_replacement_is_started_stops_it(monkeypatch):
     """Ctrl+C handled while the replacement's process is being started,
     before the hub holds it to stop: it is stopped as soon as the hub does,
     and the restart called off, rather than take the port of a hub the user
-    stopped."""
+    stopped -- not once it says it is ready, as the hub may have exited by
+    then."""
+    awaited, waited_for = server._Replacement.ready, []
+
+    async def ready(self, wait):
+        waited_for.append(self.proc.poll())
+        await awaited(self, wait)
+
+    monkeypatch.setattr(server._Replacement, "ready", ready)
     answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}),
                                spawning=server._stop_the_restart_with_the_hub)
+    assert waited_for == [-9], "it ran on while the hub waited for it"
     assert answer == {"ok": False, "error": "Restart called off: this server is shutting down."}
-    # (What it said before it was stopped may still be read: told go, it
-    # serves nothing, being gone.)
-    assert events[0] == "killed" and "leaving" not in events, events
+    # Its ready, said before it was stopped and perhaps read, is not acted on.
+    assert events == ["killed"], events
 
 
 def test_an_auto_shutdown_begun_is_not_called_off_by_a_tab_that_connects(monkeypatch):

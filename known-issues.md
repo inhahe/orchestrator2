@@ -54,7 +54,51 @@ machine busy with other work:
   | 4 | 3 of 3, 0.01 s | 0 of 3, 11 s | 3 of 3, 0.07 s |
 
 **1. `test_restart_handover.py::test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it`,
-its three "told go" cases.** Each fails with `events == ["killed",
+its three "told go" cases — FIXED (2026-12-20), in the test and in the
+hub.** The cause was both. The test shut the hub down after a fixed
+0.2 s, taking for granted that the hub had said go by then. And what
+the starved runs showed was a fault of the hub's own:
+`_restart_in_place` acted on an answer of the replacement's that was on
+its way when a shutdown stopped the replacement. A `ready` read after the
+shutdown had the hub, which was shutting down, stop accepting and say go
+to the process it had stopped (harmless, but the
+hub was unreachable for the rest of its exit, while its sessions
+stopped). The same race at the other await was worse. A proof that it
+serves, in flight while the shutdown stopped it, had the hub answer
+"restarting" and leave for the dead replacement, telling its tabs
+`server_restart`: they then wait to reload onto a new server that never
+comes, where they should say the server shut down. Now `_restart_in_place`
+checks `_exiting` after each of the two awaits (`rep.ready`, `rep.serves`)
+and calls the restart off as shutting down. The test no longer waits a
+time. It runs the shutdown exactly at each of four moments: before
+each of the two answers comes, and once it has come but before the hub
+acts on it (`_SHUT_DOWN_WHEN`, by wrapping `_Replacement.ready` and
+`.serves`). That makes 12 cases. Without the fix, the six "on its way"
+cases fail, and so does
+`test_a_hub_told_to_exit_as_its_replacement_is_started_stops_it`,
+which until now tolerated the stale `ready` and now requires
+`events == ["killed"]`. Two mutants pin the two checks. The sweep of the
+old hub's mutants found two weaknesses in the first version of this.
+First, the test asserted "the replacement was left" inside the wrapped
+await. That runs within `_restart_in_place`, whose catch-all took the
+failed assertion for a hand-over that failed, and stopped the replacement
+itself. So two mutants that leave the replacement running survived: the
+kill taken out of `_stop_the_restart_with_the_hub`, and
+`_handing_over_to` never set. The test now records the check and
+asserts it afterwards. Second, the new check after `ready` also calls off
+a restart whose exit signal came while the replacement was being
+started, but only once the replacement says it is ready, and the hub may
+have exited by then. So removing the stop made there and then survived
+too. The test now requires that the replacement be stopped already when
+the hub begins to wait for it.
+
+Under `tools/stress.py`, the 12 cases and the spawn test each passed 10
+of 10 runs under each of none, gil (0.2 s) and cores, and all passed 10
+of 10 under gil at 0.01 s. The median case took 0.06 s under none (0.6 s
+for "starting", which waits out one 0.5 s read), 13 to 17 s under gil at
+0.2 s, and 0.2 to 0.8 s under cores. What the entry said:
+
+Each fails with `events == ["killed",
 "stopped", "go"]` where the test expects `["stopped", "go", "killed"]`.
 The answer is still the right one ("Restart called off: this server is
 shutting down."). The three "starting" cases pass however starved.
