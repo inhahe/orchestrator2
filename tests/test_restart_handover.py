@@ -569,6 +569,77 @@ def test_the_old_hub_leaves_only_once_its_replacement_proves_it_serves(monkeypat
         theirs.close()
 
 
+def _a_clock(monkeypatch):
+    """The clock _Replacement's waits read, made up: [its seconds], which
+    the test moves."""
+    now = [0.0]
+    monkeypatch.setattr(server, "time",
+                        types.SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
+    return now
+
+
+@pytest.mark.parametrize("then", ["serves", "said why in time", "says why in the last look"])
+def test_the_old_hub_gives_its_replacement_up_only_after_a_look_begun_once_its_wait_is_over(
+        monkeypatch, then):
+    """The wait for the proof is the replacement's, and the old hub may be
+    held up past it -- its loop or its thread late on a busy machine --
+    having last looked in time: the replacement serving by then is seen,
+    and why it said it cannot, in time or as the hub looked last, is the
+    answer, not "did not prove it serves port 8431 within 20 s"."""
+    mine, theirs = _control_pair()
+    rep = server._Replacement(_Proc(), mine)
+    now, looks = _a_clock(monkeypatch), []
+
+    def look(port, key):
+        looks.append(now[0])
+        if len(looks) == 1:
+            if then == "said why in time":
+                theirs.send(failed="made up: the completion port stayed")
+            now[0] = 25.0           # the hub held up past its 20 s
+            return None
+        if then == "says why in the last look":
+            theirs.send(failed="made up: the completion port stayed")
+        return "localhost" if then == "serves" else None
+
+    monkeypatch.setattr(server, "_detached_child_serving", look)
+    try:
+        if then == "serves":
+            asyncio.run(rep.serves(8431, b"k", 20.0))
+        else:
+            with pytest.raises(server._CalledOff, match="could not take port 8431: made up: "
+                                                        "the completion port stayed"):
+                asyncio.run(rep.serves(8431, b"k", 20.0))
+    finally:
+        mine.close()
+        theirs.close()
+    assert looks == ([0.0] if then == "said why in time" else [0.0, 25.0]), looks
+
+
+def test_a_ready_said_in_time_is_taken_though_the_hub_reads_it_past_its_wait(monkeypatch):
+    """The wait for the ready likewise: said as a look of the hub's ended
+    empty-handed, the hub then held up past its wait, it is read in a last
+    look and acted on -- not "did not say it was ready within 120 s"."""
+    mine, theirs = _control_pair()
+    rep = server._Replacement(_Proc(), mine)
+    now, receive, looks = _a_clock(monkeypatch), mine.receive, []
+
+    def held_up(timeout):
+        looks.append((now[0], timeout))
+        if len(looks) == 1:
+            theirs.send(ready="handed")
+            now[0] = 125.0
+            raise TimeoutError("nothing said")
+        return receive(timeout)
+
+    mine.receive = held_up
+    try:
+        asyncio.run(rep.ready(120.0))
+    finally:
+        mine.close()
+        theirs.close()
+    assert looks == [(0.0, 0.5), (125.0, 0.0)], looks
+
+
 def test_stopping_accepting_keeps_a_copy_of_each_socket_and_lets_http_connections_go(
         monkeypatch):
     """Its idle HTTP connections close, so that a browser's next request
@@ -657,16 +728,19 @@ def test_two_restarts_called_off_in_a_row_each_accept_again(monkeypatch):
 
 
 def _in_place(monkeypatch, replacement, *, proves=True, asking=None, later=None,
-              spawning=None):
+              spawning=None, serve_wait=60.0):
     """Run _restart_in_place with a made-up replacement: *replacement*(its
     _Control, events) speaks for it on a real control channel, in a thread,
     and its launch proof answers if *proves* -- or as *asking*(port, key)
     answers, if given; what the hub would start the replacement with once
     it is ready is *later*() (None: what it did); *spawning*(), if given,
-    runs as it is started, before it is.  What the hub did goes in events,
-    in order -- "stopped" accepting, "go" as it says it, "accepting again",
-    "killed", "leaving" -- and what the replacement records.  (The answer,
-    the events.)"""
+    runs as it is started, before it is.  The hub waits *serve_wait*
+    seconds for the proof (_RESTART_SERVE_WAIT), and 60 for the ready: by
+    default bounds only a failure waits out, as the replacement's thread,
+    starved, may take seconds to say a thing.  What the hub did goes in
+    events, in order -- "stopped" accepting, "go" as it says it,
+    "accepting again", "killed", "leaving" -- and what the replacement
+    records.  (The answer, the events.)"""
     import threading
     events = []
     monkeypatch.setattr(server, "_exiting", False)
@@ -726,8 +800,8 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, later=None,
     monkeypatch.setattr(server, "_leave_for_the_replacement", leave)
     monkeypatch.setattr(server, "_detached_child_serving", asking or (
         lambda port, key: "localhost" if proves and "go" in events else None))
-    monkeypatch.setattr(server, "_RESTART_SERVE_WAIT", 1.0)
-    monkeypatch.setattr(server, "_RESTART_READY_WAIT", 5.0)
+    monkeypatch.setattr(server, "_RESTART_SERVE_WAIT", serve_wait)
+    monkeypatch.setattr(server, "_RESTART_READY_WAIT", 60.0)
 
     async def go():
         answer = await server._restart_in_place(8431, {}, launch=launch)
@@ -784,7 +858,8 @@ def test_a_replacement_that_fails_before_it_is_ready_is_never_handed_the_port(mo
 
 def test_a_replacement_that_never_proves_itself_is_stopped_and_the_hub_accepts_again(
         monkeypatch):
-    answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}), proves=False)
+    answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}), proves=False,
+                               serve_wait=1.0)
     assert answer["error"] == ("Restart called off: the new server did not prove it serves "
                                "port 8431 within 1 s. This server goes on serving port 8431.")
     assert events[:2] == ["stopped", "go"]
@@ -793,6 +868,9 @@ def test_a_replacement_that_never_proves_itself_is_stopped_and_the_hub_accepts_a
 
 def test_a_replacement_that_cannot_take_the_port_says_why_and_the_hub_accepts_again(
         monkeypatch):
+    """Told go, it says why it cannot take the port, and exits: the hub's
+    wait for its proof ends on what it said -- read before its exit -- and
+    the hub accepts again."""
     def speak(control, events, proc):
         control.send(ready="handed")
         assert control.receive(None) == {"go": True}

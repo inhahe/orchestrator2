@@ -12069,16 +12069,18 @@ class _Replacement:
         deadline = time.monotonic() + wait
         while True:
             left = deadline - time.monotonic()
-            if left <= 0:
-                raise _CalledOff(f"the new server did not say it was ready within "
-                                 f"{wait:.0f} s")
             # What it said first, and its exit only once nothing is left to
             # read: one that says why it stops, then stops, is read saying it.
+            # And the wait is over only once a look begun after it has found
+            # nothing, as in serves().
             try:
-                said = await asyncio.to_thread(self.control.receive, min(left, 0.5))
+                said = await asyncio.to_thread(self.control.receive, min(max(left, 0.0), 0.5))
             except TimeoutError:
                 if self.proc.poll() is not None:
                     raise self._ended("it was ready to serve") from None
+                if left <= 0:
+                    raise _CalledOff(f"the new server did not say it was ready within "
+                                     f"{wait:.0f} s") from None
                 continue
             if said is None:
                 await asyncio.to_thread(_wait_quietly, self.proc, 2.0)
@@ -12102,22 +12104,35 @@ class _Replacement:
         Raises _CalledOff if it exits, says it cannot, or proves nothing
         within *wait* seconds."""
         deadline = time.monotonic() + wait
-        while time.monotonic() < deadline:
-            # What it said first, as in ready().
-            try:
-                said = self.control.receive(0)
-            except TimeoutError:
-                said = {}
-            if said and "failed" in said:
-                raise _CalledOff(f"the new server could not take port {port}: "
-                                 f"{said['failed']}")
-            if said is None or self.proc.poll() is not None:
-                raise self._ended(f"it served port {port}")
+        while True:
+            # The wait is the replacement's, and this hub may be held up past
+            # it, its loop or its thread late on a busy machine: it gives up
+            # only once a look begun after the wait has found nothing.  So the
+            # replacement serving by then is seen, and a failure it said in
+            # time is the answer, not the wait.
+            last = time.monotonic() >= deadline
+            self._still_taking(port)
             if await asyncio.to_thread(_detached_child_serving, port, key):
                 return
+            if last:
+                break
             await asyncio.sleep(0.1)
+        self._still_taking(port)        # what it said while this hub looked last
         raise _CalledOff(f"the new server did not prove it serves port {port} within "
                          f"{wait:.0f} s")
+
+    def _still_taking(self, port: int) -> None:
+        """Raise _CalledOff if the replacement, told go, has said it cannot
+        take *port*, or has gone: what it said first, as in ready()."""
+        try:
+            said = self.control.receive(0)
+        except TimeoutError:
+            said = {}
+        if said and "failed" in said:
+            raise _CalledOff(f"the new server could not take port {port}: "
+                             f"{said['failed']}")
+        if said is None or self.proc.poll() is not None:
+            raise self._ended(f"it served port {port}")
 
     async def stop(self) -> None:
         """Stop the replacement, by its pid, and wait for it to be gone: then

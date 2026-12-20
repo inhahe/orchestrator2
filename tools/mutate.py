@@ -15322,15 +15322,32 @@ RESTART_HANDOVER_MUTATIONS = [
      "        while True:\n            if self.proc.poll() is not None:\n"
      "                raise self._ended(\"it was ready to serve\")\n"
      "            left = deadline - time.monotonic()\n"),
+    ("the ready wait is over on a look begun before it was",
+     "                if left <= 0:\n"
+     "                    raise _CalledOff(f\"the new server did not say it was ready within \"\n",
+     "                if deadline - time.monotonic() <= 0:\n"
+     "                    raise _CalledOff(f\"the new server did not say it was ready within \"\n"),
     ("a failure the replacement says once told go is not passed on",
-     "            if said and \"failed\" in said:\n"
-     "                raise _CalledOff(f\"the new server could not take port {port}: \"\n"
-     "                                 f\"{said['failed']}\")\n",
+     "        if said and \"failed\" in said:\n"
+     "            raise _CalledOff(f\"the new server could not take port {port}: \"\n"
+     "                             f\"{said['failed']}\")\n",
      ""),
     ("the replacement's exit is read before what it said, once told go",
-     "            # What it said first, as in ready().\n",
-     "            if self.proc.poll() is not None:\n"
-     "                raise self._ended(f\"it served port {port}\")\n"),
+     "        try:\n            said = self.control.receive(0)\n",
+     "        if self.proc.poll() is not None:\n"
+     "            raise self._ended(f\"it served port {port}\")\n"
+     "        try:\n            said = self.control.receive(0)\n"),
+    ("the wait for the proof is over without a last look",
+     "            last = time.monotonic() >= deadline\n            self._still_taking(port)\n",
+     "            last = time.monotonic() >= deadline\n            if last:\n"
+     "                break\n            self._still_taking(port)\n"),
+    ("the wait for the proof is over on a look begun before it was",
+     "            if last:\n                break\n            await asyncio.sleep(0.1)\n",
+     "            if time.monotonic() >= deadline:\n                break\n"
+     "            await asyncio.sleep(0.1)\n"),
+    ("what the replacement says as the hub looks for its proof last is not read",
+     "        self._still_taking(port)        # what it said while this hub looked last\n",
+     ""),
     ("two restarts at once both run",
      "    if _restart_lock.locked():\n",
      "    if False:\n"),

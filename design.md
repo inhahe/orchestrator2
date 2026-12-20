@@ -7501,6 +7501,17 @@ log has it too. Where the new server's record cannot say more -- a hub
 changed while it started -- the answer does not send the user there
 (`_CalledOff.logged`). What a replacement says is read before its exit
 is looked at, so one that says why and stops is reported saying it.
+Each wait, for the ready and for the proof, is over only once a look
+begun after it has found nothing (`_Replacement.ready`, `.serves`): the
+old hub may be held up past it, its loop or its thread late on a busy
+machine, having last looked in time. So a ready or a proof the
+replacement gave by then is taken, and a failure it said is the answer,
+not the wait; for the proof, so is a failure said during that last look.
+Before, the wait ended on the clock alone: GIL-starved, a `failed` said
+0.6 s into a 1 s wait lay unread when the hub called the restart off as
+"did not prove it serves port N within 1 s" (the stress sweep,
+known-issues.md), and a replacement that began to serve after the
+hub's last look but within the wait was stopped.
 Whatever else is raised in the hand-over calls it off the same way,
 logged: no trigger is known, but the old hub neither accepting nor
 leaving would leave nobody to accept on the port (Fable review). Such a
@@ -7804,7 +7815,9 @@ shows the probe sees a gap it does not time, a replacement letting the
 port go 50 ms at a time on its own clock; and
 the protocol's steps and their order with the replacement made up: a hub
 changed meanwhile, shut down meanwhile by each of the three, an
-unforeseen failure, the queue restored once the old hub has gone, the
+unforeseen failure, a ready, a proof or a failure seen in a last look
+begun once the wait was over (a made-up clock the test moves), the
+queue restored once the old hub has gone, the
 bridge built before ready, and one that could not be built; an exit
 signal as the replacement starts, or as a restart called off would
 accept again; an auto-shutdown a tab connects into; a picked session's

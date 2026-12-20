@@ -83,15 +83,16 @@ taking 0.07 s, 11 to 16 s and 0.24 to 0.32 s; the new sweep test passed
 10 of 10 under each, in 2.0 s, 409 s and 4.9 s. Full suite: 3983
 passed, 3 skipped.
 
-## Four tests failed with the test's thread starved and passed without — three OPEN (2 to 4), one FIXED (1) (found 2026-12-19)
+## Four tests failed with the test's thread starved and passed without — two OPEN (3, 4), two FIXED (1, 2) (found 2026-12-19)
 
 Found by the first sweep of `tools/starve.py` and `tools/stress.py`
 (design.md section 10, "Starving the tests on purpose"). Each passed every
 unstarved run, alone and in a full suite. Each failed under `--starve-gil`,
 because it took for granted that its own threads get the CPU, or the
-GIL, within a fixed time. Tests 2 to 4 are the tests' faults as far as
-seen, and still fail so. Test 1 was the hub's fault as well, and is FIXED
-(2026-12-20). Each is its own task. Rerun any of them with, for example:
+GIL, within a fixed time. Tests 3 and 4 are the tests' faults as far as
+seen, and still fail so. Tests 1 and 2 were the hub's faults as well, and
+are FIXED (2026-12-20). Each is its own task. Rerun any of them with, for
+example:
 
 ```
 python tools/stress.py --runs 5 --mode none,gil "tests/test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears"
@@ -127,13 +128,13 @@ machine busy with other work:
   together they starve less than gil alone, which the plugin now refuses
   (design.md, "Not both at once").
 
-  Each test below, in those runs (test 1 before its fix; since, it passes
-  10 of 10 under each mode, below):
+  Each test below, in those runs (tests 1 and 2 before their fixes;
+  since, each passes 10 of 10 under each mode, below):
 
   | test | none | gil 0.2 s | cores |
   |---|---|---|---|
   | 1, each "told go" case (before its fix) | 3 of 3, 0.3 to 0.4 s | 0 of 3, 15 to 16 s | 3 of 3, 0.4 s |
-  | 2 | 3 of 3, 0.17 s | 0 of 3, 16 s | 3 of 3, 0.30 s |
+  | 2 (before its fix) | 3 of 3, 0.17 s | 0 of 3, 16 s | 3 of 3, 0.30 s |
   | 3 | 3 of 3, 0.01 s | 0 of 3 (and 0 of 1 more), 12 s | 3 of 3, 0.05 s |
   | 4 | 3 of 3, 0.01 s | 0 of 3, 11 s | 3 of 3, 0.07 s |
 
@@ -208,15 +209,62 @@ after a shutdown has killed its replacement. As far as seen that is
 harmless (a hub shutting down stops accepting; a dead process is told to
 go), but it is not what the test's docstring describes.
 
-**2. `test_restart_handover.py::test_a_replacement_that_cannot_take_the_port_says_why_and_the_hub_accepts_again`.**
-Each failure answers "Restart called off: the new server did not prove it
-serves port 8431 within 1 s" instead of "...could not take port 8431:
-made up: the completion port stayed". `_in_place` sets
-`_RESTART_SERVE_WAIT` to 1.0 s (the hub's own is 20 s), and the made-up
-replacement's thread sends its `failed` only after it has heard go.
-Starved, that message comes after the hub's 1 s wait has run out. The
-test should not race its replacement's thread against a 1 s timeout:
-make the wait long, or end it on the message.
+**2. `test_restart_handover.py::test_a_replacement_that_cannot_take_the_port_says_why_and_the_hub_accepts_again`
+— FIXED (2026-12-20), in the test and in the hub.** The cause was both.
+The test raced its made-up replacement's thread against a 1 s wait for
+the proof. And the hub's wait ended on the clock alone.
+`_Replacement.serves` read the control channel only at the top of each
+pass (read, probe the port, sleep 0.1 s) and stopped once the clock ran
+out, without looking again. On 2026-12-20 the failure came back 1 time
+in 10 GIL-starved runs, not the sweep's 3 in 3. A probe test that timed
+the wait caught it in 1 of 15 more: `serves` began at 0, the replacement
+said `failed` at 0.616 s, and the hub called the restart off at 1.343 s
+as "did not prove it serves port 8431 within 1 s", the `failed` still
+unread in the channel. One pass of the loop took over 0.7 s starved, and
+the deadline passed inside it.
+
+That is the hub's fault, not only the test's: the hub may be held up
+past its wait (its loop or its thread late on a busy machine) having
+last looked in time. Then it gave the user the wrong reason. And a
+replacement that began to serve after the hub's last probe but within
+the wait was stopped, a restart that would have worked called off
+because the hub was late to look. In the real hub each pass takes up
+to 2.1 s (the probe waits 2 s for an answer while nobody accepts), so
+a failure said in the last 2 s of the 20 s was misreported whatever
+the load. `_Replacement.ready` had the same flaw, more narrowly: a ready
+said between two of its reads, the hub then held up past the 120 s, was
+never read.
+
+Now each wait is over only once a look begun after it has found
+nothing. `serves` notes whether the wait is over before each look
+(read, then probe), gives up only after such a look, and reads once more
+after it, so a failure said during that last probe is the answer too.
+`ready` gives up only when a read begun with no time left (a read with no
+wait) finds nothing. The test's waits are now bounds that only a failure
+waits out: `_in_place` waits 60 s for the ready and, by default, 60 s for
+the proof. `test_a_replacement_that_never_proves_itself_...` passes its
+1 s, as its timeout is what it tests. The test's own wait now ends on
+the replacement's `failed`.
+
+New regression tests, each with a made-up clock that the test moves
+(`_a_clock`): `test_the_old_hub_gives_its_replacement_up_only_after_a_look_begun_once_its_wait_is_over`
+(three cases: the replacement serves, said why in time, or says why in
+the last look; each time the clock jumps past the 20 s wait during the
+first probe), and `test_a_ready_said_in_time_is_taken_though_the_hub_reads_it_past_its_wait`.
+Against the old hub all four fail: "did not prove it serves port 8431
+within 20 s" three times, "did not say it was ready within 120 s" once.
+Four new mutants pin it; two were re-anchored into `_still_taking`.
+
+Under `tools/stress.py`, 10 runs of each mode: the test, the never-proves
+test, the four new cases and `serves`' and `ready`'s own two unit tests
+each passed 10 of 10 under none, gil (0.2 s) and cores. The test took
+0.19 s, 12.1 s and 0.36 s (medians). Alone, it fails against each of
+three mutants: the failure not passed on, the exit read first (both
+"stopped (exit 3) before it served port 8431"), and no accepting again.
+Mutants: restart-handover's 40 to 80, 86 to 91, 94 and 95 (the
+hand-over, the waits, the call-offs, the shutdowns, stopping and
+accepting again, the completion port) -- 49 of 49 caught; all 133
+anchors unique. Full suite: 3987 passed, 3 skipped.
 
 **3. `test_file_replace.py::test_a_rename_under_way_that_does_not_end_is_given_up_on`.**
 Each failure raises `FileNotFoundError` where the test expects
