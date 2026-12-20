@@ -1,5 +1,118 @@
 # Known issues / tech debt — orchestrator2
 
+## Four tests fail with the test's thread starved and pass without — OPEN (found 2026-12-19)
+
+Found by the first sweep of `tools/starve.py` and `tools/stress.py`
+(design.md section 10, "Starving the tests on purpose"). Each passed every
+unstarved run, alone and in a full suite. Each fails under `--starve-gil`,
+because it takes for granted that its own threads get the CPU, or the
+GIL, within a fixed time. These are the tests' faults as far as seen; the
+first also raises a question about the code. Each is its own task. Rerun
+any of them with, for example:
+
+```
+python tools/stress.py --runs 5 --mode none,gil "tests/test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears"
+```
+
+What was run, every run at idle priority through `tools/lowprio.py` on a
+machine busy with other work:
+
+- The whole suite once unstarved: 3954 passed, 3 skipped, 370 s.
+- The whole suite once GIL-starved at `--interval 0.01`, the call phase
+  (0.2 s would have taken hours: design.md). The run went in two parts,
+  2,781 tests and then the remaining 1,176, because the first part
+  showed a cost the tool then stopped paying (pytest's own `mktemp`).
+  Summed test time grew x19.6 (247 s to 4,846 s for the first 2,781),
+  and the median test from 18 ms to 0.57 s. Only the first test below
+  failed (its three "told go" cases).
+- The seven timing-sensitive files (`test_restart_handover.py`,
+  `test_loop_watchdog.py`, `test_detach_identity.py`, `test_busy_port.py`,
+  `test_file_replace.py`, `test_restart_notice.py`, `test_restart_hint.py`,
+  342 tests), three runs each of none, gil (0.2 s, the call) and cores
+  (six idle spinners on one CPU), taking turns. None: 342 of 342 passed
+  in each, 45 s of tests. Gil: 336 passed and the same six failed in each
+  (the three cases of 1 and tests 2 to 4 below), 2,513 to 2,535 s of tests
+  (x56). Cores: 342 of 342 passed in each, 65 to 135 s of tests (x1.4 to
+  x3); the spinners had the CPU (62 s of it in a 68 s run, the tests'
+  process 3 s), but these tests need little CPU and are scheduled ahead
+  of the spinners when their waits end. (The gil run 3 was killed with
+  its runner 272 tests in, and the three files it had not finished, 156
+  tests, were run again on their own; a background job's time limit took
+  the runner's whole tree, which is why `stress.py` now writes its
+  summary after every run.) One more
+  run with gil and cores at once passed all 342 in 381 s. It showed that
+  together they starve less than gil alone, which the plugin now refuses
+  (design.md, "Not both at once").
+
+  Each test below, in those runs:
+
+  | test | none | gil 0.2 s | cores |
+  |---|---|---|---|
+  | 1, each "told go" case | 3 of 3, 0.3 to 0.4 s | 0 of 3, 15 to 16 s | 3 of 3, 0.4 s |
+  | 2 | 3 of 3, 0.17 s | 0 of 3, 16 s | 3 of 3, 0.30 s |
+  | 3 | 3 of 3, 0.01 s | 0 of 3 (and 0 of 1 more), 12 s | 3 of 3, 0.05 s |
+  | 4 | 3 of 3, 0.01 s | 0 of 3, 11 s | 3 of 3, 0.07 s |
+
+**1. `test_restart_handover.py::test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it`,
+its three "told go" cases.** Each fails with `events == ["killed",
+"stopped", "go"]` where the test expects `["stopped", "go", "killed"]`.
+The answer is still the right one ("Restart called off: this server is
+shutting down."). The three "starting" cases pass however starved.
+
+| case | none | gil 0.01 s | gil 0.2 s |
+|---|---|---|---|
+| Ctrl+C, told go | 5 of 5 | 2 of 5 | 1 of 5 |
+| Shut down server, told go | 5 of 5 | 0 of 5 | 1 of 5 |
+| auto-shutdown, told go | 5 of 5 | 0 of 5 | 0 of 5 |
+
+Each case takes 0.3 s unstarved, 1.2 s at 0.01 and 14 to 16 s at 0.2.
+`_in_place` awaits a fixed `asyncio.sleep(0.2)` before `during()` shuts
+the hub down. It takes for granted that by then the made-up replacement's
+thread has sent `{"ready": "handed"}` and the hub has stopped accepting
+and said go. Starved, it has not. The shutdown kills the replacement
+first; then the hub still acts on the `ready` that was on its way: it
+stops accepting and tells the replacement, already killed, to go. (All
+three events are recorded on the event loop's thread, so their order is
+the order things happened in.) The fix should make the test wait for the
+state it means, `go` in the events, rather than a time. It should also
+settle whether `_restart_in_place` ought to act on a `ready` that arrives
+after a shutdown has killed its replacement. As far as seen that is
+harmless (a hub shutting down stops accepting; a dead process is told to
+go), but it is not what the test's docstring describes.
+
+**2. `test_restart_handover.py::test_a_replacement_that_cannot_take_the_port_says_why_and_the_hub_accepts_again`.**
+Each failure answers "Restart called off: the new server did not prove it
+serves port 8431 within 1 s" instead of "...could not take port 8431:
+made up: the completion port stayed". `_in_place` sets
+`_RESTART_SERVE_WAIT` to 1.0 s (the hub's own is 20 s), and the made-up
+replacement's thread sends its `failed` only after it has heard go.
+Starved, that message comes after the hub's 1 s wait has run out. The
+test should not race its replacement's thread against a 1 s timeout:
+make the wait long, or end it on the message.
+
+**3. `test_file_replace.py::test_a_rename_under_way_that_does_not_end_is_given_up_on`.**
+Each failure raises `FileNotFoundError` where the test expects
+`BeingReplaced`, after about 12 s. `open_retrying` takes a missing file
+for one being replaced while a write's temporary file of the last
+`_FRESH_TMP_S` (10 s) is beside it. The test makes the retries' sleeps
+instant (`_no_waits`), but not the blocking calls of each of the 20
+tries, which starved wait for the GIL. So the temporary file it wrote at
+the start is more than 10 s old before the tries run out, and the file
+is taken for missing. The test should not depend on running within the
+freshness window. Give the temporary file a fresh mtime as the tries go,
+or let the test set the clock `open_retrying` reads.
+
+**4. `test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears`.**
+Each failure is "cleared before its time" (`assert 3 == 2`). The test
+moves the notice's `since` back to 5 s short of `_RESTART_HINT_SECS` and
+expects the next ticker pass to keep the hint. Starved, more than 5 s of
+the event loop's clock pass between the notice being made (in
+`api_restart`) and that pass, so it is cleared already. The test leaves a
+5 s margin to code that, starved, takes longer. Move `since` to the
+`_RESTART_HINT_SECS` boundary measured from when the pass runs (a clock
+the test controls, as `test_its_time_is_the_event_loops` does), not to a
+margin.
+
 ## The port tests' fix, reviewed: a control that could not miss, a probe blind while the test connected, a replacement killed by a bare pid — FIXED (2026-12-19)
 
 Found by an Opus `xhigh` review of `0223efa..461ae04`, the fix below;
@@ -68,7 +181,9 @@ test failed only by chance: `NoSuchProcess`, from the process the cleanup
 was killing. It asks `got.fate()` now, before the cleanup.
 
 And two the probe's own thread brought, with the test's thread starved
-(a spinning thread, switch interval 0.2 s):
+(a spinning thread, switch interval 0.2 s; now `tools/starve.py`'s
+`--starve-gil`, run again and again by `tools/stress.py`: design.md
+section 10, "Starving the tests on purpose"):
 
 - `test_a_replacement_that_cannot_start_leaves_the_old_hub_as_it_was`
   failed 2 runs of 5, having seen nobody answer while the old hub served
@@ -129,7 +244,8 @@ over; the restart code was not.
   which on Windows takes its whole 2 s timeout while nobody listens on
   the port; the replacement bound 0.3 s after the exit, unseen, and
   `assert taken` failed. With the test's own thread starved (a spinning
-  thread and `sys.setswitchinterval(0.2)`), 16 runs in 20 failed so.
+  thread and `sys.setswitchinterval(0.2)`, now `tools/starve.py`'s
+  `--starve-gil`), 16 runs in 20 failed so.
 - **Not the ephemeral-port reading:** Windows hands out its dynamic ports
   in order, `bind` to port 0 and `connect` alike from one pool (63860,
   63861, ... in a row, measured), so a port just let go comes round again
@@ -275,7 +391,9 @@ asserts only that a held loop is said to be blocked.
 
 Checked under starvation made on purpose, without load on the machine: a
 pytest plugin that, during each test, spins a thread in pure Python with a
-0.2 s GIL switch interval. That fails the old tests at once:
+0.2 s GIL switch interval (now `tools/starve.py`'s `--starve-gil`, and
+`tools/stress.py` to run it again and again: design.md section 10,
+"Starving the tests on purpose"). That fails the old tests at once:
 `said == []` exactly as first seen, plus "a loop that answers" reported
 and the "not running" thread still alive. Under it the new tests passed
 20 runs out of 20, and 40 out of 40 at idle priority with the machine at
