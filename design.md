@@ -207,7 +207,9 @@ first look), unless `--standalone` or the browser picker -- and binds the
 port again before each look, so that a holder that lets it go meanwhile (a
 hub just stopped, still exiting) leaves it to this launch rather than have
 it refused or moved off as held by nothing (Fable review), and with no
-look at the port once it is free, which Windows takes a second over (below). It waits only while
+look at the port once it is free, which Windows takes a second over (below);
+its last bind is one begun once the wait is over (`_tries`, §9, "Every
+wait"), so a launch held up past it binds a port let go meanwhile. It waits only while
 nothing has answered: a hub of the user's that answers and cannot open the
 session -- it says why, `_launch_into_hub` -- is asked once, at the first
 look or while waiting, and the launch goes on as below (it used to ask it
@@ -7419,18 +7421,28 @@ draws it):
    to the replacement; its WebSockets stay until it leaves. One process
    accepts at a time: two accepting on one socket would split the
    connections, a tab's reconnect landing on the hub about to exit. It
-   says go.
-3. The replacement frees the sockets of the old hub's I/O completion port
-   (Windows: the old hub's proactor tied each to its completion port, and
-   while that stands the replacement's proactor fails every accept,
-   WinError 87, checked 2026-12-18; `_let_go_of_completion_port` removes it
-   with `NtSetInformationFile`, FileReplaceCompletionInformation and no
-   port, Windows 8.1 and later, and checks it removed by a trial port only
-   a free socket can take). An association stays bound until the old
-   hub's loop has finished the accept it cancelled, a turn of its loop
-   (checked), so `_free_of_completion_ports` tries again for up to 3 s,
-   its last try one begun after them, as its thread may be held up past
-   them (like the old hub's waits, *Called off* below).
+   frees its copies of its own completion port (step 3), and says go.
+3. The sockets are freed of the old hub's I/O completion port (Windows:
+   the old hub's proactor tied each to its completion port, and while
+   that stands the replacement's proactor fails every accept, WinError 87,
+   checked 2026-12-18; `_let_go_of_completion_port` removes it with
+   `NtSetInformationFile`, FileReplaceCompletionInformation and no port,
+   Windows 8.1 and later, and checks it removed by a trial port only a
+   free socket can take). An association stays bound until the old hub's
+   loop has taken the completion of the accept it cancelled off its port
+   (checked 2026-12-20: a bare poll of the port frees it, and 2.5 s
+   without one does not). So the old hub frees them itself before it says
+   go (`_free_kept_sockets`, each try after a turn of its loop, for up to
+   3 s), and says so (`{"go": true, "freed": true}`): the replacement
+   takes them with one try, waiting on no other process. Until 2026-12-20
+   the replacement freed them after go, trying for up to 3 s while the
+   old hub's loop got round to it -- a bound on another process's loop,
+   which a loop held up longer, on a busy machine, turned into a restart
+   called off as "still bound to another process's completion port"
+   (the Opus and Fable reviews of `5392c00..f009327`; the real-process
+   test whose old hub's loop is held up from go reproduces it against
+   that code). An old hub of before that, which says go without `freed`,
+   is still given the 3 s, and so is one gone without saying go.
    The lifespan yields, and uvicorn serves the list main handed it
    (`_TakeOver.prepare`'s). What
    arrived since the old hub stopped waits in the socket's backlog.
@@ -7501,19 +7513,43 @@ goes on serving port N.", with where the new server's own record is),
 which every lobby is told (*Every lobby is told*, below); the
 log has it too. Where the new server's record cannot say more -- a hub
 changed while it started -- the answer does not send the user there
-(`_CalledOff.logged`). What a replacement says is read before its exit
-is looked at, so one that says why and stops is reported saying it.
-Each wait, for the ready and for the proof, is over only once a look
-begun after it has found nothing (`_Replacement.ready`, `.serves`): the
-old hub may be held up past it, its loop or its thread late on a busy
-machine, having last looked in time. So a ready or a proof the
+(`_CalledOff.logged`). What a replacement says comes before its exit
+(`_Replacement._heard`): its exit, asked before a look, counts only if
+that look then finds nothing, so one that says why and stops is reported
+saying it -- even when it stops just after a look of the hub's found
+nothing, where the exit, asked after that look, used to win (Fable
+review of `5392c00..f009327`) -- and once seen gone it is heard out, the
+look waiting up to 2 s for the rest of what it said or for the channel's
+end, which its exit brings. Each wait, for the ready and for the proof,
+is over only once a look begun after it has found nothing (`_tries`,
+below): the old hub may be held up past it, its loop or its thread late
+on a busy machine, having last looked in time. So a ready or a proof the
 replacement gave by then is taken, and a failure it said is the answer,
 not the wait; for the proof, so is a failure said during that last look.
-Before, the wait ended on the clock alone: GIL-starved, a `failed` said
-0.6 s into a 1 s wait lay unread when the hub called the restart off as
-"did not prove it serves port N within 1 s" (the stress sweep,
+A line that is neither a ready nor a failure counts as a look, so a
+replacement that keeps saying others is waited on no longer (the version
+of f9852f8 waited on it without end; Opus and Fable reviews).
+Before f9852f8 the wait ended on the clock alone: GIL-starved, a `failed`
+said 0.6 s into a 1 s wait lay unread when the hub called the restart off
+as "did not prove it serves port N within 1 s" (the stress sweep,
 known-issues.md), and a replacement that began to serve after the
 hub's last look but within the wait was stopped.
+
+*Every wait is over only once a try begun after it has found nothing*
+(`_tries`, which yields the seconds left before each try, and 0.0 for the
+last, one begun once the wait is over): the old hub's for the ready and
+the proof, the freeing of the sockets on both sides, a replacement's for
+its old hub to exit (POSIX; on Windows the system waits) and for the port
+and `[::1]` of a hub of before, a launch's for a port held (§4, "A busy
+port") and a `--detach` launch's for its child (§10a). Each used to read
+the clock after a try and give up, so whoever was held up between a try
+begun in time and that reading gave up on what had come meanwhile -- a
+port let go, a child serving -- which on the user's machine, often loaded
+by other work, is no rarity (the reviews of `5392c00..f009327`; a test
+for each, its try moving a made-up clock past the wait). Waits of minutes
+that end in a notice keep their shape -- a sign-in watched, an MCP
+server's sign-in, a moved session's copy starting -- as being late there
+misjudges only what came in those last moments, and costs a notice.
 Whatever else is raised in the hand-over calls it off the same way,
 logged: no trigger is known, but the old hub neither accepting nor
 leaving would leave nobody to accept on the port (Fable review). Such a
@@ -7812,13 +7848,19 @@ connect of the test's blinds it -- a free port counted only before the
 test lets the old hub of a called-off restart go, and while it is still
 there a quarter-second later, as its own exit is no gap; one whose
 replacement never serves,
-one that cannot start; a hub of before's hand-over, and the control that
+one that cannot start, one whose old hub's loop is held up from go until
+it serves (longer than the 3 s an old hub of before is given); a hub of
+before's hand-over, and the control that
 shows the probe sees a gap it does not time, a replacement letting the
 port go 50 ms at a time on its own clock; and
 the protocol's steps and their order with the replacement made up: a hub
 changed meanwhile, shut down meanwhile by each of the three, an
 unforeseen failure, a ready, a proof or a failure seen in a last look
-begun once the wait was over (a made-up clock the test moves), the
+begun once the wait was over (a made-up clock the test moves), a
+replacement that keeps saying other things, one that says why and stops
+just after a look, the sockets freed of the old hub's completion port
+before go and taken with one try (or, from a hub of before, waited for),
+each of the replacement's own waits given a last try, the
 queue restored once the old hub has gone, the
 bridge built before ready, and one that could not be built; an exit
 signal as the replacement starts, or as a restart called off would
@@ -9201,7 +9243,8 @@ had asked `[::1]` itself, `_browser_address`, while a launch that joined a
 hub opened `localhost` unasked; now every launch opens where the hub says,
 and that second probe, with its own reading of a timeout, is gone). The
 child joins no hub, so one that exits at all before serving failed to start,
-and is reported so. The parent waits `_DETACH_START_WAIT` (20 s) for it; not
+and is reported so. The parent waits `_DETACH_START_WAIT` (20 s) for it, its
+last look one begun once the wait is over (`_tries`, §9, "Every wait"); not
 answered by then, the child alive and the port its own, it is slow or
 stuck, and the parent says so, with the address at `127.0.0.1`, opening
 nothing. Tests: `tests/test_detach_identity.py` (two real processes: the

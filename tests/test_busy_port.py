@@ -271,6 +271,30 @@ def test_a_port_let_go_while_the_launch_waits_is_bound(monkeypatch, tmp_path, ca
     assert "busy" not in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("flags", [[], ["--port", "8431"]], ids=["plain", "--port"])
+def test_a_port_let_go_as_the_launch_was_held_up_past_its_wait_is_bound(monkeypatch, tmp_path,
+                                                                        capsys, flags):
+    """A bind begun in time finds the port still held, and the launch is
+    then held up past its wait -- a busy machine -- as the hub there lets it
+    go: one more bind, begun after the wait, takes it, rather than refuse
+    the port, or move off it, as held by something that has let it go."""
+    port = 8431 if flags else DEFAULT_PORT
+    tries = []
+
+    def bind(host, wanted, wait_secs=0.0):
+        tries.append(wanted)
+        if len(tries) > 2:
+            return types.SimpleNamespace(close=lambda: None), wanted
+        if len(tries) == 2:             # the wait's first, after main's own
+            time.sleep(server._JOIN_WAIT + 5)
+        raise server.PortUnavailable(wanted, OSError(10048, "made up: still exiting"))
+
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind)
+    assert isinstance(ended, _Served), ended
+    assert tries == [port] * 3 and server.config.port == port
+    assert "busy" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("first_look", [True, False], ids=["at the first look", "waited for"])
 @pytest.mark.parametrize("flags", [[], ["--port", "8431"]], ids=["plain", "--port"])
 def test_a_hub_that_cannot_open_the_session_is_asked_once(monkeypatch, tmp_path, capsys,

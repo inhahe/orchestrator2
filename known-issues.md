@@ -1,5 +1,131 @@
 # Known issues / tech debt — orchestrator2
 
+Mutant numbers in an entry are those of `tools/mutate.py` as it was at the
+commit the entry was written in (the count of anchors beside them says
+which list): a mutant inserted since shifts the numbers after it, as
+f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
+list, whose entry says 91, 95 and 96).
+
+## The waits' fix, reviewed: the same flaw in five more waits, a ready wait without end, an exit read over a failure, and the 3 s bound on another process's loop — FIXED (2026-12-20)
+
+Found by the Opus and Fable `xhigh` reviews of `5392c00..f009327` (the
+fix of the stress sweep's test 2, and of `_free_of_completion_ports`,
+below); each finding checked against the code before it was fixed or
+dismissed. Both reviews agreed on the first four.
+
+- **Five more waits gave up on a try begun in time, read off the clock
+  after it** (both). A waiter held up between such a try and the clock
+  reading gave up on what had come meanwhile. `_await_old_hub` on POSIX
+  (a replacement whose old hub went before go: the `TimeoutError` left
+  `take()` and the replacement exited, leaving no hub);
+  `_bind_loopback_v6` (a hub of before's replacement: a false SECURITY
+  warning and the browser at 127.0.0.1); the `--detach` launch's wait for
+  its child ("has not proved it is serving there within 20 s" with the
+  child serving); `_port_for_launch` (a port let go refused or moved off
+  as held). And `_bind_port`'s own wait, which no review named (a hub of
+  before's replacement, 20 s). The reviews also said the rule was written
+  by hand three ways in the fix itself. Now it is written once, in
+  `_tries` (design.md section 9, "Every wait"), and every such wait is
+  made of it, the three of the fix among them. Tests, each with a try
+  that moves a made-up clock past the wait: one for `_tries`, one each
+  for `_bind_port`, `_bind_loopback_v6` and `_await_old_hub`
+  (`test_a_replacement_gives_up_on_what_its_old_hub_lets_go_only_after_a_last_try`),
+  `test_a_port_let_go_as_the_launch_was_held_up_past_its_wait_is_bound`
+  and `test_a_child_that_served_as_its_launch_was_held_up_past_its_wait_is_opened`.
+  Against f009327's `server.py` each fails: the port's `PortUnavailable`,
+  [::1] given up on, "the old hub, pid 4242, has not exited in 5 s", the
+  launch moving to port 0 (and refusing with `--port`), "has not proved it
+  is serving there within 20 s". Not changed: waits of minutes that end
+  in a notice (a sign-in watched, an MCP server's sign-in, a moved
+  session's copy starting), where being late misjudges only the last
+  moments and costs a notice; and the Windows wait for the old hub, the
+  system's own.
+- **`_Replacement.ready` had lost its bound** (both). It gave up only when
+  a read timed out with no time left, so a replacement saying lines that
+  are neither ready nor failed, as fast as they are read, kept it waiting
+  without end, the restart lock held and every lobby saying the new
+  server is starting. Now each line read is a look, and the wait ends
+  after the last look begun past it, whatever that look read.
+  `test_a_replacement_that_keeps_saying_other_things_is_waited_on_no_longer`
+  fails against f009327 at its guard of 100 reads.
+- **An exit read over the failure said before it** (Fable). `ready()` and
+  `_still_taking` asked whether the replacement had exited after a read
+  that found nothing: one that said why and exited between the two was
+  reported as "stopped (exit 3)". Now `_Replacement._heard`, which both
+  waits use, asks before the look, and counts the exit only once a look
+  begun after it finds nothing; seen gone, the replacement is heard out,
+  the look waiting up to 2 s for the rest of what it said or for the
+  channel's end, which its exit brings. That also makes
+  `test_a_replacement_that_cannot_take_the_port_says_why_and_the_hub_accepts_again`
+  (test 2 below) deterministic, which Fable found still raced its
+  replacement's thread through that window. Tests:
+  `test_why_a_replacement_stops_is_read_though_it_stopped_as_the_hub_looked`
+  (ready, serves) and `test_a_replacement_seen_gone_is_heard_out`, each
+  "stopped (exit 3)" against f009327.
+- **The 3 s bound on another process's loop** (both, and this file's
+  entry below, which had parked it). Told go, the replacement waited up
+  to 3 s, on its own clock, for the old hub's loop to take the completion
+  of the accept it cancelled off its completion port; until then the
+  socket could not be freed of it (checked 2026-12-20: a bare poll of
+  the old hub's port frees it, and 2.5 s without one does not). An old
+  hub's loop held up longer than 3 s right after go -- a loaded machine
+  -- called the restart off. Fixed at the root: the old hub frees its
+  kept copies itself before it says go (`_free_kept_sockets`, each try
+  after a turn of its loop, so a loop held up holds the try up with it),
+  and says so (`{"go": true, "freed": true}`); told that, the replacement
+  takes them with one try. The 3 s stay only for an old hub of before,
+  which says go without `freed` -- the first restart onto this code is
+  from one -- and for one gone without saying go.
+  `test_a_replacement_serves_at_once_though_the_old_hubs_loop_is_held_up_from_go`
+  (two real processes, the old hub's loop held up from go until the
+  replacement serves, up to 10 s) fails against f009327's code with the
+  very failure: "could not take port N: socket 540 is still bound to
+  another process's completion port (WinError 87)". Unit tests: the old
+  hub's copies free the moment it says go, with no turn of its loop
+  since (Windows), its tries until a last one past its 3 s, and the
+  replacement's one try or 3 s by what go says. The completion-port
+  error no longer says "another process's": the old hub frees its own.
+- **The last look's probe in `serves` costs 2 s** (Opus). Dismissed: the
+  extra look runs only once the wait is over, so it delays only a
+  restart being called off, by at most the probe's 2 s answer wait. A
+  shorter last probe would misjudge a replacement slow to answer on a
+  loaded machine, the case the look is there for; a `serving` message on
+  the channel would add to the protocol, with a fallback for
+  replacements of before, to save those 2 s in a failure.
+- **The made-up-clock tests took a socketpair's line to be readable one
+  thread hop after it was sent** (Fable), which Windows' loopback-TCP
+  pair does not promise. `_said` now sends and waits until the line is
+  readable at the hub's end.
+- **`ready()`'s made-up-clock tests covered only a ready said in time**
+  (Opus). Now also a failure read past the wait, the exit paths above,
+  and `_free_of_completion_ports` with two sockets, the second freed only
+  by a try begun after the wait.
+- **`_a_clock`'s docstring said it made up the clock of `_Replacement`'s
+  waits** (Opus); it replaces `server.time` whole for the test, so every
+  wait in server sees it while asyncio's loop keeps the real clock. Said
+  so now.
+- **Mutant numbers recorded on the same day disagree** (Fable). Both were
+  right for their commit's list; the note at the top of this file says
+  how to read them.
+
+Mutants: all 144 of restart-handover's swept, 143 caught. The survivor,
+34, "a launch that is no restart takes what a variable names", is a gap
+older than this work: since the bind-first launch (2026-12-18) `main`
+binds the port before it reaches `_take_handed_sockets`, and
+`test_only_a_restart_takes_what_it_was_handed`'s made-up bind raises
+there, before the mutant could take anything. Fixed in the commit after
+this one. Busy-port's five touched (7, 8, 14 to 16), detach-identity's
+new one (41) and proxy-server's re-anchored one (39, its anchor gone
+with `_bind_loopback_v6`'s reshaping): 7 of 7 caught. Every anchor of
+every target on `server.py` is unique. Under `tools/stress.py`, 10 runs
+of each of none, gil (0.2 s) and cores, in three groups, every run
+passed: the 54 unit-level tests of the waits and the hand-over's steps
+(5.7 s, 518 s and 8.7 s a run, medians), the 12 shutdown cases and the
+six real-process hand-over tests (26 s, 285 s, 33 s; the never-proves
+test 13.0 s unstarved, as before, the held-up-from-go one 1.2 s), and
+the exit-signal-at-every-line test (2.8 s, 423 s, 5.8 s). Full suite:
+4007 passed, 3 skipped.
+
 ## A socket freed while its taker was held up past the wait was given up on — FIXED (2026-12-20)
 
 Found while fixing the stress sweep's test 2 (below), the same flaw as
@@ -23,14 +149,12 @@ function (a restart that works, one whose replacement never proves
 itself, a hub of before's) each passed 10 of 10 under none, gil (0.2 s)
 and cores. Full suite: 3988 passed, 3 skipped.
 
-Not changed: the 3 s itself is a bound on another process's loop turning
-(the old hub says go right after it stops accepting, and its loop
-finishes the cancelled accept at its next turn). Only a stall of the old
-hub's loop of over 3 s at that moment trips it. If the loop watchdog's
-log ever shows such stalls during a restart, lengthen the bound (it
-must stay well within the old hub's 20 s wait for the proof), or have
-the old hub free its kept sockets itself (`await asyncio.to_thread(_free_of_completion_ports, ...)`,
-its loop turning meanwhile) before it says go.
+Not changed then: the 3 s itself, a bound on another process's loop
+turning (the old hub said go right after it stopped accepting, and its
+loop finished the cancelled accept at its next turn), which a stall of
+the old hub's loop of over 3 s at that moment tripped. FIXED since (the
+entry above): the old hub frees its kept sockets itself before it says
+go, and the replacement takes them with one try.
 
 ## The starved-restart fix, reviewed: an exit signal's last window, shutdowns run inside the restart, a made-up kill that left the channel open — FIXED (2026-12-20)
 

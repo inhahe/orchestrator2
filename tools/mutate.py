@@ -13627,8 +13627,8 @@ PROXY_SERVER_MUTATIONS = [
      "            sock.listen(128)\n        except OSError as exc:\n",
      "        except OSError as exc:\n"),
     ("a program on [::1] before the hub is not said",
-     '            log.warning("SECURITY: another program listens on [::1]:%d, where a "\n',
-     '            log.info("SECURITY: another program listens on [::1]:%d, where a "\n'),
+     '    log.warning("SECURITY: another program listens on [::1]:%d, where a "\n',
+     '    log.info("SECURITY: another program listens on [::1]:%d, where a "\n'),
     ("the proof does not say for which port",
      '    return hmac.new(key, f"{label}\\0{nonce}\\0{host}\\0{port}".encode("ascii"),\n',
      '    return hmac.new(key, f"{label}\\0{nonce}\\0{host}".encode("ascii"),\n'),
@@ -14459,6 +14459,11 @@ DETACH_IDENTITY_MUTATIONS = [
     ("the splash does not serve [::1]",
      "    listening = [sock, *more]\n",
      "    listening = [sock]\n"),
+    # The wait as it was: over on the clock read after a look begun in time.
+    ("a launch held up past its wait opens no browser at a child serving by then",
+     "        open_at = None\n        for left in _tries(waited):\n",
+     "        open_at = None\n        deadline = _time.monotonic() + waited\n"
+     "        while (left := deadline - _time.monotonic()) > 0:\n"),
 ]
 
 # A file kept whole is put in its place, and read back, while Windows refuses
@@ -14913,16 +14918,15 @@ BUSY_PORT_MUTATIONS = [
      "    if False:\n        then = \"Give another port with --port\"\n"),
     ("a refused listen escapes every caller as a plain OSError",
      "            sock.listen(128)\n        except OSError as exc:\n            sock.close()\n"
-     "            if _t.monotonic() < deadline:\n                _t.sleep(0.2)\n"
-     "                continue\n            raise PortUnavailable(port, exc) from exc\n",
+     "            refused = exc\n            if left:\n                time.sleep(0.2)\n"
+     "            continue\n",
      "        except OSError as exc:\n            sock.close()\n"
-     "            if _t.monotonic() < deadline:\n                _t.sleep(0.2)\n"
-     "                continue\n            raise PortUnavailable(port, exc) from exc\n"
-     "        sock.listen(128)\n"),
+     "            refused = exc\n            if left:\n                time.sleep(0.2)\n"
+     "            continue\n        sock.listen(128)\n"),
     ("a busy port is moved off by _bind_port itself (the old fallback)",
-     "            raise PortUnavailable(port, exc) from exc\n",
-     "            sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)\n"
-     "            sock.bind((host, 0))\n"),
+     "    raise PortUnavailable(port, refused) from refused\n",
+     "    sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)\n"
+     "    sock.bind((host, 0))\n    return sock, sock.getsockname()[1]\n"),
     ("a launch with external access on moves off its port",
      "    if cfg.external_access:\n        return (\"external access is on",
      "    if False:\n        return (\"external access is on"),
@@ -14943,23 +14947,36 @@ BUSY_PORT_MUTATIONS = [
      "        with contextlib.suppress(PortUnavailable):\n"
      "            sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
      "            return sock, cfg\n"
-     "        if time.monotonic() >= deadline:\n",
-     "        if time.monotonic() >= deadline:\n"),
+     "        if not left:\n",
+     "        if not left:\n"),
     # Each look follows a bind that found the port held: a port let go is
     # taken with no look at it, which Windows takes a second over.
     ("a port let go while the launch waits is looked at before it is bound",
      "        with contextlib.suppress(PortUnavailable):\n"
      "            sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
      "            return sock, cfg\n"
-     "        if time.monotonic() >= deadline:\n"
+     "        if not left:\n"
      "            break\n"
      "        hub = _hub_on(cfg.port, cfg.open_browser)\n",
-     "        if time.monotonic() >= deadline:\n"
+     "        if not left:\n"
      "            break\n"
      "        hub = _hub_on(cfg.port, cfg.open_browser)\n"
      "        with contextlib.suppress(PortUnavailable):\n"
      "            sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
      "            return sock, cfg\n"),
+    # The wait as it was: over on the clock read after a bind begun in time.
+    ("a launch held up past its wait refuses or moves off a port let go meanwhile",
+     "    for left in _tries(_JOIN_WAIT if looked and hub is None else 0.0):\n"
+     "        with contextlib.suppress(PortUnavailable):\n"
+     "            sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
+     "            return sock, cfg\n"
+     "        if not left:\n",
+     "    deadline = time.monotonic() + (_JOIN_WAIT if looked and hub is None else 0.0)\n"
+     "    while True:\n"
+     "        with contextlib.suppress(PortUnavailable):\n"
+     "            sock, _bound = _bind_port(\"0.0.0.0\", cfg.port)\n"
+     "            return sock, cfg\n"
+     "        if time.monotonic() >= deadline:\n"),
     ("a hub that could not open the session is asked again as the launch waits",
      "(_JOIN_WAIT if looked and hub is None else 0.0)",
      "(_JOIN_WAIT if looked else 0.0)"),
@@ -15104,12 +15121,43 @@ RESTART_HANDOVER_MUTATIONS = [
     ("a hub that has gone, its pid another's, is waited for",
      "        if old.create_time() != started:\n            return\n",
      ""),
+    # Every wait of the hand-over (and of the launch): over only once a try
+    # begun after it finds nothing.
+    ("a wait is over on the clock read after a try begun in time",
+     "        yield max(left, 0.0)\n        if left <= 0:\n            return\n",
+     "        yield max(left, 0.0)\n        if deadline - time.monotonic() <= 0:\n"
+     "            return\n"),
+    ("on POSIX a replacement held up past its wait gives up on an old hub gone meanwhile",
+     "        for left in _tries(wait_secs):\n            if os.getppid() != pid:\n"
+     "                return\n            if left:\n                time.sleep(0.05)\n",
+     "        deadline = time.monotonic() + wait_secs\n        while os.getppid() == pid:\n"
+     "            if time.monotonic() > deadline:\n                break\n"
+     "            time.sleep(0.05)\n        else:\n            return\n"),
     ("the giver's completion port is not let go of",
-     "                _let_go_of_completion_port(sock)\n                break\n",
-     "                break\n"),
+     "                _let_go_of_completion_port(sock)\n            return\n",
+     "                pass\n            return\n"),
     ("a socket freed while its taker was held up past the wait is given up on",
-     "                if last:\n                    raise\n",
-     "                if time.monotonic() >= deadline:\n                    raise\n"),
+     "    for left in _tries(wait_secs):\n        try:\n"
+     "            for sock in socks:          # one freed already is freed again\n"
+     "                _let_go_of_completion_port(sock)\n            return\n"
+     "        except OSError:\n            if not left:\n",
+     "    deadline = time.monotonic() + wait_secs\n    while True:\n        try:\n"
+     "            for sock in socks:          # one freed already is freed again\n"
+     "                _let_go_of_completion_port(sock)\n            return\n"
+     "        except OSError:\n            if time.monotonic() >= deadline:\n"),
+    # The old hub frees what it kept of its completion port before go.
+    ("the old hub says go before it has freed the sockets of its completion port",
+     "        await _free_kept_sockets(stopped.kept)\n",
+     ""),
+    ("the old hub frees what it kept with no turn of its loop",
+     "        await asyncio.sleep(0.02)       # the loop turns, polling its port\n",
+     "        pass\n"),
+    ("the old hub frees nothing of what it kept",
+     "            _free_of_completion_ports(kept)\n            return\n",
+     "            return\n"),
+    ("the old hub gives up freeing what it kept at its first try",
+     "        except OSError:\n            if not left:\n                raise\n\n\ndef _await_old_hub",
+     "        except OSError:\n            raise\n\n\ndef _await_old_hub"),
     ("a socket still bound to another completion port is taken",
      "        if not create_port(sock.fileno(), trial, 0, 0):\n",
      "        if False:\n"),
@@ -15140,9 +15188,9 @@ RESTART_HANDOVER_MUTATIONS = [
      "            except ():\n"),
     ("on POSIX the old hub is waited for by its start time and pid",
      "    if sys.platform != \"win32\":\n"
-     "        deadline = time.monotonic() + wait_secs\n",
+     "        for left in _tries(wait_secs):\n",
      "    if False:\n"
-     "        deadline = time.monotonic() + wait_secs\n"),
+     "        for left in _tries(wait_secs):\n"),
     ("what could not be taken over is kept, and the port's own bind fails",
      "        for sock in socks:\n"
      "            with contextlib.suppress(OSError):\n"
@@ -15211,8 +15259,10 @@ RESTART_HANDOVER_MUTATIONS = [
      "        stopped = _stop_accepting()\n"
      "        await rep.ready(_RESTART_READY_WAIT)\n"),
     ("the old hub says go before it has stopped accepting, both accepting",
-     "        stopped = _stop_accepting()\n        rep.go()\n",
-     "        rep.go()\n        stopped = _stop_accepting()\n"),
+     "        stopped = _stop_accepting()\n        await _free_kept_sockets(stopped.kept)\n"
+     "        rep.go()\n",
+     "        rep.go()\n        stopped = _stop_accepting()\n"
+     "        await _free_kept_sockets(stopped.kept)\n"),
     ("a replacement that never proves itself is left running",
      "        await rep.stop()\n        rep.control.close()\n",
      "        rep.control.close()\n"),
@@ -15320,37 +15370,51 @@ RESTART_HANDOVER_MUTATIONS = [
      "            if \"failed\" in said:\n"
      "                raise _CalledOff(f\"the new server could not start: {said['failed']}\")\n",
      ""),
-    ("the replacement's exit is read before what it said, before it is ready",
-     "        while True:\n            left = deadline - time.monotonic()\n",
-     "        while True:\n            if self.proc.poll() is not None:\n"
-     "                raise self._ended(\"it was ready to serve\")\n"
-     "            left = deadline - time.monotonic()\n"),
-    ("the ready wait is over on a look begun before it was",
-     "                if left <= 0:\n"
-     "                    raise _CalledOff(f\"the new server did not say it was ready within \"\n",
-     "                if deadline - time.monotonic() <= 0:\n"
-     "                    raise _CalledOff(f\"the new server did not say it was ready within \"\n"),
+    ("the replacement's exit is read before what it said",
+     "        exited = self.proc.poll() is not None\n        try:\n",
+     "        exited = self.proc.poll() is not None\n        if exited:\n"
+     "            raise self._ended(before)\n        try:\n"),
+    ("why the replacement stops is lost when it stops just after a look found nothing",
+     "            if exited:\n                raise self._ended(before) from None\n",
+     "            if self.proc.poll() is not None:\n"
+     "                raise self._ended(before) from None\n"),
+    ("a replacement seen gone is not heard out",
+     "                                           max(timeout, 2.0) if exited else timeout)\n",
+     "                                           timeout)\n"),
+    ("a ready said in time is not looked for once the wait is over",
+     "        for left in _tries(wait):\n"
+     "            said = await self._heard(min(left, 0.5), \"it was ready to serve\")\n",
+     "        deadline = time.monotonic() + wait\n"
+     "        while (left := deadline - time.monotonic()) > 0:\n"
+     "            said = await self._heard(min(left, 0.5), \"it was ready to serve\")\n"),
+    ("a replacement that keeps saying other things holds the hub past its wait",
+     "        for left in _tries(wait):\n"
+     "            said = await self._heard(min(left, 0.5), \"it was ready to serve\")\n",
+     "        deadline = time.monotonic() + wait\n        while True:\n"
+     "            left = max(deadline - time.monotonic(), 0.0)\n"
+     "            said = await self._heard(min(left, 0.5), \"it was ready to serve\")\n"
+     "            if not said and not left:\n                break\n"),
     ("a failure the replacement says once told go is not passed on",
-     "        if said and \"failed\" in said:\n"
-     "            raise _CalledOff(f\"the new server could not take port {port}: \"\n"
-     "                             f\"{said['failed']}\")\n",
+     "            if \"failed\" in said:\n"
+     "                raise _CalledOff(f\"the new server could not take port {port}: \"\n"
+     "                                 f\"{said['failed']}\")\n",
      ""),
-    ("the replacement's exit is read before what it said, once told go",
-     "        try:\n            said = self.control.receive(0)\n",
-     "        if self.proc.poll() is not None:\n"
-     "            raise self._ended(f\"it served port {port}\")\n"
-     "        try:\n            said = self.control.receive(0)\n"),
     ("the wait for the proof is over without a last look",
-     "            last = time.monotonic() >= deadline\n            self._still_taking(port)\n",
-     "            last = time.monotonic() >= deadline\n            if last:\n"
-     "                break\n            self._still_taking(port)\n"),
-    ("the wait for the proof is over on a look begun before it was",
-     "            if last:\n                break\n            await asyncio.sleep(0.1)\n",
-     "            if time.monotonic() >= deadline:\n                break\n"
-     "            await asyncio.sleep(0.1)\n"),
-    ("what the replacement says as the hub looks for its proof last is not read",
-     "        self._still_taking(port)        # what it said while this hub looked last\n",
-     ""),
+     "        for left in _tries(wait):\n"
+     "            if await asyncio.to_thread(_detached_child_serving, port, key):\n",
+     "        deadline = time.monotonic() + wait\n"
+     "        while (left := deadline - time.monotonic()) > 0:\n"
+     "            if await asyncio.to_thread(_detached_child_serving, port, key):\n"),
+    ("what the replacement says as the hub looks for its proof is read before the look",
+     "            if await asyncio.to_thread(_detached_child_serving, port, key):\n"
+     "                return\n"
+     "            said = await self._heard(0.0, f\"it served port {port}\")\n",
+     "            said = await self._heard(0.0, f\"it served port {port}\")\n"
+     "            if await asyncio.to_thread(_detached_child_serving, port, key):\n"
+     "                return\n"),
+    ("the old hub does not say it freed the sockets of its completion port",
+     "            self.control.send(go=True, freed=True)\n",
+     "            self.control.send(go=True)\n"),
     ("two restarts at once both run",
      "    if _restart_lock.locked():\n",
      "    if False:\n"),
@@ -15395,13 +15459,19 @@ RESTART_HANDOVER_MUTATIONS = [
      "            raise\n",
      "            said = {\"go\": True}\n"),
     ("the replacement does not free the old hub's completion port",
-     "            _free_of_completion_ports(self.sockets, wait_secs=3.0)\n",
+     "            _free_of_completion_ports(\n"
+     "                self.sockets, wait_secs=0.0 if said and said.get(\"freed\") is True "
+     "else 3.0)\n",
      "            pass\n"),
     ("a replacement that cannot free its sockets tells the old hub nothing",
-     "            _free_of_completion_ports(self.sockets, wait_secs=3.0)\n"
-     "        except Exception as exc:\n            self.failed(str(exc))\n",
-     "            _free_of_completion_ports(self.sockets, wait_secs=3.0)\n"
-     "        except Exception as exc:\n"),
+     "else 3.0)\n        except Exception as exc:\n            self.failed(str(exc))\n",
+     "else 3.0)\n        except Exception as exc:\n"),
+    ("a replacement waits on its old hub's loop though the old hub freed the sockets",
+     "wait_secs=0.0 if said and said.get(\"freed\") is True else 3.0)\n",
+     "wait_secs=3.0)\n"),
+    ("a replacement takes the sockets of an old hub of before with one try",
+     "wait_secs=0.0 if said and said.get(\"freed\") is True else 3.0)\n",
+     "wait_secs=0.0)\n"),
     ("a replacement handed no sockets binds the port itself",
      "        four, six = _take_handed_sockets(self.handed, self.port, now=False)\n",
      "        if not self.handed.get(\"sockets\"):\n"

@@ -48,7 +48,7 @@ import sys
 import time
 from collections import OrderedDict, deque
 from pathlib import Path
-from typing import Any, Callable, NamedTuple, NoReturn
+from typing import Any, Callable, Iterator, NamedTuple, NoReturn
 
 import bg_stall
 import limit_resume
@@ -10898,6 +10898,25 @@ class PortUnavailable(OSError):
         self.reason = reason
 
 
+def _tries(wait_secs: float) -> Iterator[float]:
+    """The tries of a wait of up to *wait_secs* seconds for something to
+    come -- a port let go, a process gone, an answer -- for a loop to make,
+    one for each value: the seconds left as the try begins, then 0.0 for
+    the last, after which there are no more.  The last is one begun once
+    the wait is over: whoever waits may be held up past it, its thread or
+    its loop late on a busy machine, having last tried in time, and what it
+    waits for may have come meanwhile, which a wait read off the clock
+    after a try would never see.  With no wait, one try.  The loop pauses
+    between tries itself, in its thread or on the event loop, and has no
+    need to after the last (``if left:``)."""
+    deadline = time.monotonic() + max(0.0, wait_secs)
+    while True:
+        left = deadline - time.monotonic()
+        yield max(left, 0.0)
+        if left <= 0:
+            return
+
+
 def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.socket, int]:
     """Bind *port* on *host* -- that port and no other, or with 0 one the
     system picks: ``(the listening socket, the port it is on)``.  Raises
@@ -10920,16 +10939,15 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
     a listener that cannot prove it is the user's hub (_hub_urlopen).
 
     With *wait_secs*, tries again that long while the port is held: a hub
-    letting it go (a restart's replacement binding it again).
+    letting it go (a restart's replacement binding it again), the last try
+    one begun after them (_tries).
 
     The socket listens at once: Linux lets a second ``SO_REUSEADDR`` socket
     bind beside one that does not listen yet, whatever its user, and only a
     listening one keeps it out.  What arrives before the hub serves waits in
     the backlog.
     """
-    import time as _t
-    deadline = _t.monotonic() + max(0.0, wait_secs)
-    while True:
+    for left in _tries(wait_secs):
         sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
         if sys.platform == "win32":
             sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)  # type: ignore[attr-defined]
@@ -10942,13 +10960,14 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
             sock.listen(128)
         except OSError as exc:
             sock.close()
-            if _t.monotonic() < deadline:
-                _t.sleep(0.2)
-                continue
-            raise PortUnavailable(port, exc) from exc
+            refused = exc
+            if left:
+                time.sleep(0.2)
+            continue
         actual = sock.getsockname()[1]
         sock.set_inheritable(True)
         return sock, actual
+    raise PortUnavailable(port, refused) from refused
 
 
 def _port_holder(port: int) -> str | None:
@@ -11081,13 +11100,13 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
     # Waited out only while nothing has answered: neither a hub of the
     # user's that could not open the session, nor one of another path
     # namespace, which comes to no hub to join however long it is waited
-    # on, and has been said.
-    deadline = time.monotonic() + (_JOIN_WAIT if looked and hub is None else 0.0)
-    while True:
+    # on, and has been said.  The last bind is one begun after the wait
+    # (_tries), with no look after it.
+    for left in _tries(_JOIN_WAIT if looked and hub is None else 0.0):
         with contextlib.suppress(PortUnavailable):
             sock, _bound = _bind_port("0.0.0.0", cfg.port)
             return sock, cfg
-        if time.monotonic() >= deadline:
+        if not left:
             break
         hub = _hub_on(cfg.port, cfg.open_browser)
         if hub:
@@ -11289,15 +11308,15 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
     program -- another user's -- could listen in the hub's place and be
     sent its cookies.  Listening at once, as _bind_port's is, for the same
     reason.  With *wait_secs*, tries again that long while something holds
-    it (a restart's old hub, letting go).  None where IPv6 is not to be
-    had, or when another program holds it, which is said as a SECURITY
-    warning: the hub then opens the browser at ``127.0.0.1`` instead, and
-    says to (_the_ports_sockets, _browser_host)."""
+    it (a restart's old hub, letting go), the last try one begun after them
+    (_tries).  None where IPv6 is not to be had, or when another program
+    holds it, which is said as a SECURITY warning: the hub then opens the
+    browser at ``127.0.0.1`` instead, and says to (_the_ports_sockets,
+    _browser_host)."""
     import errno
     if not _socket.has_ipv6:
         return None
-    deadline = time.monotonic() + max(0.0, wait_secs)
-    while True:
+    for left in _tries(wait_secs):
         try:
             sock = _socket.socket(_socket.AF_INET6, _socket.SOCK_STREAM)
         except OSError:
@@ -11318,15 +11337,14 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
             if not held:
                 log.debug("no [::1]:%d for this hub: %s", port, exc)
                 return None
-            if time.monotonic() < deadline:
-                time.sleep(0.2)
-                continue
-            log.warning("SECURITY: another program listens on [::1]:%d, where a "
-                        "browser opening localhost:%d may reach it instead of this "
-                        "hub, and send it this hub's cookies. Open "
-                        "http://127.0.0.1:%d/ instead, or stop that program and "
-                        "restart the hub.", port, port, port)
-            return None
+        if left:
+            time.sleep(0.2)
+    log.warning("SECURITY: another program listens on [::1]:%d, where a "
+                "browser opening localhost:%d may reach it instead of this "
+                "hub, and send it this hub's cookies. Open "
+                "http://127.0.0.1:%d/ instead, or stop that program and "
+                "restart the hub.", port, port, port)
+    return None
 
 
 def _the_ports_sockets(port: int, four: _socket.socket, wait_secs: float = 0.0, *,
@@ -11526,24 +11544,43 @@ def _take_handed_sockets(handed: dict, port: int, wait_secs: float = 20.0, *,
 
 
 def _free_of_completion_ports(socks: list | tuple, wait_secs: float = 0.0) -> None:
-    """_let_go_of_completion_port for each of *socks*, trying again for up
-    to *wait_secs* while one is still bound: a hub that has just stopped
-    accepting on a socket stays bound to it until its event loop has
-    finished the accept it cancelled (checked 2026-12-18), which takes it a
-    turn of its loop.  The last try is one begun after *wait_secs*, as this
-    thread may be held up past them (_Replacement.serves).  Raises what the
-    last try raised."""
-    deadline = time.monotonic() + wait_secs
-    for sock in socks:
-        while True:
-            last = time.monotonic() >= deadline
-            try:
+    """_let_go_of_completion_port for each of *socks*, all of them tried
+    again for up to *wait_secs* while one is still bound -- as a socket
+    stays bound to the completion port of a hub that has just stopped
+    accepting on it until that hub's loop has turned (_free_kept_sockets)
+    -- the last try one begun after them (_tries).  Raises what the last
+    try raised."""
+    for left in _tries(wait_secs):
+        try:
+            for sock in socks:          # one freed already is freed again
                 _let_go_of_completion_port(sock)
-                break
-            except OSError:
-                if last:
-                    raise
-                time.sleep(0.02)
+            return
+        except OSError:
+            if not left:
+                raise
+            time.sleep(0.02)
+
+
+async def _free_kept_sockets(kept: list) -> None:
+    """Free *kept* -- the copies of its port's sockets a ⟳ Restart's old
+    hub kept as it stopped accepting (_stop_accepting) -- of its own
+    completion port (Windows), before it says go, so that its replacement
+    serves them at once, waiting on no other process's loop.  Each stays
+    bound until this hub's loop has taken the completion of the accept it
+    cancelled off its port (checked 2026-12-20: a bare poll of the port
+    frees it, and 2.5 s without one does not), so each try follows a turn
+    of the loop: a loop held up holds the next try up with it.  Raises
+    what the last try raised, one begun once 3 s are over (_tries): a
+    socket nothing can free (Windows before 8.1), whose restart could
+    never go through."""
+    for left in _tries(3.0):
+        await asyncio.sleep(0.02)       # the loop turns, polling its port
+        try:
+            _free_of_completion_ports(kept)
+            return
+        except OSError:
+            if not left:
+                raise
 
 
 def _await_old_hub(pid: int, started: float, wait_secs: float) -> None:
@@ -11555,16 +11592,17 @@ def _await_old_hub(pid: int, started: float, wait_secs: float) -> None:
     process is given another parent as its own exits, not once that is
     reaped, whatever either reads of the clock (psutil's start time is the boot
     time plus ticks, and the boot time each process reads moves when the
-    clock is stepped).  On Windows a process's start time is its own, the
-    same read from any, and tells it from another given its pid since."""
+    clock is stepped); looked at again and again, the last look one begun
+    after *wait_secs* (_tries).  On Windows a process's start time is its
+    own, the same read from any, and tells it from another given its pid
+    since; the system waits for it, to the end of *wait_secs*."""
     if sys.platform != "win32":
-        deadline = time.monotonic() + wait_secs
-        while os.getppid() == pid:
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"the old hub, pid {pid}, has not exited in "
-                                   f"{wait_secs:.0f} s")
-            time.sleep(0.05)
-        return
+        for left in _tries(wait_secs):
+            if os.getppid() != pid:
+                return
+            if left:
+                time.sleep(0.05)
+        raise TimeoutError(f"the old hub, pid {pid}, has not exited in {wait_secs:.0f} s")
     import psutil
     try:
         old = psutil.Process(pid)
@@ -11579,11 +11617,12 @@ def _await_old_hub(pid: int, started: float, wait_secs: float) -> None:
 
 
 def _let_go_of_completion_port(sock: _socket.socket) -> None:
-    """Free *sock*, a listening socket another process served with
-    asyncio's proactor, of that process's I/O completion port, so that this
-    one's proactor can take it: on Windows the association outlives the
-    process and its port, and while it stands the proactor's
-    ``CreateIoCompletionPort`` fails (WinError 87; checked 2026-12-18).
+    """Free *sock*, a listening socket served with asyncio's proactor -- by
+    another process, or by this one until it stopped accepting on it -- of
+    that I/O completion port, so that a proactor can take it: on Windows
+    the association outlives the process and its port, and while it stands
+    the proactor's ``CreateIoCompletionPort`` fails (WinError 87; checked
+    2026-12-18).
     Removed by ``NtSetInformationFile`` with no port -- which fails the same
     way (STATUS_INVALID_PARAMETER) for a socket with none to remove; so the
     socket is then given a port of this function's own, which only a free
@@ -11623,8 +11662,8 @@ def _let_go_of_completion_port(sock: _socket.socket) -> None:
         raise ctypes.WinError(ctypes.get_last_error())
     try:
         if not create_port(sock.fileno(), trial, 0, 0):
-            raise OSError(f"socket {sock.fileno()} is still bound to another "
-                          f"process's completion port (WinError {ctypes.get_last_error()})")
+            raise OSError(f"socket {sock.fileno()} is still bound to a completion port "
+                          f"(WinError {ctypes.get_last_error()})")
         result = free()
         if result != 0:
             raise OSError(f"socket {sock.fileno()} could not be freed of its completion "
@@ -11651,10 +11690,10 @@ def _let_go_of_completion_port(sock: _socket.socket) -> None:
 #      (_TakeOver).  Sockets handed that it cannot take stop it, as any
 #      failure to start does.
 #   3. The old hub stops accepting (_stop_accepting), keeping a copy of
-#      each socket, and says go.  From here what arrives waits in the
-#      socket's backlog.
-#   4. The replacement frees the sockets of the old hub's completion port
-#      (Windows), and serves.
+#      each socket, frees them of its completion port (Windows:
+#      _free_kept_sockets), and says go.  From here what arrives waits in
+#      the socket's backlog.
+#   4. The replacement takes the sockets, free already, and serves.
 #   5. The old hub asks the port for the replacement's launch proof, under a
 #      key handed it alone (LAUNCH_KEY_ENV, _detached_child_serving).
 #      Answered, it tells its tabs, stops its sessions' CLIs and exits
@@ -11950,10 +11989,10 @@ class _TakeOver:
 
     def take(self) -> None:
         """Take the port: say this hub is ready, wait for the old one to stop
-        accepting ("go"), and free the sockets of the old hub's completion
-        port.  Blocking: the lifespan runs it in a thread.  Raises what keeps
-        it from the port, having told the old hub, which then calls the
-        restart off."""
+        accepting ("go"), and free the sockets of whatever completion port
+        they are still bound to.  Blocking: the lifespan runs it in a thread.
+        Raises what keeps it from the port, having told the old hub, which
+        then calls the restart off."""
         global _listening
         try:
             self.control.send(ready="handed")
@@ -11972,7 +12011,13 @@ class _TakeOver:
             self.failed(f"the old hub said {said!r}, not go")
             raise OSError(f"the old hub said {said!r}, not go")
         try:
-            _free_of_completion_ports(self.sockets, wait_secs=3.0)
+            # An old hub that says it freed them of its completion port
+            # (_free_kept_sockets) left nothing to wait for: one try.  One of
+            # before 2026-12-20 says go with them bound until its loop has
+            # taken the completion of the accept it cancelled, and one gone
+            # without a word may have left them so: tried again for 3 s.
+            _free_of_completion_ports(
+                self.sockets, wait_secs=0.0 if said and said.get("freed") is True else 3.0)
         except Exception as exc:
             self.failed(str(exc))
             raise
@@ -12065,38 +12110,51 @@ class _Replacement:
         how = "went" if rc is None else f"stopped (exit {rc})"
         return _CalledOff(f"the new server {how} before {before}")
 
+    async def _heard(self, timeout: float, before: str) -> dict:
+        """What the replacement says next, waited for up to *timeout*
+        seconds: ``{}`` while it says nothing, or for a line that is none.
+        Raises _CalledOff once it has gone with nothing more to say --
+        *before*: what it went before doing.  What it said comes first: its
+        exit counts only once a look begun after the exit was seen finds
+        nothing, however late this hub is to look, so one that says why it
+        stops, then stops, is read saying it.  That look waits a moment for
+        the rest of what it said, or for the end of the channel, which its
+        exit closes."""
+        exited = self.proc.poll() is not None
+        try:
+            said = await asyncio.to_thread(self.control.receive,
+                                           max(timeout, 2.0) if exited else timeout)
+        except TimeoutError:
+            if exited:
+                raise self._ended(before) from None
+            return {}
+        if said is None:
+            await asyncio.to_thread(_wait_quietly, self.proc, 2.0)
+            raise self._ended(before)
+        return said
+
     async def ready(self, wait: float) -> None:
         """Return once the replacement says it is ready to serve the sockets
         it was handed, within *wait* seconds.  Raises _CalledOff for
-        anything else."""
-        deadline = time.monotonic() + wait
-        while True:
-            left = deadline - time.monotonic()
-            # What it said first, and its exit only once nothing is left to
-            # read: one that says why it stops, then stops, is read saying it.
-            # And the wait is over only once a look begun after it has found
-            # nothing, as in serves().
-            try:
-                said = await asyncio.to_thread(self.control.receive, min(max(left, 0.0), 0.5))
-            except TimeoutError:
-                if self.proc.poll() is not None:
-                    raise self._ended("it was ready to serve") from None
-                if left <= 0:
-                    raise _CalledOff(f"the new server did not say it was ready within "
-                                     f"{wait:.0f} s") from None
-                continue
-            if said is None:
-                await asyncio.to_thread(_wait_quietly, self.proc, 2.0)
-                raise self._ended("it was ready to serve")
+        anything else.  The wait is over only once a look begun after it
+        finds no ready (_tries), as this hub may be held up past it, its
+        loop or its thread late on a busy machine: a ready or a failure said
+        by then is the answer, not the wait.  Each line it says is a look,
+        so one that keeps saying others is waited on no longer."""
+        for left in _tries(wait):
+            said = await self._heard(min(left, 0.5), "it was ready to serve")
             if "failed" in said:
                 raise _CalledOff(f"the new server could not start: {said['failed']}")
             if said.get("ready") == "handed":
                 return
+        raise _CalledOff(f"the new server did not say it was ready within {wait:.0f} s")
 
     def go(self) -> None:
-        """Tell the replacement this hub has stopped accepting."""
+        """Tell the replacement this hub has stopped accepting, and has
+        freed the sockets of its completion port (_free_kept_sockets), so
+        that it takes them at once."""
         try:
-            self.control.send(go=True)
+            self.control.send(go=True, freed=True)
         except OSError as exc:
             raise self._ended("it was told to serve") from exc
 
@@ -12105,37 +12163,19 @@ class _Replacement:
         a challenge there proves it holds *key*, handed to it alone
         (_detached_child_serving), and this hub accepts nothing there now.
         Raises _CalledOff if it exits, says it cannot, or proves nothing
-        within *wait* seconds."""
-        deadline = time.monotonic() + wait
-        while True:
-            # The wait is the replacement's, and this hub may be held up past
-            # it, its loop or its thread late on a busy machine: it gives up
-            # only once a look begun after the wait has found nothing.  So the
-            # replacement serving by then is seen, and a failure it said in
-            # time is the answer, not the wait.
-            last = time.monotonic() >= deadline
-            self._still_taking(port)
+        within *wait* seconds: over, as ready's, only once a look begun after
+        it -- a probe, then what it said meanwhile -- finds nothing."""
+        for left in _tries(wait):
             if await asyncio.to_thread(_detached_child_serving, port, key):
                 return
-            if last:
-                break
-            await asyncio.sleep(0.1)
-        self._still_taking(port)        # what it said while this hub looked last
+            said = await self._heard(0.0, f"it served port {port}")
+            if "failed" in said:
+                raise _CalledOff(f"the new server could not take port {port}: "
+                                 f"{said['failed']}")
+            if left:
+                await asyncio.sleep(0.1)
         raise _CalledOff(f"the new server did not prove it serves port {port} within "
                          f"{wait:.0f} s")
-
-    def _still_taking(self, port: int) -> None:
-        """Raise _CalledOff if the replacement, told go, has said it cannot
-        take *port*, or has gone: what it said first, as in ready()."""
-        try:
-            said = self.control.receive(0)
-        except TimeoutError:
-            said = {}
-        if said and "failed" in said:
-            raise _CalledOff(f"the new server could not take port {port}: "
-                             f"{said['failed']}")
-        if said is None or self.proc.poll() is not None:
-            raise self._ended(f"it served port {port}")
 
     async def stop(self) -> None:
         """Stop the replacement, by its pid, and wait for it to be gone: then
@@ -12301,6 +12341,7 @@ async def _restart_in_place(port: int, popen: dict[str, Any], *,
                 "-- this server's own session, the name or labels it goes by, or a "
                 "session's API key -- so restart again", logged=False)
         stopped = _stop_accepting()
+        await _free_kept_sockets(stopped.kept)
         rep.go()
         await rep.serves(port, key, _RESTART_SERVE_WAIT)
         # Let go of it before the last check, not after: an exit signal's
@@ -13254,11 +13295,12 @@ def main() -> None:
         # second once imports finish) and still catches an early crash.  The
         # SDK connect happens *after* the child starts serving, so the page
         # loads right away and shows a "connecting…" status while it finishes.
+        # The last look is one begun once the wait is over (_tries): this
+        # launch may be held up past it, its child serving by then.
         import time as _time
         waited = _DETACH_START_WAIT
-        deadline = _time.monotonic() + waited
         open_at = None
-        while _time.monotonic() < deadline:
+        for left in _tries(waited):
             rc = proc.poll()
             if rc is not None:
                 try:
@@ -13284,7 +13326,8 @@ def main() -> None:
             open_at = _detached_child_serving(actual_port, launch_key)
             if open_at:
                 break
-            _time.sleep(0.1)
+            if left:
+                _time.sleep(0.1)
 
         # Serving → open the browser from the parent (which has a visible
         # console), where the child says to (_browser_host).  The child's

@@ -384,7 +384,7 @@ def _free_port():
 
 
 def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
-            held=False, started=None, logged=None, refused=False,
+            asking=None, held=False, started=None, logged=None, refused=False,
             port_flag=("--port", "8421")):
     """Run main() as a --detach launch given *port_flag* (none: the default
     port), which it binds -- a real socket, on a port of the system's, said
@@ -394,7 +394,9 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
     8555.  The child,
     made up, ends with *rc* at *exits_at* seconds having said *said*, or
     never ends (None); and proves itself serving on the port it was handed,
-    saying to be opened at *serves*, or never (None).  With *refused*, the
+    saying to be opened at *serves*, or never (None) -- or as
+    *asking*(the made-up clock, [its seconds]) answers each look, if
+    given.  With *refused*, the
     spawn refuses to start a child handed sockets, as one refusing the
     handle list does.  Time is made up too: each wait of the launch's is
     0.1 s.  Each child started goes in the list *started*, if given, as a
@@ -428,7 +430,8 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
     monkeypatch.setattr(time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
     monkeypatch.setattr(server, "_detached_child_serving",
-                        lambda port, key: serves if port == serving else None)
+                        lambda port, key: (asking(clock) if asking else serves)
+                        if port == serving else None)
     if logged is not None:
         monkeypatch.setattr(server, "_file_log",
                             lambda level, msg, *args: logged.append(msg % args))
@@ -601,6 +604,28 @@ def test_a_child_that_never_proves_itself_is_said_and_not_opened(monkeypatch, tm
             "only slow, it will be at http://127.0.0.1:8421;") in out
     assert logged == [f"launch: started a headless server, pid 4242, on port 8421, "
                       f"which was not serving after {server._DETACH_START_WAIT:.0f} s"]
+
+
+def test_a_child_that_served_as_its_launch_was_held_up_past_its_wait_is_opened(
+        monkeypatch, tmp_path, capsys):
+    """A look begun in time finds the child not serving yet, and the launch
+    is then held up past its wait -- a busy machine -- as the child comes
+    up: one more look, begun after the wait, finds it, and the browser is
+    opened, not "has not proved it is serving there within 20 s"."""
+    looks = []
+
+    def asking(clock):
+        looks.append(clock[0])
+        if len(looks) > 1:
+            return "localhost"
+        clock[0] += server._DETACH_START_WAIT + 5       # held up past the wait
+        return None
+
+    code, opened = _detach(monkeypatch, tmp_path, asking=asking)
+    out = capsys.readouterr().out
+    assert code == 0 and len(opened) == 1, out
+    assert "orchestrator2 launched on http://localhost:8421" in out
+    assert len(looks) == 2 and looks[1] - looks[0] > server._DETACH_START_WAIT, looks
 
 
 def test_a_detach_launch_whose_port_is_held_joins_the_hub_that_comes_up_there(
