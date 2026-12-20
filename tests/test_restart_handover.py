@@ -2264,8 +2264,11 @@ def test_a_replacement_gives_up_on_what_its_old_hub_lets_go_only_after_a_last_tr
     and one more try, begun after the wait, takes it, rather than give up
     on a port that was there to take."""
     import errno
-    if wait == "_bind_loopback_v6" and not socket.has_ipv6:
-        pytest.skip("no IPv6 here")
+    if wait == "_bind_loopback_v6":
+        six = server._bind_loopback_v6(0)
+        if six is None:
+            pytest.skip("no IPv6 loopback here")
+        six.close()
     now, tries = [0.0], []
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
 
