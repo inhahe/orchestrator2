@@ -2475,22 +2475,32 @@ def test_the_hub_serves_on_asyncios_loop_with_uvloop_installed(monkeypatch):
 
 def test_only_a_restart_takes_what_it_was_handed(monkeypatch):
     """A launch of the user's, which a variable left in its environment
-    named sockets for, binds its port as ever: only a restart's replacement
-    (--wait-port) and a --detach launch's child (its launch key) serve what
-    they were handed."""
+    named sockets for, binds its port as ever, and goes on to serve that
+    socket, taking nothing: only a restart's replacement (--wait-port) and
+    a --detach launch's child (its launch key) serve what they were
+    handed.  (The bind succeeds: a launch binds before it would take what
+    it was handed, so one that failed there would hide the take.)"""
     monkeypatch.setenv(server.HANDED_SOCKETS_ENV, json.dumps({"sockets": [1]}))
     monkeypatch.setattr(server, "config", None)
     monkeypatch.setattr(sys, "argv", ["server.py", "--standalone", "--skip-auto-login",
                                       "--port", "8299"])
     monkeypatch.setattr(server, "_take_handed_sockets",
                         lambda *a, **k: pytest.fail("taken"))
+    bound = []
 
-    def bind(*a, **k):
+    def bind(host, port, wait_secs=0.0):
+        bound.append(port)
+        return types.SimpleNamespace(close=lambda: None), port
+
+    def serve():
         raise _Bound()
 
     monkeypatch.setattr(server, "_bind_port", bind)
+    monkeypatch.setattr(server, "_require_dependencies", lambda **kw: None)
+    monkeypatch.setattr(server, "_prepare_agent_comms_env", serve)
     with pytest.raises(_Bound):
         server.main()
+    assert bound == [8299]
     assert server.HANDED_SOCKETS_ENV not in os.environ
 
 
