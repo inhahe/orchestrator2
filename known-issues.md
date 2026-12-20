@@ -1,14 +1,97 @@
 # Known issues / tech debt — orchestrator2
 
-## Four tests fail with the test's thread starved and pass without — OPEN (found 2026-12-19)
+## The starved-restart fix, reviewed: an exit signal's last window, shutdowns run inside the restart, a made-up kill that left the channel open — FIXED (2026-12-20)
+
+Found by the Opus and Fable `xhigh` reviews of `5ebbb13..e2a9d6f`, the
+fix of entry 1 in the section below; each finding checked against the
+code before it was fixed or dismissed.
+
+- **An exit signal handled just after the hub's last check stopped a
+  replacement the hub then left for** (both reviews). Once the
+  replacement had proved it serves, `_restart_in_place` checked
+  `_exiting`, and only then, in its `finally`, let go of
+  `_handing_over_to`. A Ctrl+C handled between the two found the
+  replacement and stopped it, and the hub answered "restarting" and told
+  its tabs `server_restart`: the failure the fix was for, in a window
+  design.md had accepted, as no test could pin it. Now the hub lets go
+  before the check. A handler run before the letting go stops the
+  replacement and is seen by the check; one run after finds none to stop.
+  Deferring the handler's kill to the event loop (`call_soon_threadsafe`)
+  would have closed the window too, but a hub whose loop was held up
+  would then leave the replacement running until the loop turned again,
+  and it needs a loop to be running at all: the handler stops it at once.
+  `test_an_exit_signal_handled_anywhere_in_a_restart_calls_it_off_or_lets_it_be`
+  pins it deterministically: it runs the handler at each line of
+  `_restart_in_place` in turn (`sys.monitoring` line events, 31 lines)
+  and requires one of three outcomes: refused, called off with the
+  replacement stopped, or through with it untouched. With the old order
+  it fails at the `finally`'s line: "restarting", and the events
+  `["stopped", "go", "killed", "leaving"]`. A new mutant pins the order.
+- **design.md said the handler runs "between any two bytecodes"**
+  (Opus). CPython runs it wherever the thread next looks for a signal:
+  calls, backward jumps, a coroutine's resuming. Reworded; the order
+  holds under either.
+- **The spawn window was handled roundabout** (Opus). An exit signal
+  handled while the replacement's process was being started had the hub
+  kill it, wait for its `ready` from a dead process, and only then call
+  the restart off. Now the hub checks `_exiting` before it waits and
+  calls the restart off there and then, which stops the replacement. The
+  spawn test requires that `ready` is never awaited; with the old code it
+  fails (`[-9] == []`).
+- **The 12 shutdown cases ran every shutdown inline in the restart's own
+  task** (Opus), **and checked the replacement only after the whole
+  shutdown** (Fable). Shut down server and the auto-shutdown now run as
+  tasks of their own, started as the hub starts them (`api_shutdown` as
+  a task, `_maybe_start_shutdown_timer`), the restart going on beside
+  them once they have stopped it; the exit signal's handler stays inline,
+  where the loop's thread is. Each step a shutdown takes after stopping
+  the restart -- telling the tabs, stopping the sessions, telling uvicorn
+  -- records whether the replacement is stopped by then. With
+  `_stop_the_restart_with_the_hub()` moved after `_stop_sessions_for_exit()`
+  in both paths (Fable's scenario), the new test fails all eight of those
+  cases ("the replacement was left", `[False, False] == [True, True]`),
+  where the old one passed all 12. Two new mutants pin it.
+- **The made-up replacement's kill left its end of the control channel
+  open** (Opus), so the hub waited out a 0.5 s read and polled its exit,
+  where a real kill ends the channel and the hub reads that end. The kill
+  in `_in_place` now shuts the replacement's end for writing: the
+  "starting" cases take the hub's own path, in 0.07 s rather than 0.6 s.
+  A made-up replacement stopped before it spoke now ends quietly, rather
+  than raise in its thread.
+- **The wrapper passed on only positional arguments, and a failure of
+  its own was reported as "the replacement was left"** (Opus). It passes
+  keywords on too. The test asserts the answer first, which says a
+  failure of the test's own that the restart's catch-all took for a
+  hand-over failed; a shutdown task's own failure is raised from the
+  task.
+- **The shutting-down wording was written in three places, two of them
+  never shown** (both). It is `_SHUTTING_DOWN` now, used by the refusal,
+  the three call-offs and the answer. Not made: Fable's helper that awaits
+  an answer and then checks `_exiting`. The last check must follow the
+  letting go, which such a helper would put back between the await and
+  the check.
+- **The stress-sweep section of this file still said four open
+  failures** (Fable): its heading, intro and table now say three open,
+  one fixed.
+
+Mutants: restart-handover's 43 to 74 -- the hand-over, all 20 of the
+shutdown's (three new) and the leaving -- 32 of 32 caught; all 129
+anchors unique. Under `tools/stress.py`, 10 runs of each mode: the 12
+shutdown cases, the spawn test and the other three shutdown tests each
+passed 10 of 10 under none, gil (0.2 s) and cores, the median case
+taking 0.07 s, 11 to 16 s and 0.24 to 0.32 s; the new sweep test passed
+10 of 10 under each, in 2.0 s, 409 s and 4.9 s. Full suite: 3983
+passed, 3 skipped.
+
+## Four tests failed with the test's thread starved and passed without — three OPEN (2 to 4), one FIXED (1) (found 2026-12-19)
 
 Found by the first sweep of `tools/starve.py` and `tools/stress.py`
 (design.md section 10, "Starving the tests on purpose"). Each passed every
-unstarved run, alone and in a full suite. Each fails under `--starve-gil`,
-because it takes for granted that its own threads get the CPU, or the
-GIL, within a fixed time. These are the tests' faults as far as seen; the
-first also raises a question about the code. Each is its own task. Rerun
-any of them with, for example:
+unstarved run, alone and in a full suite. Each failed under `--starve-gil`,
+because it took for granted that its own threads get the CPU, or the
+GIL, within a fixed time. Tests 2 to 4 are the tests' faults as far as
+seen, and still fail so. Test 1 was the hub's fault as well, and is FIXED
+(2026-12-20). Each is its own task. Rerun any of them with, for example:
 
 ```
 python tools/stress.py --runs 5 --mode none,gil "tests/test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears"
@@ -44,11 +127,12 @@ machine busy with other work:
   together they starve less than gil alone, which the plugin now refuses
   (design.md, "Not both at once").
 
-  Each test below, in those runs:
+  Each test below, in those runs (test 1 before its fix; since, it passes
+  10 of 10 under each mode, below):
 
   | test | none | gil 0.2 s | cores |
   |---|---|---|---|
-  | 1, each "told go" case | 3 of 3, 0.3 to 0.4 s | 0 of 3, 15 to 16 s | 3 of 3, 0.4 s |
+  | 1, each "told go" case (before its fix) | 3 of 3, 0.3 to 0.4 s | 0 of 3, 15 to 16 s | 3 of 3, 0.4 s |
   | 2 | 3 of 3, 0.17 s | 0 of 3, 16 s | 3 of 3, 0.30 s |
   | 3 | 3 of 3, 0.01 s | 0 of 3 (and 0 of 1 more), 12 s | 3 of 3, 0.05 s |
   | 4 | 3 of 3, 0.01 s | 0 of 3, 11 s | 3 of 3, 0.07 s |
