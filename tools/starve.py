@@ -31,18 +31,20 @@ purpose", says when to reach for it.
     At S = 0.2 a test pays 1.5 to 3 s for a few blocking calls, and the
     whole suite would take hours; at 0.01, below the timer's tick, about
     0.4 s.  Use 0.01 for the whole suite, 0.2 for a file or a test.
+    --starve-interval and --starve-phases without --starve-gil are refused.
 
 **--starve-cores N** [--starve-cpu C] (Windows only)
-    For the whole session the test process is pinned to one logical CPU, C
-    (by default the last one it may use), at idle priority, and N processes
-    spin there at idle priority too.  What the test process starts -- hubs,
-    CLIs -- inherits both, so the tests get about 1/(N+1) of that one CPU, and
-    none of it that the machine's other work wants.  The spinners are killed
-    by their handles at the session's end, and the process's affinity and
-    priority put back.  Should the test process be killed instead, Windows
-    kills each spinner with it (each is in a kill-on-close job only the test
-    process holds), and each also exits by itself once its stdin -- a pipe
-    from the test process -- closes.
+    From the first test to the session's end the test process is pinned to
+    one logical CPU, C (by default the last one it may use), at idle
+    priority, and N processes spin there at idle priority too.  What the
+    test process starts -- hubs, CLIs -- inherits both, so the tests get
+    about 1/(N+1) of that one CPU, and none of it that the machine's other
+    work wants.  Collection, every test module's imports, is no test's, and
+    goes unstarved.  The spinners are killed at the session's end, and the
+    process's affinity and priority put back.  Should the test process be
+    killed instead, Windows kills each spinner with it (each is in a
+    kill-on-close job only the test process holds), and each also exits by
+    itself once its stdin -- a pipe from the test process -- closes.
 
 **Not both at once**, which is refused.  Together they starve less than
     --starve-gil alone.  Pinned to one CPU, the spinning thread can take the
@@ -57,8 +59,8 @@ purpose", says when to reach for it.
     Append a JSON line per test as it ends: ``{"test": node id, "outcome":
     passed | failed | error | skipped, "duration": seconds, setup to
     teardown}``, a collection error as ``"outcome": "error"`` with
-    ``"phase": "collect"``; and first, under --starve-cores, ``{"spinners":
-    [[pid, create time], ...], "cpu": C}``, before any test runs, for a
+    ``"phase": "collect"``; and under --starve-cores, as the first test
+    begins, ``{"spinners": [[pid, create time], ...], "cpu": C}``, for a
     caller to check that none outlived the run.  ``tools/stress.py`` reads it.
 
 Run the starved tests at idle priority (``tools/lowprio.py``; ``stress.py``
@@ -66,12 +68,15 @@ does) on a machine busy with other work.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
 import sys
+import sysconfig
 import threading
 import time
+from dataclasses import dataclass
 
 import _pytest
 import pytest
@@ -79,9 +84,13 @@ import pytest
 #: The name of the thread --starve-gil spins in.
 SPINNER_THREAD = "starve-gil-spinner"
 
+#: --starve-interval's default, in seconds.
+DEFAULT_INTERVAL = 0.2
+
 #: What each of --starve-cores's processes runs: spin in pure Python until
 #: stdin reads to its end -- the test process closing it, or ending however
-#: it ends.  ``-I -S`` (no site, no environment) keeps its start cheap.
+#: it ends.  ``-I -S`` (no site, no environment) keeps its start cheap, and
+#: needs nothing of a venv's.
 SPIN = (
     "import os, sys, threading\n"
     "def watch():\n"
@@ -100,22 +109,36 @@ _IMPORTLIB = frozenset({"<frozen importlib._bootstrap>",
 #: Where pytest's own code is.
 _PYTEST_DIR = os.path.dirname(_pytest.__file__) + os.sep
 
+#: Where the standard library is, and where under it the installed packages
+#: are, which are not of it.
+_STDLIB = os.path.join(sysconfig.get_path("stdlib"), "")
+_SITE = os.path.join(_STDLIB, "site-packages", "")
+
+
+def _machinery(frame) -> bool:
+    """Whether the thread whose innermost frame is *frame* is in the middle
+    of an import, or running pytest's own code: the innermost of its frames
+    not the standard library's is pytest's -- a ``tmp_path_factory.mktemp``
+    a test's code calls, say, in its own loop or in ``Path.mkdir`` beneath
+    it, and not the test beneath pytest's frames, nor a thread of the
+    standard library's alone."""
+    owner = None
+    while frame is not None:
+        name = frame.f_code.co_filename
+        if name in _IMPORTLIB:
+            return True
+        if owner is None and not (name.startswith("<frozen ") or (
+                name.startswith(_STDLIB) and not name.startswith(_SITE))):
+            owner = name
+        frame = frame.f_back
+    return owner is not None and owner.startswith(_PYTEST_DIR)
+
 
 def _in_machinery(me: int) -> bool:
     """Whether a thread of this process other than *me* (a thread ident) is
-    in the middle of an import, or running pytest's own code -- its
-    innermost frame pytest's: a ``tmp_path_factory.mktemp`` a test's code
-    calls, say, not the test running beneath pytest's frames."""
-    for ident, frame in sys._current_frames().items():
-        if ident == me:
-            continue
-        if frame.f_code.co_filename.startswith(_PYTEST_DIR):
-            return True
-        while frame is not None:
-            if frame.f_code.co_filename in _IMPORTLIB:
-                return True
-            frame = frame.f_back
-    return False
+    importing or running pytest's own code (``_machinery``)."""
+    return any(_machinery(frame) for ident, frame in sys._current_frames().items()
+               if ident != me)
 
 
 class GilStarver:
@@ -178,87 +201,112 @@ class GilStarver:
         self.thread = None
 
 
-def spawn_spinner(cpu: int) -> subprocess.Popen:
+@dataclass
+class Spinner:
+    """One of --starve-cores's spinning processes (``spawn_spinner``)."""
+
+    popen: subprocess.Popen
+    #: Its kill-on-close job (proc_guard.SessionJob), None where Windows
+    #: refused one: its stdin is then its only tie to the test process.
+    job: object = None
+
+    @property
+    def pid(self) -> int:
+        return self.popen.pid
+
+    def end(self) -> None:
+        """Kill this spinner, by its job and its handle, and reap it.  One
+        that will not end within 10 s raises ``TimeoutExpired``: it must not
+        be left behind unsaid."""
+        if self.job is not None:
+            self.job.end()
+        if self.popen.poll() is None:
+            self.popen.kill()
+        self.popen.wait(10)
+        if self.popen.stdin is not None:
+            self.popen.stdin.close()
+
+
+def spawn_spinner(cpu: int) -> Spinner:
     """One process spinning at idle priority on logical CPU *cpu* until its
-    stdin closes (``SPIN``).  It is created idle and pinned at once; it also
-    inherits the caller's affinity, so under a caller pinned to *cpu* it
-    spins nowhere else even before that.  It has no console, so no
-    ``conhost.exe`` of its own either, as ``CREATE_NO_WINDOW`` would give it.
-    Windows only."""
+    stdin closes (``SPIN``), in a kill-on-close job of its own where Windows
+    allows one.  It is created idle and pinned at once; it also inherits the
+    caller's affinity, so under a caller pinned to *cpu* it spins nowhere
+    else even before that.  It has no console, so no ``conhost.exe`` of its
+    own either, as ``CREATE_NO_WINDOW`` would give it.
+
+    It is the interpreter itself (``sys._base_executable``), not
+    ``sys.executable``, which in a venv is only a launcher: that runs the
+    interpreter as a child of its own -- one given a console of its own, the
+    launcher having none -- and the pid, the job and the CPU time here would
+    all be the launcher's.  Windows only."""
     import psutil
 
+    import proc_guard
+
     p = subprocess.Popen(
-        [sys.executable, "-I", "-S", "-c", SPIN],
+        [getattr(sys, "_base_executable", sys.executable), "-I", "-S", "-c", SPIN],
         stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         creationflags=subprocess.IDLE_PRIORITY_CLASS | subprocess.DETACHED_PROCESS)
+    spinner = Spinner(p)
     try:
+        spinner.job = proc_guard.SessionJob.adopt(p.pid)
         psutil.Process(p.pid).cpu_affinity([cpu])
     except BaseException:
-        end_spinner(p)
+        spinner.end()
         raise
-    return p
-
-
-def end_spinner(p: subprocess.Popen) -> None:
-    """Kill spinner *p* by its handle if it still runs, and reap it.  One
-    that will not end within 10 s raises ``TimeoutExpired``: it must not be
-    left behind unsaid."""
-    if p.poll() is None:
-        p.kill()
-    p.wait(10)
-    if p.stdin is not None:
-        p.stdin.close()
+    return spinner
 
 
 class CoreStarver:
-    """*count* processes spinning at idle priority on one logical CPU, with
-    this process pinned there at idle priority too, from :meth:`start` to
-    :meth:`stop`.  *cpu* None means the last CPU this process may use.
+    """*count* processes spinning at idle priority on logical CPU *cpu* --
+    None: the last this process may use -- with this process pinned there at
+    idle priority too, from :meth:`start` to :meth:`stop`.  A CPU this
+    process may not use raises ValueError here.
 
-    ``spinner_cpu`` and ``own_cpu``, set by :meth:`stop`: the CPU time the
-    spinners had, all summed, and the time this process had meanwhile."""
+    ``identities``: (pid, create time) of each spinner started, and
+    ``in_jobs``: how many of them are in kill-on-close jobs.  ``spinner_cpu``
+    and ``own_cpu``, set by :meth:`stop`: the CPU time the spinners had, all
+    summed, and the time this process had meanwhile."""
 
     def __init__(self, count: int, cpu: int | None = None) -> None:
+        import psutil
+
+        affinity = psutil.Process().cpu_affinity()
+        if cpu is None:
+            cpu = affinity[-1]
+        elif cpu not in affinity:
+            raise ValueError(f"CPU {cpu} is not one this process may use: {affinity}")
         self.count = count
         self.cpu = cpu
-        self.spinners: list[subprocess.Popen] = []
-        #: Each spinner's kill-on-close job (proc_guard.SessionJob), or None
-        #: where Windows refused one: its stdin is then its only tie.
-        self.jobs: list = []
-        #: (pid, create time) of each spinner, as psutil gives them.
+        #: The spinners running.
+        self.spinners: list[Spinner] = []
         self.identities: list[tuple[int, float]] = []
+        self.in_jobs = 0
         self.spinner_cpu = 0.0
         self.own_cpu = 0.0
         # (affinity, priority, CPU time) of this process as start() found it.
         self._was: tuple[list[int], int, float] | None = None
 
     def start(self) -> None:
-        """Pin and lower this process, then start the spinners.  A CPU this
-        process may not use raises ValueError; this process or a spinner
-        left anywhere but idle on that CPU alone raises RuntimeError.
-        Either way everything is undone first."""
+        """Pin and lower this process, then start the spinners.  This process
+        or a spinner left anywhere but idle on that CPU alone raises
+        RuntimeError, everything undone first."""
         import psutil
-
-        import proc_guard
 
         assert self._was is None, "the core starver is already running"
         me = psutil.Process()
-        affinity = me.cpu_affinity()
-        if self.cpu is None:
-            self.cpu = affinity[-1]
-        elif self.cpu not in affinity:
-            raise ValueError(f"CPU {self.cpu} is not one this process may use: {affinity}")
-        self._was = (affinity, me.nice(), sum(me.cpu_times()[:2]))
+        self._was = (me.cpu_affinity(), me.nice(), sum(me.cpu_times()[:2]))
         try:
             me.cpu_affinity([self.cpu])
             me.nice(psutil.IDLE_PRIORITY_CLASS)
             for _ in range(self.count):
-                p = spawn_spinner(self.cpu)
-                self.spinners.append(p)
-                self.jobs.append(proc_guard.SessionJob.adopt(p.pid))
-                self.identities.append((p.pid, psutil.Process(p.pid).create_time()))
+                spinner = spawn_spinner(self.cpu)
+                self.spinners.append(spinner)
+                self.identities.append((spinner.pid, psutil.Process(spinner.pid).create_time()))
+                self.in_jobs += spinner.job is not None
             wrong = []
-            for ps in [me] + [psutil.Process(p.pid) for p in self.spinners]:
+            for ps in [me] + [psutil.Process(s.pid) for s in self.spinners]:
                 nice, where = ps.nice(), ps.cpu_affinity()
                 if nice != psutil.IDLE_PRIORITY_CLASS or where != [self.cpu]:
                     wrong.append(f"{ps.pid} at priority {nice} on CPUs {where}")
@@ -269,21 +317,21 @@ class CoreStarver:
             raise
 
     def stop(self) -> None:
-        """Kill every spinner by its handle, then put this process's affinity
-        and priority back.  Idempotent."""
+        """End every spinner, then put this process's affinity and priority
+        back -- each of them whatever the others do -- and then raise what
+        failed first: a spinner that would not end.  Idempotent: called
+        again, it does nothing a call before it did."""
         import psutil
 
-        for i, p in enumerate(self.spinners):
+        failed: list[Exception] = []
+        while self.spinners:
+            spinner = self.spinners.pop()
+            with contextlib.suppress(psutil.Error):
+                self.spinner_cpu += sum(psutil.Process(spinner.pid).cpu_times()[:2])
             try:
-                self.spinner_cpu += sum(psutil.Process(p.pid).cpu_times()[:2])
-            except psutil.Error:
-                pass
-            job = self.jobs[i] if i < len(self.jobs) else None
-            if job is not None:
-                job.end()
-            end_spinner(p)
-        self.spinners.clear()
-        self.jobs.clear()
+                spinner.end()
+            except Exception as exc:
+                failed.append(exc)
         if self._was is not None:
             affinity, nice, cpu_before = self._was
             me = psutil.Process()
@@ -291,6 +339,8 @@ class CoreStarver:
             me.nice(nice)
             me.cpu_affinity(affinity)
             self._was = None
+        if failed:
+            raise failed[0]
 
 
 class Report:
@@ -344,9 +394,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
     group.addoption("--starve-gil", action="store_true",
                     help="during each test, spin a thread of this process and "
                          "raise the GIL's switch interval")
-    group.addoption("--starve-interval", type=float, default=0.2, metavar="S",
-                    help="the switch interval under --starve-gil (default 0.2 s)")
-    group.addoption("--starve-phases", default="call", metavar="PHASES",
+    # Their defaults are applied under --starve-gil, so that either one given
+    # without it can be refused.
+    group.addoption("--starve-interval", type=float, default=None, metavar="S",
+                    help=f"the switch interval under --starve-gil (default "
+                         f"{DEFAULT_INTERVAL} s)")
+    group.addoption("--starve-phases", default=None, metavar="PHASES",
                     help="the phases --starve-gil starves, of setup,call,teardown "
                          "(default call)")
     group.addoption("--starve-cores", type=int, default=0, metavar="N",
@@ -364,24 +417,30 @@ def pytest_configure(config: pytest.Config) -> None:
     report = Report(path) if path else None
     if report is not None:
         config.pluginmanager.register(report, "starve-report")
-    if config.getoption("starve_gil"):
-        interval = config.getoption("starve_interval")
+    gil = config.getoption("starve_gil")
+    interval, phases = config.getoption("starve_interval"), config.getoption("starve_phases")
+    if not gil and (interval is not None or phases is not None):
+        raise pytest.UsageError("--starve-interval and --starve-phases mean nothing "
+                                "without --starve-gil")
+    if gil:
+        interval = DEFAULT_INTERVAL if interval is None else interval
+        phases = "call" if phases is None else phases
         if not getattr(sys, "_is_gil_enabled", lambda: True)():
             raise pytest.UsageError("--starve-gil: this Python runs without a GIL")
         if not interval > 0:
             raise pytest.UsageError(f"--starve-interval must be above 0, not {interval}")
-        phases = frozenset(filter(None, config.getoption("starve_phases").split(",")))
-        if not phases or not phases <= set(PHASES):
+        asked = frozenset(filter(None, (ph.strip() for ph in phases.split(","))))
+        if not asked or not asked <= set(PHASES):
             raise pytest.UsageError(f"--starve-phases: some of {', '.join(PHASES)}, not "
-                                    f"{config.getoption('starve_phases')!r}")
+                                    f"{phases!r}")
         config.stash[GIL_KEY] = GilStarver(interval)
-        config.stash[GIL_PHASES_KEY] = phases
+        config.stash[GIL_PHASES_KEY] = asked
     count, cpu = config.getoption("starve_cores"), config.getoption("starve_cpu")
     if count < 0:
         raise pytest.UsageError(f"--starve-cores must be 0 or more, not {count}")
     if cpu is not None and not count:
         raise pytest.UsageError("--starve-cpu means nothing without --starve-cores")
-    if count and config.getoption("starve_gil"):
+    if count and gil:
         raise pytest.UsageError(
             "--starve-gil and --starve-cores starve less together than --starve-gil "
             "alone: pinned to one CPU, the spinning thread cannot take the GIL while a "
@@ -389,14 +448,24 @@ def pytest_configure(config: pytest.Config) -> None:
     if count:
         if sys.platform != "win32":
             raise pytest.UsageError("--starve-cores is Windows only")
-        cores = CoreStarver(count, cpu)
         try:
-            cores.start()
-        except ValueError as exc:
+            config.stash[CORES_KEY] = CoreStarver(count, cpu)
+        except ValueError as exc:       # a CPU this process may not use
             raise pytest.UsageError(f"--starve-cpu: {exc}") from None
-        config.stash[CORES_KEY] = cores
-        if report is not None:
-            report.write({"spinners": cores.identities, "cpu": cores.cpu})
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item: pytest.Item) -> None:
+    """--starve-cores's spinners start as the first test begins: collection
+    -- every test module's imports -- is no test's, and starved it would
+    take N+1 times as long on every run."""
+    cores = item.config.stash.get(CORES_KEY, None)
+    if cores is None or cores.identities:
+        return
+    cores.start()
+    report = item.config.pluginmanager.get_plugin("starve-report")
+    if report is not None:
+        report.write({"spinners": cores.identities, "cpu": cores.cpu})
 
 
 def pytest_report_header(config: pytest.Config) -> list[str]:
@@ -408,10 +477,8 @@ def pytest_report_header(config: pytest.Config) -> list[str]:
                      f"{', '.join(phases)}, GIL switch interval {gil.interval} s")
     cores = config.stash.get(CORES_KEY, None)
     if cores is not None:
-        jobs = sum(job is not None for job in cores.jobs)
-        lines.append(f"starve: this process and {cores.count} idle spinners on CPU "
-                     f"{cores.cpu} (pids {', '.join(str(p.pid) for p in cores.spinners)}; "
-                     f"{jobs} of them in kill-on-close jobs)")
+        lines.append(f"starve: from the first test, this process and {cores.count} idle "
+                     f"spinners on CPU {cores.cpu}")
     return lines or ["starve: off"]
 
 
@@ -461,9 +528,11 @@ def pytest_terminal_summary(terminalreporter, config: pytest.Config) -> None:
             f"starve: the spinning thread had {gil.held:.1f} s of CPU in all")
     cores = config.stash.get(CORES_KEY, None)
     if cores is not None:
+        pids = ", ".join(str(pid) for pid, _ in cores.identities) or "none started"
         terminalreporter.write_line(
-            f"starve: on CPU {cores.cpu} the spinners had {cores.spinner_cpu:.1f} s "
-            f"of CPU, this process {cores.own_cpu:.1f} s")
+            f"starve: on CPU {cores.cpu} the spinners (pids {pids}; {cores.in_jobs} in "
+            f"kill-on-close jobs) had {cores.spinner_cpu:.1f} s of CPU, this process "
+            f"{cores.own_cpu:.1f} s")
 
 
 def pytest_unconfigure(config: pytest.Config) -> None:

@@ -40,19 +40,29 @@ median duration under each mode.  The durations are what show the starvation
 took hold.  A failing run's output is kept in the output directory:
 ``<mode>-<n>.log`` (pytest's), ``.lowprio.log``, ``.report.jsonl``
 (starve.py's ``--starve-report``), with ``summary.json`` beside them,
-written after every run: a runner killed outright leaves the summary of the
-runs it finished.  With nothing failed and no ``--out`` or ``--keep-all``,
-the directory is removed.
+written after every run, each time whole beside it and renamed over it: a
+runner killed outright leaves the summary of the runs it finished.  With
+nothing failed and no ``--out`` or ``--keep-all``, the directory is removed
+-- unless the runs were cut short (Ctrl+C, an error), when the run under way
+is not counted and its output is kept.
+
+Each run is in a kill-on-close job only this process holds, from before it
+runs a thing: whatever it starts, however and wherever, ends when the run
+does -- killed then, if it is still running -- or when this process ends,
+however it ends.
 
 A run fails if a test in it failed or errored, pytest exited non-zero, it
 timed out, or a spinner outlived it (killed then, by its pid and creation
-time).  The last line printed is the verdict, whatever happened; the exit
-status is 1 if any run failed, 2 for arguments it cannot use.  Windows only,
-as lowprio.py is.
+time).  A run that pytest refused -- exit status 4 and no test run: an
+option it or starve.py does not take -- ends the runner as arguments it
+cannot use.  The last line printed is the verdict, whatever happened; the
+exit status is 1 if any run failed or the runs were cut short, 2 for
+arguments it cannot use.  Windows only, as lowprio.py is.
 """
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -61,6 +71,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -68,6 +79,17 @@ import psutil
 
 ROOT = Path(__file__).resolve().parent.parent
 LOWPRIO = ROOT / "tools" / "lowprio.py"
+
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+import file_replace  # noqa: E402
+import proc_guard  # noqa: E402
+
+#: A process created so runs nothing until resumed (Windows).
+CREATE_SUSPENDED = 0x00000004
+
+#: pytest's exit status for options it, or a plugin, refused.
+PYTEST_USAGE_ERROR = 4
 
 #: Each mode: (GIL starvation, core starvation).
 MODES = {"none": (False, False), "gil": (True, False), "cores": (False, True)}
@@ -127,20 +149,33 @@ def starve_args(mode: str, interval: float, phases: str, spinners: int,
     return args
 
 
-def kill_tree(proc: subprocess.Popen) -> None:
-    """Kill *proc* and everything under it, each by its pid and creation
-    time (psutil refuses a pid since reused)."""
-    try:
-        procs = psutil.Process(proc.pid).children(recursive=True)
-    except psutil.Error:
-        procs = []
-    proc.kill()
-    for p in procs:
-        try:
-            p.kill()
-        except psutil.Error:
-            pass
-    psutil.wait_procs(procs, timeout=10)
+def end_job(job) -> None:
+    """End *job*, a run's kill-on-close job (``proc_guard.SessionJob``) --
+    kill everything in it -- and wait up to 10 s for it all to be gone: a
+    kill takes a moment, and the next run must not meet what is still
+    dying of this one."""
+    doomed = []
+    for pid in job.pids():
+        with contextlib.suppress(psutil.Error):
+            doomed.append(psutil.Process(pid))
+    job.end()
+    psutil.wait_procs(doomed, timeout=10)
+
+
+def kill_tree(proc: subprocess.Popen, job) -> None:
+    """Kill run *proc* and all it started: everything in *job*, the run's
+    job, however it was started and whatever became of its parent; or,
+    should Windows have refused the run a job (None), what descends from
+    *proc* now, each by its pid and creation time.  Waits up to 10 s for
+    them to be gone, and raises TimeoutExpired should *proc* not be."""
+    if job is not None:
+        end_job(job)
+    else:
+        descendants = proc_guard.snapshot_descendants(proc.pid)
+        doomed = [p for p in (d.running() for d in descendants) if p is not None]
+        proc.kill()
+        proc_guard.reap_descendants(descendants)
+        psutil.wait_procs(doomed, timeout=10)
     proc.wait(10)
 
 
@@ -170,20 +205,13 @@ def end_spinners(spinners: list[tuple[int, float]], grace: float = 5.0) -> int:
     process with its pid *and* its creation time, so never another that got
     the pid since -- once it has had *grace* seconds to go of itself (a
     job's kill takes a moment).  How many there were."""
-    alive = []
-    for pid, created in spinners:
-        try:
-            p = psutil.Process(pid)
-            if abs(p.create_time() - created) < 0.001:
-                alive.append(p)
-        except psutil.Error:
-            pass
+    alive = [p for p in (proc_guard.Descendant(*s).running() for s in spinners)
+             if p is not None]
     _, alive = psutil.wait_procs(alive, timeout=grace)
     for p in alive:
-        try:
+        # psutil checks the creation time again first.
+        with contextlib.suppress(psutil.Error):
             p.kill()
-        except psutil.Error:
-            pass
     psutil.wait_procs(alive, timeout=10)
     return len(alive)
 
@@ -197,20 +225,27 @@ def run_once(run: Run, tests: list[str], extra: list[str], starve: list[str],
            "--starve-report", str(report), *starve, *tests, *extra]
     began = time.monotonic()
     with open(log, "wb") as out:
+        # Put in its job before it runs a thing, so that nothing it starts
+        # is started outside it.
         proc = subprocess.Popen(cmd, cwd=str(ROOT), stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=subprocess.STDOUT)
+                                stdout=out, stderr=subprocess.STDOUT,
+                                creationflags=CREATE_SUSPENDED)
+        job = proc_guard.SessionJob.adopt(proc.pid)
+    try:
         try:
+            psutil.Process(proc.pid).resume()
             run.rc = proc.wait(timeout)
         except subprocess.TimeoutExpired:
-            kill_tree(proc)
-            run.rc = None
-        except BaseException:
-            kill_tree(proc)
-            raise
+            pass                            # run.rc stays None: timed out
         finally:
             run.wall = time.monotonic() - began
-    spinners, run.tests = read_report(report)
-    run.left = end_spinners(spinners)
+            if run.rc is None:              # timed out, or cut short
+                kill_tree(proc, job)
+        spinners, run.tests = read_report(report)
+        run.left = end_spinners(spinners)
+    finally:
+        if job is not None:
+            end_job(job)                    # what else the run left running
 
 
 def _test_path(arg: str) -> str | None:
@@ -311,21 +346,27 @@ def summarize(runs: list[Run], modes: list[str], list_all: bool) -> tuple[list[s
 
 
 def _write_summary(out: Path, data: dict) -> None:
-    """*data*, ``summarize``'s, as ``summary.json`` in *out*."""
-    (out / "summary.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+    """*data*, ``summarize``'s, as ``summary.json`` in *out*: written whole
+    beside it and renamed over it, so that a runner killed meanwhile leaves
+    the last one whole."""
+    file_replace.write_whole(out / "summary.json", json.dumps(data, indent=1).encode("utf-8"))
 
 
 def _verdict(runs: list[Run], modes: list[str], planned: int, out: Path | None,
-             interrupted: bool) -> str:
+             stopped: str | None) -> str:
+    """The last line printed.  *stopped*: why the runs were cut short --
+    "interrupted", or "stopped by the error above" -- or None."""
     counts = ", ".join(f"{m} {sum(r.failed for r in runs if r.mode == m)} of "
                        f"{sum(r.mode == m for r in runs)}" for m in modes)
     failed = sum(r.failed for r in runs)
-    cut = f" (interrupted after {len(runs)} of {planned})" if interrupted else ""
+    cut = f" ({stopped} after {len(runs)} of {planned})" if stopped else ""
     if failed:
         return (f"stress: FAILED -- {failed} of {len(runs)} runs failed{cut} "
                 f"({counts}); their output is in {out}")
-    if interrupted:
-        return f"stress: INTERRUPTED -- {len(runs)} of {len(runs)} runs passed{cut} ({counts})"
+    if stopped:
+        word = "INTERRUPTED" if stopped == "interrupted" else "STOPPED"
+        return (f"stress: {word} -- {len(runs)} of {len(runs)} runs passed{cut} "
+                f"({counts}); the output is in {out}")
     return f"stress: ok -- {len(runs)} of {len(runs)} runs passed ({counts})"
 
 
@@ -357,8 +398,12 @@ def main(argv: list[str]) -> int:
                 return _usage_error(f"no mode {mode!r}: one of {', '.join(MODES)}")
             if mode not in modes:
                 modes.append(mode)
+    if not modes:
+        return _usage_error(f"--mode names no mode: one or more of {', '.join(MODES)}")
     if opts.runs < 1:
         return _usage_error("--runs must be 1 or more")
+    if not opts.timeout > 0:
+        return _usage_error(f"--timeout must be above 0, not {opts.timeout}")
     if any(MODES[m][1] for m in modes) and opts.spinners < 1:
         return _usage_error("--spinners must be 1 or more for cores")
     tests = []
@@ -382,15 +427,24 @@ def main(argv: list[str]) -> int:
           f"{' '.join(tests)}{' -- ' + ' '.join(extra) if extra else ''}; "
           f"output in {out}", flush=True)
     runs: list[Run] = []
-    interrupted = False
+    under_way: Run | None = None
+    stopped: str | None = None
     try:
         for n in range(1, opts.runs + 1):
             for mode in modes:
-                run = Run(mode, n, out / f"{mode}-{n}")
+                run = under_way = Run(mode, n, out / f"{mode}-{n}")
                 run_once(run, tests, extra,
                          starve_args(mode, opts.interval, opts.phases, opts.spinners,
                                      opts.cpu),
                          opts.timeout)
+                under_way = None
+                if run.rc == PYTEST_USAGE_ERROR and not run.tests:
+                    # So would every run.
+                    log = run.files()[0]
+                    print(log.read_text(encoding="utf-8", errors="replace").strip(),
+                          file=sys.stderr)
+                    return _usage_error(f"pytest refused the arguments, as above (exit "
+                                        f"{run.rc}); its output is in {log}")
                 runs.append(run)
                 counts = {o: sum(oc == o for oc, _ in run.tests.values())
                           for o in ("passed", "failed", "error", "skipped")}
@@ -402,21 +456,30 @@ def main(argv: list[str]) -> int:
                         f.unlink(missing_ok=True)
                 _write_summary(out, summarize(runs, modes, opts.list_all)[1])
     except KeyboardInterrupt:
-        interrupted = True
-        print("stress: interrupted; the run under way was killed", flush=True)
+        stopped = "interrupted"
+    except Exception:
+        traceback.print_exc()
+        stopped = "stopped by the error above"
+    if stopped:
+        said = (f"; {under_way.stem.name}, the run under way, is not counted, and its "
+                f"output is kept" if under_way is not None else "")
+        print(f"stress: {stopped}{said}", flush=True)
 
     lines, data = summarize(runs, modes, opts.list_all)
     print()
     print("\n".join(lines))
     failed = any(r.failed for r in runs)
-    if failed or opts.keep_all or opts.out is not None:
-        _write_summary(out, data)
+    if failed or stopped or opts.keep_all or opts.out is not None:
+        try:
+            _write_summary(out, data)
+        except OSError as exc:              # the verdict is printed all the same
+            print(f"stress: could not write the summary: {exc}", file=sys.stderr)
         kept: Path | None = out
     else:
         shutil.rmtree(out, ignore_errors=True)
         kept = None
-    print(_verdict(runs, modes, planned, kept, interrupted), flush=True)
-    return 1 if failed or interrupted else 0
+    print(_verdict(runs, modes, planned, kept, stopped), flush=True)
+    return 1 if failed or stopped else 0
 
 
 def cli(argv: list[str]) -> int:

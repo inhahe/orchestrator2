@@ -8916,14 +8916,20 @@ starvation, used one at a time:
     every test. Starved through setup, this suite's tests took 10 to 30 s
     each, more as the run went on, against a few milliseconds.
   - *Imports and pytest's own code*: the spinning thread pauses while
-    another thread is inside `importlib`, or its innermost frame is
-    pytest's (it looks every 5 ms). Neither is a test's code, and both can
+    another thread is inside `importlib`, or the innermost of its frames
+    not the standard library's is pytest's (it looks every 5 ms): pytest's
+    `mktemp` waits in its own loop, or in `Path.mkdir` beneath it, and a
+    test's thread waits in `Event.wait` beneath the test's code. A thread
+    of the standard library's alone (a server a test started) counts as
+    the test's. Neither imports nor pytest's code is a test's, and both can
     be thousands of blocking calls. A module that lists the installed
     distributions' entry points stats each one's metadata, and one such
     import starved took minutes. A `mktemp` that a test's code asks for
     (this suite's conftest makes its `hub-state` directory so) scans the
     session's temporary directory; 2,700 tests into a run, one took
-    minutes starved.
+    minutes starved. (Until 2026-12-20 only the innermost frame was
+    looked at, so pytest's code waiting in the standard library's was
+    starved: Opus review.)
   - *The making of a phase's report*: pytest's formatting of a failure
     stats a file for each loaded module, and one starved report took
     minutes.
@@ -8934,19 +8940,30 @@ starvation, used one at a time:
   `--interval 0.01`, below the timer's tick, each blocking call still
   waits about 15.6 ms, three times the default interval, and a test pays
   about 0.4 s. Use 0.01 for the whole suite (roughly half an hour to an
-  hour) and 0.2 for a file or a test.
-- **Cores** (`--starve-cores N`, `--starve-cpu C`; Windows): for the
-  session, the test process is pinned to one logical CPU (by default the
-  last it may use) at idle priority, and N processes spin there at idle
-  priority too. The hubs and CLIs the tests start inherit both. The tests
-  get about 1/(N+1) of that CPU, and none of what the machine's other work
-  wants. At the session's end the spinners are killed by their handles,
-  and the process's affinity and priority are put back. A test process
-  killed outright takes its spinners with it: each is in a kill-on-close
-  job of its own (`proc_guard.SessionJob`) that only the test process
-  holds, and each also exits by itself once its stdin, a pipe from the test
-  process, closes. The spinners have no console (`DETACHED_PROCESS`), so
-  each has no `conhost.exe` either.
+  hour) and 0.2 for a file or a test. `--starve-interval` and
+  `--starve-phases` without `--starve-gil` are refused: they would starve
+  nothing, and the passes would look like starved ones.
+- **Cores** (`--starve-cores N`, `--starve-cpu C`; Windows): from the
+  first test to the session's end, the test process is pinned to one
+  logical CPU (by default the last it may use) at idle priority, and N
+  processes spin there at idle priority too. The hubs and CLIs the tests
+  start inherit both. The tests get about 1/(N+1) of that CPU, and none of
+  what the machine's other work wants. Collection, every test module's
+  imports, is no test's and goes unstarved: it would take N+1 times as
+  long on every run. A CPU the tests may not use is refused before then,
+  as an option. At the session's end the spinners are killed, each
+  whatever becomes of the others, and the process's affinity and priority
+  are put back; a spinner that will not die within 10 s is then an error.
+  A test process killed outright takes its spinners with it: each is in a
+  kill-on-close job of its own (`proc_guard.SessionJob`) that only the
+  test process holds, and each also exits by itself once its stdin, a pipe
+  from the test process, closes. The spinners have no console
+  (`DETACHED_PROCESS`), so each has no `conhost.exe` either. Each is the
+  interpreter itself (`sys._base_executable`): a venv's `python.exe` is
+  only a launcher, which runs the interpreter as a child of its own, given
+  a console of its own; its pid, job and CPU time were the launcher's
+  (Opus review; the same launcher as `--detach`'s, §10a, which proves
+  itself instead, as it needs the venv's packages and a spinner none).
 
 **Not both at once.** The plugin refuses `--starve-gil` with
 `--starve-cores`, and the runner has no such mode, because together they
@@ -8964,7 +8981,8 @@ failed. The earlier entries in known-issues.md that count runs "with both"
 therefore prove less than they seem.
 
 `--starve-report FILE` appends a JSON line per test (outcome, and duration
-from setup to teardown) and one naming the spinners. The runner reads it.
+from setup to teardown) and one naming the spinners, as the first test
+begins. The runner reads it.
 
 `tools/stress.py` runs the given tests K times under each mode asked. Each
 run is one pytest process at idle priority through `tools/lowprio.py`. The
@@ -8986,13 +9004,26 @@ mode under which they did not grow starved nothing, and its passes prove
 nothing. A run fails if a test in it failed or errored, pytest exited
 non-zero, it timed out (`--timeout`, default an hour; its whole process
 tree is killed), or a spinner outlived it. Such a spinner is killed by its
-pid and creation time, never a process that got the pid since. A failing
-run's output is kept in `%TEMP%\orchestrator2-stress-*`: pytest's output,
-lowprio's log and the report, with `summary.json`, which is written after
-every run: a runner killed outright (as a background job's time limit
-killed one, with its whole tree) leaves the summary of the runs it
-finished. The last line printed is the verdict, and the exit status is 1
-if any run failed.
+pid and creation time, never a process that got the pid since. Each run
+is started suspended, put in a kill-on-close job only the runner holds,
+and only then let run: whatever it starts, however and wherever (a
+process a test detached, one whose parent exited), is in the job, and is
+killed when the run ends or times out, or when the runner itself is
+killed outright or interrupted. Until 2026-12-20 a run's tree was found
+by walking it from lowprio.py, which missed such processes, and a runner
+killed outright left its run going on unseen, spinners and all, to its
+end (Opus review). A failing run's output is kept in
+`%TEMP%\orchestrator2-stress-*`: pytest's output, lowprio's log and the
+report, with `summary.json`, which is written after every run, whole
+beside it and renamed over it (`file_replace.write_whole`): a runner
+killed outright leaves the summary of the runs it finished. Runs cut
+short, by Ctrl+C or an error in the runner, keep their output too, the
+run under way's with it, which is not counted. A run pytest refused (exit
+4, no test run: an option it or starve.py does not take) ends the runner
+at once, with pytest's message and exit status 2, rather than failing
+every run alike. The last line printed is the verdict, whatever
+happened, and the exit status is 1 if any run failed or the runs were cut
+short.
 
 Reach for it in three cases: a test failed once in a full run and passes
 alone; a new test waits on threads, subprocesses, sockets or timers; or
@@ -9000,11 +9031,17 @@ such a test was just fixed, and the fix must be shown to hold (N of N
 under each mode, durations grown). A test that fails only when starved
 assumes its threads are given the CPU on time. The hub shares the machine
 too, so the fix is in what the test or the code waits for, not in a longer
-wait. `tests/test_stress_tool.py` (20) checks the tool, and the mutation
-targets `starve` (28) and `stress` (15) sweep it. Three of `starve`'s
-mutants, which leave a priority unset or not put back, are caught only
-when the sweep runs outside `tools/lowprio.py`: under it every process is
-idle already.
+wait. `tests/test_stress_tool.py` (39) checks the tool, and the
+mutation targets `starve` (39) and `stress` (27) sweep it. Three of
+`starve`'s mutants, which leave a priority unset or not put back, are
+caught only when the sweep runs outside `tools/lowprio.py`: under it every
+process is idle already. The tool's own tests time nothing the scheduler
+decides: whether the GIL starver pauses is read from its thread's frames,
+and which code a thread runs from frames made of real code's file names.
+Until 2026-12-20 two of them compared the time blocking calls took each
+way, which an idle test process on a busy machine, or one run by the tool
+itself, can lose to the scheduler (Opus review); they pass under every
+mode of the tool now (`stress.py --mode none,gil,cores`).
 
 ---
 
