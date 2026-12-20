@@ -375,6 +375,19 @@ class Descendant(NamedTuple):
     pid: int
     created: float      # process creation time; guards against PID reuse
 
+    def running(self):
+        """The process this pins, as a ``psutil.Process``, if it still runs:
+        the one with its pid *and* its creation time, never another that got
+        the pid since.  None when it has gone."""
+        import psutil
+
+        try:
+            p = psutil.Process(self.pid)
+            return p if abs(p.create_time() - self.created) <= 0.001 else None
+        except (psutil.Error, ValueError, OSError):
+            # ValueError: psutil rejects a non-positive pid outright.
+            return None
+
 
 def snapshot_descendants(pid: int) -> list[Descendant]:
     """Record every descendant of *pid*, for reaping once *pid* is gone.
@@ -480,15 +493,15 @@ def reap_descendants(snapshot: list[Descendant]) -> int:
     import psutil
 
     killed = 0
-    for pid, created in snapshot:
+    for d in snapshot:
+        p = d.running()         # None too for a pid recycled since
+        if p is None:
+            continue
         try:
-            p = psutil.Process(pid)
-            if abs(p.create_time() - created) > 0.001:
-                continue        # pid was recycled — not the process we meant
             p.kill()
             killed += 1
-        except (psutil.Error, ValueError, OSError):
-            continue            # already gone, or not ours to kill
+        except (psutil.Error, OSError):
+            continue            # gone meanwhile, or not ours to kill
     return killed
 
 
