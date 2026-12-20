@@ -15233,6 +15233,20 @@ RESTART_HANDOVER_MUTATIONS = [
     ("a hub shut down for want of tabs leaves its replacement to take the port",
      "        _stop_the_restart_with_the_hub()\n        # Let every runtime's bridge clean up",
      "        # Let every runtime's bridge clean up"),
+    ("a hub shut down from the lobby stops its replacement once its sessions have stopped",
+     "    _stop_the_restart_with_the_hub()\n    try:\n"
+     "        await _broadcast_shutdown(\"Server shut down from the lobby.\")\n"
+     "    except Exception:\n        pass\n    await _stop_sessions_for_exit()\n",
+     "    try:\n        await _broadcast_shutdown(\"Server shut down from the lobby.\")\n"
+     "    except Exception:\n        pass\n    await _stop_sessions_for_exit()\n"
+     "    _stop_the_restart_with_the_hub()\n"),
+    ("a hub shut down for want of tabs stops its replacement once its sessions have stopped",
+     "        _stop_the_restart_with_the_hub()\n        # Let every runtime's bridge clean up, "
+     "then hard-exit.  os._exit\n        # avoids blocking on uvicorn's graceful-shutdown "
+     "timeout.\n        await _stop_sessions_for_exit()\n",
+     "        # Let every runtime's bridge clean up, then hard-exit.  os._exit\n        # avoids "
+     "blocking on uvicorn's graceful-shutdown timeout.\n        await _stop_sessions_for_exit()\n"
+     "        _stop_the_restart_with_the_hub()\n"),
     ("Ctrl+C leaves the replacement to take the port",
      "    _stop_the_restart_on_exit_signal(server)\n",
      ""),

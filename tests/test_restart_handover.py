@@ -674,7 +674,16 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, later=None,
     listening, _port = server._bind_port("127.0.0.1", 0)
     monkeypatch.setattr(server, "_listening", (listening,))
     proc = _Proc()
-    proc.kill = lambda: (events.append("killed"), setattr(proc, "rc", -9))
+    theirs = []                 # its end of the control channel, once started
+
+    def kill():
+        events.append("killed")
+        proc.rc = -9
+        for control in theirs:  # which ends with it, as a process's does
+            with contextlib.suppress(OSError):
+                control.sock.shutdown(socket.SHUT_WR)
+
+    proc.kill = kill
 
     def start(args, **kw):
         handed = json.loads(kw["env"][server.HANDED_SOCKETS_ENV])
@@ -684,6 +693,7 @@ def _in_place(monkeypatch, replacement, *, proves=True, asking=None, later=None,
         inherited = socket.socket(fileno=handed["control"])
         control = server._Control(inherited.dup())  # its own: the hub closes its copy
         inherited.detach()
+        theirs.append(control)
         threading.Thread(target=replacement, args=(control, events, proc), daemon=True).start()
         return proc
 
@@ -928,58 +938,75 @@ def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypa
                                                                         when):
     """The replacement, still starting, would read the old hub's exit as a
     crash and take the port: the hub the user shut down, back.  It is
-    stopped with the hub, there and then, and the restart called off
-    without accepting again -- had the hub stopped accepting already.  An
-    answer of the replacement's that was on its way as the hub was shut
-    down is read all the same, and not acted on: its ready would have the
-    hub, shutting down, stop accepting and say go to a process it stopped;
-    its proof that it serves, leave for it, telling its tabs the restart
-    happened.  (In the hub such a shutdown runs while the hub awaits the
+    stopped with the hub, there and then -- each step the shutdown takes
+    next finds it stopped -- and the restart called off without accepting
+    again -- had the hub stopped accepting already.  An answer of the
+    replacement's that was on its way as the hub was shut down is read all
+    the same, and not acted on: its ready would have the hub, shutting
+    down, stop accepting and say go to a process it stopped; its proof that
+    it serves, leave for it, telling its tabs the restart happened.  Shut
+    down server and the auto-shutdown run as tasks of their own, as in the
+    hub, the restart going on beside them once they have stopped it; an
+    exit signal's handler runs where the event loop's thread is, in the
+    restart.  (In the hub a shutdown "after" runs while the hub awaits the
     answer, which a thread has read already; here it runs once the answer
     is in, before the hub goes on: the same, to the hub.)"""
-    exits, handled, stopped_with_it = [], [], []
+    exits, handled, found, held, shutdowns = [], [], [], [], []
 
-    async def quiet(*_a, **_k):
-        pass
+    async def next_step(*_a, **_k):
+        # One the shutdown takes once it has stopped the restart (telling
+        # the tabs, stopping the sessions), the restart going on meanwhile.
+        found.append(held[0].proc.poll() is not None)
+        await asyncio.sleep(0)
 
     monkeypatch.setattr(server.os, "_exit", exits.append)
-    monkeypatch.setattr(server, "runtimes", {})
-    monkeypatch.setattr(server, "_broadcast_shutdown", quiet)
+    monkeypatch.setattr(server, "_broadcast_shutdown", next_step)
+    monkeypatch.setattr(server, "_stop_sessions_for_exit", next_step)
     monkeypatch.setattr(server, "_ws_clients", set())
+    monkeypatch.setattr(server, "_has_had_clients", True)
+    monkeypatch.setattr(server, "config", parse_args(["--auto-shutdown"]))
+    monkeypatch.setattr(server, "_shutdown_timer", None)
     monkeypatch.setattr(server, "_SHUTDOWN_GRACE_SECONDS", 0)
 
-    async def shut_down():
-        rep = server._handing_over_to
-        if how == "Shut down server":
-            await server.api_shutdown()
-        elif how == "auto-shutdown":
-            await server._shutdown_after_grace()
-        else:
-            uvicorn_server = types.SimpleNamespace(
-                handle_exit=lambda sig, frame: handled.append(sig))
+    async def shut_down(rep):
+        held.append(rep)
+        if how == "Ctrl+C":
+            uvicorn_server = types.SimpleNamespace(handle_exit=lambda sig, frame: (
+                handled.append(sig), found.append(rep.proc.poll() is not None)))
             server._stop_the_restart_on_exit_signal(uvicorn_server)
-            uvicorn_server.handle_exit(2, None)
-        # Recorded, not asserted: run within the restart, an assertion would
-        # be caught there as a hand-over failed, which stops the replacement.
-        stopped_with_it.append(rep is not None and rep.proc.poll() is not None)
+            uvicorn_server.handle_exit(signal.SIGINT, None)
+            return
+        if how == "Shut down server":
+            shutdowns.append(asyncio.create_task(server.api_shutdown()))
+        else:
+            server._maybe_start_shutdown_timer()
+            shutdowns.append(server._shutdown_timer)
+        # The restart goes on once the shutdown has stopped it (or ended).
+        while not (server._exiting or shutdowns[0].done()):
+            await asyncio.sleep(0)
 
     step, at = _SHUT_DOWN_WHEN[when]
     awaited = getattr(server._Replacement, step)
 
-    async def with_a_shutdown(self, *args):
+    async def with_a_shutdown(self, *args, **kwargs):
         if at == "before":
-            await shut_down()
-        await awaited(self, *args)
+            await shut_down(self)
+        await awaited(self, *args, **kwargs)
         if at == "after":
-            await shut_down()
+            await shut_down(self)
 
     monkeypatch.setattr(server._Replacement, step, with_a_shutdown)
     said = () if when == "starting" else ({"ready": "handed"},)
     answer, events = _in_place(monkeypatch, _says_then_waits(*said))
-    assert stopped_with_it == [True], "the replacement was left"
+    for shutdown in shutdowns:
+        shutdown.result()                       # it ended, raising nothing
+    # A failure of this test's own within the restart is caught there, and
+    # said in the answer.
     assert answer == {"ok": False, "error": "Restart called off: this server is shutting down."}
+    assert found == {"Shut down server": [True, True], "auto-shutdown": [True],
+                     "Ctrl+C": [True]}[how], "the replacement was left"
     assert events == (["stopped", "go"] if step == "serves" else []) + ["killed"], events
-    assert handled == ([2] if how == "Ctrl+C" else []), "uvicorn was not told"
+    assert handled == ([signal.SIGINT] if how == "Ctrl+C" else []), "uvicorn was not told"
     assert server._handing_over_to is None
 
 

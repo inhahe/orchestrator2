@@ -7732,7 +7732,11 @@ then left for.
 runs the handler at each line of `_restart_in_place` in turn
 (`sys.monitoring` line events), and requires one of three outcomes:
 refused, called off with the replacement stopped, or through with it
-untouched.
+untouched. `test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it`
+runs each of the three shutdowns at four moments, before and after each
+answer of the replacement's; Shut down server and the auto-shutdown run
+as tasks of their own there, as in the hub, and each step they take after
+stopping the restart must find the replacement stopped already.
 
 *The windows left.* Handed the sockets, none: from the old hub's stop to
 the replacement's first accept nobody accepts, but nothing is refused --
