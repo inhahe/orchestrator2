@@ -9716,8 +9716,8 @@ LAUNCHLOG_SERVER_MUTATIONS = [
      '    (lambda *a: None)(logging.INFO, "launch: joined the hub on port %d, which %s %s "'),
 
     ('a headless server that died starting is not logged',
-     '                _file_log(logging.ERROR, "launch: the headless server (pid %d) "',
-     '                (lambda *a: None)(logging.ERROR, "launch: the headless server (pid %d) "'),
+     '            _file_log(logging.ERROR, "launch: the headless server (pid %d) "',
+     '            (lambda *a: None)(logging.ERROR, "launch: the headless server (pid %d) "'),
 ]
 
 
@@ -14464,6 +14464,9 @@ DETACH_IDENTITY_MUTATIONS = [
      "        open_at = None\n        for left in _tries(waited):\n",
      "        open_at = None\n        deadline = _time.monotonic() + waited\n"
      "        while (left := deadline - _time.monotonic()) > 0:\n"),
+    ("a child that ended during its launch's last look is taken for one only slow",
+     "        else:\n            rc = proc.poll()\n        if rc is not None:\n",
+     "        else:\n            pass\n        if rc is not None:\n"),
 ]
 
 # A file kept whole is put in its place, and read back, while Windows refuses

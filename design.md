@@ -9244,7 +9244,9 @@ hub opened `localhost` unasked; now every launch opens where the hub says,
 and that second probe, with its own reading of a timeout, is gone). The
 child joins no hub, so one that exits at all before serving failed to start,
 and is reported so. The parent waits `_DETACH_START_WAIT` (20 s) for it, its
-last look one begun once the wait is over (`_tries`, §9, "Every wait"); not
+last look one begun once the wait is over (`_tries`, §9, "Every wait"), and
+whether it has ended asked once more after that look, so that one that
+ended during it is reported as failed to start, its output with it; not
 answered by then, the child alive and the port its own, it is slow or
 stuck, and the parent says so, with the address at `127.0.0.1`, opening
 nothing. Tests: `tests/test_detach_identity.py` (two real processes: the

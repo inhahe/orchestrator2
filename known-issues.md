@@ -6,6 +6,24 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## A --detach child that ended during its launch's last look was called slow — FIXED (2026-12-20)
+
+Found while giving the `--detach` launch's wait a last look past its
+20 s (the entry below). The launch asked whether its child had ended
+before each look for it, never after the last: a child that ended during
+that look, the wait over, was reported as "is starting ... but has not
+proved it is serving there within 20 s ... If it is only slow, it will
+be at ...", its output unshown and its file left in the temp directory.
+Now the child is asked once more after the last look, and one that ended
+is reported as failed to start, with what it said, as one that ends
+earlier is. `test_a_child_that_ended_during_its_launchs_last_look_failed_to_start`
+fails against the code before (the launch exits 0, saying it is slow).
+A new detach-identity mutant pins it; all 42 of the target's caught, and
+launchlog-server's mutant re-anchored to the block's new indentation
+(caught). Under `tools/stress.py` the test and the wait's other five
+passed 10 of 10 under none, gil (0.2 s) and cores. Full suite: 4008
+passed, 3 skipped.
+
 ## The waits' fix, reviewed: the same flaw in five more waits, a ready wait without end, an exit read over a failure, and the 3 s bound on another process's loop — FIXED (2026-12-20)
 
 Found by the Opus and Fable `xhigh` reviews of `5392c00..f009327` (the

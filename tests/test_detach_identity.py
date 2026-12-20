@@ -628,6 +628,27 @@ def test_a_child_that_served_as_its_launch_was_held_up_past_its_wait_is_opened(
     assert len(looks) == 2 and looks[1] - looks[0] > server._DETACH_START_WAIT, looks
 
 
+def test_a_child_that_ended_during_its_launchs_last_look_failed_to_start(
+        monkeypatch, tmp_path, capsys):
+    """It ends while the launch looks for it the last time, the wait over:
+    it failed to start, and is said so, with what it said -- not taken for
+    a child that is only slow, "if it is only slow, it will be at ..."."""
+    looks = []
+
+    def asking(clock):
+        looks.append(clock[0])
+        clock[0] += server._DETACH_START_WAIT + 5 if len(looks) == 1 else 1.0
+        return None
+
+    code, opened = _detach(monkeypatch, tmp_path, asking=asking, rc=1,
+                           exits_at=server._DETACH_START_WAIT + 5.5,
+                           said="made up: it gave up\n")
+    err = capsys.readouterr().err
+    assert code == 1 and opened == []
+    assert "Failed to start (exit 1)" in err and "made up: it gave up" in err, err
+    assert len(looks) == 2, looks
+
+
 def test_a_detach_launch_whose_port_is_held_joins_the_hub_that_comes_up_there(
         monkeypatch, tmp_path, capsys):
     """Two --detach launches a few seconds apart: the first's child holds

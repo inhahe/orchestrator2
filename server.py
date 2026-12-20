@@ -13296,38 +13296,44 @@ def main() -> None:
         # SDK connect happens *after* the child starts serving, so the page
         # loads right away and shows a "connecting…" status while it finishes.
         # The last look is one begun once the wait is over (_tries): this
-        # launch may be held up past it, its child serving by then.
+        # launch may be held up past it, its child serving by then.  A child
+        # that ended during that look ended before serving: it is asked once
+        # more after it, so as not to be called slow.
         import time as _time
         waited = _DETACH_START_WAIT
         open_at = None
         for left in _tries(waited):
             rc = proc.poll()
             if rc is not None:
-                try:
-                    err = Path(err_path).read_text(errors="replace").strip()
-                except OSError:     # it got as far as serving and released it
-                    err = ""
-                # Its command line holds this one's flags: what it said of
-                # them is written down as _report_launch_failure writes them.
-                err = _shown_launch(sys.argv, err)[1]
-                print(f"Failed to start (exit {rc}):", file=sys.stderr)
-                if err:
-                    for line in err.splitlines()[-20:]:
-                        print(f"  {line}", file=sys.stderr)
-                # The child may have died before opening the log itself.
-                _file_log(logging.ERROR, "launch: the headless server (pid %d) "
-                          "exited with %s while starting; its last output:%s",
-                          proc.pid, rc, "".join(
-                              f"\n    {line}" for line in err.splitlines()[-20:])
-                          or " none")
-                with contextlib.suppress(OSError):
-                    os.unlink(err_path)
-                sys.exit(rc or 1)
+                break
             open_at = _detached_child_serving(actual_port, launch_key)
             if open_at:
                 break
             if left:
                 _time.sleep(0.1)
+        else:
+            rc = proc.poll()
+        if rc is not None:
+            try:
+                err = Path(err_path).read_text(errors="replace").strip()
+            except OSError:     # it got as far as serving and released it
+                err = ""
+            # Its command line holds this one's flags: what it said of
+            # them is written down as _report_launch_failure writes them.
+            err = _shown_launch(sys.argv, err)[1]
+            print(f"Failed to start (exit {rc}):", file=sys.stderr)
+            if err:
+                for line in err.splitlines()[-20:]:
+                    print(f"  {line}", file=sys.stderr)
+            # The child may have died before opening the log itself.
+            _file_log(logging.ERROR, "launch: the headless server (pid %d) "
+                      "exited with %s while starting; its last output:%s",
+                      proc.pid, rc, "".join(
+                          f"\n    {line}" for line in err.splitlines()[-20:])
+                      or " none")
+            with contextlib.suppress(OSError):
+                os.unlink(err_path)
+            sys.exit(rc or 1)
 
         # Serving → open the browser from the parent (which has a visible
         # console), where the child says to (_browser_host).  The child's
