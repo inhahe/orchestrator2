@@ -8973,8 +8973,11 @@ non-zero, it timed out (`--timeout`, default an hour; its whole process
 tree is killed), or a spinner outlived it. Such a spinner is killed by its
 pid and creation time, never a process that got the pid since. A failing
 run's output is kept in `%TEMP%\orchestrator2-stress-*`: pytest's output,
-lowprio's log and the report, with `summary.json`. The last line printed
-is the verdict, and the exit status is 1 if any run failed.
+lowprio's log and the report, with `summary.json`, which is written after
+every run: a runner killed outright (as a background job's time limit
+killed one, with its whole tree) leaves the summary of the runs it
+finished. The last line printed is the verdict, and the exit status is 1
+if any run failed.
 
 Reach for it in three cases: a test failed once in a full run and passes
 alone; a new test waits on threads, subprocesses, sockets or timers; or
@@ -8982,8 +8985,8 @@ such a test was just fixed, and the fix must be shown to hold (N of N
 under each mode, durations grown). A test that fails only when starved
 assumes its threads are given the CPU on time. The hub shares the machine
 too, so the fix is in what the test or the code waits for, not in a longer
-wait. `tests/test_stress_tool.py` (18) checks the tool, and the mutation
-targets `starve` (27) and `stress` (14) sweep it. Three of `starve`'s
+wait. `tests/test_stress_tool.py` (19) checks the tool, and the mutation
+targets `starve` (27) and `stress` (15) sweep it. Three of `starve`'s
 mutants, which leave a priority unset or not put back, are caught only
 when the sweep runs outside `tools/lowprio.py`: under it every process is
 idle already.

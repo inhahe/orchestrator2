@@ -37,8 +37,10 @@ each test that failed in any run, with its passes out of its runs and its
 median duration under each mode.  The durations are what show the starvation
 took hold.  A failing run's output is kept in the output directory:
 ``<mode>-<n>.log`` (pytest's), ``.lowprio.log``, ``.report.jsonl``
-(starve.py's ``--starve-report``), with ``summary.json`` beside them.  With
-nothing failed and no ``--out`` or ``--keep-all``, the directory is removed.
+(starve.py's ``--starve-report``), with ``summary.json`` beside them,
+written after every run: a runner killed outright leaves the summary of the
+runs it finished.  With nothing failed and no ``--out`` or ``--keep-all``,
+the directory is removed.
 
 A run fails if a test in it failed or errored, pytest exited non-zero, it
 timed out, or a spinner outlived it (killed then, by its pid and creation
@@ -307,6 +309,11 @@ def summarize(runs: list[Run], modes: list[str], list_all: bool) -> tuple[list[s
     return lines, data
 
 
+def _write_summary(out: Path, data: dict) -> None:
+    """*data*, ``summarize``'s, as ``summary.json`` in *out*."""
+    (out / "summary.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+
+
 def _verdict(runs: list[Run], modes: list[str], planned: int, out: Path | None,
              interrupted: bool) -> str:
     counts = ", ".join(f"{m} {sum(r.failed for r in runs if r.mode == m)} of "
@@ -392,6 +399,7 @@ def main(argv: list[str]) -> int:
                 if not run.failed and not opts.keep_all:
                     for f in run.files():
                         f.unlink(missing_ok=True)
+                _write_summary(out, summarize(runs, modes, opts.list_all)[1])
     except KeyboardInterrupt:
         interrupted = True
         print("stress: interrupted; the run under way was killed", flush=True)
@@ -401,7 +409,7 @@ def main(argv: list[str]) -> int:
     print("\n".join(lines))
     failed = any(r.failed for r in runs)
     if failed or opts.keep_all or opts.out is not None:
-        (out / "summary.json").write_text(json.dumps(data, indent=1), encoding="utf-8")
+        _write_summary(out, data)
         kept: Path | None = out
     else:
         shutil.rmtree(out, ignore_errors=True)

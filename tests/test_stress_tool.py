@@ -656,6 +656,52 @@ def test_a_spinner_that_outlives_its_run_is_killed_and_fails_the_run(tmp_path, c
             _kill_survivors(json.loads((toy / "left.json").read_text())["spinners"])
 
 
+def test_a_runner_killed_outright_leaves_the_summary_of_the_runs_it_finished(tmp_path):
+    """As a background job's time limit kills it: no ``finally``, no
+    summary at the end -- but the one written after the first run."""
+    toy = _toy(tmp_path, test_kill__py='''
+        import os
+        from pathlib import Path
+
+        import psutil
+
+        RUNS = Path(__file__).with_name("runs.txt")
+
+
+        def test_kills_its_runner_the_second_time():
+            with RUNS.open("a", encoding="utf-8") as f:
+                f.write("x")
+            if len(RUNS.read_text(encoding="utf-8")) == 2:
+                lowprio = psutil.Process(os.getppid())
+                runner = lowprio.parent()
+                assert "stress.py" in " ".join(runner.cmdline()), runner.cmdline()
+                me = psutil.Process()
+                Path(__file__).with_name("left.txt").write_text(
+                    f"{me.pid} {me.create_time()!r} {lowprio.pid} {lowprio.create_time()!r}")
+                runner.kill()
+    ''')
+    out = tmp_path / "out"
+    left = toy / "left.txt"
+    try:
+        got = subprocess.run([sys.executable, str(STRESS), "--runs", "3", "--mode", "none",
+                              "--out", str(out), str(toy / "test_kill.py")],
+                             capture_output=True, text=True, encoding="utf-8",
+                             errors="replace", timeout=WAIT_S * 3)
+        assert got.returncode != 0 and "stress:" not in got.stdout.splitlines()[-1], got.stdout
+        summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+        none = summary["modes"]["none"]
+        assert (none["runs"], none["failed"]) == (1, 0), summary
+    finally:
+        # The killed runner's run goes on without it, to its end: wait it out.
+        if left.exists():
+            a, b, c, d = left.read_text().split()
+            orphans = [(int(a), float(b)), (int(c), float(d))]
+            deadline = time.monotonic() + WAIT_S
+            while [i for i in orphans if _running(*i)] and time.monotonic() < deadline:
+                time.sleep(0.05)
+            _kill_survivors(orphans)
+
+
 def test_a_run_whose_pytest_exits_0_with_a_test_failed_still_failed(tmp_path, capsys):
     """A conftest may set the exit status itself; a failed test the report
     names fails its run all the same."""
