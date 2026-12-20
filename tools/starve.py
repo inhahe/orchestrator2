@@ -44,6 +44,15 @@ purpose", says when to reach for it.
     process holds), and each also exits by itself once its stdin -- a pipe
     from the test process -- closes.
 
+**Not both at once**, which is refused.  Together they starve less than
+    --starve-gil alone.  Pinned to one CPU, the spinning thread can take the
+    GIL only by preempting the test's thread during a call quick enough not
+    to block it (a stat, a socket read with data waiting), and Windows does
+    not let it, whatever its priority: 200 stats took 0.00 s against 21.6 s
+    with the thread on a CPU of its own, and 20 hand-offs between two of the
+    test's threads 0.00 s against 4.1 s (measured 2026-12-19).  Only real
+    waits, a sleep say, left it room.
+
 **--starve-report FILE**
     Append a JSON line per test as it ends: ``{"test": node id, "outcome":
     passed | failed | error | skipped, "duration": seconds, setup to
@@ -372,6 +381,11 @@ def pytest_configure(config: pytest.Config) -> None:
         raise pytest.UsageError(f"--starve-cores must be 0 or more, not {count}")
     if cpu is not None and not count:
         raise pytest.UsageError("--starve-cpu means nothing without --starve-cores")
+    if count and config.getoption("starve_gil"):
+        raise pytest.UsageError(
+            "--starve-gil and --starve-cores starve less together than --starve-gil "
+            "alone: pinned to one CPU, the spinning thread cannot take the GIL while a "
+            "test's thread is in a quick call -- run them one at a time")
     if count:
         if sys.platform != "win32":
             raise pytest.UsageError("--starve-cores is Windows only")

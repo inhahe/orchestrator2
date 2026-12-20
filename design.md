@@ -8898,7 +8898,7 @@ each by a throwaway plugin that starved the tests on purpose.
 
 `tools/starve.py` is a pytest plugin that does nothing unless loaded and
 asked (`-p tools.starve`, from the project's root). It has two kinds of
-starvation, used alone or together:
+starvation, used one at a time:
 
 - **GIL** (`--starve-gil`, `--starve-interval S`, default 0.2,
   `--starve-phases`, default `call`): through each test's call, a thread
@@ -8948,6 +8948,21 @@ starvation, used alone or together:
   process, closes. The spinners have no console (`DETACHED_PROCESS`), so
   each has no `conhost.exe` either.
 
+**Not both at once.** The plugin refuses `--starve-gil` with
+`--starve-cores`, and the runner has no such mode, because together they
+starve less than GIL alone. Pinned to one CPU, the spinning thread can
+take the GIL only by preempting the test's thread during a call too quick
+to block it (a stat, a socket read with data waiting), and Windows does
+not let it, at any priority. Measured 2026-12-19: 200 stats took 0.00 s
+pinned against 21.6 s with the thread free to run elsewhere, and 20
+hand-offs between two of the test's threads 0.00 s against 4.1 s. Raising
+the spinning thread to above normal, then highest, changed nothing. Only
+real waits, a sleep say, left it room. In a run of the seven timing-sensitive
+files both ways at once, the spinning thread had 46 s of CPU against
+2,512 s with GIL alone, and none of the six tests that fail GIL-starved
+failed. The earlier entries in known-issues.md that count runs "with both"
+therefore prove less than they seem.
+
 `--starve-report FILE` appends a JSON line per test (outcome, and duration
 from setup to teardown) and one naming the spinners. The runner reads it.
 
@@ -8985,8 +9000,8 @@ such a test was just fixed, and the fix must be shown to hold (N of N
 under each mode, durations grown). A test that fails only when starved
 assumes its threads are given the CPU on time. The hub shares the machine
 too, so the fix is in what the test or the code waits for, not in a longer
-wait. `tests/test_stress_tool.py` (19) checks the tool, and the mutation
-targets `starve` (27) and `stress` (15) sweep it. Three of `starve`'s
+wait. `tests/test_stress_tool.py` (20) checks the tool, and the mutation
+targets `starve` (28) and `stress` (15) sweep it. Three of `starve`'s
 mutants, which leave a priority unset or not put back, are caught only
 when the sweep runs outside `tools/lowprio.py`: under it every process is
 idle already.

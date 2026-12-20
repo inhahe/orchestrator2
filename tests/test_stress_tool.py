@@ -206,6 +206,20 @@ def test_each_phase_asked_is_starved_and_nothing_else(tmp_path, asked, starved):
         assert s["interval"] == pytest.approx(0.05 if is_starved else 0.003), s
 
 
+def test_gil_and_core_starvation_together_are_refused(tmp_path):
+    """Pinned to one CPU, the spinning thread cannot take the GIL from a
+    test's thread in a quick call, so the two together starve less than
+    the GIL alone (starve.py's doc): asked for both, the plugin says so
+    rather than run a starvation weaker than it looks.  No spinner starts."""
+    toy = _toy(tmp_path, test_seen__py="def test_passes():\n    pass\n")
+    report = tmp_path / "report.jsonl"
+    got = _pytest("--starve-gil", "--starve-cores", "1", "--starve-report", str(report),
+                  str(toy))
+    assert got.returncode == 4, got.stdout + got.stderr     # a usage error
+    assert "starve less together" in got.stderr, got.stderr
+    assert not any("spinners" in r for r in (_lines(report) if report.exists() else []))
+
+
 def test_a_phase_that_is_none_is_refused(tmp_path):
     toy = _toy(tmp_path, test_seen__py="def test_passes():\n    pass\n")
     got = _pytest("--starve-gil", "--starve-phases", "call,collect", str(toy))

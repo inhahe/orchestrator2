@@ -9,10 +9,12 @@ id), started at idle priority through ``tools/lowprio.py`` from the project's
 root, with ``tools/starve.py`` loaded.  Use the interpreter that runs the
 suite (design.md section 10): every run uses this one.
 
-  --mode MODE   none, gil, cores or both; repeat it, or join modes with
-                commas, to compare them (default gil).  The modes take
-                turns -- run 1 of each, then run 2 of each -- so a change in
-                the machine's load meanwhile falls on all of them alike.
+  --mode MODE   none, gil or cores; repeat it, or join modes with commas,
+                to compare them (default gil).  The modes take turns -- run
+                1 of each, then run 2 of each -- so a change in the
+                machine's load meanwhile falls on all of them alike.  (Not
+                gil and cores in one run: together they starve less than
+                gil alone, and starve.py refuses them.)
   --runs K      runs of each mode (default 5)
   --interval S  gil's GIL switch interval (default 0.2)
   --phases P    the phases of each test gil starves, of setup, call and
@@ -68,8 +70,7 @@ ROOT = Path(__file__).resolve().parent.parent
 LOWPRIO = ROOT / "tools" / "lowprio.py"
 
 #: Each mode: (GIL starvation, core starvation).
-MODES = {"none": (False, False), "gil": (True, False),
-         "cores": (False, True), "both": (True, True)}
+MODES = {"none": (False, False), "gil": (True, False), "cores": (False, True)}
 
 #: Up to this many tests in all, and the summary lists every one.
 LIST_ALL_UP_TO = 40
