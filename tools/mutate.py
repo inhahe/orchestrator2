@@ -16967,9 +16967,15 @@ STARVE_MUTATIONS = [
     ("the thread waits instead of spinning, and starves nothing",
      "        while not stop.is_set():\n            if clock() >= look_at:\n",
      "        while not stop.wait(0.001):\n            if clock() >= look_at:\n"),
-    ("the thread spins through imports too",
-     "                if _importing(me):\n                    stop.wait(self.PAUSE_S)\n"
+    ("the thread never pauses, through imports and pytest's own code alike",
+     "                if _in_machinery(me):\n                    stop.wait(self.PAUSE_S)\n"
      "                    continue\n",
+     ""),
+    ("the thread spins through pytest's own code",
+     "        if frame.f_code.co_filename.startswith(_PYTEST_DIR):\n            return True\n",
+     ""),
+    ("the thread spins through imports",
+     "            if frame.f_code.co_filename in _IMPORTLIB:\n                return True\n",
      ""),
     ("every phase is starved, asked or not",
      "    if gil is None or phase not in item.config.stash[GIL_PHASES_KEY]:\n",

@@ -8915,11 +8915,15 @@ starvation, used alone or together:
     one blocking call per entry, and the directory gains entries with
     every test. Starved through setup, this suite's tests took 10 to 30 s
     each, more as the run went on, against a few milliseconds.
-  - *Imports*: the spinning thread pauses while another thread is inside
-    `importlib` (it looks every 5 ms). An import is the machinery that
-    loads a test's code, not its code, and some are thousands of blocking
-    calls: a module that lists the installed distributions' entry points
-    stats each one's metadata. One such import starved took minutes.
+  - *Imports and pytest's own code*: the spinning thread pauses while
+    another thread is inside `importlib`, or its innermost frame is
+    pytest's (it looks every 5 ms). Neither is a test's code, and both can
+    be thousands of blocking calls. A module that lists the installed
+    distributions' entry points stats each one's metadata, and one such
+    import starved took minutes. A `mktemp` that a test's code asks for
+    (this suite's conftest makes its `hub-state` directory so) scans the
+    session's temporary directory; 2,700 tests into a run, one took
+    minutes starved.
   - *The making of a phase's report*: pytest's formatting of a failure
     stats a file for each loaded module, and one starved report took
     minutes.
@@ -8978,8 +8982,8 @@ such a test was just fixed, and the fix must be shown to hold (N of N
 under each mode, durations grown). A test that fails only when starved
 assumes its threads are given the CPU on time. The hub shares the machine
 too, so the fix is in what the test or the code waits for, not in a longer
-wait. `tests/test_stress_tool.py` (17) checks the tool, and the mutation
-targets `starve` (25) and `stress` (14) sweep it. Three of `starve`'s
+wait. `tests/test_stress_tool.py` (18) checks the tool, and the mutation
+targets `starve` (27) and `stress` (14) sweep it. Three of `starve`'s
 mutants, which leave a priority unset or not put back, are caught only
 when the sweep runs outside `tools/lowprio.py`: under it every process is
 idle already.

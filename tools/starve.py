@@ -24,8 +24,9 @@ purpose", says when to reach for it.
     ``mktemp`` scans the session's temporary directory, one blocking call
     -- one wait for the GIL -- per entry, and it gains entries with every
     test.  Starved through setup, this suite's tests took 10 to 30 s each,
-    more as the run went on, against a few milliseconds.  Imports are left
-    out too: the thread pauses while one runs (``GilStarver``).
+    more as the run went on, against a few milliseconds.  Imports and
+    pytest's own code, a test's ``mktemp`` say, are left out too: the
+    thread pauses while either runs (``GilStarver``).
 
     At S = 0.2 a test pays 1.5 to 3 s for a few blocking calls, and the
     whole suite would take hours; at 0.01, below the timer's tick, about
@@ -57,11 +58,13 @@ does) on a machine busy with other work.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import threading
 import time
 
+import _pytest
 import pytest
 
 #: The name of the thread --starve-gil spins in.
@@ -85,13 +88,20 @@ SPIN = (
 _IMPORTLIB = frozenset({"<frozen importlib._bootstrap>",
                         "<frozen importlib._bootstrap_external>"})
 
+#: Where pytest's own code is.
+_PYTEST_DIR = os.path.dirname(_pytest.__file__) + os.sep
 
-def _importing(me: int) -> bool:
+
+def _in_machinery(me: int) -> bool:
     """Whether a thread of this process other than *me* (a thread ident) is
-    in the middle of an import."""
+    in the middle of an import, or running pytest's own code -- its
+    innermost frame pytest's: a ``tmp_path_factory.mktemp`` a test's code
+    calls, say, not the test running beneath pytest's frames."""
     for ident, frame in sys._current_frames().items():
         if ident == me:
             continue
+        if frame.f_code.co_filename.startswith(_PYTEST_DIR):
+            return True
         while frame is not None:
             if frame.f_code.co_filename in _IMPORTLIB:
                 return True
@@ -103,12 +113,15 @@ class GilStarver:
     """A thread of this process spinning in pure Python, and the GIL's switch
     interval at *interval* seconds, from :meth:`start` to :meth:`stop`.
 
-    The thread pauses while another thread imports: an import is the
-    machinery that loads a test's code, not its code, and some are made of
-    thousands of blocking calls -- a module that lists the installed
-    distributions' entry points stats each one's metadata -- so one import
-    starved took minutes.  It looks every ``LOOK_S`` and, while an import
-    runs, waits ``PAUSE_S`` at a time.
+    The thread pauses while another thread imports, or runs pytest's own
+    code (``_in_machinery``): neither is a test's code, and both can be
+    thousands of blocking calls.  A module that lists the installed
+    distributions' entry points stats each one's metadata, and one such
+    import starved took minutes; a ``mktemp`` scans the session's
+    temporary directory, which gains entries with every test, and one made
+    from a test's code (this suite's conftest makes its ``hub-state`` so)
+    took minutes 2,700 tests into a run.  It looks every ``LOOK_S`` and,
+    while either runs, waits ``PAUSE_S`` at a time.
 
     ``held`` is the CPU time the spinning thread has had, all its runs
     summed: what shows the starvation took hold."""
@@ -138,7 +151,7 @@ class GilStarver:
         look_at = 0.0
         while not stop.is_set():
             if clock() >= look_at:
-                if _importing(me):
+                if _in_machinery(me):
                     stop.wait(self.PAUSE_S)
                     continue
                 look_at = clock() + self.LOOK_S

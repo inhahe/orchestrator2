@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -234,6 +235,43 @@ def test_a_gil_starver_pauses_while_another_thread_imports(tmp_path, monkeypatch
         sys.modules.pop(name, None)
     assert statistics.median(waits) > 0.08, waits
     assert imported * 3 < sum(waits), (imported, waits)
+
+
+def _naps(filename: str):
+    """Ten 1 ms sleeps, made by a function whose code says it is in
+    *filename*."""
+    ns: dict = {}
+    exec(compile("import time\n"
+                 "def naps():\n"
+                 "    for _ in range(10):\n"
+                 "        time.sleep(0.001)\n", filename, "exec"), ns)
+    return ns["naps"]
+
+
+def test_a_gil_starver_pauses_while_pytests_own_code_runs():
+    """The same blocking calls wait for the GIL when the test's code makes
+    them, and do not when pytest's does -- as ``make_numbered_dir`` does
+    for a ``mktemp`` a test's code asks, one call per entry of the
+    session's temporary directory.  (Each entry's call is too quick to
+    lose the GIL every time, so sleeps stand in for it.)"""
+    import _pytest
+
+    starve = _load(STARVE, "starve_under_test")
+    pytests_naps = _naps(os.path.join(os.path.dirname(_pytest.__file__), "naps.py"))
+    my_naps = _naps(__file__)
+    gil = starve.GilStarver(0.1)
+    gil.start()
+    try:
+        began = time.perf_counter()
+        my_naps()
+        mine = time.perf_counter() - began
+        began = time.perf_counter()
+        pytests_naps()
+        pytests = time.perf_counter() - began
+    finally:
+        gil.stop()
+    assert mine > 0.8, mine                 # about 10 of 0.1 s
+    assert pytests * 3 < mine, (pytests, mine)
 
 
 def test_without_its_options_the_plugin_starves_nothing(tmp_path):
