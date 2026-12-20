@@ -11572,7 +11572,10 @@ async def _free_kept_sockets(kept: list) -> None:
     of the loop: a loop held up holds the next try up with it.  Raises
     what the last try raised, one begun once 3 s are over (_tries): a
     socket nothing can free (Windows before 8.1), whose restart could
-    never go through."""
+    never go through.  Elsewhere at once: nothing to free, and nobody
+    accepts on the port until go."""
+    if sys.platform != "win32":
+        return
     for left in _tries(3.0):
         await asyncio.sleep(0.02)       # the loop turns, polling its port
         try:
@@ -12022,13 +12025,13 @@ class _TakeOver:
             self.failed(f"the old hub said {said!r}, not go")
             raise OSError(f"the old hub said {said!r}, not go")
         try:
-            # An old hub that says it freed them of its completion port
-            # (_free_kept_sockets) left nothing to wait for: one try.  One of
-            # before 2026-12-20 says go with them bound until its loop has
-            # taken the completion of the accept it cancelled, and one gone
-            # without a word may have left them so: tried again for 3 s.
-            _free_of_completion_ports(
-                self.sockets, wait_secs=0.0 if said and said.get("freed") is True else 3.0)
+            # The old hub frees them of its completion port before it says
+            # go (_free_kept_sockets): the first try takes them.  Tried again
+            # for 3 s for one of before 2026-12-20, which says go with them
+            # bound until its loop has taken the completion of the accept it
+            # cancelled, and for one gone without a word, which may have left
+            # them so.
+            _free_of_completion_ports(self.sockets, wait_secs=3.0)
         except Exception as exc:
             self.failed(str(exc))
             raise
@@ -12164,11 +12167,10 @@ class _Replacement:
         raise _CalledOff(f"the new server did not say it was ready within {wait:.0f} s")
 
     def go(self) -> None:
-        """Tell the replacement this hub has stopped accepting, and has
-        freed the sockets of its completion port (_free_kept_sockets), so
-        that it takes them at once."""
+        """Tell the replacement this hub has stopped accepting, for it to
+        take the sockets."""
         try:
-            self.control.send(go=True, freed=True)
+            self.control.send(go=True)
         except OSError as exc:
             raise self._ended("it was told to serve") from exc
 

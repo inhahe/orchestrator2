@@ -7433,16 +7433,20 @@ draws it):
    (checked 2026-12-20: a bare poll of the port frees it, and 2.5 s
    without one does not). So the old hub frees them itself before it says
    go (`_free_kept_sockets`, each try after a turn of its loop, for up to
-   3 s), and says so (`{"go": true, "freed": true}`): the replacement
-   takes them with one try, waiting on no other process. Until 2026-12-20
+   3 s; off Windows at once, with nothing to free): the replacement's
+   first try takes them, waiting on no other process. Until 2026-12-20
    the replacement freed them after go, trying for up to 3 s while the
    old hub's loop got round to it -- a bound on another process's loop,
    which a loop held up longer, on a busy machine, turned into a restart
    called off as "still bound to another process's completion port"
    (the Opus and Fable reviews of `5392c00..f009327`; the real-process
    test whose old hub's loop is held up from go reproduces it against
-   that code). An old hub of before that, which says go without `freed`,
-   is still given the 3 s, and so is one gone without saying go.
+   that code). The replacement still tries for 3 s, for an old hub of
+   before that, and for one gone without saying go. Go says nothing
+   more (`{"go": true}`): a `freed` key, which cut the replacement to one
+   try, changed nothing once the old hub had freed them -- the first try
+   takes them either way -- and was dropped before it shipped (the Opus
+   and Fable reviews of `f009327..e45abf5`).
    The lifespan yields, and uvicorn serves the list main handed it
    (`_TakeOver.prepare`'s). What
    arrived since the old hub stopped waits in the socket's backlog.

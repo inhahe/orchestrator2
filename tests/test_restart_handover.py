@@ -1055,7 +1055,7 @@ def test_a_replacement_that_cannot_take_the_port_says_why_and_the_hub_accepts_ag
     the hub accepts again."""
     def speak(control, events, proc):
         control.send(ready="handed")
-        assert control.receive(None) == {"go": True, "freed": True}
+        assert control.receive(None) == {"go": True}
         control.send(failed="made up: the completion port stayed")
         control.close()
         proc.rc = 3                 # and it exits, perhaps before the hub has read it
@@ -1704,24 +1704,23 @@ def test_a_replacement_whose_old_hub_went_before_it_was_ready_takes_the_port(mon
         takeover.control.close()
 
 
-@pytest.mark.parametrize("told", [{"go": True, "freed": True}, {"go": True}, None],
-                         ids=["freed", "by a hub of before", "gone without a word"])
-def test_a_replacement_waits_on_no_completion_port_its_old_hub_freed(monkeypatch, told):
-    """Told go by an old hub that freed the sockets of its completion port
-    before it said so (_free_kept_sockets), it takes them with one try,
-    waiting on no other process's loop.  An old hub of before 2026-12-20
-    says go with them bound until its loop has turned, and one gone
-    without a word may have left them so: tried again for 3 s."""
+@pytest.mark.parametrize("told", [True, False], ids=["told go", "gone without a word"])
+def test_a_replacement_tries_to_free_its_sockets_for_3_s(monkeypatch, told):
+    """Told go, it frees the sockets of whatever completion port they are
+    still bound to, trying for 3 s: a hub of before 2026-12-20 says go with
+    them bound until its loop has turned, and one gone without a word may
+    have left them so.  (One of now freed them before it said go, and the
+    first try takes them.)"""
     takeover, old, _waited = _handed_a_socket(monkeypatch, go=None if told else False)
     if told:
-        old.send(**told)
+        old.send(go=True)
     waits = []
     monkeypatch.setattr(server, "_free_of_completion_ports",
                         lambda socks, wait_secs=0.0: waits.append(wait_secs))
     try:
         takeover.prepare()
         takeover.take()
-        assert waits == [0.0 if told and told.get("freed") else 3.0], waits
+        assert waits == [3.0], waits
     finally:
         for s in takeover.sockets:
             s.close()
@@ -2292,6 +2291,20 @@ def test_the_old_hub_frees_what_it_kept_of_its_completion_port_before_it_says_go
         s.close()
 
 
+def test_off_windows_the_old_hub_has_nothing_to_free_and_says_go_at_once(monkeypatch):
+    """Elsewhere a socket's registration with a poller goes with the process
+    that made it: no completion port to free, so the old hub awaits nothing
+    between stopping accepting and go, nobody accepting on the port
+    meanwhile."""
+    monkeypatch.setattr(server.sys, "platform", "linux")
+    monkeypatch.setattr(server, "_free_of_completion_ports",
+                        lambda socks, wait_secs=0.0: pytest.fail("freed"))
+    freeing = server._free_kept_sockets(["kept"])
+    with pytest.raises(StopIteration):          # done, with no turn of any loop
+        freeing.send(None)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="completion ports are Windows'")
 @pytest.mark.parametrize("freed", [True, False], ids=["by the last try", "never"])
 def test_the_old_hub_tries_to_free_what_it_kept_until_a_try_begun_after_its_wait(
         monkeypatch, freed):
