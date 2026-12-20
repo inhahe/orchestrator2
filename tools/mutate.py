@@ -15252,12 +15252,12 @@ RESTART_HANDOVER_MUTATIONS = [
     ("a hub exiting is not where a restart's replacement is to be found",
      "    rep = _handing_over_to = _Replacement(proc, _Control(mine))\n",
      "    rep = _Replacement(proc, _Control(mine))\n"),
-    ("a restart over is still stopped with the hub",
+    ("a restart called off is still held, to be stopped with the hub",
      "    finally:\n        _handing_over_to = None\n",
      ""),
     ("a restart asked of a hub shutting down starts a replacement",
-     "    if _exiting:\n        return {\"ok\": False, \"error\": \"Not restarted: this server is "
-     "shutting down.\"}\n",
+     "    if _exiting:\n"
+     "        return {\"ok\": False, \"error\": f\"Not restarted: {_SHUTTING_DOWN}.\"}\n",
      ""),
     ("a restart called off as the hub exits is said as the hub serving on",
      "        if _exiting:\n            log.info(\"restart: called off, as this hub is shutting "
@@ -15267,17 +15267,23 @@ RESTART_HANDOVER_MUTATIONS = [
     ("a restart called off as the hub exits accepts again",
      "                   if stopped is not None and not _exiting else None)\n",
      "                   if stopped is not None else None)\n"),
-    ("an exit signal handled as the replacement is started leaves it to take the port",
-     "    if _exiting:\n        _stop_the_restart_with_the_hub()\n    stopped = None\n",
-     "    stopped = None\n"),
+    ("an exit signal handled as the replacement is started leaves it running until it is ready",
+     "        if _exiting:\n            raise _CalledOff(_SHUTTING_DOWN)\n"
+     "        await rep.ready(_RESTART_READY_WAIT)\n",
+     "        await rep.ready(_RESTART_READY_WAIT)\n"),
     ("a hub shut down as its replacement's ready was on its way stops accepting and says go",
-     "        if _exiting:\n            raise _CalledOff(\"this server is shutting down\")\n"
+     "        if _exiting:\n            raise _CalledOff(_SHUTTING_DOWN)\n"
      "        if launch() != launched:\n",
      "        if launch() != launched:\n"),
     ("a hub shut down as its replacement's proof was on its way leaves for it",
-     "        if _exiting:                    # as after ready()\n"
-     "            raise _CalledOff(\"this server is shutting down\")\n",
-     ""),
+     "        _handing_over_to = None\n        if _exiting:\n"
+     "            raise _CalledOff(_SHUTTING_DOWN)\n    except Exception as exc:\n",
+     "        _handing_over_to = None\n    except Exception as exc:\n"),
+    ("a hub leaves for a replacement an exit signal stopped just after the hub's last check",
+     "        _handing_over_to = None\n        if _exiting:\n"
+     "            raise _CalledOff(_SHUTTING_DOWN)\n    except Exception as exc:\n",
+     "        if _exiting:\n            raise _CalledOff(_SHUTTING_DOWN)\n"
+     "    except Exception as exc:\n"),
     ("a hub told to exit as it would accept again serves on",
      "            if _exiting:\n                server.close()\n                return None\n",
      ""),

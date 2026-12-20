@@ -11727,8 +11727,9 @@ _leaving: set[asyncio.Task] = set()
 #: user's word meanwhile (_stop_the_restart_with_the_hub).
 _handing_over_to: "_Replacement | None" = None
 #: Set once this hub exits at the user's word: a restart is refused, or
-#: called off without accepting again.
+#: called off without accepting again, saying _SHUTTING_DOWN.
 _exiting = False
+_SHUTTING_DOWN = "this server is shutting down"
 
 
 def _new_restart_notice(state: str, message: str, detail: str = "", *,
@@ -12241,7 +12242,7 @@ async def _restart_in_place(port: int, popen: dict[str, Any], *,
     import subprocess
     global _handing_over_to
     if _exiting:
-        return {"ok": False, "error": "Not restarted: this server is shutting down."}
+        return {"ok": False, "error": f"Not restarted: {_SHUTTING_DOWN}."}
     launched = launch()
     args, env = list(launched[0]), dict(launched[1])    # added to below; launched is not
     key = secrets.token_bytes(_SECRET_BYTES)
@@ -12261,20 +12262,21 @@ async def _restart_in_place(port: int, popen: dict[str, Any], *,
     finally:
         theirs.close()                  # the replacement's own, if it started
     rep = _handing_over_to = _Replacement(proc, _Control(mine))
-    # An exit signal handled while it was being started found no replacement
-    # to stop (_stop_the_restart_with_the_hub): it is stopped now.
-    if _exiting:
-        _stop_the_restart_with_the_hub()
     stopped = None
     try:
-        await rep.ready(_RESTART_READY_WAIT)
-        # An answer the replacement sent before this hub was shut down and
-        # stopped it (_stop_the_restart_with_the_hub) is read all the same.
-        # Acted on, its ready would have the hub stop accepting and say go
-        # to a process it stopped; its proof that it serves (below), leave
-        # for it, telling its tabs the restart happened.
+        # This hub shut down by now (_stop_the_restart_with_the_hub) calls
+        # the restart off: before it waits for the replacement, as an exit
+        # signal handled while the replacement was being started found none
+        # to stop; and after each answer of the replacement's, which is read
+        # all the same if it was sent before the shutdown stopped it.  Acted
+        # on, its ready would have the hub stop accepting and say go to a
+        # process it stopped; its proof that it serves, leave for it, telling
+        # its tabs the restart happened.
         if _exiting:
-            raise _CalledOff("this server is shutting down")
+            raise _CalledOff(_SHUTTING_DOWN)
+        await rep.ready(_RESTART_READY_WAIT)
+        if _exiting:
+            raise _CalledOff(_SHUTTING_DOWN)
         if launch() != launched:
             raise _CalledOff(
                 "what the new server was started to take over changed while it started "
@@ -12283,8 +12285,14 @@ async def _restart_in_place(port: int, popen: dict[str, Any], *,
         stopped = _stop_accepting()
         rep.go()
         await rep.serves(port, key, _RESTART_SERVE_WAIT)
-        if _exiting:                    # as after ready()
-            raise _CalledOff("this server is shutting down")
+        # Let go of it before the last check, not after: an exit signal's
+        # handler, which may run between any two of these lines, then either
+        # finds it, stops it and is seen by the check, or finds none to stop,
+        # leaving it to serve -- or to the call-off, if the check is still to
+        # come.  Never a replacement stopped that this hub leaves for.
+        _handing_over_to = None
+        if _exiting:
+            raise _CalledOff(_SHUTTING_DOWN)
     except Exception as exc:
         # Whatever stops the hand-over calls it off: this hub neither
         # leaving nor accepting would leave nobody to accept on the port.
@@ -12299,7 +12307,7 @@ async def _restart_in_place(port: int, popen: dict[str, Any], *,
                    if stopped is not None and not _exiting else None)
         if _exiting:
             log.info("restart: called off, as this hub is shutting down")
-            return {"ok": False, "error": "Restart called off: this server is shutting down."}
+            return {"ok": False, "error": f"Restart called off: {_SHUTTING_DOWN}."}
         return _restart_called_off(port, why, trouble=trouble,
                                    started=called_off and exc.logged)
     finally:

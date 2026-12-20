@@ -20,6 +20,7 @@ import contextlib
 import json
 import logging
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -733,8 +734,11 @@ def _says_then_waits(*said):
     """A replacement that says *said*, then records anything it is told but
     go (the hub records sending that)."""
     def speak(control, events, proc):
-        for message in said:
-            control.send(**message)
+        try:
+            for message in said:
+                control.send(**message)
+        except OSError:                 # stopped before it could say it
+            return
         while (heard := control.receive(None)) is not None:
             if heard.get("go") is not True:
                 events.append(repr(heard))
@@ -979,6 +983,72 @@ def test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it(monkeypa
     assert server._handing_over_to is None
 
 
+def test_an_exit_signal_handled_anywhere_in_a_restart_calls_it_off_or_lets_it_be(monkeypatch):
+    """An exit signal's handler runs wherever the event loop's thread is
+    when the signal comes -- between two steps of _restart_in_place, not
+    only at an await -- and stops the replacement it finds being handed the
+    port (_handing_over_to).  Wherever it runs, the restart is refused, or
+    called off as shutting down with the replacement stopped, or goes
+    through with it serving: never the hub leaving for a replacement it
+    stopped, its tabs told to wait for a server that never comes.  Run once
+    for each line of _restart_in_place, the handler run as the restart
+    first reaches that line (sys.monitoring)."""
+    code, line_event = server._restart_in_place.__code__, sys.monitoring.events.LINE
+    tool = next(i for i in (3, 4) if sys.monitoring.get_tool(i) is None)  # not reserved
+
+    def restart(at=None):
+        """A restart whose exit signal is handled as it first reaches line
+        *at* (None: never): its answer, what the hub did, the lines it
+        reached, and the signals uvicorn was told of."""
+        reached, handled = [], []
+        uvicorn_server = types.SimpleNamespace(handle_exit=lambda sig, frame: handled.append(sig))
+        server._stop_the_restart_on_exit_signal(uvicorn_server)
+
+        def line(_code, number):
+            if number not in reached:
+                reached.append(number)
+                if number == at:
+                    uvicorn_server.handle_exit(signal.SIGINT, None)
+
+        sys.monitoring.use_tool_id(tool, "exit signal")
+        try:
+            sys.monitoring.register_callback(tool, line_event, line)
+            sys.monitoring.set_local_events(tool, code, line_event)
+            with monkeypatch.context() as mp:
+                answer, events = _in_place(mp, _says_then_waits({"ready": "handed"}))
+                assert server._handing_over_to is None, f"handled at line {at}"
+        finally:
+            sys.monitoring.set_local_events(tool, code, 0)
+            sys.monitoring.register_callback(tool, line_event, None)
+            sys.monitoring.free_tool_id(tool)
+        return answer, events, reached, handled
+
+    answer, events, lines, handled = restart()
+    assert answer["ok"] and events == ["stopped", "go", "leaving"] and handled == []
+    outcomes = set()
+    for at in lines:
+        answer, events, _reached, handled = restart(at)
+        where = f"handled at server.py line {at}"
+        assert handled == [signal.SIGINT], where
+        if answer["ok"]:
+            outcomes.add("through")
+            assert events == ["stopped", "go", "leaving"], (where, events)
+        elif answer["error"] == "Not restarted: this server is shutting down.":
+            outcomes.add("refused")
+            assert events == [], (where, events)
+        else:
+            outcomes.add("called off")
+            assert answer["error"] == "Restart called off: this server is shutting down.", \
+                (where, answer)
+            # Stopped at any moment -- before the hub stops accepting and
+            # says go, too: harmless in a hub exiting, as uvicorn's shutdown
+            # stops accepting anyway -- and neither accepting again nor left.
+            assert events.count("killed") == 1, (where, events)
+            assert [e for e in events if e != "killed"] in ([], ["stopped", "go"]), \
+                (where, events)
+    assert outcomes == {"refused", "called off", "through"}
+
+
 def test_a_restart_asked_of_a_hub_shutting_down_is_refused(monkeypatch):
     """Its replacement would outlive it, and take the port as from a crash."""
     monkeypatch.setattr(server, "_exiting", True)
@@ -991,20 +1061,18 @@ def test_a_hub_told_to_exit_as_its_replacement_is_started_stops_it(monkeypatch):
     """Ctrl+C handled while the replacement's process is being started,
     before the hub holds it to stop: it is stopped as soon as the hub does,
     and the restart called off, rather than take the port of a hub the user
-    stopped -- not once it says it is ready, as the hub may have exited by
-    then."""
-    awaited, waited_for = server._Replacement.ready, []
+    stopped -- not waited for to say it is ready, as the hub may have exited
+    by then."""
+    waited_for = []
 
     async def ready(self, wait):
         waited_for.append(self.proc.poll())
-        await awaited(self, wait)
 
     monkeypatch.setattr(server._Replacement, "ready", ready)
     answer, events = _in_place(monkeypatch, _says_then_waits({"ready": "handed"}),
                                spawning=server._stop_the_restart_with_the_hub)
-    assert waited_for == [-9], "it ran on while the hub waited for it"
+    assert waited_for == [], "the hub waited for it, not calling the restart off at once"
     assert answer == {"ok": False, "error": "Restart called off: this server is shutting down."}
-    # Its ready, said before it was stopped and perhaps read, is not acted on.
     assert events == ["killed"], events
 
 

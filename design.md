@@ -7690,8 +7690,9 @@ a hub already exiting is refused. Until then the hub the user shut down
 came back as its replacement (Fable review). The Opus review of
 `d6364fe..e2e3bbc` found three ways round it, closed: an exit signal
 handled while the replacement's process is being started finds none to
-stop, so `_restart_in_place` stops it once it holds it, if the hub is
-exiting by then; one handled while a restart called off frees the
+stop, so `_restart_in_place`, once it holds it, calls the restart off
+before it waits for it if the hub is exiting by then, which stops it; one
+handled while a restart called off frees the
 sockets it kept would have `_accept_again` add a server after uvicorn's
 shutdown had closed those it had, so it closes what it made and serves
 nothing then; and an auto-shutdown, once it begins, is no longer called
@@ -7706,16 +7707,32 @@ serves) before it acts on it. Until 2026-12-20 it did not. A `ready` on
 its way had the hub, which was shutting down, stop accepting and say go
 to the process it had stopped. A proof on its way had it answer
 "restarting" and leave for the dead replacement. Its tabs were then told
-`server_restart`, and waited for a new server that never comes. Only an
-exit signal can still come between a check and what follows it. Its
-handler runs between any two bytecodes of the event loop's thread, while
-Shut down server and the auto-shutdown run only at an await. After the
-first check that does no harm: the hub stops accepting, which uvicorn's
-shutdown then does anyway. After the second, the hub leaves for the
-replacement that the signal stopped. That window is a few bytecodes
-wide. A kill from outside -- Task
-Manager, the console window closed -- cannot be told from a crash, and
-is taken over.
+`server_restart`, and waited for a new server that never comes. A kill
+from outside -- Task Manager, the console window closed -- cannot be told
+from a crash, and is taken over.
+
+Only an exit signal can come between a check and what follows it. CPython
+runs its handler in the event loop's thread wherever that thread next
+looks for one (at calls, backward jumps and a coroutine's resuming, among
+others): between two lines of the restart, not only at an await, where
+Shut down server and the auto-shutdown run. Handled after the check that
+follows `ready`, it stops the replacement, and the hub may still stop
+accepting and say go to it before the restart is called off: harmless, as
+uvicorn's shutdown stops accepting anyway. After the proof, the hub lets
+go of `_handing_over_to` before its last check, not after, so wherever
+the handler runs the outcome is consistent. Run before the letting go, it
+stops the replacement, and the check sees `_exiting` and calls the
+restart off. Run after, it finds no replacement to stop: if the check is
+still to come, it calls the restart off, which stops the replacement;
+if not, the replacement serves on as the new hub. Until the Opus and
+Fable reviews of `5ebbb13..e2a9d6f` the check came first, and a signal
+handled between it and the letting go stopped a replacement that the hub
+then left for.
+`test_an_exit_signal_handled_anywhere_in_a_restart_calls_it_off_or_lets_it_be`
+runs the handler at each line of `_restart_in_place` in turn
+(`sys.monitoring` line events), and requires one of three outcomes:
+refused, called off with the replacement stopped, or through with it
+untouched.
 
 *The windows left.* Handed the sockets, none: from the old hub's stop to
 the replacement's first accept nobody accepts, but nothing is refused --
