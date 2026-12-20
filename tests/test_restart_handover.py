@@ -676,11 +676,72 @@ def test_what_is_said_in_time_is_the_answer_though_the_hub_reads_it_past_its_wai
     assert looks == [(0.0, 0.5), (125.0, 0.0)], looks
 
 
+def _all_said(theirs, mine, messages):
+    """The replacement, *theirs*, says each of *messages*, and every byte of
+    them is there to read at the old hub's end, *mine*, when this returns
+    (_said)."""
+    size = 0
+    for message in messages:
+        theirs.send(**message)
+        size += len(json.dumps(message).encode("utf-8")) + 1
+    mine.sock.settimeout(5.0)       # receive sets its own
+    deadline = time.monotonic() + 5.0
+    while len(mine.sock.recv(size, socket.MSG_PEEK)) < size:
+        assert time.monotonic() < deadline, "not all of it reached the hub"
+        time.sleep(0.01)
+
+
+@pytest.mark.parametrize("before", [1, 200], ids=["a line", "more than 4 KiB"])
+@pytest.mark.parametrize("wait", ["ready", "serves"])
+def test_an_answer_said_in_time_behind_other_lines_is_read_in_the_last_look(monkeypatch,
+                                                                             wait, before):
+    """Lines that are neither a ready nor a failure -- a later version's --
+    said just before the answer, all of it in time, the hub held up past its
+    wait: its last look reads all that was said by then, and the answer is
+    the answer -- not "did not say it was ready within 120 s", or "did not
+    prove it serves", the answer left unread behind the first line."""
+    mine, theirs = _control_pair()
+    rep = server._Replacement(_Proc(), mine)
+    now = _a_clock(monkeypatch)
+    said = [*({"phase": f"made up {i:04}"} for i in range(before)),
+            {"ready": "handed"} if wait == "ready" else
+            {"failed": "made up: the completion port stayed"}]
+    receive, looks = mine.receive, []
+
+    def held_up(timeout):           # the ready's first look, ended empty-handed
+        mine.receive = receive
+        _all_said(theirs, mine, said)
+        now[0] = 125.0
+        raise TimeoutError("nothing said")
+
+    def look(port, key):            # the proof's: the hub held up, then its last
+        looks.append(now[0])
+        if len(looks) == 1:
+            now[0] = 25.0
+        else:
+            _all_said(theirs, mine, said)
+
+    mine.receive = held_up
+    monkeypatch.setattr(server, "_detached_child_serving", look)
+    try:
+        if wait == "ready":
+            asyncio.run(rep.ready(120.0))
+        else:
+            mine.receive = receive
+            with pytest.raises(server._CalledOff, match="could not take port 8431: made up: "
+                                                        "the completion port stayed"):
+                asyncio.run(rep.serves(8431, b"k", 20.0))
+            assert looks == [0.0, 25.0], looks
+    finally:
+        mine.close()
+        theirs.close()
+
+
 def test_a_replacement_that_keeps_saying_other_things_is_waited_on_no_longer(monkeypatch):
     """Lines that are neither a ready nor a failure -- a later version's,
-    or garbled -- each count as a look: said on and on, as fast as the hub
-    reads them, they do not hold it past its wait, the restart lock held
-    and every lobby saying the new server is starting."""
+    or garbled -- said on and on, as fast as the hub reads them, do not
+    hold it past its wait, each read a look: the restart lock held and
+    every lobby saying the new server is starting."""
     mine, theirs = _control_pair()
     rep = server._Replacement(_Proc(), mine)
     now, reads = _a_clock(monkeypatch), []

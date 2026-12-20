@@ -15370,9 +15370,15 @@ RESTART_HANDOVER_MUTATIONS = [
      "    env[LAUNCH_KEY_ENV] = key.hex()     # what it proves it holds once it serves\n",
      ""),
     ("a failure the replacement says before it is ready is not passed on",
-     "            if \"failed\" in said:\n"
-     "                raise _CalledOff(f\"the new server could not start: {said['failed']}\")\n",
+     "                if \"failed\" in said:\n"
+     "                    raise _CalledOff(f\"the new server could not start: {said['failed']}\")\n",
      ""),
+    ("a look reads only the first line of what was said by then",
+     "        return [said, *self.control.buffered()]\n",
+     "        return [said]\n"),
+    ("a read takes only 4 KiB of what was said by then",
+     "                chunk = self.sock.recv(65536)\n",
+     "                chunk = self.sock.recv(4096)\n"),
     ("the replacement's exit is read before what it said",
      "        exited = self.proc.poll() is not None\n        try:\n",
      "        exited = self.proc.poll() is not None\n        if exited:\n"
@@ -15386,22 +15392,23 @@ RESTART_HANDOVER_MUTATIONS = [
      "                                           timeout)\n"),
     ("a ready said in time is not looked for once the wait is over",
      "        for left in _tries(wait):\n"
-     "            said = await self._heard(min(left, 0.5), \"it was ready to serve\")\n",
+     "            for said in await self._heard(min(left, 0.5), \"it was ready to serve\"):\n",
      "        deadline = time.monotonic() + wait\n"
      "        while (left := deadline - time.monotonic()) > 0:\n"
-     "            said = await self._heard(min(left, 0.5), \"it was ready to serve\")\n"),
+     "            for said in await self._heard(min(left, 0.5), \"it was ready to serve\"):\n"),
     ("a replacement that keeps saying other things holds the hub past its wait",
      "        for left in _tries(wait):\n"
-     "            said = await self._heard(min(left, 0.5), \"it was ready to serve\")\n",
+     "            for said in await self._heard(min(left, 0.5), \"it was ready to serve\"):\n",
      "        deadline = time.monotonic() + wait\n        while True:\n"
      "            left = max(deadline - time.monotonic(), 0.0)\n"
-     "            said = await self._heard(min(left, 0.5), \"it was ready to serve\")\n"
-     "            if not said and not left:\n                break\n"),
+     "            heard = await self._heard(min(left, 0.5), \"it was ready to serve\")\n"
+     "            if not heard and not left:\n                break\n"
+     "            for said in heard:\n"),
     ("a failure the replacement says once told go is not passed on",
-     "            if \"failed\" in said:\n"
-     "                raise _CalledOff(f\"the new server could not take port {port}: \"\n"
-     "                                 f\"{said['failed']}\")\n",
-     ""),
+     "                if \"failed\" in said:\n"
+     "                    raise _CalledOff(f\"the new server could not take port {port}: \"\n"
+     "                                     f\"{said['failed']}\")\n",
+     "                pass\n"),
     ("the wait for the proof is over without a last look",
      "        for left in _tries(wait):\n"
      "            if await asyncio.to_thread(_detached_child_serving, port, key):\n",
@@ -15411,8 +15418,14 @@ RESTART_HANDOVER_MUTATIONS = [
     ("what the replacement says as the hub looks for its proof is read before the look",
      "            if await asyncio.to_thread(_detached_child_serving, port, key):\n"
      "                return\n"
-     "            said = await self._heard(0.0, f\"it served port {port}\")\n",
-     "            said = await self._heard(0.0, f\"it served port {port}\")\n"
+     "            for said in await self._heard(0.0, f\"it served port {port}\"):\n"
+     "                if \"failed\" in said:\n"
+     "                    raise _CalledOff(f\"the new server could not take port {port}: \"\n"
+     "                                     f\"{said['failed']}\")\n",
+     "            for said in await self._heard(0.0, f\"it served port {port}\"):\n"
+     "                if \"failed\" in said:\n"
+     "                    raise _CalledOff(f\"the new server could not take port {port}: \"\n"
+     "                                     f\"{said['failed']}\")\n"
      "            if await asyncio.to_thread(_detached_child_serving, port, key):\n"
      "                return\n"),
     ("the old hub does not say it freed the sockets of its completion port",

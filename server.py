@@ -11935,11 +11935,13 @@ class _Control:
         """The next thing said: a dict, ``{}`` for a line that is none; None
         once the other end has gone -- closed, or its process ended.  Raises
         TimeoutError when nothing was said within *timeout* seconds (0:
-        nothing said yet; None: waits as long as it takes)."""
+        nothing said yet; None: waits as long as it takes).  Each read takes
+        all that has been said by then, up to the 64 KiB no hub of ours says
+        unread: the lines after the one returned wait (buffered)."""
         while b"\n" not in self._buf:
             self.sock.settimeout(timeout)
             try:
-                chunk = self.sock.recv(4096)
+                chunk = self.sock.recv(65536)
             except (TimeoutError, BlockingIOError):
                 raise TimeoutError("nothing said") from None
             except OSError:             # reset: the other end's process ended
@@ -11947,6 +11949,15 @@ class _Control:
             if not chunk or len(self._buf) > 65536:     # gone, or no hub of ours
                 return None
             self._buf += chunk
+        return self._line()
+
+    def buffered(self) -> list[dict]:
+        """The lines read that receive has not returned, each as it would,
+        in order: what was said by the time of the read that brought the
+        last line it returned.  Reads nothing more."""
+        return [self._line() for _ in range(self._buf.count(b"\n"))]
+
+    def _line(self) -> dict:
         line, self._buf = self._buf.split(b"\n", 1)
         try:
             message = json.loads(line)
@@ -12110,16 +12121,18 @@ class _Replacement:
         how = "went" if rc is None else f"stopped (exit {rc})"
         return _CalledOff(f"the new server {how} before {before}")
 
-    async def _heard(self, timeout: float, before: str) -> dict:
-        """What the replacement says next, waited for up to *timeout*
-        seconds: ``{}`` while it says nothing, or for a line that is none.
-        Raises _CalledOff once it has gone with nothing more to say --
-        *before*: what it went before doing.  What it said comes first: its
-        exit counts only once a look begun after the exit was seen finds
-        nothing, however late this hub is to look, so one that says why it
-        stops, then stops, is read saying it.  That look waits a moment for
-        the rest of what it said, or for the end of the channel, which its
-        exit closes."""
+    async def _heard(self, timeout: float, before: str) -> list[dict]:
+        """What the replacement has said by the end of a look waiting up to
+        *timeout* seconds for it to say something: every line the read that
+        ended the wait brought, all it had said by then (_Control.receive),
+        in order, each a dict, ``{}`` for one that is none; [] while it says
+        nothing.  Raises _CalledOff once it has gone with nothing more to
+        say -- *before*: what it went before doing.  What it said comes
+        first: its exit counts only once a look begun after the exit was
+        seen finds nothing, however late this hub is to look, so one that
+        says why it stops, then stops, is read saying it.  That look waits a
+        moment for the rest of what it said, or for the end of the channel,
+        which its exit closes."""
         exited = self.proc.poll() is not None
         try:
             said = await asyncio.to_thread(self.control.receive,
@@ -12127,11 +12140,11 @@ class _Replacement:
         except TimeoutError:
             if exited:
                 raise self._ended(before) from None
-            return {}
+            return []
         if said is None:
             await asyncio.to_thread(_wait_quietly, self.proc, 2.0)
             raise self._ended(before)
-        return said
+        return [said, *self.control.buffered()]
 
     async def ready(self, wait: float) -> None:
         """Return once the replacement says it is ready to serve the sockets
@@ -12139,14 +12152,15 @@ class _Replacement:
         anything else.  The wait is over only once a look begun after it
         finds no ready (_tries), as this hub may be held up past it, its
         loop or its thread late on a busy machine: a ready or a failure said
-        by then is the answer, not the wait.  Each line it says is a look,
-        so one that keeps saying others is waited on no longer."""
+        by then is the answer, not the wait, whatever it said before it.
+        Each look is one read, so one that keeps saying other things is
+        waited on no longer."""
         for left in _tries(wait):
-            said = await self._heard(min(left, 0.5), "it was ready to serve")
-            if "failed" in said:
-                raise _CalledOff(f"the new server could not start: {said['failed']}")
-            if said.get("ready") == "handed":
-                return
+            for said in await self._heard(min(left, 0.5), "it was ready to serve"):
+                if "failed" in said:
+                    raise _CalledOff(f"the new server could not start: {said['failed']}")
+                if said.get("ready") == "handed":
+                    return
         raise _CalledOff(f"the new server did not say it was ready within {wait:.0f} s")
 
     def go(self) -> None:
@@ -12168,10 +12182,10 @@ class _Replacement:
         for left in _tries(wait):
             if await asyncio.to_thread(_detached_child_serving, port, key):
                 return
-            said = await self._heard(0.0, f"it served port {port}")
-            if "failed" in said:
-                raise _CalledOff(f"the new server could not take port {port}: "
-                                 f"{said['failed']}")
+            for said in await self._heard(0.0, f"it served port {port}"):
+                if "failed" in said:
+                    raise _CalledOff(f"the new server could not take port {port}: "
+                                     f"{said['failed']}")
             if left:
                 await asyncio.sleep(0.1)
         raise _CalledOff(f"the new server did not prove it serves port {port} within "

@@ -7526,9 +7526,15 @@ below): the old hub may be held up past it, its loop or its thread late
 on a busy machine, having last looked in time. So a ready or a proof the
 replacement gave by then is taken, and a failure it said is the answer,
 not the wait; for the proof, so is a failure said during that last look.
-A line that is neither a ready nor a failure counts as a look, so a
-replacement that keeps saying others is waited on no longer (the version
-of f9852f8 waited on it without end; Opus and Fable reviews).
+Each look reads all the replacement has said by then: one read, which
+takes what has come up to the 64 KiB no hub of ours says unread
+(`_Control.receive`), and every line in it (`_Control.buffered`), so a
+ready or a failure behind other lines -- a later version's -- is read in
+the same look, the last one too (it read one line a look, and the answer
+waited unread behind another; the Opus and Fable reviews of
+`f009327..e45abf5`). A read is a look, so a replacement that keeps
+saying other things is waited on no longer (the version of f9852f8
+waited on it without end; Opus and Fable reviews).
 Before f9852f8 the wait ended on the clock alone: GIL-starved, a `failed`
 said 0.6 s into a 1 s wait lay unread when the hub called the restart off
 as "did not prove it serves port N within 1 s" (the stress sweep,
@@ -7858,8 +7864,9 @@ changed meanwhile, shut down meanwhile by each of the three, an
 unforeseen failure, a ready, a proof or a failure seen in a last look
 begun once the wait was over (a made-up clock the test moves), a
 replacement that keeps saying other things, one that says why and stops
-just after a look, the sockets freed of the old hub's completion port
-before go and taken with one try (or, from a hub of before, waited for),
+just after a look, an answer said behind other lines read in the last
+look, the sockets freed of the old hub's completion port before go and
+taken by the first try (or, from a hub of before, waited for),
 each of the replacement's own waits given a last try, the
 queue restored once the old hub has gone, the
 bridge built before ready, and one that could not be built; an exit
