@@ -62,7 +62,8 @@ before it was fixed or dismissed.
   fails against the code before: "held after its taker let go".
 - **The `--detach` wait paused on a second time module** (both): its
   `import time as _time` for the sleep, while `_tries` read server's
-  `time`, so a test that made up server's clock, as `_a_clock` does,
+  `time`, so a test that made up server's clock, as `_a_clock` (now
+  `hubkit.a_hub_clock`) does,
   would never see the wait end. Gone with the pause below. `_detach`
   (tests/test_detach_identity.py) now makes up server's clock alone and
   fails a launch that pauses between looks on any other: against the
@@ -234,8 +235,8 @@ dismissed. Both reviews agreed on the first four.
   (Opus). Now also a failure read past the wait, the exit paths above,
   and `_free_of_completion_ports` with two sockets, the second freed only
   by a try begun after the wait.
-- **`_a_clock`'s docstring said it made up the clock of `_Replacement`'s
-  waits** (Opus); it replaces `server.time` whole for the test, so every
+- **`_a_clock`'s (now `hubkit.a_hub_clock`'s) docstring said it made up
+  the clock of `_Replacement`'s waits** (Opus); it replaces `server.time` whole for the test, so every
   wait in server sees it while asyncio's loop keeps the real clock. Said
   so now.
 - **Mutant numbers recorded on the same day disagree** (Fable). Both were
@@ -541,7 +542,7 @@ the proof. `test_a_replacement_that_never_proves_itself_...` passes its
 the replacement's `failed`.
 
 New regression tests, each with a made-up clock that the test moves
-(`_a_clock`): `test_the_old_hub_gives_its_replacement_up_only_after_a_look_begun_once_its_wait_is_over`
+(`_a_clock`, now `hubkit.a_hub_clock`): `test_the_old_hub_gives_its_replacement_up_only_after_a_look_begun_once_its_wait_is_over`
 (three cases: the replacement serves, said why in time, or says why in
 the last look; each time the clock jumps past the 20 s wait during the
 first probe), and `test_a_ready_said_in_time_is_taken_though_the_hub_reads_it_past_its_wait`.

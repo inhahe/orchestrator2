@@ -37,6 +37,7 @@ sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 from config import parse_args                        # noqa: E402
+from hubkit import a_hub_clock                       # noqa: E402
 
 #: The old hub: binds a port as the hub does, and [::1] beside it, serves
 #: both with asyncio's proactor (on Windows that ties them to its
@@ -570,18 +571,6 @@ def test_the_old_hub_leaves_only_once_its_replacement_proves_it_serves(monkeypat
         theirs.close()
 
 
-def _a_clock(monkeypatch):
-    """server's clock, made up: [its seconds], which the test moves.
-    ``server.time`` is replaced, for the test, by the time module but for a
-    ``monotonic`` that reads the list -- so every wait in server sees it
-    (_tries and all), while asyncio's loop, which reads the time module's,
-    keeps the real one and its sleeps end."""
-    now = [0.0]
-    monkeypatch.setattr(server, "time",
-                        types.SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
-    return now
-
-
 def _said(theirs, mine, **message):
     """The replacement, *theirs*, says *message*, and it is there to read at
     the old hub's end, *mine*, when this returns: a socketpair's line is not
@@ -599,7 +588,7 @@ def test_a_wait_is_over_only_after_a_try_begun_once_it_is_over(monkeypatch):
     wait is over, however late the try before it ended; with no wait, one
     try.  Its pause comes between tries, on server's clock, and never after
     the last."""
-    now, seen, slept = _a_clock(monkeypatch), [], []
+    now, seen, slept = a_hub_clock(monkeypatch, at=0.0), [], []
     server.time.sleep = slept.append
     for left in server._tries(5.0, pause=0.5):
         seen.append((now[0], left))
@@ -620,7 +609,7 @@ def test_the_old_hub_gives_its_replacement_up_only_after_a_look_begun_once_its_w
     answer, not "did not prove it serves port 8431 within 20 s"."""
     mine, theirs = _control_pair()
     rep = server._Replacement(_Proc(), mine)
-    now, looks = _a_clock(monkeypatch), []
+    now, looks = a_hub_clock(monkeypatch, at=0.0), []
 
     def look(port, key):
         looks.append(now[0])
@@ -656,7 +645,7 @@ def test_what_is_said_in_time_is_the_answer_though_the_hub_reads_it_past_its_wai
     say it was ready within 120 s"."""
     mine, theirs = _control_pair()
     rep = server._Replacement(_Proc(), mine)
-    now, receive, looks = _a_clock(monkeypatch), mine.receive, []
+    now, receive, looks = a_hub_clock(monkeypatch, at=0.0), mine.receive, []
 
     def held_up(timeout):
         looks.append((now[0], timeout))
@@ -705,7 +694,7 @@ def test_an_answer_said_in_time_behind_other_lines_is_read_in_the_last_look(monk
     prove it serves", the answer left unread behind the first line."""
     mine, theirs = _control_pair()
     rep = server._Replacement(_Proc(), mine)
-    now = _a_clock(monkeypatch)
+    now = a_hub_clock(monkeypatch, at=0.0)
     said = [*({"phase": f"made up {i:04}"} for i in range(before)),
             {"ready": "handed"} if wait == "ready" else
             {"failed": "made up: the completion port stayed"}]
@@ -747,7 +736,7 @@ def test_a_replacement_that_keeps_saying_other_things_is_waited_on_no_longer(mon
     every lobby saying the new server is starting."""
     mine, theirs = _control_pair()
     rep = server._Replacement(_Proc(), mine)
-    now, reads = _a_clock(monkeypatch), []
+    now, reads = a_hub_clock(monkeypatch, at=0.0), []
 
     def chatter(timeout):
         reads.append(now[0])
@@ -2249,7 +2238,7 @@ def test_a_socket_freed_while_its_taker_was_held_up_past_its_wait_is_taken(monke
     freed -- the thread is then held up past the wait while the old hub's
     loop frees it, and one more try, begun after the wait, takes it, rather
     than "the completion port stayed".  With no wait, one try."""
-    now, tries = _a_clock(monkeypatch), []
+    now, tries = a_hub_clock(monkeypatch, at=0.0), []
 
     def let_go(sock):
         tries.append((sock, now[0]))
@@ -2314,7 +2303,7 @@ def test_the_old_hub_tries_to_free_what_it_kept_until_a_try_begun_after_its_wait
     """Tried again, each try after a turn of its loop, until one begun once
     its 3 s are over: freed by then, the restart goes on; never, what that
     last try raised is the answer, and calls the restart off."""
-    now, tries = _a_clock(monkeypatch), []
+    now, tries = a_hub_clock(monkeypatch, at=0.0), []
 
     def free(socks, wait_secs=0.0):
         tries.append(now[0])

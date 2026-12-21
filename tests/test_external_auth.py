@@ -41,6 +41,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                            # noqa: E402
+from hubkit import a_hub_clock                           # noqa: E402
 from server import _ExternalAuthMiddleware               # noqa: E402
 
 
@@ -173,10 +174,9 @@ def test_success_clears_failures(mw):
 
 @pytest.fixture
 def clock(monkeypatch):
-    """time.monotonic(), moved by hand: [seconds], from a machine up for days."""
-    now = [1e6]
-    monkeypatch.setattr(server.time, "monotonic", lambda: now[0])
-    return now
+    """The hub's clock, moved by hand (a_hub_clock): [seconds], from a
+    machine up for days."""
+    return a_hub_clock(monkeypatch, at=1e6)
 
 
 def _guess(mw, clock):

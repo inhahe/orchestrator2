@@ -1,8 +1,9 @@
 """A hub with one session in it, for tests that drive ``server`` by message.
 
 ``conftest.hub`` is the fixture.  Tests import ``FakeWS`` from here to be a
-tab.  ``server`` is imported only when a hub is made: it is slow to import,
-and most of the suite never needs it.
+tab, and ``a_hub_clock`` to make up the hub's clock.  ``server`` is
+imported only when a hub is made: it is slow to import, and most of the
+suite never needs it.
 """
 
 from __future__ import annotations
@@ -10,6 +11,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import time
+import types
 
 
 class FakeWS:
@@ -84,6 +87,30 @@ def one_session_hub(bridge=None):
         server.bridge = saved[4]
         server._ws_runtime.clear()
         server._ws_runtime.update(saved[5])
+
+
+def a_hub_clock(monkeypatch, at):
+    """server's clock, made up and still unless the test moves it: [its
+    seconds], from *at*.  ``server.time`` is replaced, for the test, by the
+    time module but for a ``monotonic`` that reads the list, so every stamp
+    and every wait in server reads it (_tries and all) however long the
+    test's thread is held up, while asyncio's loop and pytest, which read
+    the time module's own, keep the real clock and their sleeps end.  So a
+    wait in server that reads it ends only when the test moves it: ask for
+    it only in a test whose waits are made up or that times what server
+    stamps.
+
+    *at*: 0.0 for a test that reads its times as seconds since it began.
+    Otherwise far from 0, where a stamp left at 0 reads as one made now,
+    and later than every reading of the real clock (1e9, 31 years, is),
+    where a stamp an earlier test left in server's caches reads as long
+    past rather than as one from the future, never out of date."""
+    import server
+
+    now = [at]
+    monkeypatch.setattr(server, "time",
+                        types.SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
+    return now
 
 
 #: The local token a stood-in hub holds: made up, and kept in the test's own

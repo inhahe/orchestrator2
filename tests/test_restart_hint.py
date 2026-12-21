@@ -21,8 +21,6 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
-import time
-import types
 
 import pytest
 
@@ -31,7 +29,7 @@ sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 import ws_channel                                    # noqa: E402
-from hubkit import FakeWS                            # noqa: E402
+from hubkit import FakeWS, a_hub_clock               # noqa: E402
 from session_runtime import SessionRuntime           # noqa: E402
 from state import State                              # noqa: E402
 
@@ -57,17 +55,11 @@ def rt(hub, monkeypatch):
 
 @pytest.fixture(autouse=True)
 def clock(monkeypatch):
-    """The hub's clock, made up, and still unless the test moves it: [its
-    seconds].  ``server.time`` is replaced, for each test, by the time
-    module but for a ``monotonic`` that reads the list (as
-    test_restart_handover's ``_a_clock``), so a notice called off is as old
-    as the test makes it, however long the test's thread is held up
-    between making it and asking for its hint; asyncio's loop, which reads
-    the time module's, keeps the real clock, and its sleeps end."""
-    now = [0.0]
-    monkeypatch.setattr(server, "time",
-                        types.SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
-    return now
+    """The hub's clock, made up, and still unless the test moves it
+    (a_hub_clock): [its seconds], so a notice called off is as old as the
+    test makes it, however long the test's thread is held up between
+    making it and asking for its hint."""
+    return a_hub_clock(monkeypatch, at=0.0)
 
 
 def _tab(rt, ws=None):
