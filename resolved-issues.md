@@ -81,6 +81,36 @@ among them the bug's own ways (served one at a time, a second's wait, an
 unread request answered as for `/`, 4 KiB of head); `detach-identity`'s six
 about the splash still caught.
 
+After the Opus `max` and Fable `xhigh` reviews of `d12a2ad..5267017`: a
+connection the splash had accepted before the hand-over and that was idle
+until then (a browser's spare one) stayed its own for up to 30 s, and a
+request on it got the splash's page or its 503 though uvicorn served the
+port. One read after the stop now gets a 307 to its own path, which the
+client asks again of uvicorn on a connection of its own; closing it
+instead would reset the slow client this fix waits for. A failed
+`Thread.start()` had ended the accepting thread and dropped the
+connection: the connection is now served on the accepting thread. The
+answer had been sent under the last read's timeout, none when the head
+came on the wait's last look: it has `_SPLASH_WAIT` of its own. The
+semaphore of slots, taken before each look and given back when the look
+found nothing, gave way to a count of the live connection threads, which
+has nothing to give back. The bound that lets the hand-over end with
+every connection busy (a 0.25 s join) has a test and a mutant, and the
+tests' `_splash` fails a stop that leaves the splash accepting. In the
+tests, the half-a-head case, whose real client had 0.5 s to send against
+a 0.5 s wait, runs on a made-up connection and clock; `child` is
+test_detach_identity.py's; the docstrings say what holds, not what used
+to. Dismissed: a request with no CRLFCRLF (bare LF, HTTP/0.9, a TLS
+hello) is still closed unanswered after its wait, because the hub's own
+parser (httptools) refuses the first and last and waits on the second for
+ever; and the head buffer is still copied and searched whole for each
+chunk, which costs a few microseconds a chunk at the 64 KiB cap.
+Evidence: `tests/test_splash.py` 16, each new test failing with its fix
+reverted; `splash` 18 of 18 mutants caught, `detach-identity` 43 of 43;
+`tools/stress.py --runs 10 --mode none,gil,cores` over it and
+`test_detach_identity.py`: 30 of 30 runs passed, 69 tests each. Full
+suite: 4078 passed, 3 skipped.
+
 ## Tests that made up the time module's own clock, asyncio's and pytest's with it — FIXED (2026-12-21)
 
 Found after `hubkit.a_hub_clock` replaced the three copies of a made-up hub
