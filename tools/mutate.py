@@ -14615,8 +14615,12 @@ FILE_REPLACE_MUTATIONS = [
      "        except BeingReplaced:\n            pass\n",
      ""),
     ("a temporary file a write that died long ago left is taken for a rename under way",
-     "                    if abs(now - entry.stat().st_mtime) < _FRESH_TMP_S:\n",
+     "                    if abs(now - os.stat(entry.path).st_mtime) < _FRESH_TMP_S:\n",
      "                    if True:\n"),
+    ("a temporary file's age is taken from its folder's listing, which the file system "
+     "may keep behind the file's own times",
+     "                    if abs(now - os.stat(entry.path).st_mtime) < _FRESH_TMP_S:\n",
+     "                    if abs(now - entry.stat().st_mtime) < _FRESH_TMP_S:\n"),
     ("a rename's temporary file is not stamped as written as it begins: a writer "
      "late to its rename is taken, mid-rename, for one that died",
      "            if not _set_time(handle, None, None, ctypes.byref(now)):\n",
@@ -14644,8 +14648,8 @@ FILE_REPLACE_MUTATIONS = [
      "                log.log(logging.WARNING,\n"),
     ("a temporary file written before the clock was set back is taken for a rename "
      "under way until the clock catches up",
-     "                    if abs(now - entry.stat().st_mtime) < _FRESH_TMP_S:\n",
-     "                    if now - entry.stat().st_mtime < _FRESH_TMP_S:\n"),
+     "                    if abs(now - os.stat(entry.path).st_mtime) < _FRESH_TMP_S:\n",
+     "                    if now - os.stat(entry.path).st_mtime < _FRESH_TMP_S:\n"),
     ("another file's temporary file is taken for this one's rename",
      '                if other != older and not (other.endswith(".tmp")\n'
      '                                           and other.startswith(name + ".")):\n',

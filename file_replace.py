@@ -328,7 +328,11 @@ def _replace_under_way(path: str | os.PathLike) -> bool:
     back puts an old one's time ahead -- a rename over *path* under way.
     Named as ``temp_beside`` names it, or as hubs of older code name theirs:
     ``<name>.tmp``, and ``<stem>.tmp`` for the title, rename-pin and
-    integrity indexes."""
+    integrity indexes.  Its time is asked of the file itself, not taken
+    from the folder's listing: the listing holds a copy of each file's
+    times, which the file system may keep behind -- NTFS does, for a write
+    through a handle still open -- and the writer's stamp (``_rename``) is
+    made through a handle still open."""
     p = Path(path)
     name = os.path.normcase(p.name)
     older = os.path.normcase(p.with_suffix(".tmp").name)
@@ -341,7 +345,7 @@ def _replace_under_way(path: str | os.PathLike) -> bool:
                                            and other.startswith(name + ".")):
                     continue
                 with contextlib.suppress(OSError):
-                    if abs(now - entry.stat().st_mtime) < _FRESH_TMP_S:
+                    if abs(now - os.stat(entry.path).st_mtime) < _FRESH_TMP_S:
                         return True
     except OSError:
         pass

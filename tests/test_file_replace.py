@@ -897,6 +897,34 @@ def test_a_rename_made_long_after_its_write_is_a_rename_under_way(tmp_path, monk
     assert json.loads(_read(kept)) == {"new": 1}
 
 
+@WINDOWS_ONLY
+def test_a_temporary_file_is_taken_for_as_old_as_it_says_not_as_its_folder_lists_it(
+        tmp_path, monkeypatch):
+    """For real.  A folder's listing holds a copy of each file's times,
+    which the file system may keep behind the file's own: NTFS does for a
+    write through a handle still open, until it closes.  The writer's stamp
+    is made through a handle still open, and on NTFS a stamp shows in the
+    listing at once, but not every file system or share is measured.  So a
+    temporary file that says it is fresh and is listed as written long ago
+    is a rename under way, not a write that died: its age is asked of the
+    file.  Until the Opus and Fable reviews of ``61262e8..ee21575`` the
+    listing's copy was taken."""
+    kept, tmp = _being_replaced(tmp_path)
+    long_ago = time.time() - 2 * file_replace._FRESH_TMP_S
+    os.utime(tmp, (long_ago, long_ago))
+    with open(tmp, "r+b") as writer:
+        writer.write(b"{")
+        writer.flush()
+        with os.scandir(tmp_path) as entries:
+            listed = next(e for e in entries if e.name == tmp.name).stat().st_mtime
+        assert listed == pytest.approx(long_ago, abs=1), (
+            "the premise: NTFS lists the time a write gave a file only once its handle closes")
+        _now, slept = _a_clock(monkeypatch, tmp.stat().st_mtime)
+        with pytest.raises(file_replace.BeingReplaced):
+            _read(kept)
+    assert len(slept) == file_replace._TRIES - 1
+
+
 @contextlib.contextmanager
 def _times_not_to_be_set(folder):
     """For real: the temporary files in *folder* deny everyone the right to

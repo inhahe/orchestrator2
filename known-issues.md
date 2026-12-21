@@ -631,6 +631,23 @@ with either fix undone. Four new mutants: the refusal raised, the write
 ended at the failed stamp, the warning never made, and the warning made at
 every write.
 
+The same reviews found that the stamp helped only where the folder's
+listing showed it at once. `_replace_under_way` took the temporary file's
+age from the listing (`DirEntry.stat()`, the copy of each file's times
+that `FindNextFile` returns), and that had been measured on NTFS alone.
+Measured 2026-12-20 (build 26300): on C: and through a loopback SMB share
+(`\\localhost\C$`), a stamp showed in the listing and in `os.stat` at
+once, the handle still open. But the listing does lag the file's own
+times on NTFS itself: after a write through a handle still open, the
+listing held the time from 21 s before and `os.stat` the write's, until
+the handle closed. ReFS and other shares are not measured. The reader now
+asks the file (`os.stat`), which costs one call per temporary file of the
+right name beside a file found missing: rare. Regression test, Windows
+only, with that lag made for real:
+`test_a_temporary_file_is_taken_for_as_old_as_it_says_not_as_its_folder_lists_it`.
+With the listing's copy taken again it finds `FileNotFoundError`. One new
+mutant: the age taken from the listing.
+
 Under `tools/stress.py`, 10 runs of each mode: the test, the new test and
 the rest of the rename-under-way tests (12 in all) each passed 10 of 10
 under none, gil (0.2 s) and cores. The test took 0.01 s, 20.6 s and
