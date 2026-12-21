@@ -106,6 +106,17 @@ passed every run but one starved, where
 was reset by the splash: known-issues.md, "The startup splash answers a
 request it has not read". Full suite: 4054 passed, 3 skipped.
 
+After the Opus xhigh review of `012a5af..acc1864`: the mirror's stamp
+let it in after all in the heartbeat test, whose clock moves 32 s, past
+its 15 s, so `test_status_ticker.py`'s fixture makes `MIRROR_INTERVAL`
+endless instead. The tests of `file_replace`'s retries, left alone above,
+counted every thread's sleeps through the time module's own (a thread
+sleeping through each test made three of them fail), so `a_hub_time`
+takes the module, `of=file_replace`, and they make up `file_replace`'s
+time alone: design.md section 10's rule has no exception left. And the
+slow-scan test no longer resets `_stale_cache` itself: its file's `_clean`
+does, before and after every test.
+
 ## Choosing mutants, reviewed: a failing baseline counted as tried, a changed helper unnamed, git's own errors lost — FIXED (2026-12-21)
 
 Found by an Opus `xhigh` review of `3431d62..dc3b04a`, which let
