@@ -17918,7 +17918,7 @@ TARGETS = {
               STALE_MUTATIONS, "pytest"),
     "status-ticker": ("server.py", "tests/test_status_ticker.py",
                       STATUS_TICKER_MUTATIONS, "pytest"),
-    "staletab":("static/lobby.js", "tests/lobby_running_card.test.js",
+    "staletab": ("static/lobby.js", "tests/lobby_running_card.test.js",
                  STALETAB_MUTATIONS, "node"),
     "newtab": ("static/lobby.js",
                "tests/lobby_running_card.test.js tests/reconnect_on_show.test.js",
