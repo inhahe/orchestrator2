@@ -11,7 +11,9 @@ Mutant numbers in an entry are those of `tools/mutate.py` as it was at the
 commit the entry was written in (the count of anchors beside them says
 which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
-list, whose entry says 91, 95 and 96).
+list, whose entry says 91, 95 and 96). To sweep a mutant an entry names,
+give its name rather than its number: `tools/mutate.py <target> --name
+"<words of its name>"` (design.md §10, "Sweeping only some mutants").
 
 ## Before a hub's first start, a program on its port is talked to by the browser — KEPT, the user's choice (2026-12-18)
 

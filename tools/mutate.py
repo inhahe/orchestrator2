@@ -182,6 +182,22 @@ Run from anywhere:
 
 Exits 0 only when every mutation is caught.
 
+Or only some of a target's mutants (``select``), each choice narrowing the
+one before:
+
+    python tools/mutate.py restart-handover:43-74       # by index, as printed
+    python tools/mutate.py restart-handover:40-80,86-91,94 restart-hint:2
+    python tools/mutate.py restart-handover --name "port"    # name contains
+    python tools/mutate.py --changed-since main~3       # every target
+
+``--name`` matches in any case and may be given again; each must match a
+mutant.  ``--changed-since REV`` keeps the mutants added or changed in this
+file since REV, those anchored on a line of the source changed since, and
+those whose anchor no longer appears exactly once; the working tree counts,
+committed or not.  A choice that names a mutant that is not there, or no
+mutant at all, is an error (exit 2), and a narrowed run lists what it chose,
+by index and name, before the sweep and again in the summary.
+
 **The project itself is never modified.**  A run copies it to a scratch
 directory -- every file git tracks, the untracked files it would add, and
 node_modules -- mutates the copy, runs the suites there, and deletes it on the
@@ -211,6 +227,7 @@ nothing about what it claims to break.  (JavaScript is only parsed: nothing
 checks its names.)  It is reported as a survivor, with the reason
 (``_fails_everywhere``, ``_js_parse_error``).
 """
+import argparse
 import ast
 import functools
 import importlib.util
@@ -223,6 +240,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -6838,9 +6856,9 @@ MUTATE_TOOL_MUTATIONS = [
 
     ("the sweep mutates the project, not the copy -- the report",
      "            survivors += sweep(label, src_rel, test_rel, mutations, runner,\n"
-     "                               root=scratch)\n",
+     "                               root=scratch, only=only)\n",
      "            survivors += sweep(label, src_rel, test_rel, mutations, runner,\n"
-     "                               root=ROOT)\n"),
+     "                               root=ROOT, only=only)\n"),
 
     ("the copy is never deleted",
      "    finally:\n        _rmtree(scratch)\n",
@@ -6981,6 +6999,145 @@ MUTATE_TOOL_MUTATIONS = [
     ("a suite's cp1252 output is read as UTF-8",
      "        return output.decode(locale.getpreferredencoding(False), \"replace\")",
      "        return output.decode(\"utf-8\", \"replace\")"),
+
+    # Sweeping only some mutants: by index, by name, or those changed since a
+    # revision -- and never a silent "0/0", nor a report that misstates them.
+    ("a narrowed sweep tries every mutant of its target",
+     "            if wanted is not None and i not in wanted:\n                continue\n",
+     ""),
+    ("the sweep is not told the choice, and tries every mutant",
+     "                               root=scratch, only=only)\n",
+     "                               root=scratch)\n"),
+    ("a narrowed sweep counts every mutant of its target as tried",
+     "    tried = len(mutations) if only is None else len(only)\n",
+     "    tried = len(mutations)\n"),
+    ("the overall count counts every mutant of a narrowed target",
+     "            total += len(mutations) if only is None else len(only)\n",
+     "            total += len(mutations)\n"),
+    ("a narrowed sweep's heading and count do not say which mutants it tried",
+     "    chosen = \"\" if only is None else f\", mutants {_spans(only)} of {len(mutations)}\"\n",
+     "    chosen = \"\"\n"),
+
+    ("a range leaves out its last index",
+     "        chosen.update(range(first, last + 1))\n",
+     "        chosen.update(range(first, last))\n"),
+    ("an index past a target's last is taken",
+     "        if first < 1 or last > count:\n",
+     "        if first < 1:\n"),
+    ("index 0 is taken",
+     "        if first < 1 or last > count:\n",
+     "        if last > count:\n"),
+    ("a range that runs backwards is taken, as nothing",
+     "        if first > last:\n",
+     "        if False:\n"),
+    ("an index followed by more is taken as the index",
+     "    for part in spec.split(\",\"):\n        m = re.fullmatch(",
+     "    for part in spec.split(\",\"):\n        m = re.match("),
+    ("the choice is written one index at a time, never as a range",
+     "        if runs and runs[-1][1] == i - 1:\n",
+     "        if False:\n"),
+    ("a target named twice is swept with its last choice alone",
+     "        if label in chosen:\n            before = chosen[label]\n",
+     "        if False:\n            before = chosen[label]\n"),
+    ("a target named alone after a choice of it keeps the choice",
+     "            these = (None if before is None or these is None\n",
+     "            these = (before if these is None else None if before is None\n"),
+    ("targets split by an option are refused",
+     "        opts = _parser().parse_intermixed_args(argv[1:])\n",
+     "        opts = _parser().parse_args(argv[1:])\n"),
+    ("a run that narrows nothing lists every mutant as chosen",
+     "    if not names and changed_since is None:\n        return chosen, []\n",
+     ""),
+
+    ("--name matches only in its own case",
+     "        folded = [n.casefold() for n in names]\n",
+     "        folded = list(names)\n"),
+    ("a --name that matches no mutant is let pass, even when then nothing is swept",
+     "        if missing:\n            raise SelectionError(\n",
+     "        if False:\n            raise SelectionError(\n"),
+    ("a --name matching nothing of the targets asked for is said to match no "
+     "target's",
+     "    where = \"of the targets asked for\" if asked else \"of any target\"\n",
+     "    where = \"of any target\"\n"),
+    ("a target none of whose mutants is chosen is swept with none",
+     "    return {label: these for label, these in narrowed.items() if these}, notes\n",
+     "    return narrowed, notes\n"),
+
+    ("nothing changed since a revision sweeps nothing and calls it a pass",
+     "        if not any(narrowed.values()):\n",
+     "        if False:\n"),
+    ("a revision git does not know is not said to be one, only that git failed",
+     "        commit = _git(root, \"rev-parse\", \"--verify\",\n"
+     "                      f\"{rev}^{{commit}}\").decode(\"ascii\").strip()\n",
+     "        commit = rev\n"),
+    ("the mutants added or changed since are not chosen",
+     "            fresh = {i for i in these if tuple(mutations[i - 1]) not in before}\n",
+     "            fresh = set()\n"),
+    ("the mutants at a revision are read from the tool as it is now",
+     "        return dict(module.TARGETS)\n",
+     "        return dict(TARGETS)\n"),
+    ("where the tool was not, its mutants are taken to have been as now",
+     "    then = _targets_at(commit, root) if TOOL_REL in had else {}\n",
+     "    then = _targets_at(commit, root) if TOOL_REL in had else TARGETS\n"),
+    ("a target pointed at another source keeps its mutants' age",
+     "        if old is None or (old[0], old[1]) != (src_rel, test_rel):\n",
+     "        if old is None:\n"),
+    ("a target given other suites keeps its mutants' age",
+     "        if old is None or (old[0], old[1]) != (src_rel, test_rel):\n",
+     "        if old is None or old[0] != src_rel:\n"),
+    ("a file git did not have is taken as unchanged",
+     "        return rel not in had or rel in differ\n",
+     "        return rel in differ\n"),
+    ("a file changed since is taken as unchanged",
+     "        return rel not in had or rel in differ\n",
+     "        return rel not in had\n"),
+    ("a file git did not have has no line changed",
+     "    if not tracked:\n        return text, [(1, text.count(\"\\n\") + 1)]\n",
+     "    if not tracked:\n        return text, []\n"),
+    ("--changed-since matches anchors against a CRLF file's raw text",
+     "        text = (root / rel).read_bytes().decode(\"utf-8\").replace(\"\\r\\n\", \"\\n\")\n",
+     "        text = (root / rel).read_bytes().decode(\"utf-8\")\n"),
+    ("an anchor no longer found exactly once is not chosen",
+     "                if text.count(anchor) != 1:\n                    fresh.add(i)\n",
+     "                if text.count(anchor) != 1:\n"),
+    ("an anchor is taken to start a line early",
+     "                first = text.count(\"\\n\", 0, start) + 1\n",
+     "                first = text.count(\"\\n\", 0, start)\n"),
+    ("an anchor ending in a newline is taken to reach the line after it",
+     "                last = text.count(\"\\n\", 0, start + len(anchor) - 1) + 1\n",
+     "                last = text.count(\"\\n\", 0, start + len(anchor)) + 1\n"),
+    ("an anchor on a changed line is not chosen",
+     "                if any(a <= last and b >= first for a, b in spans):\n",
+     "                if False:\n"),
+    ("a hunk whose count is not said, one line, is taken for a deletion",
+     "        start, n = int(m.group(1)), 1 if m.group(2) is None else int(m.group(2))\n",
+     "        start, n = int(m.group(1)), 0 if m.group(2) is None else int(m.group(2))\n"),
+    ("a deletion is placed a line early",
+     "        spans.append((start, start + n - 1) if n else (start + 1, start))\n",
+     "        spans.append((start, start + n - 1) if n else (start, start - 1))\n"),
+    ("a suite changed since is not said",
+     "            if changed(t):\n                suites.setdefault(t, []).append(label)\n",
+     "            if False:\n                suites.setdefault(t, []).append(label)\n"),
+
+    ("a narrowed run does not list its choice",
+     "    if all(these is None for these in chosen.values()):\n        return []\n",
+     "    if True:\n        return []\n"),
+    ("a whole run lists its targets as a choice",
+     "    if all(these is None for these in chosen.values()):\n",
+     "    if False:\n"),
+    ("the choice is listed without the mutants' names",
+     "        lines += [f\"    {i:3}. {mutations[i - 1][0]}\" for i in these]\n",
+     ""),
+    ("the changed suites are not said with the choice",
+     "    return lines + notes\n",
+     "    return lines\n"),
+    ("what was chosen is not said before the sweep",
+     "    described = _describe(chosen, notes)\n    if described:\n"
+     "        print(\"\\n\".join(described))\n",
+     "    described = _describe(chosen, notes)\n"),
+    ("the summary does not say what was chosen",
+     "caught overall\")\n    if described:\n        print(\"\\n\".join(described))\n",
+     "caught overall\")\n"),
 ]
 
 
@@ -18452,21 +18609,28 @@ def _js_parse_error(path: Path) -> str | None:
 
 
 def sweep(label: str, src_rel: str, test_rel: str, mutations,
-          runner: str = "node", *, root: Path) -> list[str]:
+          runner: str = "node", *, root: Path,
+          only: list[int] | None = None) -> list[str]:
     """Try each mutation of *src_rel* in the copy at *root*.
 
     Each mutant is written whole from the original, so none carries over into
     the next, and the file is put back byte for byte at the end: later targets
     test the same files in the same copy.  Line endings are kept as they were,
     so a mutant differs from the original only where the mutation says.
+
+    *only*: the mutants to try, by their 1-based index in *mutations*, which
+    is also the number printed beside each; None tries them all.
     """
+    if only is not None:
+        assert only and all(1 <= i <= len(mutations) for i in only), (label, only)
     src = root / src_rel
     raw = src.read_bytes()
     crlf = b"\r\n" in raw
     # Anchors are written with \n, so match against the text the same way.
     original = raw.decode("utf-8").replace("\r\n", "\n")
 
-    print(f"\n=== {label}: {src_rel} x {test_rel} ===")
+    chosen = "" if only is None else f", mutants {_spans(only)} of {len(mutations)}"
+    print(f"\n=== {label}: {src_rel} x {test_rel}{chosen} ===")
     if not run(runner, test_rel, root, show_failure=True):
         print("BASELINE FAILS -- fix that first")
         return ["<baseline failure>"]
@@ -18495,8 +18659,11 @@ def sweep(label: str, src_rel: str, test_rel: str, mutations,
                 js = False
 
     survivors = []
+    wanted = None if only is None else set(only)
     try:
         for i, (name, old, new) in enumerate(mutations, 1):
+            if wanted is not None and i not in wanted:
+                continue
             n = original.count(old)
             if n != 1:
                 print(f"{i:2}. SKIP (anchor appears {n}x) {name}")
@@ -18526,7 +18693,8 @@ def sweep(label: str, src_rel: str, test_rel: str, mutations,
     finally:
         src.write_bytes(raw)
 
-    print(f"{len(mutations) - len(survivors)}/{len(mutations)} caught")
+    tried = len(mutations) if only is None else len(only)
+    print(f"{tried - len(survivors)}/{tried} caught{chosen}")
     return survivors
 
 
@@ -18537,13 +18705,300 @@ def _left_mutated(root: Path) -> list[Path]:
     return [p for p in _project_files(root) if p.name.endswith(".mutbak")]
 
 
-def main(argv: list[str]) -> int:
-    wanted = argv[1:] or list(TARGETS)
-    unknown = [w for w in wanted if w not in TARGETS]
+# --- Choosing which mutants to sweep --------------------------------------------
+
+#: Where this file lies in the project: ``--changed-since`` reads the mutants
+#: it held at a revision from there (``_targets_at``).
+TOOL_REL = "tools/mutate.py"
+
+#: A hunk header of ``git diff -U0``: where its lines start in the file as it
+#: stands, and how many there are (1 when not said; 0 for a deletion, which
+#: then lies after that line).
+_HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+
+
+class SelectionError(Exception):
+    """The command line names a target, index or name that is not there, or
+    chooses no mutant at all; the message says which."""
+
+
+def _indices(label: str, spec: str, count: int) -> list[int]:
+    """The mutants *spec* names among the *count* of target *label*: 1-based
+    indices, sorted, each once.  *spec* is what follows the colon of
+    ``label:spec`` -- 43-74, or 40-80,86-91,94."""
+    chosen = set()
+    for part in spec.split(","):
+        m = re.fullmatch(r"\s*(\d+)\s*(?:-\s*(\d+)\s*)?", part)
+        if not m:
+            raise SelectionError(
+                f"{label}:{spec}: {part.strip()!r} is not an index or a range "
+                "of them (as in 43-74,86)")
+        first, last = int(m.group(1)), int(m.group(2) or m.group(1))
+        if first > last:
+            raise SelectionError(f"{label}:{spec}: {part.strip()} runs backwards")
+        if first < 1 or last > count:
+            raise SelectionError(
+                f"{label}:{spec}: {part.strip()} is not there: {label} has "
+                f"{count} mutants, 1-{count}")
+        chosen.update(range(first, last + 1))
+    return sorted(chosen)
+
+
+def _spans(indices: list[int]) -> str:
+    """Sorted *indices* written as the command line takes them: 1-3,5."""
+    runs: list[list[int]] = []
+    for i in indices:
+        if runs and runs[-1][1] == i - 1:
+            runs[-1][1] = i
+        else:
+            runs.append([i, i])
+    return ",".join(str(a) if a == b else f"{a}-{b}" for a, b in runs)
+
+
+def select(asked: list[str], names: list[str], changed_since: str | None,
+           root: Path) -> tuple[dict[str, list[int] | None], list[str]]:
+    """Which mutants of which targets to sweep, and the notes to print with
+    the choice.
+
+    *asked*: the targets on the command line, each a label alone or
+    ``label:spec`` (``_indices``); none means every target, and a target
+    named twice gets both choices.  *names*: keep only the mutants whose name
+    contains one of these, in any case.  *changed_since*: keep only those
+    changed since that revision of the project at *root*
+    (``_changed_since``).
+
+    Returns {label: the 1-based indices of the mutants to sweep, sorted}, in
+    the order asked, a target that ends with none left out; None for a
+    target swept whole that nothing narrowed.  Raises SelectionError for an
+    unknown target, an index out of range, a name no mutant has, or a choice
+    of no mutant at all.
+    """
+    chosen: dict[str, list[int] | None] = {}
+    unknown = []
+    for arg in asked or list(TARGETS):
+        label, colon, spec = arg.partition(":")
+        if label not in TARGETS:
+            unknown.append(label)
+            continue
+        these = _indices(label, spec, len(TARGETS[label][2])) if colon else None
+        if label in chosen:
+            before = chosen[label]
+            these = (None if before is None or these is None
+                     else sorted(set(before) | set(these)))
+        chosen[label] = these
     if unknown:
-        print(f"unknown target(s): {', '.join(unknown)}")
-        print(f"available: {', '.join(TARGETS)}")
+        raise SelectionError(f"unknown target(s): {', '.join(unknown)}\n"
+                             f"available: {', '.join(TARGETS)}")
+    if not names and changed_since is None:
+        return chosen, []
+
+    narrowed = {label: list(range(1, len(TARGETS[label][2]) + 1))
+                if these is None else these for label, these in chosen.items()}
+    where = "of the targets asked for" if asked else "of any target"
+    if names:
+        folded = [n.casefold() for n in names]
+        matched: set[str] = set()
+        for label, these in narrowed.items():
+            mutations = TARGETS[label][2]
+            kept = []
+            for i in these:
+                hits = {f for f in folded if f in mutations[i - 1][0].casefold()}
+                if hits:
+                    kept.append(i)
+                    matched |= hits
+            narrowed[label] = kept
+        missing = [n for n, f in zip(names, folded) if f not in matched]
+        if missing:
+            raise SelectionError(
+                f"no mutant {where} has a name containing "
+                + " or ".join(repr(n) for n in missing))
+    notes: list[str] = []
+    if changed_since is not None:
+        narrowed, notes = _changed_since(changed_since, narrowed, root)
+        if not any(narrowed.values()):
+            named = (f" whose name contains {' or '.join(map(repr, names))}"
+                     if names else "")
+            raise SelectionError("\n".join(
+                [f"no mutant {where}{named} changed since {changed_since}: "
+                 "nothing to sweep"] + notes))
+    return {label: these for label, these in narrowed.items() if these}, notes
+
+
+def _git(root: Path, *args: str) -> bytes:
+    """What ``git args`` writes, run in *root*.  Raises SelectionError when
+    it fails: ``--changed-since`` cannot be answered without it."""
+    try:
+        p = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+    except OSError as exc:
+        raise SelectionError(f"--changed-since needs git, which did not run: {exc}") \
+            from exc
+    if p.returncode != 0:
+        raise SelectionError(f"--changed-since: git {' '.join(args)} failed: "
+                             f"{_decoded(p.stderr).strip()}")
+    return p.stdout
+
+
+def _changed_since(rev: str, narrowed: dict[str, list[int]],
+                   root: Path) -> tuple[dict[str, list[int]], list[str]]:
+    """*narrowed* ({label: indices}), keeping only the mutants changed since
+    revision *rev* of the project at *root*, and the notes to print.
+
+    Changed means: added to this file's tables since, or changed there (its
+    name, anchor or mutant -- or its target's source or suites named anew);
+    anchored on a line of its source that differs from *rev*'s; or anchored
+    on text that no longer appears exactly once, where it lies cannot be
+    said, and a change may be what lost it.  The working tree counts,
+    committed or not; a file git did not have at *rev* is changed throughout.
+
+    Not chosen: a mutant beside a changed line, nor any for a changed suite,
+    though a suite's change can let any of its mutants survive.  The notes
+    name each suite of the targets in *narrowed* that changed since.
+    """
+    try:
+        commit = _git(root, "rev-parse", "--verify",
+                      f"{rev}^{{commit}}").decode("ascii").strip()
+    except SelectionError:
+        raise SelectionError(f"--changed-since {rev}: git knows no such "
+                             f"revision in {root}") from None
+    had = set(_git(root, "ls-tree", "-r", "-z", "--name-only", commit)
+              .decode("utf-8").split("\0"))
+    differ = set(_git(root, "diff", "-z", "--name-only", commit)
+                 .decode("utf-8").split("\0"))
+
+    def changed(rel: str) -> bool:
+        return rel not in had or rel in differ
+
+    then = _targets_at(commit, root) if TOOL_REL in had else {}
+    lines: dict[str, tuple[str, list[tuple[int, int]]]] = {}
+    kept: dict[str, list[int]] = {}
+    suites: dict[str, list[str]] = {}
+    for label, these in narrowed.items():
+        src_rel, test_rel, mutations, _runner = TARGETS[label]
+        old = then.get(label)
+        if old is None or (old[0], old[1]) != (src_rel, test_rel):
+            fresh = set(these)
+        else:
+            before = {tuple(m) for m in old[2]}
+            fresh = {i for i in these if tuple(mutations[i - 1]) not in before}
+        if changed(src_rel):
+            if src_rel not in lines:
+                lines[src_rel] = _changed_lines(root, commit, src_rel, src_rel in had)
+            text, spans = lines[src_rel]
+            for i in these:
+                anchor = mutations[i - 1][1]
+                if text.count(anchor) != 1:
+                    fresh.add(i)
+                    continue
+                start = text.index(anchor)
+                first = text.count("\n", 0, start) + 1
+                last = text.count("\n", 0, start + len(anchor) - 1) + 1
+                if any(a <= last and b >= first for a, b in spans):
+                    fresh.add(i)
+        kept[label] = sorted(fresh)
+        for t in test_rel.split():
+            if changed(t):
+                suites.setdefault(t, []).append(label)
+    if not suites:
+        return kept, []
+    return kept, [f"Suites changed since {rev}, which can let any of their "
+                  "targets' mutants survive, not only those chosen: sweep "
+                  "these targets whole to know"] + [
+        f"  {t}: {', '.join(labels)}" for t, labels in suites.items()]
+
+
+def _changed_lines(root: Path, commit: str, rel: str,
+                   tracked: bool) -> tuple[str, list[tuple[int, int]]]:
+    """File *rel* of *root* as it stands, as ``sweep`` matches anchors in it,
+    and the spans of its lines that differ from *commit*'s, each (first,
+    last), 1-based.  A deletion is the empty span (n + 1, n) between the
+    lines n and n + 1 it lay between, so it touches what spans both.
+    *tracked*: whether *commit* had the file; if not, all of it is new."""
+    try:
+        text = (root / rel).read_bytes().decode("utf-8").replace("\r\n", "\n")
+    except OSError as exc:
+        raise SelectionError(f"--changed-since: cannot read {rel}: {exc}") from exc
+    if not tracked:
+        return text, [(1, text.count("\n") + 1)]
+    diff = _git(root, "diff", "-U0", "--no-color", "--no-ext-diff",
+                "--no-textconv", commit, "--", rel)
+    spans = []
+    for m in _HUNK.finditer(diff):
+        start, n = int(m.group(1)), 1 if m.group(2) is None else int(m.group(2))
+        spans.append((start, start + n - 1) if n else (start + 1, start))
+    return text, spans
+
+
+def _targets_at(commit: str, root: Path) -> dict:
+    """TARGETS as this file held it at *commit* of *root*.
+
+    The file is run to get it: its tables are built with ``+`` and ``+=``,
+    not written out whole.  That is safe because every version only defines
+    things unless run as a program.
+    """
+    code = _git(root, "show", f"{commit}:{TOOL_REL}")
+    module = types.ModuleType(f"mutate_at_{commit[:12]}")
+    module.__file__ = str(root / TOOL_REL)
+    try:
+        exec(compile(code, f"{commit[:12]}:{TOOL_REL}", "exec"), module.__dict__)
+        return dict(module.TARGETS)
+    except Exception as exc:
+        raise SelectionError(f"--changed-since: cannot read the mutants "
+                             f"{TOOL_REL} had at {commit[:12]}: {exc!r}") from exc
+
+
+def _describe(chosen: dict[str, list[int] | None], notes: list[str]) -> list[str]:
+    """What a narrowed run chose, as lines to print: each target, the indices
+    as the command line takes them, and each mutant chosen, by index and
+    name.  Nothing when every target is swept whole."""
+    if all(these is None for these in chosen.values()):
+        return []
+    lines = ["Sweeping only these mutants:"]
+    for label, these in chosen.items():
+        mutations = TARGETS[label][2]
+        if these is None:
+            lines.append(f"  {label}: all {len(mutations)}")
+            continue
+        lines.append(f"  {label}:{_spans(these)}  ({len(these)} of {len(mutations)})")
+        lines += [f"    {i:3}. {mutations[i - 1][0]}" for i in these]
+    return lines + notes
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="tools/mutate.py", allow_abbrev=False,
+        description="Mutation-check the suites that guard the trickiest fixes: "
+                    "each mutant undoes one part of a fix, and its suite must "
+                    "fail.  The module's docstring says more.")
+    parser.add_argument(
+        "targets", nargs="*", metavar="TARGET[:INDICES]",
+        help="the targets to sweep, every one if none is named; INDICES "
+             "narrows one to some of its mutants, numbered from 1 as the sweep "
+             "prints them: 43-74, or 40-80,86-91,94")
+    parser.add_argument(
+        "--name", action="append", default=[], metavar="TEXT",
+        help="only the mutants whose name contains TEXT, in any case; may be "
+             "given again, and each must match a mutant")
+    parser.add_argument(
+        "--changed-since", metavar="REV",
+        help="only the mutants changed since git revision REV: added or "
+             "changed in this file, anchored on a line of the source changed "
+             "since, or whose anchor no longer appears exactly once")
+    return parser
+
+
+def main(argv: list[str]) -> int:
+    try:
+        opts = _parser().parse_intermixed_args(argv[1:])
+    except SystemExit as exc:        # argparse has said why, or printed --help
+        return exc.code
+    try:
+        chosen, notes = select(opts.targets, opts.name, opts.changed_since, ROOT)
+    except SelectionError as exc:
+        print(exc)
         return 2
+    described = _describe(chosen, notes)
+    if described:
+        print("\n".join(described))
     if importlib.util.find_spec("pyflakes") is None:
         print("pyflakes is not installed, so a Python mutant that names "
               "something undefined is run like any other and its NameError "
@@ -18563,15 +19018,17 @@ def main(argv: list[str]) -> int:
     survivors = []
     total = 0
     try:
-        for label in wanted:
+        for label, only in chosen.items():
             src_rel, test_rel, mutations, runner = TARGETS[label]
-            total += len(mutations)
+            total += len(mutations) if only is None else len(only)
             survivors += sweep(label, src_rel, test_rel, mutations, runner,
-                               root=scratch)
+                               root=scratch, only=only)
     finally:
         _rmtree(scratch)
 
     print(f"\n{total - len(survivors)}/{total} caught overall")
+    if described:
+        print("\n".join(described))
     for s in survivors:
         print("  survivor:", s)
     return 1 if survivors else 0

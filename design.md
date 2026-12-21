@@ -9000,9 +9000,54 @@ Now a run copies the project and works there:
 
 The suite does not depend on which drive it runs from. One test did (it
 expected `D:` in a path Windows resolves against the *current* drive), and was
-fixed so that it could run from the copy. `tests/test_mutate_tool.py` (31)
+fixed so that it could run from the copy. `tests/test_mutate_tool.py` (48)
 drives the tool against small throwaway projects. Its mutation target,
-`mutate-tool` (33), sweeps the tool itself.
+`mutate-tool` (79), sweeps the tool itself.
+
+**Sweeping only some mutants.** A whole target can take hours at idle
+priority (`restart-handover` has about 150 mutants), and agents kept writing
+throwaway drivers to sweep a part of one. The tool takes the choice itself
+(`select`):
+
+```
+python tools/mutate.py restart-handover:43-74              # by index
+python tools/mutate.py restart-handover:40-80,86-91,94 restart-hint:2
+python tools/mutate.py restart-handover --name "port"      # by name
+python tools/mutate.py --name "called off" --name stamp    # any target
+python tools/mutate.py --changed-since main~3              # what changed
+python tools/mutate.py restart-hint --changed-since HEAD   # uncommitted
+```
+
+- **By index:** `TARGET:INDICES`, numbered from 1 as the sweep prints them:
+  single indices, ranges, comma lists. A target named twice gets both
+  choices; named alone as well, it is swept whole. Indices drift when a
+  mutant is inserted, so for anything kept, prefer names.
+- **By name:** `--name TEXT` keeps the mutants whose name contains it, in any
+  case. It may be given again, and keeps those that match any one.
+- **Changed since a revision:** `--changed-since REV` keeps three kinds of
+  mutant: those added or changed in the tool's tables since REV (its name,
+  anchor or mutant, or its target's source or suites named anew), those
+  anchored on a line of the source that differs from REV's, and those whose
+  anchor no longer appears exactly once (a change may be what lost it). The
+  working tree counts, committed or not, and a file git did not have at REV
+  is changed throughout. The tables are built with `+` and `+=`, so the tool
+  at REV is run to read them (`_targets_at`): every version only defines
+  things unless run as a program. It does not choose mutants beside a
+  changed line, nor any for a changed suite, though a suite's change can let
+  any of its mutants survive. It names each changed suite and its targets
+  instead, so whoever reads the result can sweep those targets whole.
+- **Each choice narrows the one before:** targets and indices, then names,
+  then changes. With no target named, the choice is made from every target,
+  and a target left with nothing chosen is not swept.
+- **Strict:** an unknown target, an index out of range (or 0, or a range
+  that runs backwards), a `--name` that matches no mutant, a revision git
+  does not know, or a choice of nothing at all is an error (exit 2) before
+  anything is copied or run, never a "0/0 caught". A narrowed run lists
+  what it chose before the sweep and again under its summary: each target
+  as `label:1,3-4  (3 of 6)`, which can be pasted back as an argument, then
+  each mutant by index and name. A target's heading and count say which of
+  its mutants were tried. A run that narrows nothing prints what it did
+  before; only a target named twice, once swept twice, is now swept once.
 
 **Starving the tests on purpose.** A test that passes only when it is given
 the CPU on time passes when run alone, and fails now and then in a full run

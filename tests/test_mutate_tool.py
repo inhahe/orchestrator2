@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -664,3 +665,329 @@ def test_a_failing_baseline_is_read_as_python_wrote_it(mutate, tmp_path,
                         "pytest", root=copy) == ["<baseline failure>"]
     out = capsys.readouterr().out
     assert "the limit \u2014 not twelve" in out, out
+
+
+# --- sweeping only some mutants ---------------------------------------------------
+#
+# Agents kept writing throwaway drivers to sweep part of a target: hours spent
+# on a whole one to check a handful of mutants.  A narrowed run must try only
+# what it was asked to, refuse what is not there rather than report a clean
+# "0/0", and say what it chose, so that a report cannot misstate it.
+
+def _tried(out: str) -> list[int]:
+    """The indices of the mutants a run tried, run or refused, as it printed
+    them in the sweep."""
+    return [int(i) for i in
+            re.findall(r"^ *(\d+)\. (?:SURVIVED|caught  |SKIP)", out, re.M)]
+
+
+def _mutants_of(seen) -> list[bytes]:
+    """The sources a recorder saw after each target's baseline."""
+    return [src for _, src in seen[1:]]
+
+
+def _calc_with(*picked: int) -> list[bytes]:
+    """calc.py as each of the 1-based *picked* MUTATIONS makes it, those whose
+    anchor is there."""
+    return [CALC.replace(MUTATIONS[i - 1][1], MUTATIONS[i - 1][2]).encode()
+            for i in picked if MUTATIONS[i - 1][1] in CALC]
+
+
+@pytest.mark.parametrize("arg,picked", [
+    ("calc:2-4", [2, 3, 4]),
+    ("calc:1,3-4,6", [1, 3, 4, 6]),
+    ("calc:5", [5]),
+    ("calc:6", [6]),                        # the last: refused, its anchor gone
+    ("calc:3-4,2-3", [2, 3, 4]),            # overlapping, out of order
+    ("calc: 1 - 2 , 4", [1, 2, 4]),
+])
+def test_only_the_mutants_chosen_by_index_are_tried(mutate, tmp_path, monkeypatch,
+                                                    capsys, arg, picked):
+    project = _project(tmp_path / "proj")
+    _target(mutate, monkeypatch, project)
+    seen = _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", arg])
+    out = capsys.readouterr().out
+    assert _tried(out) == picked, out
+    assert _mutants_of(seen) == _calc_with(*picked)
+
+
+def test_a_target_named_twice_is_swept_once_with_both_choices(mutate, tmp_path,
+                                                              monkeypatch, capsys):
+    project = _project(tmp_path / "proj")
+    _target(mutate, monkeypatch, project)
+    seen = _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "calc:4-5", "calc:1"])
+    out = capsys.readouterr().out
+    assert out.count("=== calc:") == 1, out
+    assert _tried(out) == [1, 4, 5]
+    assert _mutants_of(seen) == _calc_with(1, 4, 5)
+    # Named alone as well: the whole target.
+    mutate.main(["mutate.py", "calc:1", "calc"])
+    assert _tried(capsys.readouterr().out) == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize("args,said", [
+    (["calc:7"], "calc:7: 7 is not there: calc has 6 mutants, 1-6"),
+    (["calc:0"], "0 is not there: calc has 6 mutants, 1-6"),
+    (["calc:5-7"], "5-7 is not there: calc has 6 mutants, 1-6"),
+    (["calc:4-2"], "calc:4-2: 4-2 runs backwards"),
+    (["calc:x"], "'x' is not an index or a range"),
+    (["calc:2x"], "'2x' is not an index or a range"),
+    (["calc:"], "'' is not an index or a range"),
+    (["calc:1,"], "'' is not an index or a range"),
+    (["calc:1", "nosuch:1"], "unknown target(s): nosuch"),
+    (["--name", "flag", "--name", "no such name"],
+     "no mutant of any target has a name containing 'no such name'"),
+    # The flags are 3 and 4: outside the indices, so the name matches nothing.
+    (["calc:1-2", "--name", "flag"],
+     "no mutant of the targets asked for has a name containing 'flag'"),
+    (["--bogus"], ""),
+])
+def test_a_choice_of_what_is_not_there_is_refused(mutate, tmp_path, scratches,
+                                                  monkeypatch, capsys, args, said):
+    # Refused before anything is copied or run: never a "0/0 caught".
+    project = _project(tmp_path / "proj")
+    _target(mutate, monkeypatch, project)
+    seen = _recorder(mutate, monkeypatch)
+    assert mutate.main(["mutate.py", *args]) == 2
+    out = capsys.readouterr().out
+    assert said in out, out
+    assert "caught" not in out, out
+    assert seen == [] and _copies(scratches) == []
+
+
+@pytest.mark.parametrize("args,picked", [
+    (["--name", "FLAG"], [3, 4]),                       # in any case
+    (["--name", "flag a", "--name", "limit"], [3, 5]),  # either
+    (["calc:1-3", "--name", "flag"], [3]),              # within the indices
+    (["--name", "flag", "calc:4-6"], [4]),              # in any order
+    (["calc:1-3", "--name", "flag", "calc:4-6"], [3, 4]),
+])
+def test_mutants_chosen_by_name(mutate, tmp_path, monkeypatch, capsys, args, picked):
+    project = _project(tmp_path / "proj")
+    _target(mutate, monkeypatch, project)
+    seen = _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", *args])
+    assert _tried(capsys.readouterr().out) == picked
+    assert _mutants_of(seen) == _calc_with(*picked)
+
+
+def test_a_narrowed_run_says_what_it_chose(mutate, tmp_path, monkeypatch, capsys):
+    project = _project(tmp_path / "proj")
+    _target(mutate, monkeypatch, project, {
+        "calc": ("calc.py", "tests/test_calc.py", MUTATIONS, "pytest"),
+        "other": ("calc.py", "tests/test_calc.py", MUTATIONS[:1], "pytest")})
+    _recorder(mutate, monkeypatch)
+    assert mutate.main(["mutate.py", "calc:1,3-4", "other"]) == 1
+    out = capsys.readouterr().out
+    chosen = ("Sweeping only these mutants:\n"
+              "  calc:1,3-4  (3 of 6)\n"
+              "      1. add subtracts\n"
+              "      3. flag A alone is harmless\n"
+              "      4. flag B alone is harmless\n"
+              "  other: all 1\n")
+    before, _, summary = out.partition("caught overall")
+    assert before.startswith(chosen), out
+    assert summary.startswith("\n" + chosen), out
+    assert "=== calc: calc.py x tests/test_calc.py, mutants 1,3-4 of 6 ===" in out
+    assert "0/3 caught, mutants 1,3-4 of 6" in out
+    assert "=== other: calc.py x tests/test_calc.py ===" in out
+    assert "\n0/4 caught overall" in out
+
+
+def test_a_target_none_of_whose_mutants_is_chosen_is_left_out(mutate, tmp_path,
+                                                              monkeypatch, capsys):
+    project = _project(tmp_path / "proj")
+    _target(mutate, monkeypatch, project, {
+        "calc": ("calc.py", "tests/test_calc.py", MUTATIONS, "pytest"),
+        "other": ("calc.py", "tests/test_calc.py", MUTATIONS[:1], "pytest")})
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--name", "flag"])
+    out = capsys.readouterr().out
+    assert "other" not in out, out
+    assert _tried(out) == [3, 4]
+
+
+def test_a_whole_run_says_nothing_of_a_choice(mutate, tmp_path, monkeypatch, capsys):
+    project = _project(tmp_path / "proj")
+    _target(mutate, monkeypatch, project)
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py"])
+    out = capsys.readouterr().out
+    assert "Sweeping only" not in out
+    assert "=== calc: calc.py x tests/test_calc.py ===" in out
+    assert "\n0/6 caught overall" in out
+    assert _tried(out) == [1, 2, 3, 4, 5, 6]
+
+
+# --- ... and those changed since a revision -----------------------------------------
+
+def _commit(root: Path, *paths: str) -> None:
+    _git(root, "add", *paths)
+    _git(root, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+         "commit", "-q", "-m", "a commit")
+
+
+def _tool_then(root: Path, mutations, src: str = "calc.py",
+               tests: str = "tests/test_calc.py") -> None:
+    """Commit a tools/mutate.py whose target calc has *mutations* of *src*,
+    under *tests*: what the tool held at that revision."""
+    (root / "tools").mkdir(exist_ok=True)
+    (root / "tools" / "mutate.py").write_text(
+        f"TARGETS = {{'calc': ({src!r}, {tests!r}, {mutations!r}, 'pytest')}}\n",
+        encoding="utf-8")
+    _commit(root, "tools/mutate.py")
+
+
+CALC_THEN = (
+    "LIMIT = 10\n"
+    "FLAG_A = False\n"
+    "FLAG_B = False\n"
+    "FLAG_C = False\n"
+    "\n"
+    "\n"
+    "def add(a, b):\n"
+    "    return a + b\n"
+)
+
+#: As it stands: the limit's line changed around its partial anchor, FLAG_C
+#: deleted right after FLAG_B's line.
+CALC_NOW = CALC_THEN.replace("LIMIT = 10\n", "LIMIT = 10  # the cap\n") \
+                    .replace("FLAG_C = False\n", "")
+
+MUTANTS_THEN = [
+    ("the limit grows", "LIMIT = 10", "LIMIT = 11"),
+    ("flag A alone is harmless", "FLAG_A = False\n", "FLAG_A = True\n"),
+    ("flag B alone is harmless", "FLAG_B = False\n", "FLAG_B = True\n"),
+    ("flag C alone is harmless", "FLAG_C = False\n", "FLAG_C = True\n"),
+    ("add subtracts", "    return a + b\n", "    return a - b\n"),
+]
+
+MUTANTS_NOW = [
+    MUTANTS_THEN[0],      # 1: its line changed                        chosen
+    MUTANTS_THEN[1],      # 2: on the line after a changed one         -
+    MUTANTS_THEN[2],      # 3: on the line before a deletion           -
+    MUTANTS_THEN[3],      # 4: its anchor gone                         chosen
+    ("add subtracts", "    return a + b\n", "    return b - a\n"),
+    #                       5: the mutant changed                      chosen
+    ("add multiplies", "    return a + b\n", "    return a * b\n"),
+    #                       6: new                                     chosen
+]
+
+
+def _changed_project(mutate, tmp_path, monkeypatch, *, then=MUTANTS_THEN,
+                     now=MUTANTS_NOW, src_then=CALC_THEN, src_now=CALC_NOW):
+    """A project whose calc.py and mutants were *src_then* and *then* at HEAD
+    and are *src_now* and *now* in the working tree."""
+    project = _project(tmp_path / "proj")
+    (project / "calc.py").write_bytes(src_then.encode())
+    _commit(project, "calc.py", "tests/test_calc.py", ".gitignore")
+    if then is not None:
+        _tool_then(project, then)
+    (project / "calc.py").write_bytes(src_now.encode())
+    _target(mutate, monkeypatch, project, {
+        "calc": ("calc.py", "tests/test_calc.py", now, "pytest")})
+    return project
+
+
+@pytest.mark.parametrize("nl", ["\n", "\r\n"])
+def test_mutants_changed_since_a_revision(mutate, tmp_path, monkeypatch, capsys, nl):
+    # Anchors are written with \n, whatever the file has.
+    _changed_project(mutate, tmp_path, monkeypatch,
+                     src_then=CALC_THEN.replace("\n", nl),
+                     src_now=CALC_NOW.replace("\n", nl))
+    seen = _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--changed-since", "HEAD"])
+    out = capsys.readouterr().out
+    assert _tried(out) == [1, 4, 5, 6], out
+    assert "  calc:1,4-6  (4 of 6)\n" in out
+    assert "Suites changed" not in out
+    assert len(_mutants_of(seen)) == 3          # 4's anchor is not there to run
+
+
+def test_a_deletion_inside_an_anchor_changes_it(mutate, tmp_path, monkeypatch, capsys):
+    # The mutant's anchor spans two lines that a deleted line kept apart.
+    mutant = ("the flags go", "FLAG_A = False\nFLAG_B = False\n", "")
+    _changed_project(mutate, tmp_path, monkeypatch, then=[mutant], now=[mutant],
+                     src_now=CALC_THEN.replace("# x\n", ""),
+                     src_then=CALC_THEN.replace("FLAG_B", "# x\nFLAG_B"))
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--changed-since", "HEAD"])
+    assert _tried(capsys.readouterr().out) == [1]
+
+
+def test_every_mutant_is_new_where_the_tool_was_not(mutate, tmp_path, monkeypatch,
+                                                    capsys):
+    _changed_project(mutate, tmp_path, monkeypatch, then=None, src_now=CALC_THEN)
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--changed-since", "HEAD"])
+    assert _tried(capsys.readouterr().out) == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.mark.parametrize("src,tests", [("other.py", "tests/test_calc.py"),
+                                       ("calc.py", "tests/test_other.py")])
+def test_every_mutant_is_new_where_its_target_pointed_elsewhere(
+        mutate, tmp_path, monkeypatch, capsys, src, tests):
+    # Nothing else changed: test_nothing_changed_since_a_revision_is_refused.
+    project = _changed_project(mutate, tmp_path, monkeypatch, now=MUTANTS_THEN,
+                               src_now=CALC_THEN)
+    _tool_then(project, MUTANTS_THEN, src, tests)
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--changed-since", "HEAD"])
+    assert _tried(capsys.readouterr().out) == [1, 2, 3, 4, 5]
+
+
+def test_a_source_git_did_not_have_is_changed_throughout(mutate, tmp_path,
+                                                         monkeypatch, capsys):
+    # helper.py is in the working tree only; the target swept it then too.
+    project = _changed_project(mutate, tmp_path, monkeypatch, then=None,
+                               now=MUTANTS_THEN, src_now=CALC_THEN)
+    _tool_then(project, MUTANTS_THEN, "helper.py")
+    (project / "helper.py").write_bytes(CALC_THEN.encode())
+    _target(mutate, monkeypatch, project, {
+        "calc": ("helper.py", "tests/test_calc.py", MUTANTS_THEN, "pytest")})
+    _recorder(mutate, monkeypatch, "helper.py")
+    mutate.main(["mutate.py", "--changed-since", "HEAD"])
+    assert _tried(capsys.readouterr().out) == [1, 2, 3, 4, 5]
+
+
+def test_a_changed_suite_is_said_to_need_its_targets_whole(mutate, tmp_path,
+                                                           monkeypatch, capsys):
+    project = _changed_project(mutate, tmp_path, monkeypatch)
+    with open(project / "tests" / "test_calc.py", "ab") as f:
+        f.write(b"# changed\n")
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--changed-since", "HEAD"])
+    out = capsys.readouterr().out
+    _, _, summary = out.partition("caught overall")
+    assert "Suites changed since HEAD" in summary, out
+    assert "\n  tests/test_calc.py: calc\n" in summary, out
+
+
+@pytest.mark.parametrize("change_suite", [False, True])
+def test_nothing_changed_since_a_revision_is_refused(mutate, tmp_path, scratches,
+                                                     monkeypatch, capsys,
+                                                     change_suite):
+    project = _changed_project(mutate, tmp_path, monkeypatch, now=MUTANTS_THEN,
+                               src_now=CALC_THEN)
+    if change_suite:
+        with open(project / "tests" / "test_calc.py", "ab") as f:
+            f.write(b"# changed\n")
+    seen = _recorder(mutate, monkeypatch)
+    assert mutate.main(["mutate.py", "--changed-since", "HEAD"]) == 2
+    out = capsys.readouterr().out
+    assert ("no mutant of any target changed since HEAD: nothing to sweep"
+            in out), out
+    assert ("tests/test_calc.py: calc" in out) is change_suite, out
+    assert seen == [] and _copies(scratches) == []
+
+
+def test_a_revision_git_does_not_know_is_refused(mutate, tmp_path, scratches,
+                                                 monkeypatch, capsys):
+    _changed_project(mutate, tmp_path, monkeypatch)
+    seen = _recorder(mutate, monkeypatch)
+    assert mutate.main(["mutate.py", "--changed-since", "no-such-rev"]) == 2
+    assert "--changed-since no-such-rev: git knows no such revision" in \
+        capsys.readouterr().out
+    assert seen == [] and _copies(scratches) == []
