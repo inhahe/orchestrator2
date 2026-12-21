@@ -1954,8 +1954,6 @@ async def _tick_runtime(rt: SessionRuntime) -> bool:
     if st is None or cfg is None or not rt.clients:
         return False
 
-    # Finished rows past their grace go where the panels are made
-    # (state_to_panels_dict), once, for the snapshot below as for any other.
     now = time.monotonic()
 
     # The status bar's agent name, read from the CLI before the snapshot so a

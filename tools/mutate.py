@@ -1120,10 +1120,8 @@ STATUS_TICKER_MUTATIONS = [
      ""),
 
     ("the heartbeat is timed by the wall clock",
-     "    # (state_to_panels_dict), once, for the snapshot below as for any other.\n"
-     "    now = time.monotonic()\n",
-     "    # (state_to_panels_dict), once, for the snapshot below as for any other.\n"
-     "    now = time.time()\n"),
+     "        return False\n\n    now = time.monotonic()\n",
+     "        return False\n\n    now = time.time()\n"),
 
     ("a session no tab views is ticked all the same",
      "    if st is None or cfg is None or not rt.clients:\n        return False\n",
