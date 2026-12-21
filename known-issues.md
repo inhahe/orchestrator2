@@ -15,6 +15,38 @@ list, whose entry says 91, 95 and 96). To sweep a mutant an entry names,
 give its name rather than its number: `tools/mutate.py <target> --name
 "<words of its name>"` (design.md §10, "Sweeping only some mutants").
 
+## The startup splash answers a request it has not read, and resets a client a second slow — OPEN (2026-12-21)
+
+Found by `tools/stress.py --mode gil` on `tests/test_detach_identity.py`:
+`test_the_splash_serves_ipv6s_loopback_too` failed in one of three starved
+runs of the file (0.2 s), reading the splash's answer to its `GET /` on
+`[::1]` with `ConnectionResetError: [WinError 10054]`; it passed in every
+run unstarved and under cores, and in ten starved runs of it alone.
+`_answer_as_splash` (server.py) reads a connection's request with a 1 s
+timeout (`conn.settimeout(1.0)`), and when none has come by then answers as
+if asked for `/` and closes. The request, arriving after, reaches a closed
+socket, which Windows answers with a reset, and the reset throws away the
+answer the client had not read yet. Checked 2026-12-21: a client that
+sends `GET /` 1.5 s after connecting reads nothing, its connection aborted
+(`WinError 10053`) three times of three, where one that sends at once reads
+the splash's page. In the test the client is a thread of
+the splash's own process, starved with it. In use it is a browser, or a
+`--detach` launch or a ⟳ Restart's old hub asking for proof
+(`_detached_child_serving`), on a machine busy enough to hold one up a
+second between connecting and sending. A launch takes the reset for no
+answer and looks again, but a browser shows its "connection was reset"
+page instead of the splash.
+
+The timeout is short because the splash serves its connections one at a
+time, on one thread, so it also bounds how long a connection that sends
+nothing (a browser's speculative preconnect) holds up the ones behind it.
+The fix: serve each accepted connection by itself (a thread each, or the
+select loop watching accepted connections too, with a buffer each), read
+its request for several seconds, and close a connection whose request never
+came without answering it.
+
+**Blocked on:** nothing.
+
 ## Before a hub's first start, a program on its port is talked to by the browser — KEPT, the user's choice (2026-12-18)
 
 Another user's program that takes the hub's port (8420) before the hub's
