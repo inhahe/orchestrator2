@@ -373,15 +373,16 @@ taking 0.07 s, 11 to 16 s and 0.24 to 0.32 s; the new sweep test passed
 10 of 10 under each, in 2.0 s, 409 s and 4.9 s. Full suite: 3983
 passed, 3 skipped.
 
-## Four tests failed with the test's thread starved and passed without — two OPEN (3, 4), two FIXED (1, 2) (found 2026-12-19)
+## Four tests failed with the test's thread starved and passed without — one OPEN (4), three FIXED (1, 2, 3) (found 2026-12-19)
 
 Found by the first sweep of `tools/starve.py` and `tools/stress.py`
 (design.md section 10, "Starving the tests on purpose"). Each passed every
 unstarved run, alone and in a full suite. Each failed under `--starve-gil`,
 because it took for granted that its own threads get the CPU, or the
-GIL, within a fixed time. Tests 3 and 4 are the tests' faults as far as
-seen, and still fail so. Tests 1 and 2 were the hub's faults as well, and
-are FIXED (2026-12-20). Each is its own task. Rerun any of them with, for
+GIL, within a fixed time. Test 4 is the test's fault as far as seen, and
+still fails so. Tests 1 and 2 were the hub's faults as well; test 3 was the
+test's, and the look into it found a narrower fault of the hub's beside it.
+All three are FIXED (2026-12-20). Each is its own task. Rerun any of them with, for
 example:
 
 ```
@@ -418,14 +419,14 @@ machine busy with other work:
   together they starve less than gil alone, which the plugin now refuses
   (design.md, "Not both at once").
 
-  Each test below, in those runs (tests 1 and 2 before their fixes;
+  Each test below, in those runs (tests 1 to 3 before their fixes;
   since, each passes 10 of 10 under each mode, below):
 
   | test | none | gil 0.2 s | cores |
   |---|---|---|---|
   | 1, each "told go" case (before its fix) | 3 of 3, 0.3 to 0.4 s | 0 of 3, 15 to 16 s | 3 of 3, 0.4 s |
   | 2 (before its fix) | 3 of 3, 0.17 s | 0 of 3, 16 s | 3 of 3, 0.30 s |
-  | 3 | 3 of 3, 0.01 s | 0 of 3 (and 0 of 1 more), 12 s | 3 of 3, 0.05 s |
+  | 3 (before its fix) | 3 of 3, 0.01 s | 0 of 3 (and 0 of 1 more), 12 s | 3 of 3, 0.05 s |
   | 4 | 3 of 3, 0.01 s | 0 of 3, 11 s | 3 of 3, 0.07 s |
 
 **1. `test_restart_handover.py::test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it`,
@@ -559,17 +560,66 @@ hand-over, the waits, the call-offs, the shutdowns, stopping and
 accepting again, the completion port) -- 49 of 49 caught; all 133
 anchors unique. Full suite: 3987 passed, 3 skipped.
 
-**3. `test_file_replace.py::test_a_rename_under_way_that_does_not_end_is_given_up_on`.**
-Each failure raises `FileNotFoundError` where the test expects
-`BeingReplaced`, after about 12 s. `open_retrying` takes a missing file
-for one being replaced while a write's temporary file of the last
-`_FRESH_TMP_S` (10 s) is beside it. The test makes the retries' sleeps
-instant (`_no_waits`), but not the blocking calls of each of the 20
-tries, which starved wait for the GIL. So the temporary file it wrote at
-the start is more than 10 s old before the tries run out, and the file
-is taken for missing. The test should not depend on running within the
-freshness window. Give the temporary file a fresh mtime as the tries go,
-or let the test set the clock `open_retrying` reads.
+**3. `test_file_replace.py::test_a_rename_under_way_that_does_not_end_is_given_up_on`
+— FIXED (2026-12-20), in the test; and a narrower fault of the hub's,
+found beside it, fixed in `file_replace`.** The test wrote its temporary
+file and then made its 20 tries on the real clock, taking for granted
+that they end within `_FRESH_TMP_S` (10 s) of the write. Starved, each
+try's blocking calls (the open, the folder's listing, the stat) wait
+for the GIL behind the 0.2 s switch interval: a try took about 0.6 s in
+the test, and 1.0 s in a probe that timed each look (2026-12-20). The
+probe's first nine looks found the temporary file fresh, 0.8 s to 9.0 s
+old; the tenth found it 10.06 s old and took it for a write that died,
+opened once more, and raised `FileNotFoundError` -- at the tenth try,
+not the twentieth. By `file_replace`'s own rule that answer was right: a
+temporary file still there more than 10 s after its write is a write
+that died, and the file is not there. The reader's wait has no flaw of
+the restart's kind (its last look begun before the deadline, design.md
+§9, "Every wait"). It counts its tries rather than reading a clock, and
+its last try comes after its last pause however late its thread is: held
+up, it only waits longer. Nor need it count the window from its own first
+look: a reader slow enough to see the temporary file go stale is answered
+as a reader looking then would be. So it needs no `_tries`.
+
+The test now stands `file_replace`'s clock where the temporary file was
+written (`_a_clock`: `file_replace.time` replaced by the time module but
+for `time` and `sleep`), so every look finds it fresh however long the
+tries take. It still proves that a rename that does not end is given up
+on after `_TRIES` tries, as `BeingReplaced`. Run alone, it fails against
+each of three mutants: the rename not waited out, taken for no file, and
+tried once more than a second's worth.
+
+The hub's fault: the window counted from the temporary file's write, but
+the rename it stands for may begin long after. The writer's tries are
+counted, not timed. A virus scanner reading the file just written, waited
+out, and the writer's thread late after each wait on a loaded machine,
+could put the rename more than 10 s after the write. A reader in another
+hub that missed the file during that rename (it is missing for up to
+30 ms) then took it for none: a record acted on as absent, a table saved
+over. Now each try of `_rename` stamps the temporary file as written as
+it begins: `SetFileTime` through the handle it renames by, which now also
+asks for `FILE_WRITE_ATTRIBUTES`, a right no sharing limits. Measured
+2026-12-20 on C: and D: (build 26300): the folder's listing, which
+`_replace_under_way` reads, and `os.stat` both show the stamp at once,
+the handle still open. Two cases remain: a hub of older code, whose
+`<name>.tmp` is not stamped, and a rename that itself takes more than
+10 s (a share that does not answer), which no stamp can cover. New
+regression test, Windows only:
+`test_a_rename_made_long_after_its_write_is_a_rename_under_way`. A
+scanner holds the file, each of the writer's waits moves the made-up
+clock 5 s, the third lets the scanner go, and a look made as the rename
+begins must find it under way. Without the stamp it finds
+`FileNotFoundError`. Four new mutants pin the stamp: none made, counted
+from 1970, in microseconds, and the handle without
+`FILE_WRITE_ATTRIBUTES`. Each fails the new test alone.
+
+Under `tools/stress.py`, 10 runs of each mode: the test, the new test and
+the rest of the rename-under-way tests (12 in all) each passed 10 of 10
+under none, gil (0.2 s) and cores. The test took 0.01 s, 20.6 s and
+0.02 s (medians): twice, starved, the 10 s it used to have to finish in;
+the new test 0.01 s, 2.6 s and 0.06 s. Mutants: file-replace's 62
+(four new) and file-replace-wakeup's one, 63 of 63 caught; all 63
+anchors unique. Full suite: 4014 passed, 3 skipped.
 
 **4. `test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears`.**
 Each failure is "cleared before its time" (`assert 3 == 2`). The test

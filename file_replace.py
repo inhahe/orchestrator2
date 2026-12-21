@@ -25,7 +25,9 @@ shape how:
   miss with a fresh temporary file beside it for the rename under way
   (``BeingReplaced``), waited out like a refusal, not for no file: read as
   none, a record is acted on as absent -- a schedule dropped, a table saved
-  over with only what this hub knows.
+  over with only what this hub knows.  Each try of a rename stamps its
+  temporary file as written as it begins (``_rename``), so a writer late to
+  its rename is not taken for one that died.
 * **A refusal on the event loop cannot be waited out** without stalling all
   it serves.  So a file the hub also removes -- a record store's record, the
   queue, background tasks, a session's records -- is written and removed
@@ -67,9 +69,10 @@ _TRIES = 20
 _WAIT_S = 0.05
 
 #: How recently a write's temporary file beside a missing file was written for
-#: a rename over it to be taken as under way.  The rename follows the write at
-#: once and takes milliseconds; an older one is a write that died before its
-#: rename, and the file is missing.
+#: a rename over it to be taken as under way.  The rename takes milliseconds,
+#: and each try of one stamps the file as written as it begins (``_rename``),
+#: however long the writer took to come to it; an older one is a write that
+#: died before its rename, and the file is missing.
 _FRESH_TMP_S = 10.0
 
 _T = TypeVar("_T")
@@ -170,6 +173,7 @@ if sys.platform == "win32":
 
     _DELETE = 0x00010000
     _SYNCHRONIZE = 0x00100000
+    _WRITE_ATTRIBUTES = 0x0100         # FILE_WRITE_ATTRIBUTES: its times, which no sharing limits
     _SHARE_ALL = 0x1 | 0x2 | 0x4       # FILE_SHARE_READ | _WRITE | _DELETE
     _OPEN_REPARSE_POINT = 0x00200000   # FILE_FLAG_OPEN_REPARSE_POINT: a link, not its target
     _FILE_RENAME_INFO_EX = 22
@@ -184,6 +188,12 @@ if sys.platform == "win32":
     _set_info = _kernel32.SetFileInformationByHandle
     _set_info.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
     _set_info.restype = wintypes.BOOL
+    _set_time = _kernel32.SetFileTime
+    _set_time.argtypes = [wintypes.HANDLE, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    _set_time.restype = wintypes.BOOL
+    #: 1970-01-01, where ``time.time()`` counts from, in the 100 ns units a
+    #: FILETIME counts from 1601-01-01 in.
+    _FILETIME_1970 = 116444736000000000
 
     def _create(path: str, access: int, flags: int, other: str | None = None) -> int:
         """A handle on the existing file *path*, sharing reading, writing and
@@ -199,9 +209,16 @@ if sys.platform == "win32":
         """Rename the file *src* over *dst*, as ``os.replace`` does, but with
         POSIX semantics: a handle on *dst* that shares deletion -- every
         reader of the hub's (``open_shared``) -- does not refuse it, and
-        reads on in the file it had."""
+        reads on in the file it had.  *src*, the file a write puts in place,
+        is stamped as written now first: *dst* is missing while the rename
+        is under way, and a reader that misses it then tells the rename from
+        a write that died by how recently *src* was written
+        (``_replace_under_way``), however long this writer took to come to
+        its rename -- a refusal waited out, its thread late on a busy
+        machine."""
         src_s, dst_s = os.fsdecode(src), os.fsdecode(dst)
-        handle = _create(src_s, _DELETE | _SYNCHRONIZE, _OPEN_REPARSE_POINT, dst_s)
+        handle = _create(src_s, _DELETE | _SYNCHRONIZE | _WRITE_ATTRIBUTES,
+                         _OPEN_REPARSE_POINT, dst_s)
         try:
             name = os.path.abspath(dst_s)
             # Its length in UTF-16 units, which a character past the BMP (an
@@ -218,6 +235,13 @@ if sys.platform == "win32":
                             ("FileName", ctypes.c_wchar * (units + 1))]
 
             info = _Info(_REPLACE_IF_EXISTS | _POSIX_SEMANTICS, None, units * 2, name)
+            ticks = round(time.time() * 10_000_000) + _FILETIME_1970
+            now = wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
+            if not _set_time(handle, None, None, ctypes.byref(now)):
+                # Not expected: whoever wrote the file may set its times.
+                # Renamed all the same, its time then its write's.
+                log.debug("could not stamp %s as written now: %s", src_s,
+                          ctypes.FormatError(ctypes.get_last_error()))
             if _set_info(handle, _FILE_RENAME_INFO_EX, ctypes.byref(info),
                          ctypes.sizeof(info)):
                 return
@@ -248,6 +272,8 @@ if sys.platform == "win32":
             os.close(fd)
             raise
 else:
+    # Elsewhere a rename never leaves the file it renames over missing, so no
+    # reader misses it mid-rename, and its temporary file needs no stamp.
     _rename = os.replace
     open_shared = open
 

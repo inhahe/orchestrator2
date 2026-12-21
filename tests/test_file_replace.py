@@ -22,6 +22,7 @@ import os
 import sys
 import threading
 import time
+import types
 from pathlib import Path
 
 import pytest
@@ -783,6 +784,19 @@ def _the_rename_ends_at_the_first_wait(monkeypatch, tmp, kept):
     return slept
 
 
+def _a_clock(monkeypatch, at):
+    """file_replace's clock, made up: [its seconds, from *at*], which the test
+    moves; and its waits, recorded and made instant.  ``file_replace.time``
+    is replaced, for the test, by the time module but for those two -- so
+    every look at a temporary file's age, and every stamp of one, reads the
+    made-up clock however long the test's thread is held up.  (the clock,
+    the waits)."""
+    now, slept = [at], []
+    monkeypatch.setattr(file_replace, "time", types.SimpleNamespace(
+        **{**vars(time), "time": lambda: now[0], "sleep": slept.append}))
+    return now, slept
+
+
 def test_a_file_missing_while_a_rename_over_it_is_under_way_is_read_once_done(tmp_path,
                                                                              monkeypatch):
     """Read as none, a record is acted on as absent: a wakeup dropped, a
@@ -827,12 +841,59 @@ def test_on_the_event_loop_a_rename_under_way_is_a_refusal_not_no_file(tmp_path,
 
 
 def test_a_rename_under_way_that_does_not_end_is_given_up_on(tmp_path, monkeypatch):
-    """After about a second, as a refusal."""
-    kept, _tmp = _being_replaced(tmp_path)
-    slept = _no_waits(monkeypatch)
+    """After about a second, as a refusal.  The clock stands where the
+    temporary file was written, so that every look finds it fresh however
+    long the tries take: a rename that does not end, not a write that died
+    before its rename, which a temporary file past ``_FRESH_TMP_S`` is."""
+    kept, tmp = _being_replaced(tmp_path)
+    _now, slept = _a_clock(monkeypatch, tmp.stat().st_mtime)
     with pytest.raises(file_replace.BeingReplaced):
         _read(kept)
     assert len(slept) == file_replace._TRIES - 1
+
+
+@WINDOWS_ONLY
+def test_a_rename_made_long_after_its_write_is_a_rename_under_way(tmp_path, monkeypatch):
+    """A writer may come to its rename long after it wrote the file it puts
+    in place -- a virus scanner reading that file waited out, its thread
+    late after each wait on a busy machine -- but the rename itself takes
+    milliseconds, and the file is missing only while it is under way.  Each
+    try stamps the file as written as it renames, so a reader that misses
+    the file meanwhile takes it for the rename under way, not for no file
+    -- a record acted on as absent -- however late the writer came."""
+    kept, tmp = _being_replaced(tmp_path)
+    now, slept = _a_clock(monkeypatch, tmp.stat().st_mtime)
+    scanner = contextlib.ExitStack()
+    scanner.enter_context(held(tmp))
+
+    def wait(secs):
+        # Each wait ends later than asked, and the third lets the scanner
+        # go: the rename is made well past _FRESH_TMP_S after the write.
+        slept.append(secs)
+        now[0] += file_replace._FRESH_TMP_S / 2
+        if len(slept) == 3:
+            scanner.close()
+
+    monkeypatch.setattr(file_replace.time, "sleep", wait)
+    real, seen = file_replace._set_info, []
+
+    def renaming(handle, cls, info, size):
+        async def one_look():           # on a loop, tried once
+            try:
+                _read(kept)
+            except OSError as exc:
+                return type(exc)
+
+        seen.append(asyncio.run(one_look()))
+        return real(handle, cls, info, size)
+
+    monkeypatch.setattr(file_replace, "_set_info", renaming)
+    try:
+        file_replace.replace_retrying(tmp, kept)
+    finally:
+        scanner.close()
+    assert seen == [file_replace.BeingReplaced] and len(slept) == 3
+    assert json.loads(_read(kept)) == {"new": 1}
 
 
 @pytest.mark.parametrize("beside", ["nothing", "a write that died long ago",
