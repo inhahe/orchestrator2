@@ -182,6 +182,46 @@ so (§9, "A restart never changes the port"). Until 2026-12-18 the old hub
 handed the port over once the replacement had stayed alive ~3 s, and only a
 check inside that window kept it up.
 
+**The startup splash serves each connection by itself.** fastapi and uvicorn
+take 1.5 s and more to import, so `main` first serves the port's socket, and
+`[::1]`'s beside it, from a stdlib pre-server on a thread of its own
+(`_serve_splash_until`), opens the browser there, and imports meanwhile. It
+answers every path with a "starting…" page whose script polls `/api/ready`,
+and every `/api/*` path with a 503 `{"ready": false}`, which a launch takes
+for a hub still starting and asks again after, carrying a `--detach`
+launch's proof to its challenge (`_splash_proof`, §10a). Each connection it
+accepts is served on a thread of its own (`_answer_as_splash`), up to
+`_SPLASH_CONNECTIONS` (32) at once, the rest waiting in the backlog until a
+slot is given back; a look that finds no connection gives back the slot it
+took for it. A connection's request head is read for up to `_SPLASH_WAIT`
+(30 s), a wait over only once a read begun after it has found nothing
+(`_splash_reads`, `_tries`: §9, "Every wait"), and up to `_SPLASH_HEAD_MAX`
+(64 KiB, more than any client sends; a longer one is answered from what was
+read), and only then answered. One that sends no whole head in that time --
+a browser's speculative preconnect, a launch's bare look whether anything
+listens (`_probe_hub`) -- is closed unanswered, and holds up no other
+meanwhile. Once it has answered, the splash shuts its side and reads on
+until the client closes, again for up to `_SPLASH_WAIT`: closed with
+something unread -- a body, a stale tab's POST -- the connection would be
+reset, and a reset throws away the answer the client has not read yet.
+At the hand-over `_serve_with_uvicorn` sets the splash's stop event and
+joins its accepting thread, which ends within a poll (0.25 s), as no
+connection is served on it, and uvicorn serves the same listening sockets;
+what arrives in between waits in the backlog. A connection the splash had
+accepted is still its own to answer, on its own thread: its page goes on to
+the real app once that answers `/api/ready`, a launch asks again after its
+503, and its proof is the same process's. Until 2026-12-21 the splash served
+one connection at a time, on its accepting thread, read each for a second
+and then answered it as if asked for `/`, read or not, and closed it: a
+client held up a second between connecting and sending -- a browser, or a
+`--detach` launch asking for its proof, on the user's machine, often loaded
+by other work -- sent its request to a closed socket, and the reset that
+drew threw the answer away (a browser showed its "connection was reset"
+page); a head over 4 KiB, a browser's cookies for localhost, was answered
+half read and reset the same way (resolved-issues.md, "The startup splash
+answers a request it has not read"). Tests: `tests/test_splash.py`;
+mutation target `splash`.
+
 ### Central-hub reuse
 
 A launch binds its port first (below, "A launch binds its port before it
@@ -9330,8 +9370,11 @@ it; and it still keeps out a listener on `127.0.0.1:<port>` beside the
 child's, where a system lets one bind (BSD's `SO_REUSEADDR`, §9). (Opus and
 Fable reviews: a pid compared had stood for it, but a Windows venv's
 `python.exe` is a launcher whose pid is not the interpreter's.) The parent
-asks with a 2 s timeout, longer than the splash gives an idle connection
-ahead of it. Beside its proof the child says where to open the browser at it
+asks with a 2 s timeout, and again until its wait is over: the splash
+serves each connection by itself (§4, "The startup splash serves each
+connection by itself"), so no other connection holds its answer up, and
+waits for the request as long as a busy machine may hold it up
+(`_SPLASH_WAIT`). Beside its proof the child says where to open the browser at it
 (`X-Orch2-Browser-Host`, `_launch_headers`: `localhost`, or `127.0.0.1`
 when it holds no `[::1]` of its own -- `_browser_host`, §9, "The port is the
 hub's alone"), and the parent opens it there (third Opus review: the parent

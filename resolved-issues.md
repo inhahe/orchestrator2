@@ -19,6 +19,68 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## The startup splash answers a request it has not read, and resets a client a second slow — FIXED (2026-12-21)
+
+Found by `tools/stress.py --mode gil` on `tests/test_detach_identity.py`:
+`test_the_splash_serves_ipv6s_loopback_too` failed in one of three starved
+runs of the file (0.2 s), reading the splash's answer to its `GET /` on
+`[::1]` with `ConnectionResetError: [WinError 10054]`; it passed in every
+run unstarved and under cores, and in ten starved runs of it alone.
+`_answer_as_splash` (server.py) reads a connection's request with a 1 s
+timeout (`conn.settimeout(1.0)`), and when none has come by then answers as
+if asked for `/` and closes. The request, arriving after, reaches a closed
+socket, which Windows answers with a reset, and the reset throws away the
+answer the client had not read yet. Checked 2026-12-21: a client that
+sends `GET /` 1.5 s after connecting reads nothing, its connection aborted
+(`WinError 10053`) three times of three, where one that sends at once reads
+the splash's page. In the test the client is a thread of
+the splash's own process, starved with it. In use it is a browser, or a
+`--detach` launch or a ⟳ Restart's old hub asking for proof
+(`_detached_child_serving`), on a machine busy enough to hold one up a
+second between connecting and sending. A launch takes the reset for no
+answer and looks again, but a browser shows its "connection was reset"
+page instead of the splash.
+
+The timeout is short because the splash serves its connections one at a
+time, on one thread, so it also bounds how long a connection that sends
+nothing (a browser's speculative preconnect) holds up the ones behind it.
+The fix: serve each accepted connection by itself (a thread each, or the
+select loop watching accepted connections too, with a buffer each), read
+its request for several seconds, and close a connection whose request never
+came without answering it.
+
+**Fixed:** the splash serves each connection it accepts on a thread of its
+own, up to `_SPLASH_CONNECTIONS` (32) at once, the rest left in the backlog;
+reads its request's head for up to `_SPLASH_WAIT` (30 s), over only once a
+read begun after it has found nothing (`_splash_reads`, `_tries`), and up to
+`_SPLASH_HEAD_MAX` (64 KiB); answers only a head that came, and closes one
+that never did unanswered; and, once it has answered, shuts its side and
+reads on until the client closes, so that a body sent after the head is
+read rather than reset. The thread that accepts serves nothing, so at the
+hand-over it stops within a poll, and a connection it accepted before is
+answered by the splash after uvicorn has taken the sockets (design.md §4,
+"The startup splash serves each connection by itself"). Two more cases of
+the same reset came out of the tests written for it, both checked against
+`acc1864`: a request head over 4 KiB (a browser's cookies for localhost)
+was answered from its first 4 KiB and the connection closed with the rest
+unread, and a body after the head likewise; each was reset
+(`WinError 10054`). One part of the entry above was wrong: a ⟳ Restart's
+replacement serves no splash (it accepts nothing until it has taken the
+port, `_TakeOver`), so its old hub's proof never went through one.
+
+Evidence: `tests/test_splash.py` (new, 13). Against `acc1864` its slow
+client (sending 1.5 s after connecting, for the page and for the proof) was
+aborted (`WinError 10053`), the long head and the body reset (`10054`), the
+connection accepted before the hand-over aborted, and the head in pieces
+answered without its proof. With the fix, `tools/stress.py --runs 10 --mode
+none,gil,cores tests/test_splash.py tests/test_detach_identity.py`: 30 of 30
+runs passed, 66 tests each; GIL-starved the tests took 22.8 times as long,
+under cores 1.2 times (they wait on sockets more than on the CPU). The
+splash's mutants are a target of their own, `splash`: 14 of 14 caught,
+among them the bug's own ways (served one at a time, a second's wait, an
+unread request answered as for `/`, 4 KiB of head); `detach-identity`'s six
+about the splash still caught.
+
 ## Tests that made up the time module's own clock, asyncio's and pytest's with it — FIXED (2026-12-21)
 
 Found after `hubkit.a_hub_clock` replaced the three copies of a made-up hub

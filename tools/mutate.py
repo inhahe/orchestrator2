@@ -14739,6 +14739,57 @@ DETACH_IDENTITY_MUTATIONS = [
      "            if left:\n                _time.sleep(0.1)\n"),
 ]
 
+# The startup splash serves each connection by itself, reads its whole request
+# within a wait a busy machine allows, and answers only that.
+# tests/test_splash.py.
+SPLASH_MUTATIONS = [
+    ("connections are served one at a time, on the splash's own thread (the bug's way)",
+     '        _threading.Thread(target=serve, args=accepted, name="splash-connection",\n'
+     "                          daemon=True).start()\n",
+     "        serve(*accepted)\n"),
+    ("a request is given the second it once was (the bug)",
+     "_SPLASH_WAIT = 30.0\n",
+     "_SPLASH_WAIT = 1.0\n"),
+    ("a client that never sends is waited on as long as it stays connected",
+     "            conn.settimeout(left)       # 0.0, the last: a look that waits for nothing\n",
+     "            conn.settimeout(None)\n"),
+    ("a connection whose request never comes is answered as if it asked for / (the bug)",
+     "    else:\n        return          # closed, failed, or no whole head in time: unanswered\n",
+     ""),
+    ("a request is answered from its first chunk, its head not all there",
+     '        if b"\\r\\n\\r\\n" in data or len(data) >= _SPLASH_HEAD_MAX:\n',
+     "        if True:\n"),
+    ("the wait for a request is over on the clock read after a read begun in time",
+     "    for left in _tries(_SPLASH_WAIT):\n",
+     "    deadline = time.monotonic() + _SPLASH_WAIT\n"
+     "    while (left := deadline - time.monotonic()) > 0:\n"),
+    ("a client's close is not seen, and its slot held until the wait is over",
+     "        if not chunk:\n            return\n        yield chunk\n",
+     "        yield chunk\n"),
+    ("what a client sends after its request's head is left unread, and the answer reset",
+     "        conn.shutdown(_socket.SHUT_WR)\n        for _ in _splash_reads(conn):\n"
+     "            pass\n",
+     "        conn.shutdown(_socket.SHUT_WR)\n"),
+    ("the answer is not followed by the connection's end, until the client closes it",
+     "        conn.shutdown(_socket.SHUT_WR)\n",
+     ""),
+    ("only 4 KiB of a request's head is read, as before (the bug)",
+     "_SPLASH_HEAD_MAX = 65536\n",
+     "_SPLASH_HEAD_MAX = 4096\n"),
+    ("a head is read for as long as it goes on",
+     '        if b"\\r\\n\\r\\n" in data or len(data) >= _SPLASH_HEAD_MAX:\n',
+     '        if b"\\r\\n\\r\\n" in data:\n'),
+    ("connections are served past the splash's slots",
+     "    slots = _threading.BoundedSemaphore(_SPLASH_CONNECTIONS)\n",
+     "    slots = _threading.BoundedSemaphore(1 << 30)\n"),
+    ("a connection's slot is never given back",
+     "                conn.close()\n            slots.release()\n",
+     "                conn.close()\n"),
+    ("a look that finds no connection keeps its slot",
+     "        if accepted is None:\n            slots.release()\n            continue\n",
+     "        if accepted is None:\n            continue\n"),
+]
+
 # A file kept whole is put in its place, and read back, while Windows refuses
 # for a moment: tried again off the event loop, once on it, and given up on in
 # the end.  tests/test_file_replace.py, and test_repair_session_jsonl.py for
@@ -18322,6 +18373,7 @@ TARGETS = {
                    SWITCHPAGE_MUTATIONS, "node"),
     "detach-identity": ("server.py", "tests/test_detach_identity.py",
                         DETACH_IDENTITY_MUTATIONS, "pytest"),
+    "splash": ("server.py", "tests/test_splash.py", SPLASH_MUTATIONS, "pytest"),
     "restart-handover": ("server.py", "tests/test_restart_handover.py",
                          RESTART_HANDOVER_MUTATIONS, "pytest"),
     "restart-handover-config": ("config.py", "tests/test_restart_handover.py",
