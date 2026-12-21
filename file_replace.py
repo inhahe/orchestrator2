@@ -194,6 +194,9 @@ if sys.platform == "win32":
     #: 1970-01-01, where ``time.time()`` counts from, in the 100 ns units a
     #: FILETIME counts from 1601-01-01 in.
     _FILETIME_1970 = 116444736000000000
+    #: The folders a rename could not stamp its file in (``_rename``): warned
+    #: of once each, as every write there is likely to fail so too.
+    _unstamped_in: set[str] = set()
 
     def _create(path: str, access: int, flags: int, other: str | None = None) -> int:
         """A handle on the existing file *path*, sharing reading, writing and
@@ -215,10 +218,20 @@ if sys.platform == "win32":
         a write that died by how recently *src* was written
         (``_replace_under_way``), however long this writer took to come to
         its rename -- a refusal waited out, its thread late on a busy
-        machine."""
+        machine.  The stamp is the reader's safeguard, not the write: one
+        that cannot be made is warned of, and the file renamed all the
+        same."""
         src_s, dst_s = os.fsdecode(src), os.fsdecode(dst)
-        handle = _create(src_s, _DELETE | _SYNCHRONIZE | _WRITE_ATTRIBUTES,
-                         _OPEN_REPARSE_POINT, dst_s)
+        try:
+            handle = _create(src_s, _DELETE | _SYNCHRONIZE | _WRITE_ATTRIBUTES,
+                             _OPEN_REPARSE_POINT, dst_s)
+        except PermissionError as exc:
+            if exc.winerror != 5:
+                raise
+            # An ACL or a share may allow the rename and not the stamp:
+            # without the right to set its times, which the stamp below is
+            # then refused for.  Refused this too, the file is refused.
+            handle = _create(src_s, _DELETE | _SYNCHRONIZE, _OPEN_REPARSE_POINT, dst_s)
         try:
             name = os.path.abspath(dst_s)
             # Its length in UTF-16 units, which a character past the BMP (an
@@ -238,10 +251,14 @@ if sys.platform == "win32":
             ticks = round(time.time() * 10_000_000) + _FILETIME_1970
             now = wintypes.FILETIME(ticks & 0xFFFFFFFF, ticks >> 32)
             if not _set_time(handle, None, None, ctypes.byref(now)):
-                # Not expected: whoever wrote the file may set its times.
-                # Renamed all the same, its time then its write's.
-                log.debug("could not stamp %s as written now: %s", src_s,
-                          ctypes.FormatError(ctypes.get_last_error()))
+                folder = os.path.dirname(os.path.abspath(src_s))
+                log.log(logging.DEBUG if folder in _unstamped_in else logging.WARNING,
+                        "could not stamp %s as written now (%s): renamed all the same, "
+                        "but another hub that misses the file while this rename is "
+                        "under way takes it for none if it was written more than "
+                        "%g s ago (said once per folder)", src_s,
+                        ctypes.FormatError(ctypes.get_last_error()), _FRESH_TMP_S)
+                _unstamped_in.add(folder)
             if _set_info(handle, _FILE_RENAME_INFO_EX, ctypes.byref(info),
                          ctypes.sizeof(info)):
                 return
@@ -281,7 +298,9 @@ else:
 def replace_retrying(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     """Rename the file *src* over *dst*, as ``os.replace`` does, waiting out
     another process holding one of them open (``_retrying``: about a
-    second, and only off an event loop)."""
+    second, and only off an event loop).  On Windows each try first stamps
+    *src* as written now, where it may (``_rename``): its modification
+    time is the rename's, not its write's."""
     _retrying(_rename, src, dst)
 
 

@@ -18,6 +18,7 @@ import asyncio
 import contextlib
 import errno
 import json
+import logging
 import os
 import sys
 import threading
@@ -896,7 +897,52 @@ def test_a_rename_made_long_after_its_write_is_a_rename_under_way(tmp_path, monk
     assert json.loads(_read(kept)) == {"new": 1}
 
 
-@pytest.mark.parametrize("beside", ["nothing", "a write that died long ago",
+@contextlib.contextmanager
+def _times_not_to_be_set(folder):
+    """For real: the temporary files in *folder* deny everyone the right to
+    set their times (FILE_WRITE_ATTRIBUTES) and allow their rename, as an
+    ACL, or a share, may -- until the block ends.  A file's ACL goes with it
+    when it is renamed: undone on every file in *folder* then."""
+    import subprocess
+
+    def icacls(*args):
+        subprocess.run(["icacls", *args], check=True, capture_output=True)
+
+    icacls(str(folder / "*.tmp"), "/deny", "*S-1-1-0:(WA)")
+    try:
+        yield
+    finally:
+        icacls(str(folder / "*"), "/remove:d", "*S-1-1-0")
+
+
+@WINDOWS_ONLY
+def test_a_file_that_may_be_renamed_but_not_stamped_is_put_in_place(tmp_path, monkeypatch,
+                                                                    caplog):
+    """For real.  The stamp is the reader's safeguard, not the write: a file
+    whose times may not be set is put in place unstamped, at once, and the
+    log says so -- once per folder, as every write there is likely to fail
+    so.  Until the Opus and Fable reviews of ``61262e8..ee21575`` the
+    rename's handle asked for the right to set its times as well, and such
+    a file was refused for a second and the write lost."""
+    monkeypatch.setattr(file_replace, "_unstamped_in", set())
+    caplog.set_level(logging.DEBUG, logger="file_replace")
+    slept = _no_waits(monkeypatch)
+    kept = tmp_path / "kept.json"
+    tmps = [file_replace.temp_beside(kept) for _ in range(2)]
+    for n, tmp in enumerate(tmps):
+        tmp.write_text(json.dumps({"new": n}), encoding="utf-8")
+    with _times_not_to_be_set(tmp_path):
+        for n, tmp in enumerate(tmps):
+            file_replace.replace_retrying(tmp, kept)
+            assert json.loads(kept.read_text(encoding="utf-8")) == {"new": n}
+            assert not tmp.exists()
+    assert slept == []
+    said = [r for r in caplog.records if "could not stamp" in r.getMessage()]
+    assert [r.levelname for r in said] == ["WARNING", "DEBUG"]
+    assert str(tmps[0]) in said[0].getMessage()
+
+
+@pytest.mark.parametrize("beside",["nothing", "a write that died long ago",
                                     "a write that died before the clock was set back",
                                     "another file's write"])
 def test_a_file_that_is_not_there_is_none_at_once(tmp_path, monkeypatch, beside):

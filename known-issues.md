@@ -613,6 +613,24 @@ begins must find it under way. Without the stamp it finds
 from 1970, in microseconds, and the handle without
 `FILE_WRITE_ATTRIBUTES`. Each fails the new test alone.
 
+The Opus and Fable `xhigh` reviews of `61262e8..ee21575` found that the
+stamp, a safeguard for readers, could refuse the write itself. An ACL or a
+share may allow a file's rename and not the setting of its times. It then
+refused the handle that asked for both, and the write was refused for a
+second and lost. Measured 2026-12-20 with an ACL denying everyone
+`FILE_WRITE_ATTRIBUTES` (`icacls /deny *S-1-1-0:(WA)`): a handle asking for
+`DELETE` alone opens; one asking for the right as well is refused
+(`ERROR_ACCESS_DENIED`); and `_rename` raised where `os.replace` renamed.
+Now a handle refused so is opened again without the right, the stamp is
+refused, and the file is renamed unstamped. A stamp that cannot be made was
+logged at debug level, so the fault it guards against came back unseen. It
+is now a warning, once per folder (`_unstamped_in`). Regression test,
+Windows only, with an ACL made for real:
+`test_a_file_that_may_be_renamed_but_not_stamped_is_put_in_place`. It fails
+with either fix undone. Four new mutants: the refusal raised, the write
+ended at the failed stamp, the warning never made, and the warning made at
+every write.
+
 Under `tools/stress.py`, 10 runs of each mode: the test, the new test and
 the rest of the rename-under-way tests (12 in all) each passed 10 of 10
 under none, gil (0.2 s) and cores. The test took 0.01 s, 20.6 s and
