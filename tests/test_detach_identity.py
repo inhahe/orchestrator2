@@ -398,8 +398,10 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
     *asking*(the made-up clock, [its seconds]) answers each look, if
     given.  With *refused*, the
     spawn refuses to start a child handed sockets, as one refusing the
-    handle list does.  Time is made up too: each wait of the launch's is
-    0.1 s.  Each child started goes in the list *started*, if given, as a
+    handle list does.  Time is made up too, server's clock alone (server's
+    ``time``), which each of the launch's pauses moves by its 0.1 s: one
+    that paused on another clock fails at the look after it.  Each child
+    started goes in the list *started*, if given, as a
     dict: its command line (``argv``), Popen's arguments (``kw``), the
     launch's socket's handle (``handle``), whether it listened
     (``listening``), and whether the launch had let go of its own copy by
@@ -426,12 +428,18 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
 
     monkeypatch.setattr(server, "_bind_port", bind)
     monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
-    clock = [0.0]
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
-    monkeypatch.setattr(server, "_detached_child_serving",
-                        lambda port, key: (asking(clock) if asking else serves)
-                        if port == serving else None)
+    clock, looked = [0.0], []
+    monkeypatch.setattr(server, "time", types.SimpleNamespace(**{
+        **vars(time), "monotonic": lambda: clock[0],
+        "sleep": lambda s: clock.__setitem__(0, clock[0] + s)}))
+
+    def look(port, key):
+        assert not looked or clock[0] > looked[-1], \
+            "the launch paused between looks on a clock other than server's"
+        looked.append(clock[0])
+        return (asking(clock) if asking else serves) if port == serving else None
+
+    monkeypatch.setattr(server, "_detached_child_serving", look)
     if logged is not None:
         monkeypatch.setattr(server, "_file_log",
                             lambda level, msg, *args: logged.append(msg % args))

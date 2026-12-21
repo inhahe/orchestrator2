@@ -6,6 +6,111 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## The waits' fix, reviewed again: the last look read one line, and five lesser findings — FIXED (2026-12-20)
+
+Found by the Opus `max` and Fable `xhigh` reviews of `f009327..e45abf5`
+(the `_tries` waits, the old hub freeing its sockets before go, and the
+`--detach` last look, above); each finding checked against the code
+before it was fixed or dismissed.
+
+- **The last look of `ready()` and `serves()` read one line** (both;
+  Fable's first). Each look read one line, and the wait ended after the
+  last look begun past it, so a ready or a failure said in time behind
+  another line -- a later version's -- was left unread: the restart
+  called off as "did not say it was ready within 120 s" (or "did not
+  prove it serves"), the replacement stopped though it had said ready.
+  Now each look reads all said by then: one read, of up to the 64 KiB no
+  hub of ours says unread (`_Control.receive`, which read 4 KiB at a
+  time), and every line in it (`_Control.buffered`; `_heard` returns the
+  lines). A read is a look, so a replacement that keeps talking is still
+  waited on no longer.
+  `test_an_answer_said_in_time_behind_other_lines_is_read_in_the_last_look`
+  (ready and serves; one line before the answer, or 6 KiB of them) fails
+  against the code before: "did not say it was ready within 120 s", and
+  serves' "could not take port" never raised; with 4 KiB reads, the
+  6 KiB cases fail.
+- **A `freed` key that changed nothing** (Fable; Opus on `go()` saying
+  it whatever its caller had done). Told `{"go": true, "freed": true}`
+  the replacement made one try where it otherwise tries for 3 s; but the
+  old hub says go only once it has freed the sockets, and the first try
+  takes them either way. Dropped before it shipped: go is `{"go": true}`
+  and the replacement tries for 3 s whoever said it.
+  `test_a_replacement_tries_to_free_its_sockets_for_3_s` pins the 3 s,
+  and the hand-over test whose replacement reads go pins the message.
+- **Off Windows, `_free_kept_sockets` slept 20 ms between stopping
+  accepting and go** (both), nobody accepting meanwhile, before a call
+  that does nothing there. It returns at once there now.
+  `test_off_windows_the_old_hub_has_nothing_to_free_and_says_go_at_once`
+  fails against the code before ("no running event loop": it awaited a
+  turn of the loop).
+- **`_bind_port` kept the refusal past its handler** (Fable): `refused =
+  exc` held the exception, whose traceback held `_bind_port`'s frame,
+  which held the socket returned after a retry until the cycle collector
+  ran (and a closed one on every refusal). The last try now raises from
+  its handler. `test_a_port_bound_after_a_refusal_is_held_by_nothing_else`
+  fails against the code before: "held after its taker let go".
+- **The `--detach` wait paused on a second time module** (both): its
+  `import time as _time` for the sleep, while `_tries` read server's
+  `time`, so a test that made up server's clock, as `_a_clock` does,
+  would never see the wait end. Gone with the pause below. `_detach`
+  (tests/test_detach_identity.py) now makes up server's clock alone and
+  fails a launch that pauses between looks on any other: against the
+  code before, "the launch paused between looks on a clock other than
+  server's".
+- **The synchronous waits each paused by hand, `if left:
+  time.sleep(x)`** (Opus): `_tries` takes a pause now, slept between
+  tries and never after the last, which `_bind_port`,
+  `_bind_loopback_v6`, `_await_old_hub`, `_free_of_completion_ports` and
+  the `--detach` wait pass. `test_a_wait_is_over_only_after_a_try_begun_once_it_is_over`
+  checks the pauses.
+- **The `--detach` wait's for-else** (Opus): `rc = None if open_at else
+  proc.poll()` after the loop now, `rc` set in one place.
+- **The `_bind_loopback_v6` case of
+  `test_a_replacement_gives_up_on_what_its_old_hub_lets_go_only_after_a_last_try`
+  skipped only without IPv6** (Fable), and failed where Python has IPv6
+  but `::1` cannot be bound. It skips where `_bind_loopback_v6` gives no
+  socket now, as the suite's other IPv6 tests do. Run with every
+  AF_INET6 bind refused (a pytest plugin), the case as it was fails
+  "given up on" and now skips.
+
+Dismissed:
+
+- **`serves()` probes before it looks at the channel or the exit**
+  (Opus): a replacement already gone when the proof wait starts costs a
+  2 s probe nobody answers. Only one that died between saying ready and
+  go, a race no order closes (it may die during any probe), and it costs
+  2 s of a restart already being called off. Looking first would also
+  lose what the last try is for: a failure said during its probe.
+- **A ready from a replacement seen exited is acted on** (Opus). The
+  same race: `serves()` calls the restart off a few seconds later, and
+  refusing such a ready would narrow the window without closing it, as
+  the replacement may exit just after the check.
+- **`_heard` runs `receive(0.0)` in a worker thread** (Opus): up to
+  about 200 thread hops in a 20 s proof wait, microseconds each, against
+  a branch to save them.
+
+Each new test was run against its fix put back, and failed as said
+above. Mutants: the three targets on the code touched, swept whole at
+the batch's last commit, every one caught: restart-handover 147 of 147
+(five new -- a look reads only the first line, a read takes 4 KiB, a
+pause after the last try, no pause between tries, off Windows the old
+hub awaits its loop; two gone with `freed`; eleven anchored again),
+detach-identity 43 of 43 (one new, the wait pausing on the time module;
+two anchored again), busy-port 39 of 39 (one new, `_bind_port` keeping
+the refusal; two anchored again). Every anchor of every target is
+unique but shutstatus-app's second, lost since 0efffc2 (the entry
+below). Under `tools/stress.py`, 10 runs of each of none, gil (0.2 s)
+and cores, in four groups, every run passed: the 44 unit-level tests of
+the hand-over's waits and steps (5.7 s, 743 s and 8.3 s a run,
+medians), the 20 of the launch's and `--detach`'s waits (1.0 s, 141 s,
+1.5 s), the 12 shutdown cases with the 12 real-process hand-overs and
+`--detach` launches (26 s, 315 s, 34 s), and the
+exit-signal-at-every-line test (2.7 s, 431 s, 5.6 s). One cores run of
+the first group never started -- pytest exited 0xC0000142, its log
+empty -- as it was launched after the shell holding the runner's console
+had been stopped at its two-hour limit; run again, it passed. Full
+suite: 4013 passed, 3 skipped.
+
 ## A --detach child that ended during its launch's last look was called slow — FIXED (2026-12-20)
 
 Found while giving the `--detach` launch's wait a last look past its

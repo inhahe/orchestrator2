@@ -7547,7 +7547,9 @@ hub's last look but within the wait was stopped.
 
 *Every wait is over only once a try begun after it has found nothing*
 (`_tries`, which yields the seconds left before each try, and 0.0 for the
-last, one begun once the wait is over): the old hub's for the ready and
+last, one begun once the wait is over, and sleeps a thread's pause
+between tries, on the module's one clock, never after the last; a
+coroutine pauses on its event loop): the old hub's for the ready and
 the proof, the freeing of the sockets on both sides, a replacement's for
 its old hub to exit (POSIX; on Windows the system waits) and for the port
 and `[::1]` of a hub of before, a launch's for a port held (§4, "A busy

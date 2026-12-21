@@ -597,13 +597,16 @@ def test_a_wait_is_over_only_after_a_try_begun_once_it_is_over(monkeypatch):
     """_tries, of which every wait of the launch and the hand-over is made:
     before each try, the seconds left; the last, 0.0, one begun once the
     wait is over, however late the try before it ended; with no wait, one
-    try."""
-    now, seen = _a_clock(monkeypatch), []
-    for left in server._tries(5.0):
+    try.  Its pause comes between tries, on server's clock, and never after
+    the last."""
+    now, seen, slept = _a_clock(monkeypatch), [], []
+    server.time.sleep = slept.append
+    for left in server._tries(5.0, pause=0.5):
         seen.append((now[0], left))
         now[0] += 2.0 if len(seen) == 1 else 10.0      # the second held up past the wait
     assert seen == [(0.0, 5.0), (2.0, 3.0), (12.0, 0.0)], seen
-    assert list(server._tries(0.0)) == [0.0]
+    assert slept == [0.5, 0.5], slept
+    assert list(server._tries(0.0, pause=0.5)) == [0.0] and slept == [0.5, 0.5]
     assert list(server._tries(-1.0)) == [0.0]
 
 

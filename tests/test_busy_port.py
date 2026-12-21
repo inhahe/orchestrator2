@@ -553,6 +553,34 @@ def test_a_port_whose_listen_is_refused_is_a_port_held(monkeypatch):
     assert made and all(s.fileno() == -1 for s in made)
 
 
+def test_a_port_bound_after_a_refusal_is_held_by_nothing_else(monkeypatch):
+    """A bind refused, then one that takes the port: once its taker lets go
+    of the socket it is gone, not held by _bind_port's finished frame -- as
+    a refusal kept past its handler would hold it, through its traceback,
+    until the cycle collector ran."""
+    import errno
+    import gc
+    import weakref
+    refusals = [OSError(errno.EADDRINUSE, "made up: held")]
+
+    class HeldOnce(socket.socket):
+        def bind(self, address):
+            if refusals:
+                raise refusals.pop()
+            super().bind((address[0], 0))           # let go of: one of the system's
+
+    monkeypatch.setattr(server._socket, "socket", HeldOnce)
+    gc.disable()
+    try:
+        sock, _port = server._bind_port("127.0.0.1", 8431, wait_secs=5.0)
+        held = weakref.ref(sock)
+        sock.close()
+        del sock
+        assert held() is None, "held after its taker let go"
+    finally:
+        gc.enable()
+
+
 def test_what_holds_a_port_is_named_by_name_and_pid():
     import psutil
     held, port = server._bind_port("127.0.0.1", 0)

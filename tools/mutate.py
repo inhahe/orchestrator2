@@ -14461,12 +14461,37 @@ DETACH_IDENTITY_MUTATIONS = [
      "    listening = [sock]\n"),
     # The wait as it was: over on the clock read after a look begun in time.
     ("a launch held up past its wait opens no browser at a child serving by then",
-     "        open_at = None\n        for left in _tries(waited):\n",
-     "        open_at = None\n        deadline = _time.monotonic() + waited\n"
-     "        while (left := deadline - _time.monotonic()) > 0:\n"),
+     "        for _ in _tries(waited, pause=0.1):\n"
+     "            if proc.poll() is not None:\n                break\n"
+     "            open_at = _detached_child_serving(actual_port, launch_key)\n"
+     "            if open_at:\n                break\n",
+     "        deadline = time.monotonic() + waited\n"
+     "        while time.monotonic() < deadline:\n"
+     "            if proc.poll() is not None:\n                break\n"
+     "            open_at = _detached_child_serving(actual_port, launch_key)\n"
+     "            if open_at:\n                break\n"
+     "            time.sleep(0.1)\n"),
+    # As before e45abf5: the child asked only before each look.
     ("a child that ended during its launch's last look is taken for one only slow",
-     "        else:\n            rc = proc.poll()\n        if rc is not None:\n",
-     "        else:\n            pass\n        if rc is not None:\n"),
+     "            if proc.poll() is not None:\n                break\n"
+     "            open_at = _detached_child_serving(actual_port, launch_key)\n"
+     "            if open_at:\n                break\n"
+     "        rc = None if open_at else proc.poll()\n",
+     "            rc = proc.poll()\n            if rc is not None:\n                break\n"
+     "            open_at = _detached_child_serving(actual_port, launch_key)\n"
+     "            if open_at:\n                break\n"),
+    # As in e45abf5: the wait's clock server's, its pause the time module's.
+    ("the launch's wait for its child pauses on the time module, not server's",
+     "        for _ in _tries(waited, pause=0.1):\n"
+     "            if proc.poll() is not None:\n                break\n"
+     "            open_at = _detached_child_serving(actual_port, launch_key)\n"
+     "            if open_at:\n                break\n",
+     "        import time as _time\n"
+     "        for left in _tries(waited):\n"
+     "            if proc.poll() is not None:\n                break\n"
+     "            open_at = _detached_child_serving(actual_port, launch_key)\n"
+     "            if open_at:\n                break\n"
+     "            if left:\n                _time.sleep(0.1)\n"),
 ]
 
 # A file kept whole is put in its place, and read back, while Windows refuses
@@ -14921,15 +14946,19 @@ BUSY_PORT_MUTATIONS = [
      "    if False:\n        then = \"Give another port with --port\"\n"),
     ("a refused listen escapes every caller as a plain OSError",
      "            sock.listen(128)\n        except OSError as exc:\n            sock.close()\n"
-     "            refused = exc\n            if left:\n                time.sleep(0.2)\n"
+     "            if not left:\n                raise PortUnavailable(port, exc) from exc\n"
      "            continue\n",
      "        except OSError as exc:\n            sock.close()\n"
-     "            refused = exc\n            if left:\n                time.sleep(0.2)\n"
+     "            if not left:\n                raise PortUnavailable(port, exc) from exc\n"
      "            continue\n        sock.listen(128)\n"),
     ("a busy port is moved off by _bind_port itself (the old fallback)",
-     "    raise PortUnavailable(port, refused) from refused\n",
-     "    sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)\n"
-     "    sock.bind((host, 0))\n    return sock, sock.getsockname()[1]\n"),
+     "                raise PortUnavailable(port, exc) from exc\n",
+     "                sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)\n"
+     "                sock.bind((host, 0))\n                return sock, sock.getsockname()[1]\n"),
+    ("a port bound after a refusal is held by _bind_port's finished frame",
+     "            if not left:\n                raise PortUnavailable(port, exc) from exc\n",
+     "            refused = exc\n"
+     "            if not left:\n                raise PortUnavailable(port, refused) from refused\n"),
     ("a launch with external access on moves off its port",
      "    if cfg.external_access:\n        return (\"external access is on",
      "    if False:\n        return (\"external access is on"),
@@ -15130,9 +15159,15 @@ RESTART_HANDOVER_MUTATIONS = [
      "        yield max(left, 0.0)\n        if left <= 0:\n            return\n",
      "        yield max(left, 0.0)\n        if deadline - time.monotonic() <= 0:\n"
      "            return\n"),
+    ("a wait pauses after its last try too",
+     "        if left <= 0:\n            return\n        if pause:\n            time.sleep(pause)\n",
+     "        if pause:\n            time.sleep(pause)\n        if left <= 0:\n            return\n"),
+    ("a wait does not pause between its tries",
+     "        if pause:\n            time.sleep(pause)\n",
+     "        pass\n"),
     ("on POSIX a replacement held up past its wait gives up on an old hub gone meanwhile",
-     "        for left in _tries(wait_secs):\n            if os.getppid() != pid:\n"
-     "                return\n            if left:\n                time.sleep(0.05)\n",
+     "        for _ in _tries(wait_secs, pause=0.05):\n            if os.getppid() != pid:\n"
+     "                return\n",
      "        deadline = time.monotonic() + wait_secs\n        while os.getppid() == pid:\n"
      "            if time.monotonic() > deadline:\n                break\n"
      "            time.sleep(0.05)\n        else:\n            return\n"),
@@ -15140,14 +15175,15 @@ RESTART_HANDOVER_MUTATIONS = [
      "                _let_go_of_completion_port(sock)\n            return\n",
      "                pass\n            return\n"),
     ("a socket freed while its taker was held up past the wait is given up on",
-     "    for left in _tries(wait_secs):\n        try:\n"
+     "    for left in _tries(wait_secs, pause=0.02):\n        try:\n"
      "            for sock in socks:          # one freed already is freed again\n"
      "                _let_go_of_completion_port(sock)\n            return\n"
-     "        except OSError:\n            if not left:\n",
+     "        except OSError:\n            if not left:\n                raise\n",
      "    deadline = time.monotonic() + wait_secs\n    while True:\n        try:\n"
      "            for sock in socks:          # one freed already is freed again\n"
      "                _let_go_of_completion_port(sock)\n            return\n"
-     "        except OSError:\n            if time.monotonic() >= deadline:\n"),
+     "        except OSError:\n            if time.monotonic() >= deadline:\n"
+     "                raise\n            time.sleep(0.02)\n"),
     # The old hub frees what it kept of its completion port before go.
     ("the old hub says go before it has freed the sockets of its completion port",
      "        await _free_kept_sockets(stopped.kept)\n",
@@ -15194,9 +15230,9 @@ RESTART_HANDOVER_MUTATIONS = [
      "            except ():\n"),
     ("on POSIX the old hub is waited for by its start time and pid",
      "    if sys.platform != \"win32\":\n"
-     "        for left in _tries(wait_secs):\n",
+     "        for _ in _tries(wait_secs, pause=0.05):\n",
      "    if False:\n"
-     "        for left in _tries(wait_secs):\n"),
+     "        for _ in _tries(wait_secs, pause=0.05):\n"),
     ("what could not be taken over is kept, and the port's own bind fails",
      "        for sock in socks:\n"
      "            with contextlib.suppress(OSError):\n"

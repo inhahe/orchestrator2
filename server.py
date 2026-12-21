@@ -10898,7 +10898,7 @@ class PortUnavailable(OSError):
         self.reason = reason
 
 
-def _tries(wait_secs: float) -> Iterator[float]:
+def _tries(wait_secs: float, pause: float = 0.0) -> Iterator[float]:
     """The tries of a wait of up to *wait_secs* seconds for something to
     come -- a port let go, a process gone, an answer -- for a loop to make,
     one for each value: the seconds left as the try begins, then 0.0 for
@@ -10906,15 +10906,17 @@ def _tries(wait_secs: float) -> Iterator[float]:
     the wait is over: whoever waits may be held up past it, its thread or
     its loop late on a busy machine, having last tried in time, and what it
     waits for may have come meanwhile, which a wait read off the clock
-    after a try would never see.  With no wait, one try.  The loop pauses
-    between tries itself, in its thread or on the event loop, and has no
-    need to after the last (``if left:``)."""
+    after a try would never see.  With no wait, one try.  *pause*: the
+    seconds slept between tries, in the thread that loops, and never after
+    the last; a coroutine pauses on its event loop itself (``if left:``)."""
     deadline = time.monotonic() + max(0.0, wait_secs)
     while True:
         left = deadline - time.monotonic()
         yield max(left, 0.0)
         if left <= 0:
             return
+        if pause:
+            time.sleep(pause)
 
 
 def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.socket, int]:
@@ -10947,7 +10949,7 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
     listening one keeps it out.  What arrives before the hub serves waits in
     the backlog.
     """
-    for left in _tries(wait_secs):
+    for left in _tries(wait_secs, pause=0.2):
         sock = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
         if sys.platform == "win32":
             sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_EXCLUSIVEADDRUSE, 1)  # type: ignore[attr-defined]
@@ -10960,14 +10962,12 @@ def _bind_port(host: str, port: int, wait_secs: float = 0.0) -> tuple[_socket.so
             sock.listen(128)
         except OSError as exc:
             sock.close()
-            refused = exc
-            if left:
-                time.sleep(0.2)
+            if not left:
+                raise PortUnavailable(port, exc) from exc
             continue
         actual = sock.getsockname()[1]
         sock.set_inheritable(True)
         return sock, actual
-    raise PortUnavailable(port, refused) from refused
 
 
 def _port_holder(port: int) -> str | None:
@@ -11316,7 +11316,7 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
     import errno
     if not _socket.has_ipv6:
         return None
-    for left in _tries(wait_secs):
+    for _ in _tries(wait_secs, pause=0.2):
         try:
             sock = _socket.socket(_socket.AF_INET6, _socket.SOCK_STREAM)
         except OSError:
@@ -11337,8 +11337,6 @@ def _bind_loopback_v6(port: int, wait_secs: float = 0.0) -> _socket.socket | Non
             if not held:
                 log.debug("no [::1]:%d for this hub: %s", port, exc)
                 return None
-        if left:
-            time.sleep(0.2)
     log.warning("SECURITY: another program listens on [::1]:%d, where a "
                 "browser opening localhost:%d may reach it instead of this "
                 "hub, and send it this hub's cookies. Open "
@@ -11550,7 +11548,7 @@ def _free_of_completion_ports(socks: list | tuple, wait_secs: float = 0.0) -> No
     accepting on it until that hub's loop has turned (_free_kept_sockets)
     -- the last try one begun after them (_tries).  Raises what the last
     try raised."""
-    for left in _tries(wait_secs):
+    for left in _tries(wait_secs, pause=0.02):
         try:
             for sock in socks:          # one freed already is freed again
                 _let_go_of_completion_port(sock)
@@ -11558,7 +11556,6 @@ def _free_of_completion_ports(socks: list | tuple, wait_secs: float = 0.0) -> No
         except OSError:
             if not left:
                 raise
-            time.sleep(0.02)
 
 
 async def _free_kept_sockets(kept: list) -> None:
@@ -11600,11 +11597,9 @@ def _await_old_hub(pid: int, started: float, wait_secs: float) -> None:
     own, the same read from any, and tells it from another given its pid
     since; the system waits for it, to the end of *wait_secs*."""
     if sys.platform != "win32":
-        for left in _tries(wait_secs):
+        for _ in _tries(wait_secs, pause=0.05):
             if os.getppid() != pid:
                 return
-            if left:
-                time.sleep(0.05)
         raise TimeoutError(f"the old hub, pid {pid}, has not exited in {wait_secs:.0f} s")
     import psutil
     try:
@@ -13315,20 +13310,15 @@ def main() -> None:
         # launch may be held up past it, its child serving by then.  A child
         # that ended during that look ended before serving: it is asked once
         # more after it, so as not to be called slow.
-        import time as _time
         waited = _DETACH_START_WAIT
         open_at = None
-        for left in _tries(waited):
-            rc = proc.poll()
-            if rc is not None:
+        for _ in _tries(waited, pause=0.1):
+            if proc.poll() is not None:
                 break
             open_at = _detached_child_serving(actual_port, launch_key)
             if open_at:
                 break
-            if left:
-                _time.sleep(0.1)
-        else:
-            rc = proc.poll()
+        rc = None if open_at else proc.poll()
         if rc is not None:
             try:
                 err = Path(err_path).read_text(errors="replace").strip()
