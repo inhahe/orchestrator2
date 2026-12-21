@@ -89,7 +89,17 @@ def _basic(password: str) -> list:
 
 
 @pytest.fixture
-def mw():
+def clock(monkeypatch):
+    """The hub's clock, made up and still unless the test moves it
+    (a_hub_clock): [seconds], from a machine up for days."""
+    return a_hub_clock(monkeypatch, at=1e6)
+
+
+@pytest.fixture
+def mw(clock):
+    """The middleware, on the hub's made-up clock: a lockout, or the
+    refusal log's minute, lasts as long as the test says, however long the
+    test's thread is held up between the steps it times."""
     return _ExternalAuthMiddleware(_inner_app, password="secret")
 
 
@@ -170,13 +180,6 @@ def test_success_clears_failures(mw):
     for _ in range(mw._FREE_ATTEMPTS):
         status, _, _ = _drive(mw, headers=_basic("nope"))
         assert status == 401
-
-
-@pytest.fixture
-def clock(monkeypatch):
-    """The hub's clock, moved by hand (a_hub_clock): [seconds], from a
-    machine up for days."""
-    return a_hub_clock(monkeypatch, at=1e6)
 
 
 def _guess(mw, clock):

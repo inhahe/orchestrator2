@@ -6,6 +6,35 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## Five external-auth tests failed with the test's thread starved — FIXED (2026-12-20)
+
+Found while stressing `tests/test_external_auth.py` for the review fixes
+below. Under `tools/stress.py --mode gil`, five of its tests failed in
+each of three runs, and passed in every run under none and cores:
+`test_lockout_after_free_attempts` and `test_lockout_is_global_across_ips`
+were let in (200, not 429), `test_socket_during_a_lockout_is_told_so` was
+told to sign in rather than that it was locked out,
+`test_lockout_window_grows` found no lockout left (`0 < 0.0`), and
+`test_lines_are_capped_across_addresses` found 13 lines where the cap is
+10. Each timed the middleware on the real clock. The first lockout lasts
+2 s (`_BASE_LOCKOUT`), and the refusal log's cap counts a minute; starved,
+each `_drive` (an event loop made and closed) took seconds, so a lockout
+was over before the test looked for it, and the minute moved on during
+the scan. The hub was not at fault: a lockout is meant to end, and the
+cap to count lines per minute.
+
+The fixture `mw` now runs every test of it on the hub's made-up clock
+(`clock`, `hubkit.a_hub_clock`), still unless the test moves it, as the
+file's tests of the count wearing off already did. The middleware waits on
+nothing, so a still clock cannot hold a test up.
+
+Under `tools/stress.py`, 10 runs of each mode: the five, and
+`test_success_clears_failures` (whose lockout must still be the whole
+cap as the test reads it), each passed 10 of 10 under none, gil (0.2 s)
+and cores, taking 36 to 85 s each starved. The whole file, with
+`test_restart_hint.py`, passed 3 of 3 under each mode. Mutants: extauth's
+40 and hostnames-app's 1, all caught. Full suite: 4016 passed, 3 skipped.
+
 ## Test 4's fix, reviewed: a still clock every test shared, started at 0, in three copies — FIXED (2026-12-20)
 
 Found by an Opus `xhigh` review of `b2265aa..13c31d0`, test 4's fix
@@ -64,8 +93,9 @@ ask for the clock (nine cases), the eight of `test_external_auth.py` and
 the seven of `test_restart_handover.py` (fourteen cases) on `a_hub_clock`
 each passed 10 of 10 under none, gil (0.2 s) and cores; test 4 took
 0.01 s, 15.1 s and 0.02 s (medians). Whole files, 3 of 3 under each mode:
-this one (22 tests), and `test_restart_handover.py` (110 tests, 30
-minutes a run starved). Mutants: restart-hint's 27 (one new), restart-hint-channel's
+this one and `test_external_auth.py` together (73 tests, once the entry
+above was fixed), and `test_restart_handover.py` (110 tests, 30 minutes a
+run starved). Mutants: restart-hint's 27 (one new), restart-hint-channel's
 2, restart-notice's 21, extauth's 40, hostnames-app's 1, and
 restart-handover's 147 with its config and bridge targets' 1 each: 240 of
 240 caught. Full suite: 4016 passed, 3 skipped.
