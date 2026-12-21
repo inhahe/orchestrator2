@@ -2,9 +2,10 @@
 
 ``conftest.hub`` is the fixture.  Tests import ``FakeWS`` from here to be a
 tab, ``a_hub_clock`` to make up the hub's clock, and ``a_hub_time`` to make
-up any other of its time module's functions.  ``server`` is imported only
-when a hub is made: it is slow to import, and most of the suite never needs
-it.
+up any other of its time module's functions, server's or another module's
+of the hub (``file_replace``'s).  ``server`` is imported only when a hub is
+made or its time made up: it is slow to import, and most of the suite never
+needs it.
 """
 
 from __future__ import annotations
@@ -89,19 +90,21 @@ def one_session_hub(bridge=None):
         server._ws_runtime.update(saved[5])
 
 
-def a_hub_time(monkeypatch, **made_up):
-    """server's time module, made up in part for the test: ``server.time``
-    is replaced by the one it has -- the time module, or one an earlier call
+def a_hub_time(monkeypatch, *, of=None, **made_up):
+    """The time module of server, or of the hub's module *of*
+    (``file_replace``), made up in part for the test: its ``time`` is
+    replaced by the one it has -- the time module, or one an earlier call
     made up -- but for *made_up*'s functions, by name (``time=lambda: 0.0``),
-    which server alone then reads.  asyncio's loop, pytest and every other
-    module go on reading the time module's own, so their clocks go on and
-    their sleeps end.  Never patch the time module itself (``server.time``
-    is that, unless one of these replaced it): that makes up every
-    module's time, the loop's and pytest's with it."""
-    import server
+    which that module alone then reads.  asyncio's loop, pytest and every
+    other module go on reading the time module's own, so their clocks go on
+    and their sleeps end.  Never patch the time module itself
+    (``server.time`` is that, unless one of these replaced it): that makes
+    up every module's time, the loop's and pytest's with it."""
+    if of is None:
+        import server as of
 
-    monkeypatch.setattr(server, "time",
-                        types.SimpleNamespace(**{**vars(server.time), **made_up}))
+    monkeypatch.setattr(of, "time",
+                        types.SimpleNamespace(**{**vars(of.time), **made_up}))
 
 
 def a_hub_clock(monkeypatch, at, *, sleep_moves=False):

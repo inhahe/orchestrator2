@@ -8894,15 +8894,16 @@ works without it, because it once silently did not.
 for the test, by the time module but for a `monotonic` that reads a list
 the test moves (with `sleep_moves=True` server's `sleep` moves it too, at
 once, rather than sleeping), and `a_hub_time(monkeypatch, time=...)` any
-other of its functions. Only server reads them: asyncio's loop and pytest
-keep the real clock. Patching the time module itself (`time.monotonic`, or
-`server.time.monotonic`, the same object unless one of these replaced it)
-makes up every module's clock: stood still, an `asyncio.sleep` or a
-`call_later` on a loop never ends. The tests of `file_replace`'s retries
-(`tests/refusals.py` and the files that use it) still replace the time
-module's `sleep` through `file_replace.time`, to count the waits: they read
-no clock of server's, stand no clock still, and no module of the project's
-but `file_replace` and `server` sleeps with it.
+other of its functions -- server's, or with `of=` another module's of the
+hub: the tests of `file_replace`'s retries count its waits with
+`a_hub_time(monkeypatch, of=file_replace, sleep=...)` (`tests/refusals.py`).
+Only the module made up reads them: asyncio's loop, pytest and every other
+module and thread keep the real clock and the real `sleep`. Patching the
+time module itself (`time.monotonic`, or `server.time.monotonic`, the same
+object unless one of these replaced it) makes up every module's clock:
+stood still, an `asyncio.sleep` or a `call_later` on a loop never ends; and
+a `sleep` made up to count one module's waits counts every thread's,
+ending each at once.
 
 **No test shows a window.** `tests/conftest.py`'s `_no_window_shown` sets
 `ORCH2_NO_DIALOG` for every test, and so for every process a test starts,

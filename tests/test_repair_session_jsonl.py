@@ -16,6 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from tools import repair_session_jsonl as R  # noqa: E402
+from hubkit import a_hub_time  # noqa: E402
 from refusals import WINDOWS_ONLY, held_open_error, refuse_replace  # noqa: E402
 
 TITLE = (b'{"type":"custom-title","customTitle":"OS",'
@@ -506,7 +507,7 @@ def test_a_rewrite_is_not_put_in_place_while_a_cli_holds_the_transcript(tmp_path
     from refusals import held
     p = build(tmp_path, [rec("a"), b"\x00" * 500 + TITLE, rec("b", "a")])
     before = p.read_bytes()
-    monkeypatch.setattr(file_replace.time, "sleep", lambda _s: None)
+    a_hub_time(monkeypatch, of=file_replace, sleep=lambda _s: None)
     monkeypatch.setattr(sys, "argv", ["repair", str(p), "--apply",
                                       "--backup-dir", str(tmp_path / "b")])
     with held(p, 0x1 | 0x2 | 0x4):                 # sharing reading, writing, deletion

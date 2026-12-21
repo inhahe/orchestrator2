@@ -36,6 +36,7 @@ import file_replace                                  # noqa: E402
 import server                                        # noqa: E402
 import session                                       # noqa: E402
 from config import parse_args                        # noqa: E402
+from hubkit import a_hub_time                        # noqa: E402
 from server import _ExternalAuthMiddleware           # noqa: E402
 from tests.test_external_auth import _inner_app      # noqa: E402
 from refusals import (WINDOWS_ONLY, held_for_a_moment,  # noqa: E402
@@ -285,7 +286,7 @@ def test_a_key_missing_while_another_hub_renames_a_new_one_over_it_is_read(acct,
         if tmp.exists():
             os.replace(tmp, path)
 
-    monkeypatch.setattr(file_replace.time, "sleep", rename_done)
+    a_hub_time(monkeypatch, of=file_replace, sleep=rename_done)
     assert server._signin_key() == theirs
     assert [p.name for p in path.parent.iterdir()] == ["sign-in-key"]
 

@@ -37,6 +37,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import file_replace                                        # noqa: E402
 import wakeup_store                                        # noqa: E402
+from hubkit import a_hub_time                              # noqa: E402
 from refusals import WINDOWS_ONLY, held, held_for_a_moment  # noqa: E402
 from wakeup_store import (                                 # noqa: E402
     ARM,
@@ -555,7 +556,7 @@ def test_a_wakeup_cleared_while_another_process_holds_its_record_is_not_run_agai
     was refused and swallowed, and the next start ran the turn again."""
     save_wakeup(CWD, SID, due_at=time.time() + 300, prompt="Resume work now",
                 armed_at=time.time())
-    monkeypatch.setattr(file_replace.time, "sleep", lambda secs: None)
+    a_hub_time(monkeypatch, of=file_replace, sleep=lambda secs: None)
     with held(wakeup_file_for(CWD, SID)):
         clear_wakeup(CWD, SID)
     # The next start: a process that knows only what the disk says.

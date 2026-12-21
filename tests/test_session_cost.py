@@ -35,6 +35,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import file_replace                                      # noqa: E402
 import sdk_bridge                                        # noqa: E402
 from config import parse_args                            # noqa: E402
+from hubkit import a_hub_time                            # noqa: E402
 from session import (_sanitize_cwd, load_session_cost,   # noqa: E402
                      save_session_cost, saved_cost)
 from state import (State, apply_api_key_source, carry_cost,  # noqa: E402
@@ -471,7 +472,7 @@ def test_a_folder_where_a_cost_record_should_be_is_not_waited_for(tmp_path, monk
     import session
     session._session_record_file("costs", SID, str(tmp_path)).mkdir(parents=True)
     slept = []
-    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    a_hub_time(monkeypatch, of=file_replace, sleep=slept.append)
     assert load_session_cost(SID, str(tmp_path)) is None and slept == []
 
 

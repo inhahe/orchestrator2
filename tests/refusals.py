@@ -11,6 +11,7 @@ import sys
 import pytest
 
 import file_replace
+from hubkit import a_hub_time
 
 #: For a test of a refusal only Windows makes (file_replace.held_open).
 WINDOWS_ONLY = pytest.mark.skipif(sys.platform != "win32", reason="Windows refuses to "
@@ -39,7 +40,7 @@ def refuse_replace(monkeypatch, refusals: int, error=held_open_error, *, each=Fa
         real(src, dst)
 
     monkeypatch.setattr(file_replace, which, rename)
-    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    a_hub_time(monkeypatch, of=file_replace, sleep=slept.append)
     return refused, slept
 
 
@@ -63,7 +64,7 @@ def refuse_open(monkeypatch, refusals: int, error=refused_open, *, suffix: str =
         return real(file, *args, **kwargs)
 
     monkeypatch.setattr(file_replace, "open_shared", flaky_open)
-    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    a_hub_time(monkeypatch, of=file_replace, sleep=slept.append)
     return refused, slept
 
 
@@ -110,7 +111,7 @@ def held_for_a_moment(monkeypatch, path, share: int = 0, *, waits: int = 1):
         if handles and len(slept) >= waits:
             _winapi.CloseHandle(handles.pop())
 
-    monkeypatch.setattr(file_replace.time, "sleep", let_go)
+    a_hub_time(monkeypatch, of=file_replace, sleep=let_go)
     try:
         yield slept
     finally:

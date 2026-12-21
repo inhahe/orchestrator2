@@ -23,7 +23,6 @@ import os
 import sys
 import threading
 import time
-import types
 from pathlib import Path
 
 import pytest
@@ -32,6 +31,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import copy_session                                  # noqa: E402
 import file_replace                                  # noqa: E402
+from hubkit import a_hub_time                        # noqa: E402
 import record_store                                  # noqa: E402
 import session                                       # noqa: E402
 from refusals import (AS_OPEN_SHARES, WINDOWS_ONLY, held, held_for_a_moment,  # noqa: E402
@@ -96,7 +96,7 @@ def test_a_refusal_for_good_is_raised_at_once(tmp_path, monkeypatch, what):
     else:
         os.chmod(kept, stat.S_IREAD)
     slept = []
-    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    a_hub_time(monkeypatch, of=file_replace, sleep=slept.append)
     try:
         with pytest.raises(PermissionError) as raised:
             file_replace.replace_retrying(new, kept)
@@ -200,7 +200,7 @@ def test_a_folder_is_not_waited_for_to_be_read(tmp_path, monkeypatch):
     """For real: Windows refuses to open a folder with the
     ERROR_ACCESS_DENIED it says of a file held open, but for good."""
     slept = []
-    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    a_hub_time(monkeypatch, of=file_replace, sleep=slept.append)
     with pytest.raises(PermissionError):
         _read(tmp_path)
     assert slept == []
@@ -544,7 +544,7 @@ def test_a_folder_where_a_record_should_be_is_not_waited_for(tmp_path, monkeypat
     path.unlink()
     path.mkdir()
     slept = []
-    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    a_hub_time(monkeypatch, of=file_replace, sleep=slept.append)
     assert store.load(cwd, SID) is None and store.records() == [] and slept == []
 
 
@@ -555,7 +555,7 @@ def test_a_folder_where_a_record_should_be_is_not_waited_for(tmp_path, monkeypat
 def _no_waits(monkeypatch):
     """file_replace's waits, recorded and made instant."""
     slept: list[float] = []
-    monkeypatch.setattr(file_replace.time, "sleep", slept.append)
+    a_hub_time(monkeypatch, of=file_replace, sleep=slept.append)
     return slept
 
 
@@ -778,23 +778,21 @@ def _the_rename_ends_at_the_first_wait(monkeypatch, tmp, kept):
             # As the writer renames: waiting out, on real waits, a scanner
             # still reading the file it has just written.
             with monkeypatch.context() as m:
-                m.setattr(file_replace.time, "sleep", sleep)
+                a_hub_time(m, of=file_replace, sleep=sleep)
                 file_replace.replace_retrying(tmp, kept)
 
-    monkeypatch.setattr(file_replace.time, "sleep", rename_done)
+    a_hub_time(monkeypatch, of=file_replace, sleep=rename_done)
     return slept
 
 
 def _a_clock(monkeypatch, at):
     """file_replace's clock, made up: [its seconds, from *at*], which the test
-    moves; and its waits, recorded and made instant.  ``file_replace.time``
-    is replaced, for the test, by the time module but for those two -- so
+    moves; and its waits, recorded and made instant (a_hub_time) -- so
     every look at a temporary file's age, and every stamp of one, reads the
     made-up clock however long the test's thread is held up.  (the clock,
     the waits)."""
     now, slept = [at], []
-    monkeypatch.setattr(file_replace, "time", types.SimpleNamespace(
-        **{**vars(time), "time": lambda: now[0], "sleep": slept.append}))
+    a_hub_time(monkeypatch, of=file_replace, time=lambda: now[0], sleep=slept.append)
     return now, slept
 
 
@@ -887,7 +885,7 @@ def test_a_rename_made_long_after_its_write_is_a_rename_under_way(tmp_path, monk
             now[0] += file_replace._FRESH_TMP_S / 2
             let_go(secs)
 
-        monkeypatch.setattr(file_replace.time, "sleep", late)
+        a_hub_time(monkeypatch, of=file_replace, sleep=late)
         file_replace.replace_retrying(tmp, kept)
     assert seen == [file_replace.BeingReplaced] and len(slept) == 3
     assert json.loads(_read(kept)) == {"new": 1}
@@ -1170,8 +1168,8 @@ def test_a_clear_asked_on_the_event_loop_waits_nothing_there(tmp_path, monkeypat
     which serves every tab."""
     store, cwd, path = _store(tmp_path)
     waited_on: list[str] = []
-    monkeypatch.setattr(file_replace.time, "sleep",
-                        lambda secs: waited_on.append(threading.current_thread().name))
+    a_hub_time(monkeypatch, of=file_replace,
+               sleep=lambda secs: waited_on.append(threading.current_thread().name))
 
     async def on_the_loop():
         store.clear(cwd, SID)
