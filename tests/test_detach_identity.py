@@ -63,7 +63,8 @@ def child(monkeypatch):
 
 def _splash(more=()):
     """Serve the startup splash on a fresh loopback port (and *more*):
-    (port, stop)."""
+    (port, stop) -- stop failing when the splash goes on accepting past it,
+    as the hand-over's join gives it seconds (_serve_with_uvicorn)."""
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     sock.bind(("127.0.0.1", 0))
     stop, ready = threading.Event(), threading.Event()
@@ -78,6 +79,7 @@ def _splash(more=()):
         sock.close()
         for s in more:
             s.close()
+        assert not thread.is_alive(), "the splash went on accepting past its stop"
 
     return sock.getsockname()[1], stopped
 

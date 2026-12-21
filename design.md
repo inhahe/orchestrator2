@@ -191,26 +191,35 @@ and every `/api/*` path with a 503 `{"ready": false}`, which a launch takes
 for a hub still starting and asks again after, carrying a `--detach`
 launch's proof to its challenge (`_splash_proof`, §10a). Each connection it
 accepts is served on a thread of its own (`_answer_as_splash`), up to
-`_SPLASH_CONNECTIONS` (32) at once, the rest waiting in the backlog until a
-slot is given back; a look that finds no connection gives back the slot it
-took for it. A connection's request head is read for up to `_SPLASH_WAIT`
+`_SPLASH_CONNECTIONS` (32) live at once, the rest waiting in the backlog
+until one of them ends; where no thread can be started (none left, or the
+interpreter exiting) the connection is served on the accepting thread
+rather than dropped. A connection's request head is read for up to `_SPLASH_WAIT`
 (30 s), a wait over only once a read begun after it has found nothing
 (`_splash_reads`, `_tries`: §9, "Every wait"), and up to `_SPLASH_HEAD_MAX`
 (64 KiB, more than any client sends; a longer one is answered from what was
-read), and only then answered. One that sends no whole head in that time --
-a browser's speculative preconnect, a launch's bare look whether anything
-listens (`_probe_hub`) -- is closed unanswered, and holds up no other
-meanwhile. Once it has answered, the splash shuts its side and reads on
-until the client closes, again for up to `_SPLASH_WAIT`: closed with
-something unread -- a body, a stale tab's POST -- the connection would be
-reset, and a reset throws away the answer the client has not read yet.
-At the hand-over `_serve_with_uvicorn` sets the splash's stop event and
-joins its accepting thread, which ends within a poll (0.25 s), as no
-connection is served on it, and uvicorn serves the same listening sockets;
-what arrives in between waits in the backlog. A connection the splash had
-accepted is still its own to answer, on its own thread: its page goes on to
-the real app once that answers `/api/ready`, a launch asks again after its
-503, and its proof is the same process's. Until 2026-12-21 the splash served
+read), and only then answered, the answer sent under a wait of its own. One
+that sends no whole head in that time -- a browser's speculative
+preconnect, a launch's bare look whether anything listens (`_probe_hub`),
+and a head no client of the hub's sends (bare-LF line ends, HTTP/0.9, a TLS
+hello, which the hub's own parser refuses or waits on for ever) -- is closed
+unanswered, and holds up no other meanwhile. Once it has answered, the
+splash shuts its side and reads on until the client closes, again for up
+to `_SPLASH_WAIT`: closed with something unread -- a body, a stale tab's
+POST -- the connection would be reset, and a reset throws away the answer
+the client has not read yet. At the hand-over `_serve_with_uvicorn` sets
+the splash's stop event and joins its accepting thread, which ends within a
+poll (0.25 s), its connections' threads all busy or not, and uvicorn serves
+the same listening sockets; what arrives in between waits in the backlog.
+A connection the splash had accepted is still its own to answer, on its own
+thread, but a request read on it from then on is answered with a 307 to its
+own path (one leading slash: `//host/...` would name another host), which
+the client asks again on a connection of its own, and uvicorn answers. A
+browser opens a spare connection ahead of need and keeps it idle; answered
+by the splash, the real app's script or API call sent on it would get the
+splash's page or its 503, and closed under it, a request on its way would
+be reset. A `--detach` launch whose ask lands there asks again, and has its
+proof from uvicorn (§10a). Until 2026-12-21 the splash served
 one connection at a time, on its accepting thread, read each for a second
 and then answered it as if asked for `/`, read or not, and closed it: a
 client held up a second between connecting and sending -- a browser, or a

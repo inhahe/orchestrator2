@@ -11178,10 +11178,10 @@ _SPLASH_HTML = ("""<!doctype html>
 
 
 #: Seconds the startup splash gives a connection to send its request's head,
-#: and again, once it has answered, to close (_answer_as_splash): a client
-#: on a machine busy with other work can be held up seconds between
-#: connecting and sending, and one that never sends (a browser's
-#: speculative preconnect) is let go after them.
+#: again to take the answer, and again, once it has, to close
+#: (_answer_as_splash): a client on a machine busy with other work can be
+#: held up seconds between connecting and sending, and one that never sends
+#: (a browser's speculative preconnect) is let go after them.
 _SPLASH_WAIT = 30.0
 #: Connections the splash serves at once, each on a thread of its own; the
 #: rest wait in the backlog (_serve_splash_until).
@@ -11210,46 +11210,50 @@ def _serve_splash_until(sock: _socket.socket, stop_event: "_threading.Event",
     Each connection it accepts is served on a thread of its own
     (_answer_as_splash), up to _SPLASH_CONNECTIONS at once, the rest left in
     the backlog: one slow to send its request, or that sends none, holds up
-    no other, nor the hand-over.  Once *stop_event* is set it accepts no
-    more, but the connections it accepted are still its own to answer, each
-    within its own wait, though uvicorn serves the sockets by then: the page
-    goes on to the real app, a launch asks again after the 503, and the
-    proof is this process's all the same.
+    no other, nor the hand-over.  Where no thread can be had (none left, or
+    the interpreter exiting) a connection is served on this one, rather than
+    dropped.  Once *stop_event* is set it stops accepting within a poll
+    (0.25 s), its threads all busy or not; a connection it accepted is still
+    its own to answer, within its own wait, and what it asks then is sent
+    back to ask again, which uvicorn answers (_answer_as_splash).
     """
     import select
     listening = [sock, *more]
     for s in listening:
         s.listen(128)
     ready_event.set()  # socket is now listening; safe to open the browser
-    slots = _threading.BoundedSemaphore(_SPLASH_CONNECTIONS)
 
     def serve(conn: _socket.socket, peer: Any) -> None:
         try:
-            _answer_as_splash(conn, peer)
+            _answer_as_splash(conn, peer, stop_event)
         finally:
             with contextlib.suppress(OSError):
                 conn.close()
-            slots.release()
 
+    serving: list[_threading.Thread] = []
     while not stop_event.is_set():
-        if not slots.acquire(timeout=0.25):
-            continue    # every slot taken: the next connection waits in the backlog
-        accepted = None
+        serving = [t for t in serving if t.is_alive()]
+        if len(serving) >= _SPLASH_CONNECTIONS:
+            serving[0].join(0.25)   # the next connection waits in the backlog
+            continue
         try:
             readable = select.select(listening, [], [], 0.25)[0]
         except OSError:
             readable = []
         for s in readable:
             try:
-                accepted = s.accept()
-                break
+                conn, peer = s.accept()
             except OSError:
                 continue  # gone between select and accept, or transient
-        if accepted is None:
-            slots.release()
-            continue
-        _threading.Thread(target=serve, args=accepted, name="splash-connection",
-                          daemon=True).start()
+            thread = _threading.Thread(target=serve, args=(conn, peer),
+                                       name="splash-connection", daemon=True)
+            try:
+                thread.start()
+            except RuntimeError:    # no thread to be had
+                serve(conn, peer)
+            else:
+                serving.append(thread)
+            break
 
 
 def _splash_reads(conn: _socket.socket) -> Iterator[bytes]:
@@ -11271,14 +11275,23 @@ def _splash_reads(conn: _socket.socket) -> Iterator[bytes]:
         yield chunk
 
 
-def _answer_as_splash(conn: _socket.socket, peer: Any) -> None:
+def _answer_as_splash(conn: _socket.socket, peer: Any,
+                      stopped: "_threading.Event") -> None:
     """Answer one connection the splash (_serve_splash_until) accepted, from
     *peer*, once it has sent its request's head: the splash page, or for
     ``/api/*`` a 503 JSON.  Then read on until the client closes, what it
     sends after the head (a body) thrown away: closed with that unread, the
     connection would be reset, and a reset throws away the answer the client
     has not read yet.  Each wait _SPLASH_WAIT seconds (_splash_reads): a
-    connection that sends no whole head within it is closed unanswered."""
+    connection that sends no whole head within it is closed unanswered.
+
+    *stopped*: the splash's stop event, set as it hands its sockets to
+    uvicorn.  A request read after that is answered with a 307 to its own
+    path, which the client asks again on a connection of its own, and
+    uvicorn answers: a browser's spare connection, opened ahead and idle
+    until then, would otherwise carry the real app's script or API call to
+    the splash, and be given its page or its 503.  Closed instead, it would
+    reset a request on its way."""
     data = b""
     for chunk in _splash_reads(conn):
         data += chunk
@@ -11289,7 +11302,12 @@ def _answer_as_splash(conn: _socket.socket, peer: Any) -> None:
     head = data.split(b"\r\n\r\n", 1)[0].split(b"\r\n")
     parts = head[0].decode("latin-1", "replace").split(" ")
     path = parts[1] if len(parts) >= 2 else "/"
-    if path.startswith("/api/"):
+    if stopped.is_set():
+        # One leading slash: "//host/..." would be a URL of that host.
+        resp = (b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /"
+                + path.lstrip("/").encode("latin-1") +
+                b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+    elif path.startswith("/api/"):
         # The real HTTP API isn't up yet.  Answer every /api/* path
         # (not just /api/ready) with a clean 503 JSON so a *concurrent*
         # launcher probing /api/whoami or POSTing /api/session/launch
@@ -11310,6 +11328,7 @@ def _answer_as_splash(conn: _socket.socket, peer: Any) -> None:
                 b"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n" +
                 body)
     with contextlib.suppress(OSError):
+        conn.settimeout(_SPLASH_WAIT)   # not the last read's, which may be none
         conn.sendall(resp)
         conn.shutdown(_socket.SHUT_WR)
         for _ in _splash_reads(conn):
@@ -13549,7 +13568,8 @@ def _serve_with_uvicorn(serving: list[_socket.socket], port: int,
     # Any connection that arrived during this handoff is queued in the kernel
     # backlog and gets served by uvicorn, so nothing is refused; one the
     # splash accepted before is still the splash's to answer, on its own
-    # thread (_serve_splash_until), so the join waits for none of them.
+    # thread (_serve_splash_until), so the join waits for none of them, and
+    # what it asks now is sent back to ask uvicorn (_answer_as_splash).
     if splash is not None:
         stop, thread = splash
         stop.set()

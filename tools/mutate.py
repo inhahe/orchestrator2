@@ -14744,9 +14744,8 @@ DETACH_IDENTITY_MUTATIONS = [
 # tests/test_splash.py.
 SPLASH_MUTATIONS = [
     ("connections are served one at a time, on the splash's own thread (the bug's way)",
-     '        _threading.Thread(target=serve, args=accepted, name="splash-connection",\n'
-     "                          daemon=True).start()\n",
-     "        serve(*accepted)\n"),
+     "            try:\n                thread.start()\n",
+     "            try:\n                serve(conn, peer)\n"),
     ("a request is given the second it once was (the bug)",
      "_SPLASH_WAIT = 30.0\n",
      "_SPLASH_WAIT = 1.0\n"),
@@ -14763,7 +14762,7 @@ SPLASH_MUTATIONS = [
      "    for left in _tries(_SPLASH_WAIT):\n",
      "    deadline = time.monotonic() + _SPLASH_WAIT\n"
      "    while (left := deadline - time.monotonic()) > 0:\n"),
-    ("a client's close is not seen, and its slot held until the wait is over",
+    ("a client's close is not seen, and its thread held until the wait is over",
      "        if not chunk:\n            return\n        yield chunk\n",
      "        yield chunk\n"),
     ("what a client sends after its request's head is left unread, and the answer reset",
@@ -14780,14 +14779,28 @@ SPLASH_MUTATIONS = [
      '        if b"\\r\\n\\r\\n" in data or len(data) >= _SPLASH_HEAD_MAX:\n',
      '        if b"\\r\\n\\r\\n" in data:\n'),
     ("connections are served past the splash's slots",
-     "    slots = _threading.BoundedSemaphore(_SPLASH_CONNECTIONS)\n",
-     "    slots = _threading.BoundedSemaphore(1 << 30)\n"),
-    ("a connection's slot is never given back",
-     "                conn.close()\n            slots.release()\n",
-     "                conn.close()\n"),
-    ("a look that finds no connection keeps its slot",
-     "        if accepted is None:\n            slots.release()\n            continue\n",
-     "        if accepted is None:\n            continue\n"),
+     "        if len(serving) >= _SPLASH_CONNECTIONS:\n",
+     "        if False:\n"),
+    ("a connection still counts once it has been served",
+     "        serving = [t for t in serving if t.is_alive()]\n",
+     ""),
+    ("with every slot taken, the splash waits for one past the hand-over's stop",
+     "            serving[0].join(0.25)   # the next connection waits in the backlog\n",
+     "            serving[0].join()\n"),
+    ("a connection with no thread to be had ends the splash, dropped unanswered",
+     "            try:\n                thread.start()\n            except RuntimeError:"
+     "    # no thread to be had\n                serve(conn, peer)\n            else:\n"
+     "                serving.append(thread)\n",
+     "            thread.start()\n            serving.append(thread)\n"),
+    ("a request after the hand-over is answered as the splash, not sent to uvicorn",
+     "    if stopped.is_set():\n",
+     "    if False:\n"),
+    ("a 307 to a path that names a host sends the client to that host",
+     '                + path.lstrip("/").encode("latin-1") +\n',
+     '                + path[1:].encode("latin-1") +\n'),
+    ("the answer is sent under the last read's timeout, which may be none",
+     "        conn.settimeout(_SPLASH_WAIT)   # not the last read's, which may be none\n",
+     ""),
 ]
 
 # A file kept whole is put in its place, and read back, while Windows refuses

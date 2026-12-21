@@ -10,7 +10,8 @@ once its request has come, within _SPLASH_WAIT; one that sends nothing holds
 up no other, and is closed unanswered once its wait is over; what a client
 sends after its request's head is read until it closes, so that no reset
 throws its answer away.  A connection the splash accepted is still its own
-to answer once it has stopped accepting, to hand the sockets over.
+to answer once it has handed the sockets to uvicorn, and what it asks then
+is sent back to ask again, which uvicorn answers.
 
 Real sockets on this machine's loopback, but for the tests whose reads must
 come as they say -- a request that came as the wait ended, a head in pieces
@@ -24,6 +25,7 @@ import os
 import select
 import socket
 import sys
+import threading
 import time
 
 import pytest
@@ -131,8 +133,10 @@ def test_a_client_that_never_sends_is_closed_unanswered(monkeypatch):
 class _Conn:
     """A connection to the splash on 127.0.0.1:8299, made up: each read gives
     the next of *reads* -- bytes, or what calling it returns or raises --
-    and b"" once they are all given, the client gone.  *timeouts*: the
-    timeout set as each read began; *sent*: all the splash sent."""
+    and b"" once they are all given, the client gone.  A send with no wait
+    at all (timeout 0.0) fails, as a real one does when the send buffer has
+    no room for it.  *timeouts*: the timeout set as each read began; *sent*:
+    all the splash sent."""
 
     def __init__(self, *reads) -> None:
         self.reads, self.timeouts, self.sent = list(reads), [], b""
@@ -147,6 +151,8 @@ class _Conn:
         return read() if callable(read) else read
 
     def sendall(self, data):
+        if self.timeout == 0.0:
+            raise BlockingIOError("made up: no room in the send buffer")
         self.sent += data
 
     def shutdown(self, how):
@@ -173,10 +179,11 @@ def test_a_request_there_as_the_wait_ends_is_answered(monkeypatch):
     """The wait for a request is over only once a read begun after it has
     found none (server._tries): a request that came as the first read waited
     the wait out, empty-handed, and the splash's thread was held up past it,
-    is answered by the read after, not closed unread."""
+    is answered by the read after, not closed unread -- and answered under a
+    wait of its own, not that last read's, which waits for nothing."""
     clock = a_hub_clock(monkeypatch, at=0.0)
     conn = _Conn(_waited_out(clock), PAGE)
-    server._answer_as_splash(conn, LOCAL)
+    server._answer_as_splash(conn, LOCAL, threading.Event())
     assert conn.timeouts[:2] == [server._SPLASH_WAIT, 0.0], conn.timeouts
     _is_the_page(conn.sent)
 
@@ -186,7 +193,7 @@ def test_half_a_head_is_closed_unanswered_once_its_wait_is_over(monkeypatch):
     what it began to: its connection is let go unanswered, its wait over."""
     clock = a_hub_clock(monkeypatch, at=0.0)
     conn = _Conn(PAGE[:-2], _waited_out(clock), _nothing_there)
-    server._answer_as_splash(conn, LOCAL)
+    server._answer_as_splash(conn, LOCAL, threading.Event())
     assert (conn.sent, conn.timeouts) == (
         b"", [server._SPLASH_WAIT, server._SPLASH_WAIT, 0.0]), conn.timeouts
 
@@ -196,7 +203,7 @@ def test_a_head_that_comes_in_pieces_is_read_whole(child):
     launch's challenge after a browser's cookies for localhost, in a read of
     its own, is answered with its proof."""
     conn = _Conn(ASK + COOKIES, CHALLENGE + b"\r\n")
-    server._answer_as_splash(conn, LOCAL)
+    server._answer_as_splash(conn, LOCAL, threading.Event())
     _is_the_proof(conn.sent, 8299)
 
 
@@ -245,9 +252,9 @@ def test_a_body_sent_after_the_head_does_not_reset_the_answer():
 
 
 def test_connections_past_the_splashs_slots_wait_in_the_backlog(monkeypatch):
-    """Each connection the splash serves holds one of _SPLASH_CONNECTIONS
-    slots: with all of them held, the next waits in the backlog -- neither
-    refused nor reset -- and is served once one is let go."""
+    """The splash serves _SPLASH_CONNECTIONS connections at once: with that
+    many served, the next waits in the backlog -- neither refused nor reset
+    -- and is served once one of them ends."""
     monkeypatch.setattr(server, "_SPLASH_CONNECTIONS", 2)
     monkeypatch.setattr(server, "_SPLASH_WAIT", 300.0)
     port, stop = _splash()
@@ -261,34 +268,63 @@ def test_connections_past_the_splashs_slots_wait_in_the_backlog(monkeypatch):
         stop()
 
 
-def test_a_look_that_finds_no_connection_gives_its_slot_back(monkeypatch):
-    """The splash takes a slot before each look for a connection, and gives
-    it back when the look finds none: one that waits long for its first
-    client -- the stack slow to import on a busy machine -- has every slot
-    for it still."""
-    looks, real = [], select.select
+def test_the_splash_stops_accepting_with_every_slot_taken(monkeypatch):
+    """Every connection it serves waiting for a request, the splash still
+    stops within a poll when the hand-over asks: its join gives it seconds
+    (_serve_with_uvicorn), and a splash accepting past them would take
+    uvicorn's connections from it."""
     monkeypatch.setattr(server, "_SPLASH_CONNECTIONS", 1)
-    monkeypatch.setattr(select, "select", lambda *a: looks.append(a) or real(*a))
+    monkeypatch.setattr(server, "_SPLASH_WAIT", 300.0)     # longer than the test waits
+    serving, answer = threading.Event(), server._answer_as_splash
+    monkeypatch.setattr(server, "_answer_as_splash",
+                        lambda *args: serving.set() or answer(*args))
     port, stop = _splash()
     try:
-        deadline = time.monotonic() + 30.0
-        while len(looks) < 3 and time.monotonic() < deadline:
-            time.sleep(0.05)
-        assert len(looks) >= 3, "the splash stopped looking for connections"
-        with _connect(port) as conn:
-            conn.sendall(PAGE)
-            _is_the_page(_all_of(conn))
+        with _connect(port):
+            assert serving.wait(30), "the connection was never served"
+            stop()                          # fails if the splash goes on
     finally:
         stop()
 
 
-def test_a_connection_accepted_before_the_hand_over_is_answered_after_it(child):
+def test_a_connection_with_no_thread_to_be_had_is_served_all_the_same(monkeypatch):
+    """Where no thread can be started for a connection -- none left, or the
+    interpreter exiting -- it is served on the splash's own, and the splash
+    goes on accepting: not dropped unanswered, its client reset, and every
+    connection after it left in the backlog."""
+    port, stop = _splash()
+    start = threading.Thread.start
+
+    def no_thread(thread):
+        if thread.name == "splash-connection":
+            raise RuntimeError("made up: can't start new thread")
+        start(thread)
+
+    monkeypatch.setattr(threading.Thread, "start", no_thread)
+    try:
+        for _ in range(2):
+            with _connect(port) as conn:
+                conn.sendall(PAGE)
+                _is_the_page(_all_of(conn))
+    finally:
+        stop()
+
+
+@pytest.mark.parametrize("asked, again", [
+    (PAGE, "/?rid=default"),
+    (WHOAMI, "/api/whoami"),
+    (b"GET //elsewhere.example/x HTTP/1.1\r\nHost: localhost\r\n\r\n",
+     "/elsewhere.example/x"),
+], ids=["the page", "an API call", "a path that names a host"])
+def test_a_request_after_the_hand_over_is_sent_back_to_ask_uvicorn(asked, again):
     """The splash stops accepting to hand its sockets to uvicorn (what comes
     then waits in the backlog for it), but a connection it accepted before,
-    slow to send, is still its own to answer: its page goes on to the real
-    app once that answers /api/ready, a launch takes its 503 for a hub still
-    starting, and its proof is the same child's.  Closed under the request
-    on its way, it would be reset."""
+    slow to send -- a browser's spare one, opened ahead, or a launch's -- is
+    still its own: what it asks is answered with a 307 to the same path, on
+    this host whatever that path says, which the client asks again on a
+    connection of its own, and uvicorn answers.  Not the splash's page or
+    its 503 in the real app's place, nor closed under the request on its
+    way, which would reset it."""
     port, stop = _splash()
     try:
         with _connect(port) as slow:
@@ -296,8 +332,9 @@ def test_a_connection_accepted_before_the_hand_over_is_answered_after_it(child):
                 after.sendall(PAGE)
                 _is_the_page(_all_of(after))
             stop()                          # and again below: stopping twice is nothing
-            slow.sendall(WHOAMI)
+            slow.sendall(asked)
             got = _all_of(slow)
     finally:
         stop()
-    _is_the_proof(got, port)
+    status, headers, body = _answer(got)
+    assert (status, headers.get("location"), body) == (307, again, b""), got[:200]
