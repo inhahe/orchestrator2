@@ -6,6 +6,70 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## Test 4's fix, reviewed: a still clock every test shared, started at 0, in three copies — FIXED (2026-12-20)
+
+Found by an Opus `xhigh` review of `b2265aa..13c31d0`, test 4's fix
+below (`tests/test_restart_hint.py` on a made-up hub clock); each finding
+checked against the code before it was fixed or dismissed.
+
+- **The still clock was every test's** (an autouse fixture), so a wait
+  in server that reads `time.monotonic` -- `_tries`, and the `while
+  time.monotonic() < deadline` loops -- could never end in any test of
+  the file. A test of the reviewed file calling `_tries(0.2, pause=0.05)`
+  was still going after 30 s; here it passes in 0.5 s. No test reaches
+  such a wait today (`_restart_in_place` is stood in for). The fixture
+  `clock` is now asked for by the seven tests that read a hint called
+  off; the rest run on the real clock and read no hint whose age
+  matters.
+- **It started at 0**, where a notice stamped 0 reads as one made now.
+  With `since` 0 every test of the file passed, though on a hub up a
+  minute one called off would be said for no time. It starts at a
+  billion seconds now. That is also later than any reading of the real
+  clock, so a stamp an earlier test left in server's caches
+  (`_disk_sessions_cache` and the like) reads as long past, not as one
+  from the future that never goes out of date: a third finding, latent,
+  as no test here builds a session list. New restart-hint mutant, a
+  notice stamped 0: the reviewed file passes it, this one fails it in
+  five tests.
+- **Three copies of one made-up clock**: `_a_clock` in
+  `test_restart_handover.py`, `clock` here, and `test_external_auth.py`'s
+  `clock`, which patched the time module's own `monotonic`, so asyncio's
+  and pytest's too. One now, `hubkit.a_hub_clock(monkeypatch, at)`, each
+  file starting it where its tests read times from: handover 0.0,
+  external auth 1e6, this file 1e9.
+- **Two tests aged a notice by moving its `since` back**; they move the
+  clock now, as the rest do.
+- **"cleared before its time" was said of a hint sent again too**: each
+  pass now asserts the whole list of hints, which under the sent-again
+  mutant shows the one sent twice.
+- **The boundary was measured from the clock as read before the restart,
+  not from the notice's stamp** (in part). A stamp more than 1 ms off that
+  reading, either way, fails the test, rather than letting a mutant
+  through as the review feared, but at a pass that blames the hint's
+  time. Measuring from the stamp, as suggested, would let a stamp from
+  any other clock through this test. The test now asserts the stamp is
+  the clock's reading, and fails there first: "not stamped as the hub's
+  clock read" under the wall-clock stamp mutant.
+
+Dismissed: **"the event loop's clock" in a test's name and docstring**,
+which the review read as `loop.time()`. The server's own docs call the
+monotonic clock that, as the loop reads it; the made-up clock has to
+stand in for the call the code makes, as the test of that name did
+before the reviewed commit. Test 4's docstring says "the hub's monotonic
+clock" now, as in this file the made-up clock and the loop's real one
+are two.
+
+Under `tools/stress.py`, 10 runs of each mode: the seven tests here that
+ask for the clock (nine cases), the eight of `test_external_auth.py` and
+the seven of `test_restart_handover.py` (fourteen cases) on `a_hub_clock`
+each passed 10 of 10 under none, gil (0.2 s) and cores; test 4 took
+0.01 s, 15.1 s and 0.02 s (medians). Whole files, 3 of 3 under each mode:
+this one (22 tests), and `test_restart_handover.py` (110 tests, 30
+minutes a run starved). Mutants: restart-hint's 27 (one new), restart-hint-channel's
+2, restart-notice's 21, extauth's 40, hostnames-app's 1, and
+restart-handover's 147 with its config and bridge targets' 1 each: 240 of
+240 caught. Full suite: 4016 passed, 3 skipped.
+
 ## shutstatus-app's second mutant had lost its anchor — FIXED (2026-12-20)
 
 Found while checking every mutant's anchor for the review fixes below:
@@ -699,7 +763,10 @@ vanishes wrongly on a loaded machine, and the hub needed no change.
 Now every test in the file runs on a made-up hub clock, which stands
 still unless the test moves it: the autouse fixture `clock` replaces
 `server.time` by the time module but for `monotonic`, as
-`test_restart_handover`'s `_a_clock` does. The test calls the restart
+`test_restart_handover`'s `_a_clock` does. (Since reviewed, at the top
+of this file: the clock is asked for by the tests that read a hint
+called off, starts at a billion seconds, and is `hubkit.a_hub_clock`,
+which `_a_clock` became.) The test calls the restart
 off, sets the clock 1 ms short of `_RESTART_HINT_SECS` after the notice
 was made, where the pass must keep the hint, and then to
 `_RESTART_HINT_SECS`, where it must clear it. That leaves no margin and

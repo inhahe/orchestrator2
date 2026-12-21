@@ -53,13 +53,15 @@ def rt(hub, monkeypatch):
     return hub
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def clock(monkeypatch):
-    """The hub's clock, made up, and still unless the test moves it
-    (a_hub_clock): [its seconds], so a notice called off is as old as the
-    test makes it, however long the test's thread is held up between
-    making it and asking for its hint."""
-    return a_hub_clock(monkeypatch, at=0.0)
+    """The hub's clock, made up and still unless the test moves it
+    (a_hub_clock): [its seconds], from a billion, far from 0 and past any
+    reading of the real clock.  Asked for by each test
+    that reads a hint called off, so that the notice is as old as the test
+    makes it, however long the test's thread is held up between making it
+    and asking for its hint."""
+    return a_hub_clock(monkeypatch, at=1e9)
 
 
 def _tab(rt, ws=None):
@@ -197,8 +199,8 @@ def test_the_ticker_tells_the_tabs(rt, monkeypatch):
 
 
 def test_a_restart_called_off_says_why_briefly_then_clears(rt, monkeypatch, clock):
-    """Pushed at once; said until _RESTART_HINT_SECS have gone by, by the
-    event loop's clock; and then the ticker's next pass
+    """Pushed at once; said until _RESTART_HINT_SECS have gone by on the
+    hub's monotonic clock; and then the ticker's next pass
     (_tell_session_tabs_of_restart, test_the_ticker_tells_the_tabs) says
     nothing -- the lobby's band keeps the notice until it is dismissed.
     The hub's clock (``clock``) stands still while the restart is called
@@ -211,15 +213,17 @@ def test_a_restart_called_off_says_why_briefly_then_clears(rt, monkeypatch, cloc
     answer = asyncio.run(server.api_restart())
     error = ("Restart called off: the new server did not say it was ready within 120 s. "
              "This server goes on serving port 8420.")
+    called_off = {"state": "called_off", "text": error}
     assert answer["error"] == error
-    assert _hints(tab) == [UNDER_WAY, {"state": "called_off", "text": error}], tab.sent
+    assert server._restart_notice["since"] == made, "not stamped as the hub's clock read"
+    assert _hints(tab) == [UNDER_WAY, called_off], tab.sent
 
     clock[0] = made + server._RESTART_HINT_SECS - 0.001     # its last moment
     asyncio.run(server._tell_session_tabs_of_restart())
-    assert len(_hints(tab)) == 2, "cleared before its time"
+    assert _hints(tab) == [UNDER_WAY, called_off], tab.sent
     clock[0] = made + server._RESTART_HINT_SECS
     asyncio.run(server._tell_session_tabs_of_restart())
-    assert _hints(tab)[2:] == [None], tab.sent
+    assert _hints(tab) == [UNDER_WAY, called_off, None], tab.sent
     # ...while every lobby still has it, to dismiss.
     assert server._restart_notice_payload()["state"] == "called_off"
 
@@ -232,6 +236,7 @@ def test_its_time_is_the_event_loops(rt, monkeypatch, clock):
     assert server._restart_hint() is None
 
 
+@pytest.mark.usefixtures("clock")
 def test_one_dismissed_in_a_lobby_goes_from_every_session_tab(rt):
     tab = _tab(rt)
     notice = server._restart_called_off(8420, "made up")["restart"]
@@ -240,6 +245,7 @@ def test_one_dismissed_in_a_lobby_goes_from_every_session_tab(rt):
     assert _hints(tab) == [CALLED_OFF, None], tab.sent
 
 
+@pytest.mark.usefixtures("clock")
 def test_the_hint_is_short(rt):
     """A line or two above the status bar: a replacement's long reason is
     cut, shorter than the lobby's notice."""
@@ -253,7 +259,7 @@ TROUBLE = ("[WinError 10048] Only one usage of each socket address "
            "(protocol/network address/port) is normally permitted")
 
 
-def test_a_hub_that_cannot_accept_again_says_what_to_do_until_dismissed(rt):
+def test_a_hub_that_cannot_accept_again_says_what_to_do_until_dismissed(rt, clock):
     """Called off once it had stopped accepting, and unable to accept
     again: what to do comes first, so that the hint, cut short, still says
     it; and it is said until a lobby dismisses it, the hub being no better
@@ -266,7 +272,7 @@ def test_a_hub_that_cannot_accept_again_says_what_to_do_until_dismissed(rt):
     assert hint["text"].startswith(
         "Restart called off, and this server could not accept on port 8420 again, "
         "so nothing new reaches it"), hint
-    server._restart_notice["since"] -= server._RESTART_HINT_SECS + 1
+    clock[0] += server._RESTART_HINT_SECS + 1
     assert server._restart_hint() == hint, "gone while the hub still cannot accept"
     _dismiss(notice["id"])
     assert server._restart_hint() is None
@@ -309,14 +315,14 @@ def test_the_new_server_gives_no_hint(rt):
 
 
 @pytest.mark.parametrize("before", ["called_off", "expired", None])
-def test_a_restart_refused_gives_the_tabs_back_what_they_had(rt, monkeypatch, before):
+def test_a_restart_refused_gives_the_tabs_back_what_they_had(rt, monkeypatch, clock, before):
     """Refused inside the lock (the hub exiting): the notice of before is
     put back, and every tab is told -- not left under way."""
     if before == "called_off":
         server._restart_called_off(8420, "made up")
     elif before == "expired":
         server._restart_called_off(8420, "made up")
-        server._restart_notice["since"] -= server._RESTART_HINT_SECS + 1
+        clock[0] += server._RESTART_HINT_SECS + 1
     tab = _tab(rt)
     _restart_ending(monkeypatch, lambda: {
         "ok": False, "error": "Not restarted: this server is shutting down."})
@@ -348,6 +354,7 @@ def test_a_slow_tab_keeps_it_through_the_status_updates_queued_after(rt):
     assert _hints(tab) == [UNDER_WAY], tab.sent
 
 
+@pytest.mark.usefixtures("clock")
 def test_a_slow_tab_is_sent_the_newest_hint_alone(rt):
     """Of two hints waiting for a tab behind on its socket, only the newer
     goes: the one it replaced says nothing that still holds."""
