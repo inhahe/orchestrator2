@@ -12,9 +12,10 @@ sends after its request's head is read until it closes, so that no reset
 throws its answer away.  A connection the splash accepted is still its own
 to answer once it has stopped accepting, to hand the sockets over.
 
-Real sockets on this machine's loopback, but for the two tests whose reads
-must come as they say -- a request that came as the wait ended, a head in
-pieces -- whose connection (_Conn) is made up, and the first's clock.
+Real sockets on this machine's loopback, but for the tests whose reads must
+come as they say -- a request that came as the wait ended, a head in pieces
+or never ended -- whose connection (_Conn) is made up, and the clock of
+those that wait.
 """
 
 from __future__ import annotations
@@ -32,23 +33,18 @@ sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 from hubkit import a_hub_clock                       # noqa: E402
-from tests.test_detach_identity import KEY, NONCE, _splash  # noqa: E402
+from tests.test_detach_identity import KEY, NONCE, _splash, child  # noqa: E402,F401
 
 #: What a --detach launch asks the splash (_detached_child_serving).
 ASK = b"GET /api/whoami HTTP/1.1\r\nHost: 127.0.0.1\r\n"
 CHALLENGE = server.LOCAL_CHALLENGE_HEADER.encode() + b": " + NONCE.encode() + b"\r\n"
 WHOAMI = ASK + CHALLENGE + b"\r\n"
 PAGE = b"GET /?rid=default HTTP/1.1\r\nHost: localhost\r\n\r\n"
-#: A browser's cookies for localhost, every program's there: past the 4 KiB
-#: of a request's head the splash used to read.
+#: A browser's cookies for localhost, every program's there: some 20 KiB of
+#: a request's head.
 COOKIES = b"Cookie: " + b"; ".join(b"c%d=%s" % (i, b"v" * 100) for i in range(200)) + b"\r\n"
-
-
-@pytest.fixture
-def child(monkeypatch):
-    """This process as a --detach launch's child, holding KEY."""
-    monkeypatch.setattr(server, "_launch_key", KEY)
-    monkeypatch.setattr(server, "_browser_host", "localhost")
+#: Where the made-up connections (_Conn) come from.
+LOCAL = ("127.0.0.1", 50000)
 
 
 def _connect(port: int) -> socket.socket:
@@ -88,12 +84,10 @@ def _is_the_proof(got: bytes, port: int) -> None:
 @pytest.mark.parametrize("asks", ["the page", "the proof"])
 def test_a_client_that_sends_its_request_seconds_after_connecting_is_answered(child, asks):
     """Held up between connecting and sending -- a browser, or a --detach
-    launch asking for its proof, on a machine busy with other work -- past
-    the second the splash used to give it: its request is read and
-    answered.  It used to be answered unread, as if for /, and closed: the
-    request then reached a closed socket, and the reset that drew threw the
-    answer away (resolved-issues.md, "The startup splash answers a request
-    it has not read")."""
+    launch asking for its proof, on a machine busy with other work -- its
+    request is read and answered: closed before it came, the connection
+    would reset the request on its way, and the reset throw the answer
+    away."""
     port, stop = _splash()
     try:
         with _connect(port) as conn:
@@ -121,9 +115,7 @@ def test_a_client_that_sends_nothing_holds_up_no_other(monkeypatch):
         stop()
 
 
-@pytest.mark.parametrize("sent", [b"", b"GET / HTTP/1.1\r\nHost: localhost\r\n"],
-                         ids=["nothing", "half a head"])
-def test_a_client_whose_request_never_comes_is_closed_unanswered(monkeypatch, sent):
+def test_a_client_that_never_sends_is_closed_unanswered(monkeypatch):
     """Once its wait is over: closed, cleanly, rather than answered as if it
     had asked for / -- or held, and its thread with it, for as long as it
     stays connected."""
@@ -131,7 +123,6 @@ def test_a_client_whose_request_never_comes_is_closed_unanswered(monkeypatch, se
     port, stop = _splash()
     try:
         with _connect(port) as conn:
-            conn.sendall(sent)
             assert conn.recv(65536) == b""
     finally:
         stop()
@@ -165,35 +156,54 @@ class _Conn:
         return ("127.0.0.1", 8299)
 
 
+def _waited_out(clock):
+    """A read of a _Conn that waits its whole timeout out, and more, on the
+    made-up *clock*, and finds nothing."""
+    def read():
+        clock[0] += server._SPLASH_WAIT + 5.0
+        raise TimeoutError("timed out")
+    return read
+
+
+def _nothing_there():
+    raise BlockingIOError("made up: nothing to read")
+
+
 def test_a_request_there_as_the_wait_ends_is_answered(monkeypatch):
     """The wait for a request is over only once a read begun after it has
     found none (server._tries): a request that came as the first read waited
     the wait out, empty-handed, and the splash's thread was held up past it,
     is answered by the read after, not closed unread."""
     clock = a_hub_clock(monkeypatch, at=0.0)
-
-    def waited_out():
-        clock[0] += server._SPLASH_WAIT + 5.0
-        raise TimeoutError("timed out")
-
-    conn = _Conn(waited_out, PAGE)
-    server._answer_as_splash(conn, ("127.0.0.1", 50000))
+    conn = _Conn(_waited_out(clock), PAGE)
+    server._answer_as_splash(conn, LOCAL)
     assert conn.timeouts[:2] == [server._SPLASH_WAIT, 0.0], conn.timeouts
     _is_the_page(conn.sent)
 
 
+def test_half_a_head_is_closed_unanswered_once_its_wait_is_over(monkeypatch):
+    """A head begun and never ended is not answered as if it had asked for
+    what it began to: its connection is let go unanswered, its wait over."""
+    clock = a_hub_clock(monkeypatch, at=0.0)
+    conn = _Conn(PAGE[:-2], _waited_out(clock), _nothing_there)
+    server._answer_as_splash(conn, LOCAL)
+    assert (conn.sent, conn.timeouts) == (
+        b"", [server._SPLASH_WAIT, server._SPLASH_WAIT, 0.0]), conn.timeouts
+
+
 def test_a_head_that_comes_in_pieces_is_read_whole(child):
     """The whole head is read before it is answered, however it comes: a
-    launch's challenge after more than the 4 KiB the splash used to read --
-    a browser's cookies for localhost run past that -- is answered."""
+    launch's challenge after a browser's cookies for localhost, in a read of
+    its own, is answered with its proof."""
     conn = _Conn(ASK + COOKIES, CHALLENGE + b"\r\n")
-    server._answer_as_splash(conn, ("127.0.0.1", 50000))
+    server._answer_as_splash(conn, LOCAL)
     _is_the_proof(conn.sent, 8299)
 
 
 def test_a_long_head_is_answered_not_reset():
-    """Answered from its first 4 KiB, the connection closed with the rest of
-    the head unread, it was reset, the answer thrown away with it."""
+    """A head longer than a read -- a browser's cookies for localhost -- is
+    read whole before it is answered: closed with the rest of it unread, the
+    connection would be reset, and the answer thrown away with it."""
     port, stop = _splash()
     try:
         with _connect(port) as conn:
