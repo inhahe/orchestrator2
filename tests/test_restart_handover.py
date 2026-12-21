@@ -37,7 +37,7 @@ sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 from config import parse_args                        # noqa: E402
-from hubkit import a_hub_clock                       # noqa: E402
+from hubkit import a_hub_clock, a_hub_time           # noqa: E402
 
 #: The old hub: binds a port as the hub does, and [::1] beside it, serves
 #: both with asyncio's proactor (on Windows that ties them to its
@@ -589,7 +589,7 @@ def test_a_wait_is_over_only_after_a_try_begun_once_it_is_over(monkeypatch):
     try.  Its pause comes between tries, on server's clock, and never after
     the last."""
     now, seen, slept = a_hub_clock(monkeypatch, at=0.0), [], []
-    server.time.sleep = slept.append
+    a_hub_time(monkeypatch, sleep=slept.append)
     for left in server._tries(5.0, pause=0.5):
         seen.append((now[0], left))
         now[0] += 2.0 if len(seen) == 1 else 10.0      # the second held up past the wait
@@ -2335,8 +2335,7 @@ def test_a_replacement_gives_up_on_what_its_old_hub_lets_go_only_after_a_last_tr
         if six is None:
             pytest.skip("no IPv6 loopback here")
         six.close()
-    now, tries = [0.0], []
-    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    now, tries = a_hub_clock(monkeypatch, at=0.0), []
 
     def tried():
         tries.append(now[0])
@@ -2430,17 +2429,16 @@ def test_on_posix_the_old_hub_is_waited_for_as_this_ones_parent(monkeypatch):
     process reads, and which moves when the clock is stepped; nor by its
     pid's existence, which outlasts its exit until it is reaped.  It is this
     process's parent until it exits."""
+    clock = a_hub_clock(monkeypatch, at=0.0, sleep_moves=True)
     monkeypatch.setattr(server.sys, "platform", "linux")
     parents = [4242, 4242, 4242, 1]
     monkeypatch.setattr(server.os, "getppid",
                         lambda: parents.pop(0) if len(parents) > 1 else parents[0])
-    monkeypatch.setattr(server.time, "sleep", lambda s: None)
     server._await_old_hub(4242, 123.0, wait_secs=5.0)
     assert parents == [1]
-    monkeypatch.setattr(server.os, "getppid", lambda: 4242)       # never exits
-    clock = [0.0]
-    monkeypatch.setattr(server.time, "monotonic",
-                        lambda: clock.__setitem__(0, clock[0] + 1.0) or clock[0])
+    # It never exits, and each look takes a second.
+    monkeypatch.setattr(server.os, "getppid",
+                        lambda: clock.__setitem__(0, clock[0] + 1.0) or 4242)
     with pytest.raises(TimeoutError, match="has not exited"):
         server._await_old_hub(4242, 123.0, wait_secs=5.0)
 

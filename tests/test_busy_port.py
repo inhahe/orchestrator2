@@ -21,7 +21,6 @@ import json
 import os
 import socket
 import sys
-import time
 import types
 
 import pytest
@@ -31,6 +30,7 @@ sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 from config import DEFAULT_PORT, parse_args          # noqa: E402
+from hubkit import a_hub_clock                       # noqa: E402
 
 HOLDER = "made-up.exe (pid 99)"
 
@@ -64,7 +64,8 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
     session as *opens* (None: it cannot), each launch into it put in the
     list *asked* -- or, with *requests*, answers each launch's request to it
     (_hub_urlopen) as the next of them does: an exception raised, or what it
-    answers.  Time is made up: each of the launch's waits is as long as it asks.
+    answers.  The hub's clock is made up (a_hub_clock, from 0, moved by its
+    sleeps): each of the launch's waits is as long as it asks.
     With *served*, the launch goes on to the sockets it serves, the first of
     them -- its port's -- put in that list.  (How it ended: the SystemExit,
     or _Served.)"""
@@ -103,9 +104,7 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
         monkeypatch.setattr(server, "_bind_port", bind)
     if holder is not None:
         monkeypatch.setattr(server, "_port_holder", lambda port: holder)
-    clock = [0.0]
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    a_hub_clock(monkeypatch, at=0.0, sleep_moves=True)
 
     def serve():
         raise _Served()
@@ -286,7 +285,7 @@ def test_a_port_let_go_as_the_launch_was_held_up_past_its_wait_is_bound(monkeypa
         if len(tries) > 2:
             return types.SimpleNamespace(close=lambda: None), wanted
         if len(tries) == 2:             # the wait's first, after main's own
-            time.sleep(server._JOIN_WAIT + 5)
+            server.time.sleep(server._JOIN_WAIT + 5)        # on the hub's clock
         raise server.PortUnavailable(wanted, OSError(10048, "made up: still exiting"))
 
     ended = _launch(monkeypatch, tmp_path, flags, bind=bind)

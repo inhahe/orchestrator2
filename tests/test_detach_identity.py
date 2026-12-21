@@ -32,7 +32,6 @@ import subprocess
 import sys
 import threading
 import textwrap
-import time
 import types
 
 import pytest
@@ -42,6 +41,7 @@ sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 from config import parse_args                        # noqa: E402
+from hubkit import a_hub_clock                       # noqa: E402
 from server import _ExternalAuthMiddleware           # noqa: E402
 from tests.test_external_auth import _inner_app      # noqa: E402
 
@@ -274,7 +274,7 @@ def test_main_opens_a_joined_session_where_its_hub_says(monkeypatch, tmp_path,
         raise server.PortUnavailable(port, OSError(10048, "made up: held"))
 
     monkeypatch.setattr(server, "_bind_port", bind)
-    monkeypatch.setattr(time, "sleep", lambda s: None)
+    a_hub_clock(monkeypatch, at=0.0, sleep_moves=True)
     opened = []
     monkeypatch.setattr(server, "_open_in_browser", opened.append)
     with pytest.raises(SystemExit) as ei:
@@ -398,8 +398,8 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
     *asking*(the made-up clock, [its seconds]) answers each look, if
     given.  With *refused*, the
     spawn refuses to start a child handed sockets, as one refusing the
-    handle list does.  Time is made up too, server's clock alone (server's
-    ``time``), which each of the launch's pauses moves by its 0.1 s: one
+    handle list does.  Time is made up too, server's clock alone
+    (a_hub_clock), which each of the launch's pauses moves by its 0.1 s: one
     that paused on another clock fails at the look after it.  Each child
     started goes in the list *started*, if given, as a
     dict: its command line (``argv``), Popen's arguments (``kw``), the
@@ -428,10 +428,7 @@ def _detach(monkeypatch, tmp_path, *, exits_at=None, rc=0, said="", serves=None,
 
     monkeypatch.setattr(server, "_bind_port", bind)
     monkeypatch.setattr(server, "_bind_loopback_v6", lambda port, wait_secs=0.0: None)
-    clock, looked = [0.0], []
-    monkeypatch.setattr(server, "time", types.SimpleNamespace(**{
-        **vars(time), "monotonic": lambda: clock[0],
-        "sleep": lambda s: clock.__setitem__(0, clock[0] + s)}))
+    clock, looked = a_hub_clock(monkeypatch, at=0.0, sleep_moves=True), []
 
     def look(port, key):
         assert not looked or clock[0] > looked[-1], \
@@ -679,9 +676,7 @@ def test_a_detach_launch_whose_port_is_held_joins_the_hub_that_comes_up_there(
         raise server.PortUnavailable(port, OSError(10048, "made up: held"))
 
     monkeypatch.setattr(server, "_bind_port", held)
-    clock = [0.0]
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    a_hub_clock(monkeypatch, at=0.0, sleep_moves=True)
     monkeypatch.setattr(subprocess, "Popen",
                         lambda *a, **kw: pytest.fail("a second hub was started"))
     opened = []

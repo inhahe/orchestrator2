@@ -38,6 +38,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import server  # noqa: E402
+from hubkit import a_hub_clock  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -244,8 +245,7 @@ def test_a_scan_slower_than_the_ttl_is_still_cached(monkeypatch):
     """On a network share the scan took 5 s: stamped with its start, the
     entry expired as it was stored, and every lobby tick scanned again on
     the event loop."""
-    clock = [1000.0]
-    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    clock = a_hub_clock(monkeypatch, at=1e9)
     calls = []
 
     def slow_scan():
@@ -254,7 +254,8 @@ def test_a_scan_slower_than_the_ttl_is_still_cached(monkeypatch):
         return []
 
     monkeypatch.setattr(server, "_project_modules", slow_scan)
-    server._stale_cache = None
+    # Stamped on the made-up clock: put back after.
+    monkeypatch.setattr(server, "_stale_cache", None)
     server.stale_sources()
     server.stale_sources()
     assert len(calls) == 1, "the cache was stale the moment it was stored"

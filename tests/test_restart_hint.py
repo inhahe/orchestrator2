@@ -29,7 +29,7 @@ sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 import ws_channel                                    # noqa: E402
-from hubkit import FakeWS, a_hub_clock               # noqa: E402
+from hubkit import FakeWS, a_hub_clock, a_hub_time   # noqa: E402
 from session_runtime import SessionRuntime           # noqa: E402
 from state import State                              # noqa: E402
 
@@ -231,7 +231,7 @@ def test_a_restart_called_off_says_why_briefly_then_clears(rt, monkeypatch, cloc
 def test_its_time_is_the_event_loops(rt, monkeypatch, clock):
     """A wall clock put back keeps it no longer."""
     server._restart_called_off(8420, "made up")
-    monkeypatch.setattr(server.time, "time", lambda: 0.0)
+    a_hub_time(monkeypatch, time=lambda: 0.0)
     clock[0] += server._RESTART_HINT_SECS + 1
     assert server._restart_hint() is None
 

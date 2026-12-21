@@ -1,9 +1,10 @@
 """A hub with one session in it, for tests that drive ``server`` by message.
 
 ``conftest.hub`` is the fixture.  Tests import ``FakeWS`` from here to be a
-tab, and ``a_hub_clock`` to make up the hub's clock.  ``server`` is
-imported only when a hub is made: it is slow to import, and most of the
-suite never needs it.
+tab, ``a_hub_clock`` to make up the hub's clock, and ``a_hub_time`` to make
+up any other of its time module's functions.  ``server`` is imported only
+when a hub is made: it is slow to import, and most of the suite never needs
+it.
 """
 
 from __future__ import annotations
@@ -11,7 +12,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import time
 import types
 
 
@@ -89,27 +89,47 @@ def one_session_hub(bridge=None):
         server._ws_runtime.update(saved[5])
 
 
-def a_hub_clock(monkeypatch, at):
+def a_hub_time(monkeypatch, **made_up):
+    """server's time module, made up in part for the test: ``server.time``
+    is replaced by the one it has -- the time module, or one an earlier call
+    made up -- but for *made_up*'s functions, by name (``time=lambda: 0.0``),
+    which server alone then reads.  asyncio's loop, pytest and every other
+    module go on reading the time module's own, so their clocks go on and
+    their sleeps end.  Never patch the time module itself (``server.time``
+    is that, unless one of these replaced it): that makes up every
+    module's time, the loop's and pytest's with it."""
+    import server
+
+    monkeypatch.setattr(server, "time",
+                        types.SimpleNamespace(**{**vars(server.time), **made_up}))
+
+
+def a_hub_clock(monkeypatch, at, *, sleep_moves=False):
     """server's clock, made up and still unless the test moves it: [its
-    seconds], from *at*.  ``server.time`` is replaced, for the test, by the
-    time module but for a ``monotonic`` that reads the list, so every stamp
-    and every wait in server reads it (_tries and all) however long the
-    test's thread is held up, while asyncio's loop and pytest, which read
-    the time module's own, keep the real clock and their sleeps end.  So a
-    wait in server that reads it ends only when the test moves it: ask for
-    it only in a test whose waits are made up or that times what server
-    stamps.
+    seconds], from *at*.  server's ``monotonic`` reads the list (a_hub_time),
+    so every stamp and every wait in server reads it (_tries and all)
+    however long the test's thread is held up, while asyncio's loop and
+    pytest keep the real clock and their sleeps end.  So a wait in server
+    that reads it ends only when the test moves it: ask for it only in a
+    test whose waits are made up or that times what server stamps.
 
     *at*: 0.0 for a test that reads its times as seconds since it began.
     Otherwise far from 0, where a stamp left at 0 reads as one made now,
     and later than every reading of the real clock (1e9, 31 years, is),
     where a stamp an earlier test left in server's caches reads as long
-    past rather than as one from the future, never out of date."""
-    import server
+    past rather than as one from the future, never out of date.  Then a
+    stamp the test leaves in them reads as one from the future to the
+    tests after it: a test that makes server stamp one puts it back.
 
+    *sleep_moves*: server's ``time.sleep`` moves the clock on by the
+    seconds asked, at once, rather than sleeping: for a test of a wait that
+    pauses between its tries, which then lasts as long as it asks and no
+    longer.  Without it server sleeps for real, its clock still meanwhile."""
     now = [at]
-    monkeypatch.setattr(server, "time",
-                        types.SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
+    made_up = {"monotonic": lambda: now[0]}
+    if sleep_moves:
+        made_up["sleep"] = lambda secs: now.__setitem__(0, now[0] + secs)
+    a_hub_time(monkeypatch, **made_up)
     return now
 
 

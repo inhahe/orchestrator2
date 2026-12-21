@@ -28,6 +28,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server  # noqa: E402
+from hubkit import a_hub_clock  # noqa: E402
 from session_runtime import SessionRuntime  # noqa: E402
 
 
@@ -63,6 +64,20 @@ def _stub_serialisers(monkeypatch):
                         lambda st, cfg: dict(box))
     monkeypatch.setattr(server, "state_to_panels_dict", lambda st: {})
     return box
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The hub's clock, made up and still unless a test moves it
+    (a_hub_clock): [its seconds], from 1e9.  The tests here count what a few
+    ticks sent, which a heartbeat between two of them would change, and on
+    the real clock a starved run let one in.  The ticker waits on nothing by
+    this clock.  The peer registries' mirror, which a tick runs once 15 s of
+    it have gone by, is no test's here: stamped as run now, and put back
+    after."""
+    now = a_hub_clock(monkeypatch, at=1e9)
+    monkeypatch.setattr(server, "_mirror_at", now[0])
+    return now
 
 
 def _sent(ws: FakeWS) -> list[str]:
@@ -123,16 +138,14 @@ def test_a_change_in_the_panels_blob_also_broadcasts(monkeypatch):
     assert ws.sent[-1]["panels"]["todos"][0]["content"] == "do the thing"
 
 
-def test_the_heartbeat_resends_an_unchanged_snapshot(monkeypatch):
+def test_the_heartbeat_resends_an_unchanged_snapshot(clock):
     """A silent stream must not be indistinguishable from a wedged ticker."""
     rt, ws = _make_runtime()
-    clock = [1000.0]
-    monkeypatch.setattr(server.time, "monotonic", lambda: clock[0])
 
     async def go():
-        await server._tick_runtime(rt)          # t=1000, first send
+        await server._tick_runtime(rt)          # first send
         clock[0] += 2.0
-        await server._tick_runtime(rt)          # t=1002, suppressed
+        await server._tick_runtime(rt)          # 2 s on, suppressed
         clock[0] += server._STATUS_HEARTBEAT_SECONDS
         await server._tick_runtime(rt)          # heartbeat due — send
 

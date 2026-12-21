@@ -25,7 +25,7 @@ sys.path.insert(0, ROOT)
 
 import server                                        # noqa: E402
 from config import parse_args                        # noqa: E402
-from hubkit import FakeWS                            # noqa: E402
+from hubkit import FakeWS, a_hub_time                # noqa: E402
 
 STARTING = "Starting the new server… this one serves until it is ready."
 
@@ -293,7 +293,7 @@ def test_the_new_server_says_so_for_a_moment(monkeypatch):
     async def go():
         server._say_restarted()
         said = server._restart_notice_payload()
-        monkeypatch.setattr(server.time, "time", lambda: said["at"] - 86400)
+        a_hub_time(monkeypatch, time=lambda: said["at"] - 86400)
         await asyncio.sleep(0.2)
         return said, server._restart_notice_payload()
 
