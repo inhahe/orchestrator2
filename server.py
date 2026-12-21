@@ -962,8 +962,10 @@ _HOLDERS_CACHE_TTL = 8.0
 #: was first seen.  Python code is read once at import, so a hub goes on
 #: running whatever was on disk when it started — indefinitely, and silently.
 #:
-#: This cost a real misdiagnosis (known-issues, "a background task completed
-#: and did not wake the model"): the hub in question had been up since
+#: This cost a real misdiagnosis (resolved-issues.md, "A bug fixed on Sep 2 was
+#: still happening on Sep 7, because the hub had never restarted"): a
+#: background task had completed and not woken the model, and the hub in
+#: question had been up since
 #: 2026-09-01 22:59, one day before the very bug being reported was fixed, and
 #: nothing anywhere said so. The evidence was a log line that no longer exists
 #: in the source. Six days of a fixed bug still happening, with the fix sitting
@@ -1886,7 +1888,7 @@ async def _ack_prompt(ws: WebSocket, msg: dict[str, Any],
     arrived": a status heartbeat, another session's broadcast, or a background
     notification all prove the server is *running*, which is not the question.
     The old watchdog cleared on any inbound message and so was routinely
-    disarmed by the 30s forced status snapshot — see known-issues.md.
+    disarmed by the 30s forced status snapshot — see resolved-issues.md.
 
     No id, no ack: older tabs and non-prompt sends stay unchanged.
     """
@@ -5853,7 +5855,7 @@ async def index(request: Request):
 
     What the address asks for, none of which a GET does itself -- a link or
     an image on any web page can send a browser here, and over plain HTTP
-    to a LAN address no browser says which (known-issues.md):
+    to a LAN address no browser says which (resolved-issues.md):
 
     - ``/?resume``             -- the session picker (resume.html).
     - ``/?resume=<id|title>``, ``/?cwd=<dir>`` (or both) -- switch the hub's
@@ -6478,7 +6480,7 @@ def _path_namespace() -> str:
     and posts it ``cwd=/mnt/d/mypage/inhahe.com``. The Windows hub then does
     ``Path(...).resolve()``, which anchors a POSIX-looking absolute path to the
     current drive and silently invents ``D:\\mnt\\d\\mypage\\inhahe.com`` — a
-    directory that has never existed. See known-issues.md.
+    directory that has never existed. See resolved-issues.md.
 
     WSL distributions are separated too: they share ``/mnt/d`` but not ``/home``,
     so a hub in one cannot host a session rooted in another's home directory.
@@ -6784,8 +6786,8 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
             # succeed, ``stop_event`` stays clear, the bridge/state/sockets
             # all look healthy, and the worker task is silently dead, so
             # every later prompt sits in the event queue forever and the
-            # session shows "idle" while ignoring input.  See known-issues.md
-            # "worker killed by cross-task SDK disconnect".
+            # session shows "idle" while ignoring input.  See resolved-issues.md,
+            # "A silently-cancelled worker made a session ignore every prompt".
             existing.bridge.event_queue.put_nowait(("connect", ""))
         # And its prompt.  The launch asked for this session to be sent
         # it, and the session happens to be open already, so it is queued
@@ -10198,7 +10200,7 @@ def _require_dependencies(*, dialog: bool = False) -> None:
     Windows ``D:\\python314\\python.exe`` are different environments, and until
     the path-namespace check was added a WSL launch never reached this code at
     all, because it silently joined the Windows hub and exited (see
-    known-issues.md). "It worked yesterday" was that join, not a working
+    resolved-issues.md). "It worked yesterday" was that join, not a working
     install.
 
     Checked with ``find_spec``, which locates without importing, so this costs

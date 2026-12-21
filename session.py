@@ -82,7 +82,7 @@ def _sanitize_cwd(cwd: str) -> str:
 #
 # So the file is keyed by session id and only ever restored into that same
 # session, with an age cap as a second line of defence.  See
-# known-issues.md, "A new session inherited an old session's queued prompt".
+# resolved-issues.md, "A new session inherited an old session's queued prompt".
 # ---------------------------------------------------------------------------
 
 # A queue is meant to survive a server restart, not a week.  Anything older is
@@ -2562,7 +2562,7 @@ _HARNESS_INJECTED_PREFIXES = (
     # boxes the way compaction prompts did.
     "<tick>",
     # The orchestrator's retired auto-continue prompt.  That loop has been
-    # removed (see known-issues.md), so nothing emits this text any more —
+    # removed (see resolved-issues.md), so nothing emits this text any more —
     # but historical transcripts still contain it, including sessions from
     # the single-file Python Agent orchestrator, which *does* still
     # implement auto-continue.  Without this prefix those replay as ordinary

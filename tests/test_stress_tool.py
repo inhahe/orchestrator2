@@ -3,7 +3,7 @@ purpose, and running them again and again so, to flush out the tests that
 pass only when they are given the CPU on time.
 
 Throwaway versions of the two found three such tests in a row, each of which
-passed when run alone (known-issues.md, 2026-12-19).  These check the tool:
+passed when run alone (resolved-issues.md, 2026-12-19).  These check the tool:
 that the starvation is there while a test runs and gone after it, that a
 spinning process is idle and pinned beside the tests and never outlives
 them -- not even a test process killed outright -- and that the runner counts

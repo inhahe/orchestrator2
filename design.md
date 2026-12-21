@@ -6,7 +6,11 @@ the same change whenever a feature or the architecture moves.
 Companion docs:
 
 - `README.md` — user-facing: setup, CLI flags, slash commands, feature list.
-- `known-issues.md` — unsolved bugs, tech debt, and a log of notable fixes.
+- `known-issues.md` — what is still open: unsolved bugs and tech debt, each
+  entry saying what its fix is blocked on.
+- `resolved-issues.md` — the log of issues settled (fixed, repaired,
+  removed, found not to be bugs, or kept by the user's decision), newest
+  first; an entry moves there from `known-issues.md` once settled.
 - `roadmap.md` / `multisession-plan.md` — forward-looking notes.
 
 ---
@@ -103,7 +107,7 @@ Three layers, deliberately separated:
   eats the "different task" `RuntimeError` and the reconnect reports success.
   `SDKBridge._warn_if_foreign_task()` logs a stack if this is ever violated, and
   `_spawn_worker()` restarts a worker cancelled with `stop_event` clear. See
-  known-issues.md, "A silently-cancelled worker made a session ignore every
+  resolved-issues.md, "A silently-cancelled worker made a session ignore every
   prompt". The one exemption is `_shutdown()`, which disconnects only after it
   has joined the worker.
 
@@ -669,7 +673,7 @@ else.** On 2026-10-21 a helper, `_with_launch_cwd`, was written between
 helper, and POST `/api/restart` answered every request with a 422 for the
 helper's missing arguments. The lobby then read only `ok: false` as a failure,
 so it showed "restarting…", found the hub that never stopped answering, and
-reloaded. ⟳ Restart restarted nothing for three weeks (known-issues.md).
+reloaded. ⟳ Restart restarted nothing for three weeks (resolved-issues.md).
 `_check_handler` makes the mistake an import-time error, by refusing a handler
 that is private (helpers are) or not async. The lobby now takes only `ok:
 true` from a 2xx as a restart under way, so a bad route, an error status or a
@@ -1047,7 +1051,7 @@ could not see it, and relaunching the session started a second agent on the
 same conversation. `CancelledError` is not an `Exception`, so the handler in
 `_teardown_runtime` never saw it and a task that ends *cancelled* raises no
 asyncio warning: the leak was completely silent for three weeks (19 live
-subprocesses; see `known-issues.md`). The fix compares against
+subprocesses; see `resolved-issues.md`). The fix compares against
 `asyncio.current_task()`.
 
 Three guarantees now stand behind that, so no future variant can cost a
@@ -1214,7 +1218,7 @@ It cannot reconnect itself: the dispatcher is not the worker task, and the SDK
 transport's anyio scope belongs to whoever entered it (see §2). The read-side
 detector is the important one; it is the only signal available while the session
 is idle, and discarding it is what let a session sit dead for **5h21m** and
-survive a restart (`known-issues.md`).
+survive a restart (`resolved-issues.md`).
 
 `_recover_dead_transport()` does the reconnect on the worker task, announces
 both the attempt and the outcome, and is **bounded** by
@@ -1433,7 +1437,7 @@ One piece was deliberately **kept**: `session.py`'s prefix match on the old
 prompt text ("If you need input from me before continuing…"). History replay
 still needs it — old transcripts, and any from the single-file
 `Python Agent/orchestrator.py` which does implement auto-continue, contain that
-text and would otherwise render as ordinary user bubbles. See `known-issues.md`.
+text and would otherwise render as ordinary user bubbles. See `resolved-issues.md`.
 
 **The pending-prompt queue.** A prompt typed while `state.busy` (or
 `connecting`) is appended to `state.queued_prompts` by `server.py` instead of
@@ -1520,7 +1524,7 @@ a restored prompt is **not merely shown — it is sent**: `connect()` finishes b
 calling `_poke_for_queued_prompt()`, so the worker pops it and runs it as a real
 turn with no user action. Handing that to the wrong session means silently
 re-running old work, which is exactly what happened when the file was keyed by
-cwd alone and restored unconditionally (see `known-issues.md`, "A new session
+cwd alone and restored unconditionally (see `resolved-issues.md`, "A new session
 inherited an old session's queued prompt"). Three rules now hold:
 
 - **Keyed by session id**, so two sessions open on the same directory — routine,
@@ -1831,10 +1835,12 @@ Two rules keep the poke from causing its own bugs:
   it to the **front** of `queued_prompts` (in typed order, so two asides do not
   come out reversed) rather than appending it behind everything already
   pending. It cannot be answered any sooner than that — a turn owns the single
-  CLI — but "the moment this turn ends" is the whole of what `/btw` can mean.
-  It remains an ordinary prompt in the *main* context; the "separate context"
-  the help used to promise would need a second, forked CLI. See
-  known-issues.md. It **re-queues** rather than drops, because
+  CLI — but "the moment this turn ends" is the whole of what that `/btw` can
+  mean. Only a `/btw` with nothing to fork (a session with no id yet) comes
+  this way, an ordinary prompt in the *main* context; every other one is
+  answered at once in a fork of the conversation (`/btw` — a forked side
+  conversation, below). See resolved-issues.md, "`/btw` waited behind the
+  queue it exists to jump". The poke **re-queues** rather than drops, because
   dropping would strand the prompt for any pending event whose handler doesn't
   itself drain — the same bug, reintroduced by its own fix. `QUEUE_POKE_DEFERRED`
   bounds the yielding to one hop, so a queue full of pokes still terminates.
@@ -2074,7 +2080,8 @@ transcript, so it reads as a parting shot from the dying process. It is
 written by the *new* one — as its connect completes when it runs the turn, or
 with the next prompt when it does not — and carries the resume's time either
 way. Aligning the transcript's UTC stamps against `orchestrator2.log`'s local
-ones takes the four-hour offset into account. See `known-issues.md`.
+ones takes the four-hour offset into account. See `resolved-issues.md`,
+*A phantom "Continue from where you left off." on resume*.
 
 **A finished turn is announced.** When the CLI does finish one, a session
 starts producing output with nobody having typed anything. Reported
@@ -3128,7 +3135,7 @@ Reported 2026-09-27, after the Slate OS lanes were started with
 `--initial-prompt "Continue. If any background processes were running they
 may be gone."`. Some lanes showed the prompt, some showed only the lost-work
 notice, and a session opened with no initial prompt at all started working
-on the lanes' "Continue..." (known-issues.md has the log).
+on the lanes' "Continue..." (resolved-issues.md has the log).
 
 **It belongs to the launch that gave it.** The hub's Config carries the prompt
 of the launch that *started* the hub, and every other session is built from a
@@ -4711,12 +4718,12 @@ a turn, which is exactly the `enqueued`+idle case the watchdog escalates. So
 `_enqueue_prompt` rejects it, re-surfacing the real reason, and the worker parks
 in `_wait_for_reconnect_trigger()` (alive, so `/connect` can recover once the
 other holder is gone) rather than exiting. `_send_initial_state` replays the
-reason to a tab that attaches after the original broadcast. See known-issues.md.
+reason to a tab that attaches after the original broadcast. See resolved-issues.md.
 
 *Why:* the watchdog used to clear on *any* inbound message, which the 30s forced
 status heartbeat disarmed for free. A session whose worker had been silently
 cancelled kept the tab on "idle" indefinitely with no complaint. See
-known-issues.md.
+resolved-issues.md.
 
 ### An idle tab must cost nothing
 
@@ -5164,7 +5171,7 @@ targets: `resume-runtime`, `resume-server`, `resume-app`, `resume-status`.
 
 ### A tool's output is read when its block is opened
 
-Three tabs on one session ran out of memory on 2026-12-16 (known-issues.md,
+Three tabs on one session ran out of memory on 2026-12-16 (resolved-issues.md,
 "Tabs on one session ran out of memory"). The hub had sent each finished
 background agent's whole transcript, and the page kept every result and
 output it was sent, whole, in its collapsed block, opened or not. `28cc4d1`
@@ -7229,7 +7236,7 @@ reaches only the process that proved itself in answering the challenge. A
 hub that exits between the two, its port taken at once by another
 program, takes the connection with it, and nothing follows (until
 2026-12-18 each went on a connection of its own, which that program would
-have got -- known-issues.md, "The local token is a bearer secret"). A
+have got -- resolved-issues.md, "The local token is a bearer secret"). A
 connection is never opened again. One the listener said it would close
 after its answer (`Connection: close`, which has `http.client` let it go
 and open another for the next request) refuses the request
@@ -7270,7 +7277,8 @@ on a port of its own. Any other
 last replaced, or another user's hub or program -- stops the launch, saying so and how to
 run beside it (`LaunchRefused`, `_unproved_hub_message`): falling back to a
 hub of its own would leave the user two, one of them undiscoverable
-(known-issues.md, "A server that falls back to a random port"). Anything
+(known-issues.md, "A plain launch that finds its port busy serves on
+another, where no later launch finds it"). Anything
 else -- a starting hub's splash (503), another web server -- is no hub, and
 the launch serves the session from a hub of its own on another port, as the
 README has said of a busy port since 2026-04-28 (when the old
@@ -7293,7 +7301,8 @@ the hub serves waits in the backlog (Fable review: a launch listened only
 once its splash, or its `--detach` child, was about to serve); where a
 system allows a bind beside a listening one
 (BSD's `SO_REUSEADDR`), the proof above is what keeps a launch's secrets
-from it. A known-issues entry of 2026-12-17 said `_bind_port` set no
+from it. An entry of 2026-12-17 (resolved-issues.md, "A launch takes
+whatever answers on the hub's port for its hub") said `_bind_port` set no
 `SO_EXCLUSIVEADDRUSE`; it did. The hub serves IPv4, and a browser opening
 `localhost` tries `::1` first, where another program could listen in the
 hub's place and be sent its cookies (Fable review): so the hub also binds
@@ -7542,7 +7551,7 @@ waited on it without end; Opus and Fable reviews).
 Before f9852f8 the wait ended on the clock alone: GIL-starved, a `failed`
 said 0.6 s into a 1 s wait lay unread when the hub called the restart off
 as "did not prove it serves port N within 1 s" (the stress sweep,
-known-issues.md), and a replacement that began to serve after the
+resolved-issues.md), and a replacement that began to serve after the
 hub's last look but within the wait was stopped.
 
 *Every wait is over only once a try begun after it has found nothing*
@@ -7853,7 +7862,7 @@ after starting the replacement, whatever became of it: a replacement that
 failed after that left no hub, and one that could not take the sockets
 bound the port again and, held, took a port the system picked, which
 nobody knew; before that day the port was free between the two --
-known-issues.md.) Tests: `tests/test_restart_handover.py` (two real
+resolved-issues.md.) Tests: `tests/test_restart_handover.py` (two real
 processes running the hand-over's own code: a restart that works, a
 probe binding the port throughout, from a thread of its own so that no
 connect of the test's blinds it -- a free port counted only before the
@@ -7884,7 +7893,8 @@ queue restored once; the old hub's sessions in the lobby),
 
 What remains: a listener that takes the port before a hub's very first
 start gets nothing from a launch, but a browser sent to that port talks
-to it -- known-issues.md.
+to it -- known-issues.md, "Before a hub's first start, a program on its
+port is talked to by the browser".
 
 **The hub's own requests go past any proxy** (`_LocalConnection`:
 `http.client` asks none; review): urllib sends even `127.0.0.1` to a proxy
@@ -8907,8 +8917,8 @@ Run with the interpreter that has the SDK installed.  **Use the C: one**:
 D: is a spinning disk and C: is NVMe, so the same suite takes ~4 min there
 against ~7 min on D:, and `import server` alone costs 0.4 s instead of 12 s
 cold.  Both interpreters are Python 3.14 with the same dependencies but
-Playwright (below); see known-issues.md, "Launching was slow because the
-interpreter was on a hard disk".
+Playwright (below); see resolved-issues.md, "Launching was slow because the
+interpreter lived on a hard disk".
 
 ```
 "$LOCALAPPDATA/Python/pythoncore-3.14-64/python.exe" -m pytest tests/ -q
@@ -8997,7 +9007,7 @@ drives the tool against small throwaway projects. Its mutation target,
 **Starving the tests on purpose.** A test that passes only when it is given
 the CPU on time passes when run alone, and fails now and then in a full run
 at idle priority on a machine busy with other work, where nobody can make it
-fail again. Three were found in a row on 2026-12-19 (known-issues.md: the
+fail again. Three were found in a row on 2026-12-19 (resolved-issues.md: the
 loop watchdog's stall test, and the restart hand-over's port tests twice),
 each by a throwaway plugin that starved the tests on purpose.
 `tools/starve.py` and `tools/stress.py` are those made permanent.
@@ -9083,7 +9093,7 @@ the spinning thread to above normal, then highest, changed nothing. Only
 real waits, a sleep say, left it room. In a run of the seven timing-sensitive
 files both ways at once, the spinning thread had 46 s of CPU against
 2,512 s with GIL alone, and none of the six tests that fail GIL-starved
-failed. The earlier entries in known-issues.md that count runs "with both"
+failed. The earlier entries in resolved-issues.md that count runs "with both"
 therefore prove less than they seem.
 
 `--starve-report FILE` appends a JSON line per test (outcome, and duration
@@ -9321,7 +9331,7 @@ browser tab the hub would open (`_no_window`).
 Why this earns a section: the silent failure did not merely hide itself, it
 *misattributed* a real bug. A typo'd `--noresume` evaporated, the user
 reasonably assumed the session they were then looking at was the one they had
-just launched, and a stale-queue injection (§6, `known-issues.md`) got
+just launched, and a stale-queue injection (§6, `resolved-issues.md`) got
 explained away as a flag doing something. An invisible failure is worse than a
 loud one because it gets credited to whatever happened next.
 

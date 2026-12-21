@@ -648,7 +648,7 @@ const App = (() => {
    * updates, bells and background-task notices — so a backend that had stopped
    * processing prompts entirely kept re-disarming the very watchdog meant to
    * notice that.  When a session's worker task was silently cancelled (see
-   * known-issues.md), the tab sat on "idle" indefinitely and never once
+   * resolved-issues.md), the tab sat on "idle" indefinitely and never once
    * complained.
    *
    * So the check is now correlated and outcome-based.  The server acks the

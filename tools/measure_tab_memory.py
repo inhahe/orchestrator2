@@ -15,7 +15,7 @@ Scenarios (``--scenario``):
 
 * ``incident`` -- what the hub sent "Unreal room 2" on 2026-12-16: 107
   finished background tasks whose output came whole, 1.18 GB in all, the
-  largest 60 MB (known-issues.md, "Tabs on one session ran out of memory").
+  largest 60 MB (resolved-issues.md, "Tabs on one session ran out of memory").
   ``--hub old`` sends them whole, as that hub did; ``--hub new`` as a hub of
   this code does, kept on the hub and read when opened.
 * ``results`` -- tool results of 1-60 MB each, likewise, ``--count`` of them.

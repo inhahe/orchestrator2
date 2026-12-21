@@ -9,7 +9,7 @@ which was never the question — the question is whether *this prompt* is being
 acted on.
 
 It mattered. When a session's worker task was silently cancelled (see
-known-issues.md, "A silently-cancelled worker made a session ignore every
+resolved-issues.md, "A silently-cancelled worker made a session ignore every
 prompt"), the server stayed perfectly responsive: it accepted the prompt onto
 ``event_queue``, kept broadcasting status, and reported "idle" — accurately.
 Nothing was ever going to run it, and the tab never once complained.

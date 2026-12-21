@@ -250,7 +250,7 @@ async def cancel_and_join(task: asyncio.Task, what: str) -> None:
     ``anyio._backends._asyncio.CancelScope._deliver_cancellation`` re-arms itself via
     ``call_soon`` each pass.  The loop never sleeps and the process pins one CPU core
     at 100% indefinitely — observed for 60+ CPU-hours before being caught (see
-    known-issues.md).
+    resolved-issues.md).
 
     ``asyncio.wait`` is the fix: it reports the task's outcome instead of re-raising
     it, so the awaitee's cancellation is absorbed while a cancellation aimed at us
@@ -7713,7 +7713,7 @@ class SDKBridge:
                 # (and a tab that attaches after this broadcast never even sees
                 # the real reason).  So record the reason, explain it, and park
                 # *alive* until the user closes the other process and runs
-                # /connect.  See known-issues.md.
+                # /connect.  See resolved-issues.md.
                 state.connecting = False
                 state.connect_started_at = None
                 state.connect_blocked_msg = str(exc)
@@ -8079,8 +8079,10 @@ class SDKBridge:
         #
         # Reversed so that several asides keep the order they were typed in.
         #
-        # It is still a *regular prompt in the main context*, which is not what
-        # /btw is documented to be -- see known-issues.md.
+        # Here it is a *regular prompt in the main context*: only a /btw with
+        # nothing to fork (a session with no id yet) reaches the event queue;
+        # every other one is answered in a fork (run_btw).  See
+        # resolved-issues.md, "`/btw` waited behind the queue it exists to jump".
         for text in reversed(btw_prompts):
             state.queued_prompts.appendleft(text)
 
@@ -8188,7 +8190,7 @@ class SDKBridge:
 
         # --- Turn ended → notify and wait for the user ---
         # Every completed turn returns control to the user here — there is no
-        # auto-continue loop (removed 2026-08-14; see known-issues.md).  This
+        # auto-continue loop (removed 2026-08-14; see resolved-issues.md).  This
         # is the only turn-completion bell that fires.
         ring_bell(state, "turn-done")
         # Preserve an "api-error" flag so the status bar keeps signalling the
@@ -8384,7 +8386,7 @@ class SDKBridge:
                 # used to auto-resume here (on bg-all-done / rate-limit reset /
                 # api-status-recovered) was removed: it sat behind a flag that
                 # was permanently False, so it could never fire.  See
-                # known-issues.md.
+                # resolved-issues.md.
                 continue
             if kind == "btw":
                 # Send it straight through.  This used to append to the queue

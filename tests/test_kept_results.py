@@ -1,7 +1,7 @@
 """A tool's result, or a finished task's output, too long to send with the
 line that shows it is kept on the hub, and read when its block is opened.
 
-Three tabs on one session ran out of memory on 2026-12-16 (known-issues.md,
+Three tabs on one session ran out of memory on 2026-12-16 (resolved-issues.md,
 "Tabs on one session ran out of memory"): a tab kept every result it was
 sent, whole, in a collapsed block, opened or not.  Now a result of at most
 ``RESULT_SENT_CHARS`` goes whole, and a longer one is kept -- a live one in

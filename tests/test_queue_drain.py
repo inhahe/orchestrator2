@@ -342,17 +342,18 @@ def test_btw_during_a_turn_does_not_displace_an_earlier_btw():
 
 
 def test_btw_during_a_turn_is_still_only_a_main_context_prompt():
-    """Pin the gap rather than let the help text keep promising past it: /btw
-    is documented as a "side question in separate context", and what actually
-    happens is an ordinary prompt in the main conversation.  A turn owns the
-    one CLI, so a real separate context needs a second one.  See
-    known-issues.md."""
+    """Pin the fallback rather than let the help text promise past it: /btw
+    is a "side question in separate context", answered in a fork of the
+    conversation (run_btw), but one with nothing to fork (a session with no
+    id yet) reaches the event queue, and there it is an ordinary prompt in
+    the main conversation, at the front of the queue.  See resolved-issues.md,
+    "`/btw` waited behind the queue it exists to jump"."""
     import inspect
     src = inspect.getsource(SDKBridge._between_turns)
 
     assert "queued_prompts.appendleft(text)" in src, (
-        "if /btw ever grows a real separate context, this test and the "
-        "known-issues entry it points at should both be revisited"
+        "if the event queue's /btw ever forks too, this test and the "
+        "resolved-issues entry it points at should both be revisited"
     )
 
 

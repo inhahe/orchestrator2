@@ -2,7 +2,7 @@
  * sending is read when its block is opened -- and the list keeps no more
  * text than its budget.
  *
- * Three tabs on one session ran out of memory on 2026-12-16 (known-issues.md,
+ * Three tabs on one session ran out of memory on 2026-12-16 (resolved-issues.md,
  * "Tabs on one session ran out of memory"): a tab kept every result it was
  * sent, whole, in its collapsed block, and bounded how many messages it kept,
  * not how much text.  Now a long result comes as `kept`, its length; its

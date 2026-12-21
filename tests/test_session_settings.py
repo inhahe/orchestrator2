@@ -6,7 +6,7 @@ Claude Code binary of its own.  A runtime opened *from* that session -- the
 copy ``/move`` makes, the original a failed move reopens, the session the hub
 reopens when its usage limit resets -- must run on those, not on the hub's
 ``--model``, ``--effort``, ``--no-thinking``, ``--cli-path`` and ``--bell``.
-Logged 2026-12-16 (known-issues.md): a session switched with ``/model`` or
+Logged 2026-12-16 (resolved-issues.md): a session switched with ``/model`` or
 ``/effort`` went on in its ``/move`` copy on the hub's defaults.
 ``state.session_settings`` says what they are, for the move and the limit
 record alike; the move's own tests are in test_move_stops_original.py.

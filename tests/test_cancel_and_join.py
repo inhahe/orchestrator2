@@ -13,7 +13,7 @@ the awaiting coroutine itself.  Swallowing the latter means a cancelled coroutin
 keeps running; under an anyio task group (every Starlette request / WebSocket
 handler runs in one) the group re-delivers cancellation on every event-loop
 iteration forever, the loop never sleeps, and the process pins one CPU core at
-100%.  That was observed in the wild for 60+ CPU-hours (see known-issues.md).
+100%.  That was observed in the wild for 60+ CPU-hours (see resolved-issues.md).
 
 So the contract under test is exactly two rules:
   1. the awaitee's cancellation (and any exception it died of) is absorbed;
