@@ -19,6 +19,76 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## Choosing mutants, reviewed: a failing baseline counted as tried, a changed helper unnamed, git's own errors lost — FIXED (2026-12-21)
+
+Found by an Opus `xhigh` review of `3431d62..dc3b04a`, which let
+`tools/mutate.py` sweep only chosen mutants (`target:indices`, `--name`,
+`--changed-since`); each finding checked against the code before it was
+fixed or dismissed.
+
+- **A target whose baseline fails had its mutants counted as tried**, all
+  but one as caught: `restart-handover:43-74` with its suite failing read
+  "31/32 caught overall". Older than the commit, which reworked that
+  count. `sweep` returns None for a failing baseline now: the overall count
+  leaves the target out, the summary names it (`BASELINE FAILS: label, so
+  none of its mutants was tried`), and the run exits 1.
+- **`--changed-since` said nothing of a changed test helper**
+  (`tests/hubkit.py`, which `conftest.py` and 31 suites import): after a
+  change to one alone it said "nothing to sweep". It names each changed
+  file under `tests/` not named as a suite (`test_*.py`, `*.test.js`)
+  now, as it names a changed suite, in a refusal too.
+- **Every failure of `rev-parse` was said to be an unknown revision**: git
+  missing, a directory that is no repository, one git refuses as of
+  dubious ownership. `rev-parse --quiet` says nothing of an unknown
+  revision and something of every other failure, which is passed on now.
+- **With `--name`, a target the names left nothing of** was still diffed
+  for `--changed-since`, and its changed suites named. It is dropped first.
+- **Below its repository's top** `--changed-since` failed: `ls-tree` names
+  paths from where it runs, `git diff --name-only` and `git show
+  <rev>:path` from the top, so the tool at the revision was not found
+  (exit 2), and without that every source read as unchanged. It runs
+  `diff --relative` and `show <rev>:./path` now. Not this project's
+  layout, but the copy (`make_scratch`) already copes with it.
+- **A `diff.interHunkContext` setting** fused `-U0` hunks a few lines
+  apart, so the unchanged lines between them read as changed, and their
+  mutants were chosen. `--inter-hunk-context=0` now.
+- **design.md gave `mutate-tool` 79 mutants**, of 80.
+- **The `--bogus` case asserted `"" in out`**, which always holds; it
+  reads argparse's "unrecognized arguments: --bogus" from stderr now.
+- **The tests' commits obeyed the user's `commit.gpgsign` and hooks**:
+  `_commit` turns both off now. Under a global config signing with a
+  program that does not exist and a hook refusing every commit, 8 tests
+  failed before and none after.
+
+Dismissed:
+
+- **`_targets_at` runs the tool as it was at the revision, in-process.**
+  The tables are built from literals with `+` and `+=` today, so a small
+  AST evaluator could read them without running anything, but it would
+  break the first time a table is built any other way, as running the
+  file does not. A version that fails to load is an exit 2 naming the
+  revision and the error, not a wrong choice; loading one needs only the
+  standard library (psutil and pyflakes are imported where used); and the
+  revision is one the user names in their own repository, whose working
+  tree the sweep then runs in full.
+- **"Whole target" carried as None** through `select`, `_describe`, `sweep`
+  and `main`, with the count `len(mutations) if only is None else
+  len(only)` written twice. A simplification, not a bug: the None says
+  "nothing narrowed", which decides whether the choice is listed at all
+  and whether a heading names the mutants, and explicit lists would have
+  each re-derive that by comparing lengths. Not reworked in a fix that is
+  not reviewed again.
+
+`tests/test_mutate_tool.py`: 7 new tests (55 in all). Each fixed finding's
+test failed with its fix put back, the `--bogus` case under an argparse
+made silent. The seventh covers what `select`'s last filter still guards,
+a target `--changed-since` chose nothing of: the new filter after `--name`
+had left it untested, and mutant 60 survived the first whole sweep.
+Mutants: `mutate-tool` 15 new and 3 re-anchored, 95 in all.
+`--changed-since dc3b04a` chose those 18: 18/18 caught. The whole target
+94/95, then mutant 60 caught once its test was in. Full suite: 4062
+passed, 3 skipped.
+
 ## Five external-auth tests failed with the test's thread starved — FIXED (2026-12-20)
 
 Found while stressing `tests/test_external_auth.py` for the review fixes

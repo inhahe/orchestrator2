@@ -603,10 +603,34 @@ def test_a_baseline_that_fails_says_why(mutate, tmp_path, monkeypatch, capsys):
     (project / "calc.py").write_bytes(CALC.replace("LIMIT = 10", "LIMIT = 12").encode())
     copy = mutate.make_scratch(project)
     assert mutate.sweep("calc", "calc.py", "tests/test_calc.py", MUTATIONS,
-                        "pytest", root=copy) == ["<baseline failure>"]
+                        "pytest", root=copy) is None
     out = capsys.readouterr().out
     assert "BASELINE FAILS" in out
     assert "test_limit" in out, "nothing said which test failed"
+
+
+def test_a_target_whose_baseline_fails_counts_none_of_its_mutants_as_tried(
+        mutate, tmp_path, monkeypatch, capsys):
+    # The summary said "3/4 caught overall" here: three of them the mutants
+    # of a target none was tried on.
+    project = _project(tmp_path / "proj")
+    _target(mutate, monkeypatch, project, {
+        "calc": ("calc.py", "tests/test_calc.py", MUTATIONS, "pytest"),
+        "other": ("calc.py", "tests/test_calc.py", MUTATIONS[:1], "pytest")})
+    runs = []
+
+    def run(runner, test_rel, root, timeout=300.0, *, show_failure=False):
+        runs.append(show_failure)
+        # calc's baseline fails, other's passes, and other's mutant is caught.
+        return show_failure and len(runs) > 1
+
+    monkeypatch.setattr(mutate, "run", run)
+    assert mutate.main(["mutate.py", "calc:1-3", "other"]) == 1
+    out = capsys.readouterr().out
+    assert runs == [True, True, False], out
+    _, _, summary = out.partition("\n1/1 caught overall\n")
+    assert "  BASELINE FAILS: calc, so none of its mutants was tried\n" in summary, out
+    assert "survivor" not in summary, out
 
 
 # --- what it prints -------------------------------------------------------------
@@ -662,7 +686,7 @@ def test_a_failing_baseline_is_read_as_python_wrote_it(mutate, tmp_path,
         b"    assert calc.LIMIT == 12, 'the limit \\u2014 not twelve'\n")
     copy = mutate.make_scratch(project)
     assert mutate.sweep("calc", "calc.py", "tests/test_calc.py", MUTATIONS,
-                        "pytest", root=copy) == ["<baseline failure>"]
+                        "pytest", root=copy) is None
     out = capsys.readouterr().out
     assert "the limit \u2014 not twelve" in out, out
 
@@ -742,7 +766,7 @@ def test_a_target_named_twice_is_swept_once_with_both_choices(mutate, tmp_path,
     # The flags are 3 and 4: outside the indices, so the name matches nothing.
     (["calc:1-2", "--name", "flag"],
      "no mutant of the targets asked for has a name containing 'flag'"),
-    (["--bogus"], ""),
+    (["--bogus"], "unrecognized arguments: --bogus"),     # argparse's, on stderr
 ])
 def test_a_choice_of_what_is_not_there_is_refused(mutate, tmp_path, scratches,
                                                   monkeypatch, capsys, args, said):
@@ -751,8 +775,8 @@ def test_a_choice_of_what_is_not_there_is_refused(mutate, tmp_path, scratches,
     _target(mutate, monkeypatch, project)
     seen = _recorder(mutate, monkeypatch)
     assert mutate.main(["mutate.py", *args]) == 2
-    out = capsys.readouterr().out
-    assert said in out, out
+    out, err = capsys.readouterr()
+    assert said in out + err, out + err
     assert "caught" not in out, out
     assert seen == [] and _copies(scratches) == []
 
@@ -824,8 +848,10 @@ def test_a_whole_run_says_nothing_of_a_choice(mutate, tmp_path, monkeypatch, cap
 # --- ... and those changed since a revision -----------------------------------------
 
 def _commit(root: Path, *paths: str) -> None:
+    # Neither a signing key nor a hook of the user's may refuse it.
     _git(root, "add", *paths)
     _git(root, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=",
          "commit", "-q", "-m", "a commit")
 
 
@@ -877,10 +903,16 @@ MUTANTS_NOW = [
 
 
 def _changed_project(mutate, tmp_path, monkeypatch, *, then=MUTANTS_THEN,
-                     now=MUTANTS_NOW, src_then=CALC_THEN, src_now=CALC_NOW):
+                     now=MUTANTS_NOW, src_then=CALC_THEN, src_now=CALC_NOW,
+                     below_top=False):
     """A project whose calc.py and mutants were *src_then* and *then* at HEAD
-    and are *src_now* and *now* in the working tree."""
-    project = _project(tmp_path / "proj")
+    and are *src_now* and *now* in the working tree.  *below_top*: the
+    project is a directory below its repository's top, not the top."""
+    if below_top:
+        project = _project(tmp_path / "repo" / "proj", git=False)
+        _git(project.parent, "init", "-q")
+    else:
+        project = _project(tmp_path / "proj")
     (project / "calc.py").write_bytes(src_then.encode())
     _commit(project, "calc.py", "tests/test_calc.py", ".gitignore")
     if then is not None:
@@ -904,6 +936,27 @@ def test_mutants_changed_since_a_revision(mutate, tmp_path, monkeypatch, capsys,
     assert "  calc:1,4-6  (4 of 6)\n" in out
     assert "Suites changed" not in out
     assert len(_mutants_of(seen)) == 3          # 4's anchor is not there to run
+
+
+def test_a_project_below_its_repositorys_top(mutate, tmp_path, monkeypatch, capsys):
+    # git diff and git show name paths from the repository's top, ls-tree from
+    # where it runs.  Taken as they came, the tool at HEAD was not found, and
+    # without it calc.py read as unchanged.
+    _changed_project(mutate, tmp_path, monkeypatch, below_top=True)
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--changed-since", "HEAD"])
+    assert _tried(capsys.readouterr().out) == [1, 4, 5, 6]
+
+
+def test_a_diff_inter_hunk_context_setting_does_not_widen_a_change(
+        mutate, tmp_path, monkeypatch, capsys):
+    # diff.interHunkContext fuses hunks of git diff -U0 a few lines apart into
+    # one spanning the unchanged lines between them: those of mutants 2 and 3.
+    project = _changed_project(mutate, tmp_path, monkeypatch)
+    _git(project, "config", "diff.interHunkContext", "3")
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--changed-since", "HEAD"])
+    assert _tried(capsys.readouterr().out) == [1, 4, 5, 6]
 
 
 def test_a_deletion_inside_an_anchor_changes_it(mutate, tmp_path, monkeypatch, capsys):
@@ -965,6 +1018,67 @@ def test_a_changed_suite_is_said_to_need_its_targets_whole(mutate, tmp_path,
     assert "\n  tests/test_calc.py: calc\n" in summary, out
 
 
+def test_a_changed_test_helper_is_named(mutate, tmp_path, scratches, monkeypatch,
+                                        capsys):
+    # A helper the suites share (tests/hubkit.py) can let their mutants survive
+    # as a changed suite can: a change to it alone read as nothing to sweep.
+    project = _changed_project(mutate, tmp_path, monkeypatch, now=MUTANTS_THEN,
+                               src_now=CALC_THEN)
+    # A helper; suites of no target, pytest's and node's; not a test file.
+    files = ["tests/kit.py", "tests/test_other.py", "tests/other.test.js",
+             "notes.txt"]
+    for rel in files:
+        (project / rel).write_bytes(b"# then\n")
+    _commit(project, *files)
+    for rel in files:
+        with open(project / rel, "ab") as f:
+            f.write(b"# now\n")
+    seen = _recorder(mutate, monkeypatch)
+    assert mutate.main(["mutate.py", "--changed-since", "HEAD"]) == 2
+    out = capsys.readouterr().out
+    assert out.endswith(
+        "nothing to sweep\nTest helpers changed since HEAD, which can let any "
+        "mutant of a suite that uses them survive: sweep those suites' targets "
+        "whole to know\n  tests/kit.py\n"), out
+    assert seen == [] and _copies(scratches) == []
+
+
+def test_a_target_nothing_changed_in_is_left_out(mutate, tmp_path, monkeypatch,
+                                                capsys):
+    project = _changed_project(mutate, tmp_path, monkeypatch)
+    other = MUTANTS_THEN[1:2]           # flag A: neither it nor its line changed
+    (project / "tools" / "mutate.py").write_text(
+        "TARGETS = {'calc': ('calc.py', 'tests/test_calc.py', %r, 'pytest'),\n"
+        "           'other': ('calc.py', 'tests/test_calc.py', %r, 'pytest')}\n"
+        % (MUTANTS_THEN, other), encoding="utf-8")
+    _commit(project, "tools/mutate.py")
+    _target(mutate, monkeypatch, project, {
+        "calc": ("calc.py", "tests/test_calc.py", MUTANTS_NOW, "pytest"),
+        "other": ("calc.py", "tests/test_calc.py", other, "pytest")})
+    _recorder(mutate, monkeypatch)
+    assert mutate.main(["mutate.py", "--changed-since", "HEAD"]) == 1
+    out = capsys.readouterr().out
+    assert "other:" not in out, out
+    assert _tried(out) == [1, 4, 5, 6]
+
+
+def test_a_target_the_names_leave_nothing_of_is_not_named_for_its_suites(
+        mutate, tmp_path, monkeypatch, capsys):
+    project = _changed_project(mutate, tmp_path, monkeypatch)
+    (project / "tests" / "test_other.py").write_bytes(b"# then\n")
+    _commit(project, "tests/test_other.py")
+    with open(project / "tests" / "test_other.py", "ab") as f:
+        f.write(b"# now\n")
+    _target(mutate, monkeypatch, project, {
+        "calc": ("calc.py", "tests/test_calc.py", MUTANTS_NOW, "pytest"),
+        "other": ("calc.py", "tests/test_other.py", MUTANTS_THEN[:1], "pytest")})
+    _recorder(mutate, monkeypatch)
+    mutate.main(["mutate.py", "--name", "multiplies", "--changed-since", "HEAD"])
+    out = capsys.readouterr().out
+    assert _tried(out) == [6], out
+    assert "test_other" not in out, out
+
+
 @pytest.mark.parametrize("change_suite", [False, True])
 def test_nothing_changed_since_a_revision_is_refused(mutate, tmp_path, scratches,
                                                      monkeypatch, capsys,
@@ -990,4 +1104,24 @@ def test_a_revision_git_does_not_know_is_refused(mutate, tmp_path, scratches,
     assert mutate.main(["mutate.py", "--changed-since", "no-such-rev"]) == 2
     assert "--changed-since no-such-rev: git knows no such revision" in \
         capsys.readouterr().out
+    assert seen == [] and _copies(scratches) == []
+
+
+@pytest.mark.parametrize("case,said", [
+    ("no repository", "not a git repository"),
+    ("no git", "--changed-since needs git, which did not run"),
+])
+def test_git_failing_otherwise_is_not_taken_for_an_unknown_revision(
+        mutate, tmp_path, scratches, monkeypatch, capsys, case, said):
+    # Each was said to be a revision git does not know, as was a repository
+    # git refuses as of dubious ownership: what git said was lost.
+    project = _project(tmp_path / "proj", git=False)
+    _target(mutate, monkeypatch, project)
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    if case == "no git":
+        monkeypatch.setenv("PATH", "")
+    seen = _recorder(mutate, monkeypatch)
+    assert mutate.main(["mutate.py", "--changed-since", "HEAD"]) == 2
+    out = capsys.readouterr().out
+    assert said in out and "no such revision" not in out, out
     assert seen == [] and _copies(scratches) == []

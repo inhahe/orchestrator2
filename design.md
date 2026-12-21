@@ -9000,9 +9000,14 @@ Now a run copies the project and works there:
 
 The suite does not depend on which drive it runs from. One test did (it
 expected `D:` in a path Windows resolves against the *current* drive), and was
-fixed so that it could run from the copy. `tests/test_mutate_tool.py` (48)
+fixed so that it could run from the copy. `tests/test_mutate_tool.py` (55)
 drives the tool against small throwaway projects. Its mutation target,
-`mutate-tool` (79), sweeps the tool itself.
+`mutate-tool` (95), sweeps the tool itself.
+
+**A failing baseline tries nothing.** A target whose suite fails on the
+original prints `BASELINE FAILS` and none of its mutants is run. The overall
+count leaves them out, the summary names the target, and the run exits 1.
+(Until 2026-12-21 the count took them as tried, and all but one as caught.)
 
 **Sweeping only some mutants.** A whole target can take hours at idle
 priority (`restart-handover` has about 150 mutants), and agents kept writing
@@ -9033,15 +9038,21 @@ python tools/mutate.py restart-hint --changed-since HEAD   # uncommitted
   is changed throughout. The tables are built with `+` and `+=`, so the tool
   at REV is run to read them (`_targets_at`): every version only defines
   things unless run as a program. It does not choose mutants beside a
-  changed line, nor any for a changed suite, though a suite's change can let
-  any of its mutants survive. It names each changed suite and its targets
-  instead, so whoever reads the result can sweep those targets whole.
+  changed line, nor any for a changed suite or test helper, though either
+  change can let mutants survive. It names each changed suite and its
+  targets instead, and each changed helper (a file under `tests/` not named
+  as a suite, `test_*.py` or `*.test.js`: `hubkit.py`, `conftest.py`), so
+  whoever reads the result can sweep those targets whole. The project may
+  lie below its repository's top, and a `diff.interHunkContext` setting does
+  not widen what counts as changed.
 - **Each choice narrows the one before:** targets and indices, then names,
   then changes. With no target named, the choice is made from every target,
-  and a target left with nothing chosen is not swept.
+  and a target left with nothing chosen is not swept; one the names left
+  nothing of is not looked at for changes, nor its suites named.
 - **Strict:** an unknown target, an index out of range (or 0, or a range
   that runs backwards), a `--name` that matches no mutant, a revision git
-  does not know, or a choice of nothing at all is an error (exit 2) before
+  does not know (any other failure of git is said in git's words), or a
+  choice of nothing at all is an error (exit 2) before
   anything is copied or run, never a "0/0 caught". A narrowed run lists
   what it chose before the sweep and again under its summary: each target
   as `label:1,3-4  (3 of 6)`, which can be pasted back as an argument, then

@@ -6855,10 +6855,10 @@ MUTATE_TOOL_MUTATIONS = [
      "    return bool(m)\n"),
 
     ("the sweep mutates the project, not the copy -- the report",
-     "            survivors += sweep(label, src_rel, test_rel, mutations, runner,\n"
-     "                               root=scratch, only=only)\n",
-     "            survivors += sweep(label, src_rel, test_rel, mutations, runner,\n"
-     "                               root=ROOT, only=only)\n"),
+     "            missed = sweep(label, src_rel, test_rel, mutations, runner,\n"
+     "                           root=scratch, only=only)\n",
+     "            missed = sweep(label, src_rel, test_rel, mutations, runner,\n"
+     "                           root=ROOT, only=only)\n"),
 
     ("the copy is never deleted",
      "    finally:\n        _rmtree(scratch)\n",
@@ -6919,6 +6919,23 @@ MUTATE_TOOL_MUTATIONS = [
     ("a failing baseline does not say why",
      "    if not run(runner, test_rel, root, show_failure=True):\n",
      "    if not run(runner, test_rel, root):\n"),
+    ("a failing baseline reads as every mutant of its target caught",
+     "        print(\"BASELINE FAILS -- fix that first\")\n        return None\n",
+     "        print(\"BASELINE FAILS -- fix that first\")\n        return []\n"),
+    ("the mutants of a target whose baseline fails are counted as tried",
+     "            if missed is None:\n                failed.append(label)\n"
+     "                continue\n"
+     "            total += len(mutations) if only is None else len(only)\n",
+     "            total += len(mutations) if only is None else len(only)\n"
+     "            if missed is None:\n                failed.append(label)\n"
+     "                continue\n"),
+    ("the summary does not say which target's baseline fails",
+     "    for label in failed:\n"
+     "        print(f\"  BASELINE FAILS: {label}, so none of its mutants was tried\")\n",
+     ""),
+    ("a run whose only failure is a baseline exits 0",
+     "    return 1 if survivors or failed else 0\n",
+     "    return 1 if survivors else 0\n"),
 
     ("each mutant is built on the one before",
      "            mutant = original.replace(old, new)\n",
@@ -7006,8 +7023,8 @@ MUTATE_TOOL_MUTATIONS = [
      "            if wanted is not None and i not in wanted:\n                continue\n",
      ""),
     ("the sweep is not told the choice, and tries every mutant",
-     "                               root=scratch, only=only)\n",
-     "                               root=scratch)\n"),
+     "                           root=scratch, only=only)\n",
+     "                           root=scratch)\n"),
     ("a narrowed sweep counts every mutant of its target as tried",
      "    tried = len(mutations) if only is None else len(only)\n",
      "    tried = len(mutations)\n"),
@@ -7062,14 +7079,33 @@ MUTATE_TOOL_MUTATIONS = [
     ("a target none of whose mutants is chosen is swept with none",
      "    return {label: these for label, these in narrowed.items() if these}, notes\n",
      "    return narrowed, notes\n"),
+    ("a target the names left nothing of is looked at for changes, its suites named",
+     "        narrowed = {label: these for label, these in narrowed.items() if these}\n",
+     ""),
 
     ("nothing changed since a revision sweeps nothing and calls it a pass",
      "        if not any(narrowed.values()):\n",
      "        if False:\n"),
     ("a revision git does not know is not said to be one, only that git failed",
-     "        commit = _git(root, \"rev-parse\", \"--verify\",\n"
-     "                      f\"{rev}^{{commit}}\").decode(\"ascii\").strip()\n",
-     "        commit = rev\n"),
+     "    commit = _git(root, \"rev-parse\", \"--verify\", \"--quiet\", f\"{rev}^{{commit}}\",\n"
+     "                  unsaid=f\"--changed-since {rev}: git knows no such revision \"\n"
+     "                         f\"in {root}\").decode(\"ascii\").strip()\n",
+     "    commit = rev\n"),
+    ("a revision git does not know is said in git's words: Needed a single revision",
+     "\"rev-parse\", \"--verify\", \"--quiet\", f\"{rev}^{{commit}}\",\n",
+     "\"rev-parse\", \"--verify\", f\"{rev}^{{commit}}\",\n"),
+    ("a failure git says why of is said to be a revision it does not know",
+     "        raise SelectionError(unsaid if unsaid and not said else\n",
+     "        raise SelectionError(unsaid if unsaid else\n"),
+    ("below its repository's top, the files changed are named from the top",
+     "\"--name-only\", \"--relative\", commit)\n",
+     "\"--name-only\", commit)\n"),
+    ("below its repository's top, the tool at a revision is looked for at the top",
+     "    code = _git(root, \"show\", f\"{commit}:./{TOOL_REL}\")\n",
+     "    code = _git(root, \"show\", f\"{commit}:{TOOL_REL}\")\n"),
+    ("a diff.interHunkContext widens a change to the lines between its hunks",
+     "    diff = _git(root, \"diff\", \"-U0\", \"--inter-hunk-context=0\", \"--no-color\",\n",
+     "    diff = _git(root, \"diff\", \"-U0\", \"--no-color\",\n"),
     ("the mutants added or changed since are not chosen",
      "            fresh = {i for i in these if tuple(mutations[i - 1]) not in before}\n",
      "            fresh = set()\n"),
@@ -7118,6 +7154,21 @@ MUTATE_TOOL_MUTATIONS = [
     ("a suite changed since is not said",
      "            if changed(t):\n                suites.setdefault(t, []).append(label)\n",
      "            if False:\n                suites.setdefault(t, []).append(label)\n"),
+    ("a test helper changed since is not said",
+     "    if helpers:\n        notes += ",
+     "    if False:\n        notes += "),
+    ("a node suite is taken for a test helper",
+     "_SUITE = re.compile(r\"test_.*\\.py|.*\\.test\\.js\")\n",
+     "_SUITE = re.compile(r\"test_.*\\.py\")\n"),
+    ("a pytest suite is taken for a test helper",
+     "_SUITE = re.compile(r\"test_.*\\.py|.*\\.test\\.js\")\n",
+     "_SUITE = re.compile(r\".*\\.test\\.js\")\n"),
+    ("a suite's directory is read as part of its name, so it is taken for a helper",
+     "                     and not _SUITE.fullmatch(rel.rpartition(\"/\")[2]))\n",
+     "                     and not _SUITE.fullmatch(rel))\n"),
+    ("a file changed outside tests/ is taken for a test helper",
+     "    helpers = sorted(rel for rel in differ if rel.startswith(\"tests/\")\n",
+     "    helpers = sorted(rel for rel in differ if rel\n"),
 
     ("a narrowed run does not list its choice",
      "    if all(these is None for these in chosen.values()):\n        return []\n",
@@ -18620,6 +18671,9 @@ def sweep(label: str, src_rel: str, test_rel: str, mutations,
 
     *only*: the mutants to try, by their 1-based index in *mutations*, which
     is also the number printed beside each; None tries them all.
+
+    Returns the survivors, or None when the suite fails on the original, so
+    that no mutant was tried.
     """
     if only is not None:
         assert only and all(1 <= i <= len(mutations) for i in only), (label, only)
@@ -18633,7 +18687,7 @@ def sweep(label: str, src_rel: str, test_rel: str, mutations,
     print(f"\n=== {label}: {src_rel} x {test_rel}{chosen} ===")
     if not run(runner, test_rel, root, show_failure=True):
         print("BASELINE FAILS -- fix that first")
-        return ["<baseline failure>"]
+        return None
     py = src_rel.endswith(".py")
     undefined = None
     if py:
@@ -18715,6 +18769,11 @@ TOOL_REL = "tools/mutate.py"
 #: stands, and how many there are (1 when not said; 0 for a deletion, which
 #: then lies after that line).
 _HUNK = re.compile(rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@", re.M)
+
+#: The name of a suite here: pytest's test_*.py, or a node suite's *.test.js.
+#: Any other file under tests/ is a helper or fixture the suites may share:
+#: hubkit.py, conftest.py, md_harness.js.
+_SUITE = re.compile(r"test_.*\.py|.*\.test\.js")
 
 
 class SelectionError(Exception):
@@ -18812,6 +18871,9 @@ def select(asked: list[str], names: list[str], changed_since: str | None,
             raise SelectionError(
                 f"no mutant {where} has a name containing "
                 + " or ".join(repr(n) for n in missing))
+        # A target the names left nothing of is not looked at for changes,
+        # nor its suites named.
+        narrowed = {label: these for label, these in narrowed.items() if these}
     notes: list[str] = []
     if changed_since is not None:
         narrowed, notes = _changed_since(changed_since, narrowed, root)
@@ -18824,17 +18886,20 @@ def select(asked: list[str], names: list[str], changed_since: str | None,
     return {label: these for label, these in narrowed.items() if these}, notes
 
 
-def _git(root: Path, *args: str) -> bytes:
+def _git(root: Path, *args: str, unsaid: str = "") -> bytes:
     """What ``git args`` writes, run in *root*.  Raises SelectionError when
-    it fails: ``--changed-since`` cannot be answered without it."""
+    it fails, with what git said: ``--changed-since`` cannot be answered
+    without it.  *unsaid*: what to say instead when git fails without a
+    word, as ``rev-parse --quiet`` does for a revision it does not know."""
     try:
         p = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
     except OSError as exc:
         raise SelectionError(f"--changed-since needs git, which did not run: {exc}") \
             from exc
     if p.returncode != 0:
-        raise SelectionError(f"--changed-since: git {' '.join(args)} failed: "
-                             f"{_decoded(p.stderr).strip()}")
+        said = _decoded(p.stderr).strip()
+        raise SelectionError(unsaid if unsaid and not said else
+                             f"--changed-since: git {' '.join(args)} failed: {said}")
     return p.stdout
 
 
@@ -18850,19 +18915,21 @@ def _changed_since(rev: str, narrowed: dict[str, list[int]],
     said, and a change may be what lost it.  The working tree counts,
     committed or not; a file git did not have at *rev* is changed throughout.
 
-    Not chosen: a mutant beside a changed line, nor any for a changed suite,
-    though a suite's change can let any of its mutants survive.  The notes
-    name each suite of the targets in *narrowed* that changed since.
+    Not chosen: a mutant beside a changed line, nor any for a changed suite
+    or test helper, though either change can let mutants survive.  The notes
+    name each suite of the targets in *narrowed* that changed since, and
+    each test helper that did (``_SUITE``).
+
+    Paths are from *root*, which may lie below its repository's top:
+    ``ls-tree`` names them from where it runs, and ``diff --relative`` and
+    ``show <rev>:./`` are told to.
     """
-    try:
-        commit = _git(root, "rev-parse", "--verify",
-                      f"{rev}^{{commit}}").decode("ascii").strip()
-    except SelectionError:
-        raise SelectionError(f"--changed-since {rev}: git knows no such "
-                             f"revision in {root}") from None
+    commit = _git(root, "rev-parse", "--verify", "--quiet", f"{rev}^{{commit}}",
+                  unsaid=f"--changed-since {rev}: git knows no such revision "
+                         f"in {root}").decode("ascii").strip()
     had = set(_git(root, "ls-tree", "-r", "-z", "--name-only", commit)
               .decode("utf-8").split("\0"))
-    differ = set(_git(root, "diff", "-z", "--name-only", commit)
+    differ = set(_git(root, "diff", "-z", "--name-only", "--relative", commit)
                  .decode("utf-8").split("\0"))
 
     def changed(rel: str) -> bool:
@@ -18898,12 +18965,19 @@ def _changed_since(rev: str, narrowed: dict[str, list[int]],
         for t in test_rel.split():
             if changed(t):
                 suites.setdefault(t, []).append(label)
-    if not suites:
-        return kept, []
-    return kept, [f"Suites changed since {rev}, which can let any of their "
+    notes = []
+    if suites:
+        notes += [f"Suites changed since {rev}, which can let any of their "
                   "targets' mutants survive, not only those chosen: sweep "
                   "these targets whole to know"] + [
-        f"  {t}: {', '.join(labels)}" for t, labels in suites.items()]
+            f"  {t}: {', '.join(labels)}" for t, labels in suites.items()]
+    helpers = sorted(rel for rel in differ if rel.startswith("tests/")
+                     and not _SUITE.fullmatch(rel.rpartition("/")[2]))
+    if helpers:
+        notes += [f"Test helpers changed since {rev}, which can let any mutant "
+                  "of a suite that uses them survive: sweep those suites' "
+                  "targets whole to know"] + [f"  {h}" for h in helpers]
+    return kept, notes
 
 
 def _changed_lines(root: Path, commit: str, rel: str,
@@ -18919,8 +18993,10 @@ def _changed_lines(root: Path, commit: str, rel: str,
         raise SelectionError(f"--changed-since: cannot read {rel}: {exc}") from exc
     if not tracked:
         return text, [(1, text.count("\n") + 1)]
-    diff = _git(root, "diff", "-U0", "--no-color", "--no-ext-diff",
-                "--no-textconv", commit, "--", rel)
+    # --inter-hunk-context=0 overrides a diff.interHunkContext, which would
+    # fuse nearby hunks into one spanning the lines between them.
+    diff = _git(root, "diff", "-U0", "--inter-hunk-context=0", "--no-color",
+                "--no-ext-diff", "--no-textconv", commit, "--", rel)
     spans = []
     for m in _HUNK.finditer(diff):
         start, n = int(m.group(1)), 1 if m.group(2) is None else int(m.group(2))
@@ -18935,7 +19011,7 @@ def _targets_at(commit: str, root: Path) -> dict:
     not written out whole.  That is safe because every version only defines
     things unless run as a program.
     """
-    code = _git(root, "show", f"{commit}:{TOOL_REL}")
+    code = _git(root, "show", f"{commit}:./{TOOL_REL}")
     module = types.ModuleType(f"mutate_at_{commit[:12]}")
     module.__file__ = str(root / TOOL_REL)
     try:
@@ -19016,22 +19092,29 @@ def main(argv: list[str]) -> int:
     scratch = make_scratch(ROOT)
     print(f"Working in a copy: {scratch}")
     survivors = []
+    failed = []         # the targets whose baseline fails: none of theirs tried
     total = 0
     try:
         for label, only in chosen.items():
             src_rel, test_rel, mutations, runner = TARGETS[label]
+            missed = sweep(label, src_rel, test_rel, mutations, runner,
+                           root=scratch, only=only)
+            if missed is None:
+                failed.append(label)
+                continue
             total += len(mutations) if only is None else len(only)
-            survivors += sweep(label, src_rel, test_rel, mutations, runner,
-                               root=scratch, only=only)
+            survivors += missed
     finally:
         _rmtree(scratch)
 
     print(f"\n{total - len(survivors)}/{total} caught overall")
     if described:
         print("\n".join(described))
+    for label in failed:
+        print(f"  BASELINE FAILS: {label}, so none of its mutants was tried")
     for s in survivors:
         print("  survivor:", s)
-    return 1 if survivors else 0
+    return 1 if survivors or failed else 0
 
 
 def cli(argv: list[str]) -> int:
