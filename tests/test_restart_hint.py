@@ -21,6 +21,8 @@ from __future__ import annotations
 import asyncio
 import os
 import sys
+import time
+import types
 
 import pytest
 
@@ -51,6 +53,21 @@ def rt(hub, monkeypatch):
     monkeypatch.setattr(server, "_picker_mode", False)
     monkeypatch.setattr(sys, "argv", ["server.py"])
     return hub
+
+
+@pytest.fixture(autouse=True)
+def clock(monkeypatch):
+    """The hub's clock, made up, and still unless the test moves it: [its
+    seconds].  ``server.time`` is replaced, for each test, by the time
+    module but for a ``monotonic`` that reads the list (as
+    test_restart_handover's ``_a_clock``), so a notice called off is as old
+    as the test makes it, however long the test's thread is held up
+    between making it and asking for its hint; asyncio's loop, which reads
+    the time module's, keeps the real clock, and its sleeps end."""
+    now = [0.0]
+    monkeypatch.setattr(server, "time",
+                        types.SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
+    return now
 
 
 def _tab(rt, ws=None):
@@ -187,36 +204,39 @@ def test_the_ticker_tells_the_tabs(rt, monkeypatch):
     assert _hints(tab) == [UNDER_WAY], tab.sent
 
 
-def test_a_restart_called_off_says_why_briefly_then_clears(rt, monkeypatch):
-    """Pushed at once; and once _RESTART_HINT_SECS have gone by, by the
-    event loop's clock, the ticker's next pass says nothing -- the lobby's
-    band keeps the notice until it is dismissed."""
+def test_a_restart_called_off_says_why_briefly_then_clears(rt, monkeypatch, clock):
+    """Pushed at once; said until _RESTART_HINT_SECS have gone by, by the
+    event loop's clock; and then the ticker's next pass
+    (_tell_session_tabs_of_restart, test_the_ticker_tells_the_tabs) says
+    nothing -- the lobby's band keeps the notice until it is dismissed.
+    The hub's clock (``clock``) stands still while the restart is called
+    off, so each pass finds the notice exactly as old as the test makes
+    it, however long the test's thread is held up between them."""
     tab = _tab(rt)
     _restart_ending(monkeypatch, _called_off("the new server did not say it was ready "
                                              "within 120 s"))
+    made = clock[0]
     answer = asyncio.run(server.api_restart())
     error = ("Restart called off: the new server did not say it was ready within 120 s. "
              "This server goes on serving port 8420.")
     assert answer["error"] == error
     assert _hints(tab) == [UNDER_WAY, {"state": "called_off", "text": error}], tab.sent
 
-    server._restart_notice["since"] -= server._RESTART_HINT_SECS - 5
+    clock[0] = made + server._RESTART_HINT_SECS - 0.001     # its last moment
     asyncio.run(server._tell_session_tabs_of_restart())
     assert len(_hints(tab)) == 2, "cleared before its time"
-    server._restart_notice["since"] -= 10
+    clock[0] = made + server._RESTART_HINT_SECS
     asyncio.run(server._tell_session_tabs_of_restart())
-    assert _hints(tab)[-1] is None, tab.sent[-1]
+    assert _hints(tab)[2:] == [None], tab.sent
     # ...while every lobby still has it, to dismiss.
     assert server._restart_notice_payload()["state"] == "called_off"
 
 
-def test_its_time_is_the_event_loops(rt, monkeypatch):
+def test_its_time_is_the_event_loops(rt, monkeypatch, clock):
     """A wall clock put back keeps it no longer."""
     server._restart_called_off(8420, "made up")
-    since = server._restart_notice["since"]
     monkeypatch.setattr(server.time, "time", lambda: 0.0)
-    monkeypatch.setattr(server.time, "monotonic",
-                        lambda: since + server._RESTART_HINT_SECS + 1)
+    clock[0] += server._RESTART_HINT_SECS + 1
     assert server._restart_hint() is None
 
 

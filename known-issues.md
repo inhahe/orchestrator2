@@ -373,18 +373,17 @@ taking 0.07 s, 11 to 16 s and 0.24 to 0.32 s; the new sweep test passed
 10 of 10 under each, in 2.0 s, 409 s and 4.9 s. Full suite: 3983
 passed, 3 skipped.
 
-## Four tests failed with the test's thread starved and passed without — one OPEN (4, the next task), three FIXED (1, 2, 3) (found 2026-12-19)
+## Four tests failed with the test's thread starved and passed without — all four FIXED (found 2026-12-19)
 
 Found by the first sweep of `tools/starve.py` and `tools/stress.py`
 (design.md section 10, "Starving the tests on purpose"). Each passed every
 unstarved run, alone and in a full suite. Each failed under `--starve-gil`,
 because it took for granted that its own threads get the CPU, or the
-GIL, within a fixed time. Test 4 is the test's fault as far as seen, and
-still fails so. Nothing blocks its fix, and it is queued as the next task.
-Tests 1 and 2 were the hub's faults as well; test 3 was the
-test's, and the look into it found a narrower fault of the hub's beside it.
-All three are FIXED (2026-12-20). Each is its own task. Rerun any of them with, for
-example:
+GIL, within a fixed time. Tests 1 and 2 were the hub's faults as well;
+test 3 was the test's, and the look into it found a narrower fault of the
+hub's beside it; test 4 was the test's alone. All four are FIXED
+(2026-12-20), each in a task of its own: nothing in this section is open.
+Rerun any of them with, for example:
 
 ```
 python tools/stress.py --runs 5 --mode none,gil "tests/test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears"
@@ -420,15 +419,15 @@ machine busy with other work:
   together they starve less than gil alone, which the plugin now refuses
   (design.md, "Not both at once").
 
-  Each test below, in those runs (tests 1 to 3 before their fixes;
-  since, each passes 10 of 10 under each mode, below):
+  Each test below, in those runs (each before its fix; since, each
+  passes 10 of 10 under each mode, below):
 
   | test | none | gil 0.2 s | cores |
   |---|---|---|---|
   | 1, each "told go" case (before its fix) | 3 of 3, 0.3 to 0.4 s | 0 of 3, 15 to 16 s | 3 of 3, 0.4 s |
   | 2 (before its fix) | 3 of 3, 0.17 s | 0 of 3, 16 s | 3 of 3, 0.30 s |
   | 3 (before its fix) | 3 of 3, 0.01 s | 0 of 3 (and 0 of 1 more), 12 s | 3 of 3, 0.05 s |
-  | 4 | 3 of 3, 0.01 s | 0 of 3, 11 s | 3 of 3, 0.07 s |
+  | 4 (before its fix) | 3 of 3, 0.01 s | 0 of 3, 11 s | 3 of 3, 0.07 s |
 
 **1. `test_restart_handover.py::test_a_hub_shut_down_during_a_restart_takes_its_replacement_with_it`,
 its three "told go" cases — FIXED (2026-12-20), in the test and in the
@@ -671,16 +670,61 @@ machine or a slow share can stretch, and hubs of older code do not stamp.
 Too long costs only this: a file whose first write died before its rename
 reads as one that cannot be read, not as none, for 10 s.
 
-**4. `test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears`.**
-Each failure is "cleared before its time" (`assert 3 == 2`). The test
-moves the notice's `since` back to 5 s short of `_RESTART_HINT_SECS` and
-expects the next ticker pass to keep the hint. Starved, more than 5 s of
-the event loop's clock pass between the notice being made (in
-`api_restart`) and that pass, so it is cleared already. The test leaves a
-5 s margin to code that, starved, takes longer. Move `since` to the
-`_RESTART_HINT_SECS` boundary measured from when the pass runs (a clock
-the test controls, as `test_its_time_is_the_event_loops` does), not to a
-margin.
+**4. `test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears`
+— FIXED (2026-12-20), in the test; the hub was not at fault.** Each
+failure was "cleared before its time" (`assert 3 == 2`). The test moved
+the notice's `since` back to 5 s short of `_RESTART_HINT_SECS` and
+expected the next pass to keep the hint, on the real clock: it took for
+granted that under 5 s went by between the notice being made (in
+`api_restart`) and that pass. A probe that timed each step, run three
+times GIL-starved (2026-12-20), found where the time went. The hint was
+pushed at once, 0.0 s after the notice. Then the first `asyncio.run` took
+1.9 to 2.5 s to close its loop, and the second 2.5 to 3.3 s to make one,
+so the pass came 4.7 to 5.8 s after the notice. That was over 5 s once in
+three, and the test itself, run again that day, failed 1 of 3 starved
+(the sweep's 0 of 3 came on another day's load). The time went to closing
+one event loop and making the next, each blocking call waiting for the
+GIL, none of it in the hub's code.
+
+The hub was not at fault. The hint's age is read on the monotonic clock
+(the event loop's), which a change of the wall clock does not move. The
+push follows the notice with no await between: `_restart_in_place`
+returns the call-off's answer, and `api_restart` tells the tabs at once,
+the hint first. A starved hub's ticker, late, only keeps the hint past its
+minute until its next pass, which is all "briefly" promises; a tab that
+attaches meanwhile is sent the hint as it then is. So no hint lingers or
+vanishes wrongly on a loaded machine, and the hub needed no change.
+
+Now every test in the file runs on a made-up hub clock, which stands
+still unless the test moves it: the autouse fixture `clock` replaces
+`server.time` by the time module but for `monotonic`, as
+`test_restart_handover`'s `_a_clock` does. The test calls the restart
+off, sets the clock 1 ms short of `_RESTART_HINT_SECS` after the notice
+was made, where the pass must keep the hint, and then to
+`_RESTART_HINT_SECS`, where it must clear it. That leaves no margin and
+pins the exact boundary. The file's other hints read soon after their
+notice had a 60 s margin of the same kind, which the still clock ends
+too: a dismissal's, the short hint's, a refusal's giving back one called
+off, and a slow tab's newest. `test_its_time_is_the_event_loops` now
+moves the made-up clock instead of the time module's own `monotonic`,
+which asyncio's loop and pytest read too.
+
+Run alone, the test fails against each of eight mutants: one called off
+said for ever, for half its time, a moment past it (`<=`), or not at all;
+timed by the wall clock; stamped by the wall clock; a hint sent again
+though nothing changed; and a refusal leaving the tabs saying one is
+under way. Two of those mutants are new (half its time, and a moment
+past it); the old test's margins could not catch the second (the old file
+let it through, checked).
+
+Under `tools/stress.py`, 10 runs of each mode: the test and
+`test_its_time_is_the_event_loops` each passed 10 of 10 under none, gil
+(0.2 s) and cores. The test took 0.01 s, 15.6 s and 0.01 s (medians).
+Cores grew nothing, as in the sweep: the test needs little CPU. The whole
+file, 22 tests, each on the still clock, passed 3 of 3 under each mode
+(its tests 0.26 s, 128 s and 0.48 s).
+Mutants: restart-hint's 26 (two new) and restart-hint-channel's 2, 28 of
+28 caught. Full suite: 4016 passed, 3 skipped.
 
 ## The port tests' fix, reviewed: a control that could not miss, a probe blind while the test connected, a replacement killed by a bare pid — FIXED (2026-12-19)
 

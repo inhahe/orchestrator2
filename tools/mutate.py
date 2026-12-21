@@ -15936,6 +15936,12 @@ RESTART_HINT_MUTATIONS = [
      "            and (notice[\"lasting\"]\n"
      "                 or time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS)):\n",
      "            and True):\n"),
+    ("one called off is said for half its time",
+     "                 or time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS)):\n",
+     "                 or time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS / 2)):\n"),
+    ("one called off is said a moment past its time",
+     "                 or time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS)):\n",
+     "                 or time.monotonic() - notice[\"since\"] <= _RESTART_HINT_SECS)):\n"),
     ("one called off is timed by the wall clock",
      "                 or time.monotonic() - notice[\"since\"] < _RESTART_HINT_SECS)):\n",
      "                 or time.time() - notice[\"at\"] < _RESTART_HINT_SECS)):\n"),
