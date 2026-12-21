@@ -6,6 +6,17 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## shutstatus-app's second mutant had lost its anchor — FIXED (2026-12-20)
+
+Found while checking every mutant's anchor for the review fixes below:
+shutstatus-app 2, "the notice, giving up or a refusal leaves the stop
+button up", matched nothing in `static/app.js` since 0efffc2
+(2026-12-19) put `Status.restart(null)` between its two lines, so every
+sweep since skipped it ("anchor appears 0x") and nothing checked that
+`_stopReconnecting` still lets go of the stop button. Anchored on the
+line before `_nothingRunning()` now: the target's 4 of 4 caught, and
+every anchor of every target is unique.
+
 ## The waits' fix, reviewed again: the last look read one line, and five lesser findings — FIXED (2026-12-20)
 
 Found by the Opus `max` and Fable `xhigh` reviews of `f009327..e45abf5`

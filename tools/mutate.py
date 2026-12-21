@@ -6409,9 +6409,9 @@ SHUTSTATUS_APP_MUTATIONS = [
      "      if (msg.status) {\n"),
 
     ("the notice, giving up or a refusal leaves the stop button up",
-     "    Status.update({ busy_label: label, busy_class: 'shutdown', connection: true });\n"
+     "    Status.restart(null);          // a hub gone, or out of reach, restarts nothing\n"
      "    _nothingRunning();\n",
-     "    Status.update({ busy_label: label, busy_class: 'shutdown', connection: true });\n"),
+     "    Status.restart(null);          // a hub gone, or out of reach, restarts nothing\n"),
 
     ("nothing running still leaves the input busy",
      "    _turnRunning = false;\n    Commands.setBusy(false);\n",
