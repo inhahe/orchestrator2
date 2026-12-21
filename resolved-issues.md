@@ -19,6 +19,93 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## Tests that made up the time module's own clock, asyncio's and pytest's with it — FIXED (2026-12-21)
+
+Found after `hubkit.a_hub_clock` replaced the three copies of a made-up hub
+clock (the entries below): six more test files patched the time module
+itself -- `time.monotonic`, `time.sleep` or `time.time`, directly or as
+`server.time.<name>`, which is the same module unless something replaced
+it -- so asyncio's loop and pytest read the made-up clock too. Stood still,
+an `asyncio.sleep` or a `call_later` on a loop in such a test never ends;
+none hung, as none awaited a timer while its clock stood still. Each now
+makes up server's clock alone, through `tests/hubkit.py`, which gained two
+things:
+
+- `a_hub_clock(..., sleep_moves=True)`: server's `time.sleep` moves the
+  made-up clock on at once instead of sleeping. Used by
+  `test_busy_port.py`'s `_launch` (every launch there, whose held-up bind
+  now sleeps on the hub's clock), `test_detach_identity.py`'s `_detach`
+  (which had a copy of its own) and two tests of main's joins, and
+  `test_restart_handover.py`'s POSIX parent wait. That test's second half
+  moved its clock on each read of it; now each look takes a second of the
+  clock, so a mutant that dropped the pause between looks would not hang
+  it.
+- `a_hub_time(monkeypatch, **functions)`: any of server's time functions
+  made up, on top of what is made up already. `test_restart_notice.py`'s
+  wall clock put back a day uses it: that test needs the loop's real clock
+  to move, as the new server's notice ends by `call_later`. So do
+  `test_restart_hint.py`'s wall clock and `test_restart_handover.py`'s
+  recorded pauses, which patched the made-up module already, but only
+  because a fixture had replaced it first.
+- A still clock, as before: `test_stale_sources.py`'s slow scan, from 1e9,
+  putting back the stamp it makes server leave (`_stale_cache`);
+  `test_restart_handover.py`'s replacement waits, from 0; and every test of
+  `test_status_ticker.py`, below.
+
+A throwaway probe wrapping the time module's own functions showed no
+module of the project's read the real `monotonic` or `sleep` in any of
+the moved tests.
+
+Found on the way: under `tools/stress.py --mode gil`,
+`test_status_ticker.py`'s `test_an_idle_session_stops_sending_after_the_first_tick`
+failed in both starved runs it had (five snapshots, not one). Only its
+heartbeat test made up the clock; on the real one, ten ticks starved took
+past the 30 s heartbeat, and each tick ran the peer registries' mirror
+once 15 s had gone by, a few hundred blocking calls. Every test of the
+file now runs on a still hub clock from 1e9 (the autouse fixture
+`clock`), with the mirror stamped as run then and put back after: starved,
+each test took 5 s, against 27 to 205 s before.
+
+Left alone:
+
+- The tests of `file_replace`'s retries: `tests/refusals.py`'s three
+  helpers, eight places in `test_file_replace.py`, and one each in
+  `test_repair_session_jsonl.py`, `test_session_cost.py`,
+  `test_signin_cookie.py` and `test_wakeup_store.py`. They replace the time
+  module's `sleep` through `file_replace.time` to count the waits. The code
+  they test reads `file_replace`'s time, not server's, so the hub's clock
+  is not theirs; they stand no clock still, and no module of the project's
+  but `file_replace` and `server` sleeps with it. (`test_file_replace.py`'s
+  `_a_clock` already replaces `file_replace.time` whole.)
+- Four tests that replace `asyncio.sleep` itself (`server.asyncio.sleep` in
+  `test_move_account_limit.py`, `test_restart_hint.py` and
+  `test_shutdown_status.py`; `asyncio.sleep` in
+  `test_resume_after_limit.py`), to run the ticker or the idle teardown's
+  loop a set number of times: not the time module, and outside this fix.
+
+New mutants: the target `status-ticker` (7), as `test_status_ticker.py`
+had none; and restart-notice's 22nd, a new server's notice forgotten only
+once the wall clock passes its stamp. The test catches it with its
+made-up wall clock and lets it through without one, so that clock is
+what catches it.
+
+The moved tests fail under the mutants they guard: 19 of 19, each run
+with the moved test alone (15) or its file (4), by a throwaway script that
+put each mutant in and the source back. Whole targets:
+status-ticker 7, stale 17, busy-port 39, busy-port-config 4,
+detach-identity 43, restart-notice 22, restart-hint 27,
+restart-hint-channel 2, extauth 40, hostnames-app 1, restart-handover 147,
+restart-handover-config 1 and restart-handover-bridge 1: 351 of 351
+caught. Under `tools/stress.py`, 3 runs of each of none, gil (0.2 s) and
+cores: `test_status_ticker.py`, `test_restart_handover.py` (30 minutes a
+run starved), `test_busy_port.py`, `test_stale_sources.py`,
+`test_restart_notice.py`, `test_restart_hint.py` and
+`test_external_auth.py` passed every run. `test_detach_identity.py`
+passed every run but one starved, where
+`test_the_splash_serves_ipv6s_loopback_too`, which this fix did not touch,
+was reset by the splash: known-issues.md, "The startup splash answers a
+request it has not read". Full suite: 4054 passed, 3 skipped.
+
 ## Choosing mutants, reviewed: a failing baseline counted as tried, a changed helper unnamed, git's own errors lost — FIXED (2026-12-21)
 
 Found by an Opus `xhigh` review of `3431d62..dc3b04a`, which let

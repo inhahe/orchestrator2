@@ -121,6 +121,10 @@ Targets:
   stale      server.py       x tests/test_stale_sources.py      (pytest)
              a hub that has been up for days is running the code it
              started with, and must be able to say so
+  status-    server.py       x tests/test_status_ticker.py      (pytest)
+   ticker    a session's tabs are sent its status snapshot only when it
+             changed, and once a heartbeat whatever, by the hub's
+             monotonic clock; a pending bell goes out either way
   lobbycard  static/lobby.js  x tests/lobby_running_card.test.js (node)
              a running card says what it is and only what it knows:
              the title outranks its badges, and a session owned by
@@ -1093,6 +1097,41 @@ STALE_MUTATIONS = [
      '        log.info("source snapshot: %d loaded project modules",\n'
      "                 await asyncio.to_thread(snapshot_sources))",
      ""),
+]
+
+# The status ticker sends a session's tabs its snapshot only when it changed,
+# and once a heartbeat whatever, by the hub's monotonic clock.
+# tests/test_status_ticker.py; design.md §7, "An idle tab must cost nothing".
+STATUS_TICKER_MUTATIONS = [
+    ("an unchanged snapshot goes out every tick, waking every idle tab",
+     "    if sig != rt.last_status_sig or (now - rt.last_status_sent) >= _STATUS_HEARTBEAT_SECONDS:\n",
+     "    if True:\n"),
+
+    ("no heartbeat, so a quiet stream reads as a wedged ticker",
+     "    if sig != rt.last_status_sig or (now - rt.last_status_sent) >= _STATUS_HEARTBEAT_SECONDS:\n",
+     "    if sig != rt.last_status_sig:\n"),
+
+    ("the snapshot sent is not remembered, so every tick sends it again",
+     "        rt.last_status_sig = sig\n",
+     ""),
+
+    ("the heartbeat's time is not stamped, so every tick after the first sends",
+     "        rt.last_status_sent = now\n",
+     ""),
+
+    ("the heartbeat is timed by the wall clock",
+     "    # (state_to_panels_dict), once, for the snapshot below as for any other.\n"
+     "    now = time.monotonic()\n",
+     "    # (state_to_panels_dict), once, for the snapshot below as for any other.\n"
+     "    now = time.time()\n"),
+
+    ("a session no tab views is ticked all the same",
+     "    if st is None or cfg is None or not rt.clients:\n        return False\n",
+     "    if st is None or cfg is None:\n        return False\n"),
+
+    ("a bell rung where it could not be sent is never sent",
+     "    if st.pending_bell:\n        event = st.pending_bell\n",
+     "    if False:\n        event = st.pending_bell\n"),
 ]
 
 STALETAB_MUTATIONS = [
@@ -16079,6 +16118,11 @@ RESTART_NOTICE_MUTATIONS = [
      "    return {**{key: notice[key] for key in _RESTART_NOTICE_SENT},\n"
      "            \"when\": fmt_reset_time(int(notice[\"at\"]))}\n",
      "    return {key: notice[key] for key in _RESTART_NOTICE_SENT}\n"),
+    ("a replacement says it is new until the wall clock passes its stamp, so a "
+     "clock put back keeps it",
+     "        if _restart_notice is notice:\n            _restart_notice = None\n",
+     "        if _restart_notice is notice and time.time() >= notice[\"at\"]:\n"
+     "            _restart_notice = None\n"),
 ]
 
 # Every tab is told of a restart under way, and why one was called off: the
@@ -17872,7 +17916,9 @@ TARGETS = {
                  HISTREAD_MUTATIONS, "pytest"),
     "stale": ("server.py", "tests/test_stale_sources.py",
               STALE_MUTATIONS, "pytest"),
-    "staletab": ("static/lobby.js", "tests/lobby_running_card.test.js",
+    "status-ticker": ("server.py", "tests/test_status_ticker.py",
+                      STATUS_TICKER_MUTATIONS, "pytest"),
+    "staletab":("static/lobby.js", "tests/lobby_running_card.test.js",
                  STALETAB_MUTATIONS, "node"),
     "newtab": ("static/lobby.js",
                "tests/lobby_running_card.test.js tests/reconnect_on_show.test.js",

@@ -4763,7 +4763,8 @@ Two independent rules keep it near zero, and both are load-bearing:
      hit this and was, after everything else was fixed, still repainting the
      whole document every 2s on its own.
 
-The regression tests are `tests/test_status_ticker.py`. The end-to-end check is
+The regression tests are `tests/test_status_ticker.py` (mutation target
+`status-ticker`). The end-to-end check is
 `tools/probe_mutations.py`, which watches a live tab with a `MutationObserver`:
 **an idle tab must report zero DOM mutations.** That assertion is far easier to
 reason about than a CPU number, and it's what caught the `setBusy` write.
