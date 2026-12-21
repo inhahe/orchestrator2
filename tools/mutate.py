@@ -108,11 +108,13 @@ Targets:
   pins       session.py x tests/test_session_titles.py         (pytest)
              a rename is pinned in the pin file as it is, keeping the
              pins another hub made since; one that cannot be read is
-             neither saved over nor kept as an empty table
+             neither saved over nor kept as an empty table; the pins of
+             transcripts gone are dropped, of those missing for now kept
   indexes    session.py x test_session_titles.py + test_session_integrity.py
              the title and integrity indexes, every hub's: one that
-             cannot be read is not saved over, and a write keeps what
-             the file holds
+             cannot be read is not saved over, a write keeps what the
+             file holds, and drops the entries of transcripts that are
+             gone -- not of those missing only for now
   connband-  static/app.js, static/lobby.js x reconnect_on_show.test.js
    app/lobby the lobby says when its connection is down, and a
              socket the hub refused is not retried
@@ -14971,6 +14973,25 @@ FILE_REPLACE_MUTATIONS = [
      "    return open_shared(file, mode, **kwargs)\n",
      "    # beside it: once more, which raises FileNotFoundError if there is none.\n"
      '    raise FileNotFoundError(errno.ENOENT, "missing", os.fsdecode(file))\n'),
+    # A file missing that a caller would take for gone for good
+    # (rename_may_be_under_way: session._transcript_gone).
+    ("a write's temporary file written long ago is not taken for a rename that may be "
+     "under way: the repair tool's rewrite, put in place unstamped, taken for gone",
+     "                if however_old:\n                    return True\n",
+     ""),
+    ("a missing file is asked of fresh temporary files only, as a reader asks",
+     "    return _replace_under_way(path, however_old=True)\n",
+     "    return _replace_under_way(path)\n"),
+    ("a missing file with nothing beside it is taken for one being renamed over",
+     "    return _replace_under_way(path, however_old=True)\n",
+     "    return True\n"),
+    ("a folder that cannot be listed is taken for one with no rename under way",
+     "    except OSError:\n        return however_old\n",
+     "    except OSError:\n        return False\n"),
+    ("a reader takes a file missing from a folder it cannot list for one being "
+     "renamed over",
+     "    except OSError:\n        return however_old\n",
+     "    except OSError:\n        return True\n"),
     # Lanes.
     ("what this hub asked of a lane and is not yet made is not what it reads",
      "    staged = _lanes.staged(file)\n",
@@ -15212,15 +15233,38 @@ PINS_MUTATIONS = [
      "another hub made since",
      "        kept = _read_rename_pins()\n",
      "        kept = _load_rename_pins()\n"),
+    ("a rename keeps the pins of transcripts that are gone: the file only ever grows",
+     "        pins = _kept_transcripts(pins)\n",
+     ""),
+    ("a rename drops every pin whose transcript is not there that moment: a drive "
+     "not mounted, a rename over it under way",
+     "        pins = _kept_transcripts(pins)\n",
+     "        pins = {k: v for k, v in pins.items() if os.path.exists(k)}\n"),
 ]
 
 # The title and integrity indexes are every hub's of the user's: one that
-# cannot be read is not saved over, and a write keeps what the file holds.
-# tests/test_session_titles.py, tests/test_session_integrity.py.
+# cannot be read is not saved over, a write keeps what the file holds, and
+# drops the entries of transcripts that are gone -- not of those missing only
+# for now (session._transcript_gone).  tests/test_session_titles.py,
+# tests/test_session_integrity.py.
 INDEXES_MUTATIONS = [
     ("a title index flush saves this hub's table over every hub's",
-     "                    json.dumps({**_read_title_index(), **scanned}).encode(\"utf-8\"))\n",
-     "                    json.dumps(scanned).encode(\"utf-8\"))\n"),
+     "                        {**_read_title_index(), **scanned})).encode(\"utf-8\"))\n",
+     "                        scanned)).encode(\"utf-8\"))\n"),
+    ("a title index flush keeps the entries of transcripts that are gone: the file "
+     "only ever grows",
+     "                    json.dumps(_kept_transcripts(\n",
+     "                    json.dumps((\n"),
+    ("a title index flush drops only this hub's own scans of transcripts that are gone",
+     "                    json.dumps(_kept_transcripts(\n"
+     "                        {**_read_title_index(), **scanned})).encode(\"utf-8\"))\n",
+     "                    json.dumps({**_read_title_index(),\n"
+     "                                **_kept_transcripts(scanned)}).encode(\"utf-8\"))\n"),
+    ("a title index flush drops what this hub has not loaded: another hub's titles "
+     "flushed since",
+     "                        {**_read_title_index(), **scanned})).encode(\"utf-8\"))\n",
+     "                        {k: v for k, v in {**_read_title_index(), **scanned}.items()\n"
+     "                         if k in _title_index})).encode(\"utf-8\"))\n"),
     ("a title index flush puts back the entries this hub only loaded, older than "
      "another hub's",
      "        scanned = {k: _title_index[k] for k in _title_index_dirty if k in _title_index}\n",
@@ -15235,15 +15279,61 @@ INDEXES_MUTATIONS = [
      "    except OSError:\n        _title_index = {}\n",
      "    except ZeroDivisionError:\n        _title_index = {}\n"),
     ("a session's scan is kept in an index of its own, every other session's lost",
-     "        index = _read_integrity_index()\n        index[session_id] = entry\n",
-     "        index = {}\n        index[session_id] = entry\n"),
+     "        index = _read_integrity_index()\n        index[str(path)] = entry\n",
+     "        index = {}\n        index[str(path)] = entry\n"),
     ("an integrity index that cannot be read is saved over with one scan",
-     "        index = _read_integrity_index()\n        index[session_id] = entry\n",
+     "        index = _read_integrity_index()\n        index[str(path)] = entry\n",
      "        try:\n            index = _read_integrity_index()\n        except OSError:\n"
-     "            index = {}\n        index[session_id] = entry\n"),
+     "            index = {}\n        index[str(path)] = entry\n"),
     ("a check of a session whose index cannot be read fails, unscanned",
-     "            entry = _read_integrity_index().get(session_id)\n        except OSError:\n",
-     "            entry = _read_integrity_index().get(session_id)\n        except ZeroDivisionError:\n"),
+     "            entry = _read_integrity_index().get(str(path))\n        except OSError:\n",
+     "            entry = _read_integrity_index().get(str(path))\n"
+     "        except ZeroDivisionError:\n"),
+    ("a check keeps the scans of transcripts that are gone: the file only ever grows",
+     "        index = _kept_transcripts(index)\n",
+     ""),
+    ("a session's scan is kept under its session id, a key no check prunes as "
+     "a transcript's, nor finds",
+     "        index[str(path)] = entry\n",
+     "        index[path.stem] = entry\n"),
+    ("a check looks its session's scan up by session id, and walks it again each time",
+     "            entry = _read_integrity_index().get(str(path))\n",
+     "            entry = _read_integrity_index().get(path.stem)\n"),
+    # Which transcripts are gone (_transcript_gone), for all three files.
+    ("a transcript that cannot be looked at is taken for one not there",
+     "    except OSError:\n        return None\n    return True\n",
+     "    except OSError:\n        return False\n    return True\n"),
+    ("a key that names no file a file can have fails the write",
+     "    except (FileNotFoundError, ValueError):\n        return False\n",
+     "    except FileNotFoundError:\n        return False\n"),
+    ("every transcript's folder is listed at every write, the transcript there or not",
+     "    if _there(p):\n        return False                    # as most are",
+     "    if False:\n        return False                    # as most are"),
+    ("a transcript that cannot be looked at at the second look is taken for gone",
+     "    return _there(p) is False\n\n\ndef _kept_transcripts(",
+     "    return not _there(p)\n\n\ndef _kept_transcripts("),
+    ("a project folder that cannot be looked at is taken for one not there",
+     "    if folder is None:\n        return False\n",
+     ""),
+    ("a transcript missing while a rename over it may be under way is taken for gone",
+     "        if rename_may_be_under_way(p):\n",
+     "        if False:\n"),
+    ("a transcript missing from its project folder, which is there, is never dropped",
+     "        if rename_may_be_under_way(p):\n",
+     "        if True:\n"),
+    ("a transcript on a drive not mounted is taken for one deleted with its project "
+     "folder",
+     "    elif _there(p.parent.parent) is not True:\n",
+     "    elif False:\n"),
+    ("a folder above a project folder that cannot be looked at is taken for one there",
+     "    elif _there(p.parent.parent) is not True:\n",
+     "    elif _there(p.parent.parent) is False:\n"),
+    ("a transcript deleted with its project folder is never dropped",
+     "    elif _there(p.parent.parent) is not True:\n",
+     "    elif True:\n"),
+    ("a rename over a transcript that ended between the looks is taken for gone",
+     "    return _there(p) is False\n\n\ndef _kept_transcripts(",
+     "    return True\n\n\ndef _kept_transcripts("),
 ]
 
 FILE_REPLACE_PICKER_MUTATIONS = [

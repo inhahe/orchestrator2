@@ -269,17 +269,25 @@ def _bg_tasks(tmp_path, monkeypatch):
                 session.bg_tasks_file_for_cwd(cwd, SID, cfg))["tasks"]] == ["t1"])
 
 
+def _a_transcript(tmp_path):
+    """A transcript that is there, as an index's key: a key of one that is
+    gone is dropped as the index is written."""
+    jsonl = tmp_path / f"{SID}.jsonl"
+    jsonl.write_text("{}\n", encoding="utf-8")
+    return str(jsonl)
+
+
 def _title_index(tmp_path, monkeypatch):
-    path = tmp_path / "titles.json"
+    path, key = tmp_path / "titles.json", _a_transcript(tmp_path)
     monkeypatch.setattr(session, "_TITLE_INDEX_PATH", path)
-    monkeypatch.setattr(session, "_title_index", {"k": {"title": "t"}})
+    monkeypatch.setattr(session, "_title_index", {key: {"title": "t"}})
 
     def flush():
-        session._title_index_dirty = {"k"}     # scanned since the last flush
+        session._title_index_dirty = {key}     # scanned since the last flush
         session.flush_title_index()
 
-    monkeypatch.setattr(session, "_title_index_dirty", {"k"})
-    return flush, lambda: _read_json(path) == {"k": {"title": "t"}}
+    monkeypatch.setattr(session, "_title_index_dirty", {key})
+    return flush, lambda: _read_json(path) == {key: {"title": "t"}}
 
 
 def _rename_pins(tmp_path, monkeypatch):
@@ -296,10 +304,10 @@ def _session_record(tmp_path, monkeypatch):
 
 
 def _integrity_index(tmp_path, monkeypatch):
-    path = tmp_path / "integrity.json"
+    path, key = tmp_path / "integrity.json", _a_transcript(tmp_path)
     monkeypatch.setattr(session, "_INTEGRITY_INDEX_PATH", path)
-    return (lambda: session._keep_integrity_entry("a", 1),
-            lambda: _read_json(path) == {"a": 1})
+    return (lambda: session._keep_integrity_entry(Path(key), 1),
+            lambda: _read_json(path) == {key: 1})
 
 
 def _record_store(tmp_path, monkeypatch):
@@ -984,6 +992,50 @@ def test_a_file_that_is_not_there_is_none_at_once(tmp_path, monkeypatch, beside)
     with pytest.raises(FileNotFoundError):
         _read(kept)
     assert slept == []
+
+
+@pytest.mark.parametrize("beside", ["a write under way", "a write long done",
+                                    "the repair tool's rewrite", "an older hub's index"])
+def test_a_missing_file_with_a_write_beside_it_may_be_being_renamed_over(tmp_path, beside):
+    """For a caller about to take a missing file for gone for good
+    (session._transcript_gone): a write's temporary file beside it counts
+    however old it is.  The repair tool renames its rewrite with
+    os.replace, which does not stamp it as the rename begins, after a
+    verification that may outlast _FRESH_TMP_S."""
+    kept = tmp_path / "kept.json"
+    tmp = {"a write under way": file_replace.temp_beside(kept),
+           "a write long done": file_replace.temp_beside(kept),
+           "the repair tool's rewrite": tmp_path / "kept.json.repair.tmp",
+           "an older hub's index": tmp_path / "kept.tmp"}[beside]
+    tmp.write_text("{}", encoding="utf-8")
+    if beside != "a write under way":
+        long_ago = time.time() - 100 * file_replace._FRESH_TMP_S
+        os.utime(tmp, (long_ago, long_ago))
+    assert file_replace.rename_may_be_under_way(kept)
+
+
+@pytest.mark.parametrize("beside", ["nothing", "another file's write"])
+def test_a_missing_file_with_no_write_beside_it_is_not_being_renamed_over(tmp_path, beside):
+    kept = tmp_path / "kept.json"
+    if beside != "nothing":
+        file_replace.temp_beside(tmp_path / "other.json").write_text("{}", encoding="utf-8")
+    assert not file_replace.rename_may_be_under_way(kept)
+
+
+def test_a_folder_that_cannot_be_listed_may_hold_a_rename_under_way(tmp_path, monkeypatch):
+    """Taken so by a caller about to take a file missing there for gone for
+    good, which cannot tell; never by a reader, which takes the file for one
+    that is not there, as before (_replace_under_way)."""
+    kept, real = tmp_path / "kept.json", os.scandir
+
+    def scandir(path="."):
+        if os.path.normcase(os.fspath(path)) == os.path.normcase(str(tmp_path)):
+            raise PermissionError(errno.EACCES, "refused", os.fspath(path))
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert file_replace.rename_may_be_under_way(kept)
+    assert not file_replace._replace_under_way(kept)
 
 
 def test_a_rename_that_ends_before_its_temporary_file_is_looked_for_is_read(tmp_path,

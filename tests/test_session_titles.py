@@ -21,14 +21,18 @@ failed or wrote to the wrong place, and the lobby showed stale AI summaries.
 from __future__ import annotations
 
 import asyncio
+import errno
 import json
+import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import file_replace  # noqa: E402
 import session as session_mod  # noqa: E402
 from refusals import refuse_open  # noqa: E402
 
@@ -161,8 +165,21 @@ def test_index_persists_and_reloads(tmp_path: Path, monkeypatch) -> None:
     assert reloaded[str(jsonl)]["custom"] == "persisted title"
 
 
-_OTHERS = {"C:/elsewhere/a.jsonl": {"size": 10, "mtime": 1.0, "custom": "A", "ai": None},
-           "C:/elsewhere/b.jsonl": {"size": 20, "mtime": 2.0, "custom": None, "ai": "B"}}
+def _others(tmp_path: Path) -> dict:
+    """Two titles another hub of the user's has scanned and flushed, of
+    transcripts of another account's that are there: their entries."""
+    cfg = _make_account(tmp_path, "account-other")
+    return {str(_write_session(cfg, "slug", sid, [])): entry for sid, entry in (
+        ("a", {"size": 10, "mtime": 1.0, "custom": "A", "ai": None}),
+        ("b", {"size": 20, "mtime": 2.0, "custom": None, "ai": "B"}))}
+
+
+def _gone(tmp_path: Path) -> str:
+    """The key of a transcript another hub scanned and flushed, deleted
+    since from its project folder, which is there."""
+    jsonl = _write_session(_make_account(tmp_path, "account-other"), "slug", "deleted", [])
+    jsonl.unlink()
+    return str(jsonl)
 
 
 def test_a_title_index_that_cannot_be_read_is_not_saved_over(tmp_path: Path,
@@ -173,8 +190,8 @@ def test_a_title_index_that_cannot_be_read_is_not_saved_over(tmp_path: Path,
     hub's few titles over every hub's (Opus and Fable reviews of
     ``e2e3bbc..5c68577``).  Empty for this run's lookups; the flush writes
     over what the file holds."""
-    idx_path = tmp_path / "_title_index.json"
-    idx_path.write_text(json.dumps(_OTHERS), encoding="utf-8")
+    idx_path, others = tmp_path / "_title_index.json", _others(tmp_path)
+    idx_path.write_text(json.dumps(others), encoding="utf-8")
     monkeypatch.setattr(session_mod, "_title_index", None)
     refused, _slept = refuse_open(monkeypatch, 1, suffix="_title_index.json")
 
@@ -187,24 +204,28 @@ def test_a_title_index_that_cannot_be_read_is_not_saved_over(tmp_path: Path,
     assert session_mod._resolve_title(jsonl) == "mine"
     session_mod.flush_title_index()
     kept = json.loads(idx_path.read_bytes())
-    assert {k: kept[k] for k in _OTHERS} == _OTHERS and kept[str(jsonl)]["custom"] == "mine"
+    assert {k: kept[k] for k in others} == others and kept[str(jsonl)]["custom"] == "mine"
 
 
 def test_a_title_index_that_cannot_be_read_as_it_flushes_is_flushed_later(
         tmp_path: Path, monkeypatch) -> None:
-    """Not written over what cannot be read; kept to flush next time."""
+    """Not written over what cannot be read -- nor pruned, which writes it
+    -- and kept to flush next time, when an entry of a transcript gone
+    since goes."""
     import file_replace
-    idx_path = tmp_path / "_title_index.json"
-    idx_path.write_text(json.dumps(_OTHERS), encoding="utf-8")
+    idx_path, others, gone = tmp_path / "_title_index.json", _others(tmp_path), _gone(tmp_path)
+    on_disk = {**others, gone: {"size": 5, "mtime": 1.0, "custom": "G", "ai": None}}
+    idx_path.write_text(json.dumps(on_disk), encoding="utf-8")
     jsonl = _write_session(tmp_path, "slug", "sid1",
                            [{"type": "custom-title", "customTitle": "mine"}])
     assert session_mod._resolve_title(jsonl) == "mine"
     refuse_open(monkeypatch, file_replace._TRIES, suffix="_title_index.json")
     session_mod.flush_title_index()
-    assert json.loads(idx_path.read_bytes()) == _OTHERS
+    assert json.loads(idx_path.read_bytes()) == on_disk
     assert session_mod._title_index_dirty == {str(jsonl)}
     session_mod.flush_title_index()                  # let go by now
-    assert json.loads(idx_path.read_bytes())[str(jsonl)]["custom"] == "mine"
+    assert json.loads(idx_path.read_bytes()) == {**others,
+                                                 str(jsonl): session_mod._title_index[str(jsonl)]}
 
 
 def test_a_flush_puts_back_no_entry_this_hub_only_loaded(tmp_path: Path,
@@ -216,7 +237,7 @@ def test_a_flush_puts_back_no_entry_this_hub_only_loaded(tmp_path: Path,
     transcript scan the index exists to spare (Opus review of
     ``5c68577..d27429f``).  A flush writes what this hub scanned, only."""
     idx_path = tmp_path / "_title_index.json"
-    other = "C:/elsewhere/x.jsonl"
+    other = next(iter(_others(tmp_path)))
     idx_path.write_text(json.dumps({other: {"size": 10, "mtime": 1.0, "custom": "X",
                                             "ai": None}}), encoding="utf-8")
     monkeypatch.setattr(session_mod, "_title_index", None)
@@ -229,6 +250,178 @@ def test_a_flush_puts_back_no_entry_this_hub_only_loaded(tmp_path: Path,
     session_mod.flush_title_index()
     kept = json.loads(idx_path.read_bytes())
     assert kept[other] == scanned_on and kept[str(jsonl)]["custom"] == "mine"
+
+
+# ---------------------------------------------------------------------------
+# The entries of transcripts that are gone are dropped, those of transcripts
+# missing only for now kept (session._transcript_gone)
+# ---------------------------------------------------------------------------
+
+def _entry(custom: str) -> dict:
+    return {"size": 10, "mtime": 1.0, "custom": custom, "ai": None}
+
+
+def _flushed(tmp_path: Path, on_disk: dict) -> dict:
+    """The title index as a flush leaves it when its file holds *on_disk*,
+    written by other hubs since this hub's start, and this hub has scanned
+    a title of its own -- found there too, and taken out."""
+    idx_path = tmp_path / "_title_index.json"
+    idx_path.write_text(json.dumps(on_disk), encoding="utf-8")
+    jsonl = _write_session(tmp_path, "slug", "sid1",
+                           [{"type": "custom-title", "customTitle": "mine"}])
+    assert session_mod._resolve_title(jsonl) == "mine"
+    session_mod.flush_title_index()
+    kept = json.loads(idx_path.read_bytes())
+    assert kept.pop(str(jsonl))["custom"] == "mine"
+    return kept
+
+
+def _deleted_with_its_folder(tmp_path: Path) -> str:
+    """The CLI's clean-up of old transcripts removes a project folder it
+    empties."""
+    jsonl = _write_session(_make_account(tmp_path, "account-other"), "cleaned-up", "old", [])
+    jsonl.unlink()
+    jsonl.parent.rmdir()
+    return str(jsonl)
+
+
+_GONE = {"deleted from its project folder": _gone,
+         "deleted with its project folder": _deleted_with_its_folder,
+         "a name no file can have": lambda tmp_path: str(
+             _make_account(tmp_path, "account-other") / "projects" / "no\0file.jsonl")}
+
+
+def _refuse_stat(monkeypatch, path: Path) -> None:
+    """os.stat refused for *path*, and only for it: an ACL, a share that
+    answers nothing of it."""
+    real, refused = os.stat, os.path.normcase(str(path))
+
+    def stat(p, *args, **kwargs):
+        if isinstance(p, (str, os.PathLike)) and os.path.normcase(os.fspath(p)) == refused:
+            raise PermissionError(errno.EACCES, "refused", os.fspath(p))
+        return real(p, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat)
+
+
+def _away(tmp_path: Path) -> Path:
+    """A transcript of another account's, made and deleted again."""
+    jsonl = _write_session(_make_account(tmp_path, "account-other"), "slug", "away", [])
+    jsonl.unlink()
+    return jsonl
+
+
+def _on_a_drive_not_mounted(tmp_path: Path, monkeypatch) -> str:
+    """Its account's folder is not there, nor so the folder above its
+    project folder: a network share offline looks the same."""
+    return str(tmp_path / "E-not-mounted" / ".claude" / "projects" / "slug" / "away.jsonl")
+
+
+def _being_renamed_over(tmp_path: Path, monkeypatch) -> str:
+    """For the moment a rename over it takes it is missing, the write's
+    temporary file beside it."""
+    jsonl = _away(tmp_path)
+    file_replace.temp_beside(jsonl).write_text("{}\n", encoding="utf-8")
+    return str(jsonl)
+
+
+def _being_repaired(tmp_path: Path, monkeypatch) -> str:
+    """The repair tool's rewrite being put in place: renamed with
+    os.replace, which does not stamp it as the rename begins, after a
+    verification that may take minutes on a large transcript."""
+    jsonl = _away(tmp_path)
+    tmp = jsonl.with_name(jsonl.name + ".repair.tmp")
+    tmp.write_text("{}\n", encoding="utf-8")
+    long_ago = time.time() - 3600
+    os.utime(tmp, (long_ago, long_ago))
+    return str(jsonl)
+
+
+def _renamed_over_as_it_is_looked_at(tmp_path: Path, monkeypatch) -> str:
+    """Missing at the first look, there again by the second: the rename over
+    it ended before its temporary file was looked for."""
+    jsonl, real = _away(tmp_path), session_mod.rename_may_be_under_way
+
+    def rename_ends(path):
+        under_way = real(path)
+        jsonl.write_text("{}\n", encoding="utf-8")
+        return under_way
+
+    monkeypatch.setattr(session_mod, "rename_may_be_under_way", rename_ends)
+    return str(jsonl)
+
+
+def _that_cannot_be_looked_at(tmp_path: Path, monkeypatch) -> str:
+    jsonl = _write_session(_make_account(tmp_path, "account-other"), "slug", "refused", [])
+    _refuse_stat(monkeypatch, jsonl)
+    return str(jsonl)
+
+
+def _in_a_folder_that_cannot_be_looked_at(tmp_path: Path, monkeypatch) -> str:
+    jsonl = _make_account(tmp_path, "account-other") / "projects" / "refused" / "away.jsonl"
+    _refuse_stat(monkeypatch, jsonl.parent)
+    return str(jsonl)
+
+
+def _under_a_folder_that_cannot_be_looked_at(tmp_path: Path, monkeypatch) -> str:
+    jsonl = tmp_path / "share" / "projects" / "slug" / "away.jsonl"
+    _refuse_stat(monkeypatch, jsonl.parent.parent)
+    return str(jsonl)
+
+
+_MISSING_FOR_NOW = {"on a drive not mounted": _on_a_drive_not_mounted,
+                    "being renamed over": _being_renamed_over,
+                    "being repaired": _being_repaired,
+                    "renamed over as it is looked at": _renamed_over_as_it_is_looked_at,
+                    "that cannot be looked at": _that_cannot_be_looked_at,
+                    "in a folder that cannot be looked at": _in_a_folder_that_cannot_be_looked_at,
+                    "under a folder that cannot be looked at":
+                        _under_a_folder_that_cannot_be_looked_at}
+
+
+@pytest.mark.parametrize("how", list(_GONE))
+def test_a_flush_drops_the_entries_of_transcripts_that_are_gone(tmp_path: Path, how) -> None:
+    """Any hub's: entries of deleted transcripts were kept for good, and
+    the file every hub of the user's shares only ever grew."""
+    others = _others(tmp_path)
+    assert _flushed(tmp_path, {**others, _GONE[how](tmp_path): _entry("G")}) == others
+
+
+@pytest.mark.parametrize("how", list(_MISSING_FOR_NOW))
+def test_a_flush_keeps_the_entries_of_transcripts_missing_only_for_now(tmp_path: Path,
+                                                                       monkeypatch,
+                                                                       how) -> None:
+    """Dropped, each would be scanned whole again once back: what is missing
+    must be the transcript, not the ground it stands on.  One that is gone
+    goes in the same flush."""
+    others, gone = _others(tmp_path), _gone(tmp_path)
+    away = _MISSING_FOR_NOW[how](tmp_path, monkeypatch)
+    assert _flushed(tmp_path, {**others, gone: _entry("G"), away: _entry("Away")}) == {
+        **others, away: _entry("Away")}
+
+
+def test_a_flush_lists_the_folder_of_no_transcript_that_is_there(tmp_path: Path,
+                                                                 monkeypatch) -> None:
+    """Every flush looks at every entry, and most transcripts are there: one
+    look each, their folders, which may hold thousands, never listed."""
+    others, gone, listed = _others(tmp_path), _gone(tmp_path), []
+    real = session_mod.rename_may_be_under_way
+    monkeypatch.setattr(session_mod, "rename_may_be_under_way",
+                        lambda path: listed.append(str(path)) or real(path))
+    assert _flushed(tmp_path, {**others, gone: _entry("G")}) == others
+    assert listed == [gone]
+
+
+def test_a_flush_drops_the_gone_from_the_file_as_it_is_not_as_this_hub_loaded_it(
+        tmp_path: Path, monkeypatch) -> None:
+    """This hub loaded the entry of a transcript deleted since, and another
+    hub has flushed titles of its own since this hub's start: the gone
+    entry goes, and the other hub's stay."""
+    idx_path, others, gone = tmp_path / "_title_index.json", _others(tmp_path), _gone(tmp_path)
+    idx_path.write_text(json.dumps({gone: _entry("G")}), encoding="utf-8")
+    monkeypatch.setattr(session_mod, "_title_index", None)
+    assert set(session_mod._load_title_index()) == {gone}          # this hub's start
+    assert _flushed(tmp_path, {gone: _entry("G"), **others}) == others
 
 
 # ---------------------------------------------------------------------------
@@ -614,6 +807,43 @@ def test_a_pin_table_refused_for_good_is_not_waited_on_for_every_title(
     monkeypatch.setattr(session_mod, "_rename_pins_failed_at",
                         session_mod._rename_pins_failed_at - session_mod._PINS_REREAD_S)
     assert session_mod._load_rename_pins()[other]["title"] == "Kept"
+
+
+def _renamed_with_pins(tmp_path: Path, monkeypatch, keys: list[str]) -> dict:
+    """The pin file as a rename leaves it when it holds a pin of each of
+    *keys*, another hub's of a transcript that is there, and the rename's
+    own -- both found there, and taken out."""
+    cfg = _acct(tmp_path, monkeypatch)
+    other = _another_hubs_pin(cfg, tmp_path)
+    path = tmp_path / "_renames.json"
+    pins = json.loads(path.read_bytes())
+    pins.update({k: {"title": "Pinned", "stale": ["Old"], "at": 1.0} for k in keys})
+    path.write_text(json.dumps(pins), encoding="utf-8")
+    sid = "18181818-1818-1818-1818-181818181818"
+    jsonl = _write_session(cfg, "slug", sid, [{"type": "custom-title", "customTitle": "OS"}])
+    session_mod.write_session_title(sid, "OSc", str(cfg))
+    kept = _pins_on_disk(tmp_path)
+    assert kept.pop(str(jsonl))["title"] == "OSc" and kept.pop(other)["title"] == "Kept"
+    return kept
+
+
+def test_a_rename_drops_the_pins_of_transcripts_that_are_gone(tmp_path: Path,
+                                                              monkeypatch) -> None:
+    assert _renamed_with_pins(tmp_path, monkeypatch,
+                              [gone(tmp_path) for gone in _GONE.values()]) == {}
+
+
+@pytest.mark.parametrize("how", list(_MISSING_FOR_NOW))
+def test_a_rename_keeps_the_pins_of_transcripts_missing_only_for_now(tmp_path: Path,
+                                                                     monkeypatch,
+                                                                     how) -> None:
+    """A pin is the only record of a rename: dropped, the CLI's next stamp
+    of the old title wins once the transcript is back.  Every pin of a
+    drive not mounted, or of a transcript being renamed over, went at the
+    next rename of any session while only being there was asked."""
+    away = _MISSING_FOR_NOW[how](tmp_path, monkeypatch)
+    kept = _renamed_with_pins(tmp_path, monkeypatch, [away, _gone(tmp_path)])
+    assert set(kept) == {away}
 
 
 def test_the_manual_append_is_compact_like_the_cli(tmp_path: Path, monkeypatch) -> None:

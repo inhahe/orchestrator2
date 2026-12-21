@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import Any, Callable
 
 import result_images
-from file_replace import drain, on_event_loop, open_shared, read_json, remove, write_whole
+from file_replace import (drain, on_event_loop, open_shared, read_json, remove,
+                          rename_may_be_under_way, write_whole)
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -973,6 +974,66 @@ def recorded_cwd(jsonl: Path) -> str | None:
 
 
 # ---------------------------------------------------------------------------
+# Entries kept per transcript, dropped once it is gone
+# ---------------------------------------------------------------------------
+# The title index, the rename pins and the integrity index each keep an entry
+# per transcript path, and transcripts get deleted: by the user, or by the
+# CLI's clean-up of those older than ``cleanupPeriodDays``, which removes a
+# project folder it empties as well.  Each drops the entries of transcripts
+# that are gone as it writes its file, or the file would only ever grow.  A
+# transcript may be missing only for now, though -- on a drive not mounted, a
+# network share offline, an account's folder moved away, or for the moment a
+# rename over it takes -- so an entry is dropped only when what is missing is
+# the transcript itself, not the ground it stands on.
+
+
+def _there(path: Path) -> bool | None:
+    """Whether *path* is there -- never, for a name no file can have (a NUL
+    in it: ValueError) -- or None when that cannot be told: refused, a
+    device not ready."""
+    try:
+        os.stat(path)
+    except (FileNotFoundError, ValueError):
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def _transcript_gone(path: str) -> bool:
+    """Whether the transcript *path* -- a key of the title index, the rename
+    pins or the integrity index -- is gone, so far as can be told: missing
+    from its project folder while that folder is there and no rename over it
+    may be under way (file_replace.rename_may_be_under_way), or missing with
+    that folder from the folder above, which is there.  Not while neither
+    folder is there -- a drive not mounted, a share offline, an account's
+    folder moved away -- nor while any of them cannot be looked at: the
+    transcript may come back, and its entry then spares a scan, or keeps a
+    rename."""
+    p = Path(path)
+    if _there(p):
+        return False                    # as most are, at one look each
+    folder = _there(p.parent)
+    if folder is None:
+        return False
+    if folder:
+        if rename_may_be_under_way(p):
+            return False
+    elif _there(p.parent.parent) is not True:
+        return False
+    # Missing at a second look too: a rename over it may have ended since the
+    # first, and one that cannot be looked at is kept.
+    return _there(p) is False
+
+
+def _kept_transcripts(table: dict[str, Any]) -> dict[str, Any]:
+    """*table*, keyed by transcript path, without the entries of transcripts
+    that are gone (``_transcript_gone``).  It looks at each one, so never on
+    the event loop."""
+    return {k: v for k, v in table.items() if not _transcript_gone(k)}
+
+
+# ---------------------------------------------------------------------------
 # Title read / write
 # ---------------------------------------------------------------------------
 
@@ -1028,8 +1089,10 @@ def flush_title_index() -> None:
     now: every hub of the user's keeps its titles there, and one that could
     not read it -- or read it before another hub scanned on -- must not save
     over what it does not know, nor put back an entry it only loaded, older
-    than the one another hub has written since.  A file that cannot be read
-    now is not written: the flush is tried again next time."""
+    than the one another hub has written since.  The entries of transcripts
+    that are gone, any hub's, are dropped from it (``_kept_transcripts``).
+    A file that cannot be read now is not written: the flush is tried again
+    next time."""
     global _title_index_dirty
     with _title_index_lock:
         if not _title_index_dirty or _title_index is None:
@@ -1038,7 +1101,8 @@ def flush_title_index() -> None:
         _title_index_dirty = set()
     try:
         write_whole(_TITLE_INDEX_PATH,
-                    json.dumps({**_read_title_index(), **scanned}).encode("utf-8"))
+                    json.dumps(_kept_transcripts(
+                        {**_read_title_index(), **scanned})).encode("utf-8"))
     except OSError:
         # Couldn't persist — keep the in-memory index; retry on next flush.
         with _title_index_lock:
@@ -1188,7 +1252,8 @@ def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
 
     Made on the table as its file has it now, not as this hub first read it:
     another hub of this user's may have pinned a rename since.  Not made if
-    the file cannot be read (``_read_rename_pins``).
+    the file cannot be read (``_read_rename_pins``).  The pins of
+    transcripts that are gone are dropped from it (``_kept_transcripts``).
     """
     global _rename_pins
     key = str(jsonl)
@@ -1207,9 +1272,7 @@ def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
             stale.add(prev)
         stale.discard(title)
         pins[key] = {"title": title, "stale": sorted(stale), "at": time.time()}
-        # Sessions get deleted; without this the table would only ever grow.
-        for dead in [k for k in pins if not os.path.exists(k)]:
-            pins.pop(dead, None)
+        pins = _kept_transcripts(pins)
         _save_rename_pins(pins)
         _rename_pins = pins
 
@@ -2183,15 +2246,18 @@ def _read_integrity_index() -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _keep_integrity_entry(session_id: str, entry: dict[str, Any]) -> None:
-    """Make *entry* *session_id*'s in the integrity index as its file has it
-    now -- every hub of the user's keeps its sessions' there -- through its
-    lane (file_replace.write_whole).  An index that cannot be read is not
-    saved over: it would lose every other session's scan.  A failure is
-    logged there, and costs only a rescan."""
+def _keep_integrity_entry(path: Path, entry: dict[str, Any]) -> None:
+    """Make *entry* the transcript *path*'s in the integrity index as its
+    file has it now -- every hub of the user's keeps its sessions' there --
+    through its lane (file_replace.write_whole), dropping the entries of
+    transcripts that are gone (``_kept_transcripts``): of a key that names
+    no transcript too, a session id, as hubs of older code keyed it.  An
+    index that cannot be read is not saved over: it would lose every other
+    session's scan.  A failure is logged there, and costs only a rescan."""
     try:
         index = _read_integrity_index()
-        index[session_id] = entry
+        index[str(path)] = entry
+        index = _kept_transcripts(index)
         write_whole(_INTEGRITY_INDEX_PATH, json.dumps(index).encode("utf-8"))
     except (OSError, TypeError, ValueError):
         pass
@@ -2439,7 +2505,7 @@ def check_session_integrity(
 
     with _integrity_lock:
         try:
-            entry = _read_integrity_index().get(session_id)
+            entry = _read_integrity_index().get(str(path))
         except OSError:
             entry = None                # scanned afresh
         if not isinstance(entry, dict):
@@ -2478,8 +2544,8 @@ def check_session_integrity(
         holes = holes + find_nul_holes(path, scanned)
 
         if not holes:
-            _keep_integrity_entry(session_id, {"scanned": size, "holes": [], "hole_at": None,
-                                               "fingerprint": fingerprint})
+            _keep_integrity_entry(path, {"scanned": size, "holes": [], "hole_at": None,
+                                         "fingerprint": fingerprint})
             return None
 
         # A hole is present.  Whether it *currently* costs the model anything
@@ -2491,8 +2557,8 @@ def check_session_integrity(
         report = analyze_session_chain(path)
         report["holes"] = holes
         report["hole_at"] = holes[0]
-        _keep_integrity_entry(session_id, {**report, "scanned": size,
-                                           "fingerprint": fingerprint})
+        _keep_integrity_entry(path, {**report, "scanned": size,
+                                     "fingerprint": fingerprint})
         if not report.get("abandoned_records"):
             return None
         return {**report, "path": str(path), "session_id": session_id}
