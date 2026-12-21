@@ -863,19 +863,7 @@ def test_a_rename_made_long_after_its_write_is_a_rename_under_way(tmp_path, monk
     the file meanwhile takes it for the rename under way, not for no file
     -- a record acted on as absent -- however late the writer came."""
     kept, tmp = _being_replaced(tmp_path)
-    now, slept = _a_clock(monkeypatch, tmp.stat().st_mtime)
-    scanner = contextlib.ExitStack()
-    scanner.enter_context(held(tmp))
-
-    def wait(secs):
-        # Each wait ends later than asked, and the third lets the scanner
-        # go: the rename is made well past _FRESH_TMP_S after the write.
-        slept.append(secs)
-        now[0] += file_replace._FRESH_TMP_S / 2
-        if len(slept) == 3:
-            scanner.close()
-
-    monkeypatch.setattr(file_replace.time, "sleep", wait)
+    now, _slept = _a_clock(monkeypatch, tmp.stat().st_mtime)
     real, seen = file_replace._set_info, []
 
     def renaming(handle, cls, info, size):
@@ -889,10 +877,18 @@ def test_a_rename_made_long_after_its_write_is_a_rename_under_way(tmp_path, monk
         return real(handle, cls, info, size)
 
     monkeypatch.setattr(file_replace, "_set_info", renaming)
-    try:
+    # A scanner holds the file until the writer's third wait.
+    with held_for_a_moment(monkeypatch, tmp, AS_OPEN_SHARES, waits=3) as slept:
+        let_go = file_replace.time.sleep
+
+        def late(secs):
+            # Each wait ends later than asked: the rename is made well past
+            # _FRESH_TMP_S after the write.
+            now[0] += file_replace._FRESH_TMP_S / 2
+            let_go(secs)
+
+        monkeypatch.setattr(file_replace.time, "sleep", late)
         file_replace.replace_retrying(tmp, kept)
-    finally:
-        scanner.close()
     assert seen == [file_replace.BeingReplaced] and len(slept) == 3
     assert json.loads(_read(kept)) == {"new": 1}
 

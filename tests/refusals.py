@@ -95,19 +95,19 @@ def held(path, share: int = AS_OPEN_SHARES):
 
 
 @contextlib.contextmanager
-def held_for_a_moment(monkeypatch, path, share: int = 0):
+def held_for_a_moment(monkeypatch, path, share: int = 0, *, waits: int = 1):
     """For real: *path* held open, sharing what *share* says -- nothing, by
-    default -- until file_replace first waits, which lets it go.  Windows
-    refuses another opener as it does while another process holds the file
-    -- sharing is a handle's, not a process's -- whatever it opens with.
-    Yields the waits."""
+    default -- until file_replace's *waits*-th wait, the first by default,
+    which lets it go.  Windows refuses another opener as it does while
+    another process holds the file -- sharing is a handle's, not a
+    process's -- whatever it opens with.  Yields the waits."""
     import _winapi
     handles = [_hold(path, share)]
     slept: list[float] = []
 
     def let_go(secs):
         slept.append(secs)
-        if handles:
+        if handles and len(slept) >= waits:
             _winapi.CloseHandle(handles.pop())
 
     monkeypatch.setattr(file_replace.time, "sleep", let_go)
