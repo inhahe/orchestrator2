@@ -254,8 +254,6 @@ def test_a_scan_slower_than_the_ttl_is_still_cached(monkeypatch):
         return []
 
     monkeypatch.setattr(server, "_project_modules", slow_scan)
-    # Stamped on the made-up clock: put back after.
-    monkeypatch.setattr(server, "_stale_cache", None)
     server.stale_sources()
     server.stale_sources()
     assert len(calls) == 1, "the cache was stale the moment it was stored"
