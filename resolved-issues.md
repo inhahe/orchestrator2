@@ -19,6 +19,40 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## The title and integrity indexes only ever grew, and a rename dropped the pins of every transcript not there that moment — FIXED (2026-12-21)
+
+The title index (`~/.orchestrator2_title_index.json`) kept an entry for
+every transcript any hub had titled, and the integrity index
+(`~/.orchestrator2_integrity_index.json`) one for every session ever
+checked. Neither dropped the entry of a transcript deleted since, by the
+user or by the CLI's clean-up of transcripts older than
+`cleanupPeriodDays`, which removes a project folder it empties too, so both
+files that every hub of the user's shares only ever grew. The title
+index's growth was noted and kept in "The review fixes, reviewed" below.
+The integrity index could not have dropped one: it was keyed by session
+id, which does not say which account's transcript an entry is of. The
+rename pins did drop theirs, at every rename, but by `os.path.exists`
+alone. A rename made while a drive was not mounted or a share offline, or
+while a transcript was being renamed over (`file_replace.BeingReplaced`'s
+gap), dropped the pins of every transcript there, and once those
+transcripts were back the CLI's stamps put their old titles back.
+
+Fix (design.md §8a): one rule for all three, `session._transcript_gone`
+through `_kept_transcripts`. An entry goes when its transcript is missing
+from its project folder while that folder is there, with no write's
+temporary file beside it however old (`file_replace.rename_may_be_under_way`,
+new), and is still missing at a second look; or when it is missing with its
+project folder from the folder above, which is there. It is never dropped
+while neither folder is there, nor while any of them cannot be looked at. A
+title index flush drops such entries from the table as the file has it
+then, whichever hub's they are. A rename drops them from the pin table it
+saves, and a check from the integrity index it writes, which is keyed by
+transcript path now: the old session-id keys go at the first check, a
+rescan of each session once. A file that cannot be read is still never
+written. `tests/test_session_titles.py`, `tests/test_session_integrity.py`,
+`tests/test_file_replace.py`; mutation targets `indexes`, `pins`,
+`file-replace`.
+
 ## The startup splash answers a request it has not read, and resets a client a second slow — FIXED (2026-12-21)
 
 Found by `tools/stress.py --mode gil` on `tests/test_detach_identity.py`:
