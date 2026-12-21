@@ -18,7 +18,7 @@ offline with no SDK.
 from __future__ import annotations
 
 import asyncio
-import json
+import math
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -28,18 +28,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server  # noqa: E402
-from hubkit import a_hub_clock  # noqa: E402
+from hubkit import FakeWS, a_hub_clock  # noqa: E402
 from session_runtime import SessionRuntime  # noqa: E402
-
-
-class FakeWS:
-    """Minimal Starlette-WebSocket stand-in that records what it was sent."""
-
-    def __init__(self) -> None:
-        self.sent: list[dict] = []
-
-    async def send_text(self, data: str) -> None:
-        self.sent.append(json.loads(data))
 
 
 def _make_runtime() -> tuple[SessionRuntime, FakeWS]:
@@ -70,14 +60,13 @@ def _stub_serialisers(monkeypatch):
 def clock(monkeypatch):
     """The hub's clock, made up and still unless a test moves it
     (a_hub_clock): [its seconds], from 1e9.  The tests here count what a few
-    ticks sent, which a heartbeat between two of them would change, and on
-    the real clock a starved run let one in.  The ticker waits on nothing by
-    this clock.  The peer registries' mirror, which a tick runs once 15 s of
-    it have gone by, is no test's here: stamped as run now, and put back
-    after."""
-    now = a_hub_clock(monkeypatch, at=1e9)
-    monkeypatch.setattr(server, "_mirror_at", now[0])
-    return now
+    ticks sent, which a heartbeat between two of them would change, so no
+    time passes between them but what a test moves.  The ticker waits on
+    nothing by this clock.  The peer registries' mirror, which a tick runs
+    once MIRROR_INTERVAL of it has gone by, is no test's here, however far
+    a test moves it: that interval is endless."""
+    monkeypatch.setattr(server, "MIRROR_INTERVAL", math.inf)
+    return a_hub_clock(monkeypatch, at=1e9)
 
 
 def _sent(ws: FakeWS) -> list[str]:
