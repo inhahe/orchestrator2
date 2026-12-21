@@ -373,14 +373,15 @@ taking 0.07 s, 11 to 16 s and 0.24 to 0.32 s; the new sweep test passed
 10 of 10 under each, in 2.0 s, 409 s and 4.9 s. Full suite: 3983
 passed, 3 skipped.
 
-## Four tests failed with the test's thread starved and passed without — one OPEN (4), three FIXED (1, 2, 3) (found 2026-12-19)
+## Four tests failed with the test's thread starved and passed without — one OPEN (4, the next task), three FIXED (1, 2, 3) (found 2026-12-19)
 
 Found by the first sweep of `tools/starve.py` and `tools/stress.py`
 (design.md section 10, "Starving the tests on purpose"). Each passed every
 unstarved run, alone and in a full suite. Each failed under `--starve-gil`,
 because it took for granted that its own threads get the CPU, or the
 GIL, within a fixed time. Test 4 is the test's fault as far as seen, and
-still fails so. Tests 1 and 2 were the hub's faults as well; test 3 was the
+still fails so. Nothing blocks its fix, and it is queued as the next task.
+Tests 1 and 2 were the hub's faults as well; test 3 was the
 test's, and the look into it found a narrower fault of the hub's beside it.
 All three are FIXED (2026-12-20). Each is its own task. Rerun any of them with, for
 example:
@@ -655,6 +656,20 @@ under none, gil (0.2 s) and cores. The test took 0.01 s, 20.6 s and
 the new test 0.01 s, 2.6 s and 0.06 s. Mutants: file-replace's 62
 (four new) and file-replace-wakeup's one, 63 of 63 caught; all 63
 anchors unique. Full suite: 4014 passed, 3 skipped.
+
+After the reviews' follow-ups, under `tools/stress.py`, 10 runs of each
+mode: the rename-under-way tests with the two new ones (14 in all) each
+passed 10 of 10 under none, gil (0.2 s) and cores. The new tests took
+0.02 s, 13.6 s and 0.13 s (the stamp refused), and 0.01 s, 27.3 s and
+0.01 s (the listing behind). Starved, the listing still lagged for all
+27 s of a run: the premise holds while the handle stays open. Mutants:
+file-replace's 67 (five new) and file-replace-wakeup's one, 68 of 68
+caught. Full suite: 4016 passed, 3 skipped. `_FRESH_TMP_S` stays 10 s,
+though the stamp now dates a temporary file from its rename. The window
+must outlast the time from the stamp to the rename's end, which a loaded
+machine or a slow share can stretch, and hubs of older code do not stamp.
+Too long costs only this: a file whose first write died before its rename
+reads as one that cannot be read, not as none, for 10 s.
 
 **4. `test_restart_hint.py::test_a_restart_called_off_says_why_briefly_then_clears`.**
 Each failure is "cleared before its time" (`assert 3 == 2`). The test

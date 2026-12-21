@@ -72,7 +72,12 @@ _WAIT_S = 0.05
 #: a rename over it to be taken as under way.  The rename takes milliseconds,
 #: and each try of one stamps the file as written as it begins (``_rename``),
 #: however long the writer took to come to it; an older one is a write that
-#: died before its rename, and the file is missing.
+#: died before its rename, and the file is missing.  Seconds, not the
+#: milliseconds a rename takes: a loaded machine may hold the writer's thread
+#: up between its stamp and its rename, a share may be slow to rename, and
+#: hubs of older code do not stamp.  Too long costs only this: a file whose
+#: first write died before its rename reads as one that cannot be read, not
+#: as none, for that long.
 _FRESH_TMP_S = 10.0
 
 _T = TypeVar("_T")
@@ -228,9 +233,10 @@ if sys.platform == "win32":
         except PermissionError as exc:
             if exc.winerror != 5:
                 raise
-            # An ACL or a share may allow the rename and not the stamp:
-            # without the right to set its times, which the stamp below is
-            # then refused for.  Refused this too, the file is refused.
+            # An ACL or a share may allow the rename and not the stamp.
+            # Opened again without the right to set its times, the stamp
+            # below is refused and warned of, and the file renamed all the
+            # same.  Refused this way too, the file is refused, as before.
             handle = _create(src_s, _DELETE | _SYNCHRONIZE, _OPEN_REPARSE_POINT, dst_s)
         try:
             name = os.path.abspath(dst_s)
