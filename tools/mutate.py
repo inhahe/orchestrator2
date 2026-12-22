@@ -3349,9 +3349,10 @@ SESSIONNAME_MUTATIONS = [
      '            log.debug("could not poke the worker for a CLI command",'),
 
     ("the first of two renames wins",
-     "        self._pending_cli_command = text\n        try:\n",
+     "        self._pending_cli_command = text\n"
+     "        self._pending_cli_command_again = False\n        try:\n",
      "        self._pending_cli_command = self._pending_cli_command or text\n"
-     "        try:\n"),
+     "        self._pending_cli_command_again = False\n        try:\n"),
 
     ("a rename is dropped, not kept, when the CLI is not free for it",
      "        text = self._pending_cli_command\n        if not text:\n"
@@ -3408,13 +3409,39 @@ SESSIONNAME_MUTATIONS = [
      "        return died\n"),
 
     ("the CLI's own reply is taken for the model and rendered as a turn",
-     '                        and getattr(msg, "model", None) == self._CLI_SYNTHETIC_MODEL):',
-     '                        and getattr(msg, "model", None) == "never"):'),
+     '                or getattr(msg, "model", None) != self._CLI_SYNTHETIC_MODEL\n',
+     '                or getattr(msg, "model", None) != "never"\n'),
 
-    ("a model turn that got to the CLI first is swallowed as the reply",
-     "                if (isinstance(msg, AssistantMessage)\n"
-     '                        and getattr(msg, "model", None) == self._CLI_SYNTHETIC_MODEL):',
-     "                if isinstance(msg, AssistantMessage):"),
+    ("the model's words are taken for the CLI's: a turn that got to the CLI "
+     "first is swallowed as the reply, and words of the model's that read "
+     "like an answer owed are taken for it",
+     '                or getattr(msg, "model", None) != self._CLI_SYNTHETIC_MODEL\n',
+     ""),
+
+    ("the CLI's notice of an error, in a turn that got there first, is taken "
+     "for the reply, and the answer after the turn drawn",
+     '                or getattr(msg, "error", None) is not None):\n',
+     "                or False):\n"),
+
+    ("a turn that got there first and showed nothing is taken for the "
+     "command's answer, and the answer after it drawn",
+     "                if answered and isinstance(msg, ResultMessage):\n",
+     "                if isinstance(msg, ResultMessage):\n"
+     "                    answered = True\n"),
+
+    ("the CLI's news before the answer is taken for a turn that got there "
+     "first, and the answer then known only by its words",
+     "                if not isinstance(msg, (AssistantMessage, UserMessage, ResultMessage)):\n"
+     "                    # The CLI's news, which is no turn: a RateLimitEvent.\n"
+     "                    self._handle_unknown_message(msg)\n"
+     "                    continue\n",
+     ""),
+
+    ("in the exchange the reply is known by its words, so one worded "
+     "otherwise is drawn",
+     "                said = self._cli_said(msg)\n                if said is not None:\n",
+     "                said = self._cli_said(msg)\n"
+     "                if said is not None and said.startswith(self._CLI_RENAMED):\n"),
 
     ("only the first message of a colliding turn is rendered; what was queued "
      "behind it, or as the exchange's wait ran out, is left for the next "
@@ -3469,55 +3496,114 @@ SESSIONNAME_MUTATIONS = [
 
     ("an init while the CLI owes an answer opens a turn, which the answer "
      "then is",
-     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)\n"
-     "                    and not self._cli_answers_owed):\n",
-     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n"),
+     "                if self._cli_answers_owed:\n"
+     "                    self._cli_turn_may_be_answer = True\n",
+     "                if False:\n"
+     "                    self._cli_turn_may_be_answer = True\n"),
 
-    ("a second answer owed is not counted, and is drawn",
-     "                self._cli_answers_owed += 1\n"
-     "                self._cli_command_resend = text\n",
-     "                self._cli_answers_owed = 1\n"
-     "                self._cli_command_resend = text\n"),
+    ("a turn of the model's where an answer was due leaves it owed: the "
+     "CLI's turns after it show only from their first output",
+     "        if self._cli_turn_may_be_answer and self._cli_owed_turn_over:\n",
+     "        if False:\n"),
+
+    ("a turn slow to begin, the one the command waits behind, is taken for "
+     "the answer's loss, and the answer after it drawn",
+     "        if self._cli_turn_may_be_answer and self._cli_owed_turn_over:\n",
+     "        if self._cli_turn_may_be_answer:\n"),
+
+    ("the end of the turn the command waits behind is never noted: a turn of "
+     "the model's after it says nothing of the answer",
+     "            self._cli_turn_may_be_answer = False\n"
+     "            self._cli_owed_turn_over = True\n",
+     "            self._cli_turn_may_be_answer = False\n"),
+
+    ("a turn that ended before the exchange is taken for the one the command "
+     "waits behind: a turn slow to begin is taken for the answer's loss",
+     "                    None if again or timed_out else text)\n"
+     "                self._cli_owed_turn_over = False\n",
+     "                    None if again or timed_out else text)\n"),
+
+    ("a turn held back as a possible answer is taken for over before it shows",
+     "            if (self.state.busy or self.turn_active.is_set() or self.state.connecting\n"
+     "                    or self._cli_turn_may_be_answer):\n",
+     "            if self.state.busy or self.turn_active.is_set() or self.state.connecting:\n"),
+
+    ("a turn held back that ended showing nothing keeps the CLI from being "
+     "taken for idle",
+     "            self._cli_turn_may_be_answer = False\n"
+     "            self._cli_owed_turn_over = True\n",
+     "            self._cli_owed_turn_over = True\n"),
+
+    ("a turn the old CLI held back keeps the new one from being taken for "
+     "idle",
+     "        self._cli_answers_owed.clear()\n"
+     "        self._cli_turn_may_be_answer = False\n",
+     "        self._cli_answers_owed.clear()\n"),
+
+    ("a second answer owed is not kept, and is drawn",
+     "                self._cli_answers_owed.append(\n",
+     "                self._cli_answers_owed = deque()\n"
+     "                self._cli_answers_owed.append(\n"),
 
     ("a command that met a turn is never sent again when the CLI drops it",
-     "                self._cli_answers_owed += 1\n"
-     "                self._cli_command_resend = text\n",
-     "                self._cli_answers_owed += 1\n"),
+     "                    None if again or timed_out else text)\n",
+     "                    None)\n"),
+
+    ("a command lost again is sent a third time, and on and on",
+     "                    None if again or timed_out else text)\n",
+     "                    None if timed_out else text)\n"),
+
+    ("a command whose wait ran out, with nothing said, is sent again",
+     "                    None if again or timed_out else text)\n",
+     "                    None if again else text)\n"),
 
     ("an answer later than the exchange's wait is drawn as a turn",
-     "            # if none comes: a CLI that does not answer would be asked forever.\n"
-     "            self._cli_answers_owed += 1\n",
-     "            # if none comes: a CLI that does not answer would be asked forever.\n"),
+     "            timed_out = True\n",
+     "            timed_out = answered = True\n"),
 
-    ("an answer later than the exchange's wait is asked for again and again",
-     "            # if none comes: a CLI that does not answer would be asked forever.\n"
-     "            self._cli_answers_owed += 1\n",
-     "            # if none comes: a CLI that does not answer would be asked forever.\n"
-     "            self._cli_answers_owed += 1\n"
-     "            self._cli_command_resend = text\n"),
+    ("an answer read is owed still when its result is later than the wait",
+     "            if sent and not answered:\n",
+     "            if sent:\n"),
+
+    ("a command that never went out is owed an answer",
+     "            if sent and not answered:\n",
+     "            if not answered:\n"),
+
+    ("an exchange that failed once the command was out owes nothing, and the "
+     "answer after is drawn",
+     '            log.warning("CLI command %r failed", text, exc_info=True)\n',
+     '            log.warning("CLI command %r failed", text, exc_info=True)\n'
+     "            sent = False\n"),
 
     ("a command older than one sent since is sent again after it",
-     "        # Newer than any the CLI still owes an answer to: that one is not\n"
-     "        # sent again.\n        self._cli_command_resend = None\n",
-     ""),
+     "        for i in range(len(owed)):\n            owed[i] = None\n",
+     "        for i in range(len(owed)):\n            pass\n"),
+
+    ("a rename asked for after one sent again is never sent again itself",
+     "        self._pending_cli_command = text\n"
+     "        self._pending_cli_command_again = False\n",
+     "        self._pending_cli_command = text\n"),
+
+    ("a command sent again is not marked so, and is sent on and on",
+     "            self._pending_cli_command = text\n"
+     "            self._pending_cli_command_again = True\n",
+     "            self._pending_cli_command = text\n"),
 
     ("the CLI's other words of its own are taken for the answer",
-     "        if not said.startswith(self._CLI_RENAMED):\n            return False\n",
-     ""),
+     "        if said is None or not said.startswith(self._CLI_RENAMED):\n",
+     "        if said is None:\n"),
 
-    ("the model's words are taken for the answer",
-     "        if (not self._cli_answers_owed\n"
-     "                or getattr(msg, \"model\", None) != self._CLI_SYNTHETIC_MODEL):\n",
-     "        if not self._cli_answers_owed:\n"),
+    ("an answer that kept the name a newer rename gave is drawn",
+     '    _CLI_RENAMED = ("Session renamed to:", "Session is named:")\n',
+     '    _CLI_RENAMED = ("Session renamed to:",)\n'),
 
     ("an answer taken is still owed, and the command is sent again",
-     "        self._cli_answers_owed -= 1\n"
-     "        log.info(\"a CLI command's answer",
-     "        log.info(\"a CLI command's answer"),
+     "        self._cli_answers_owed.popleft()\n",
+     ""),
 
     ("the CLI's going idle owing an answer is not acted on: the command is "
      "never sent again",
-     "                self._cli_idle_with_answers_owed()\n",
+     '                self._cli_answers_lost("the CLI went idle")\n',
      ""),
 
     ("a command the CLI dropped is sent again over a newer one",
@@ -3525,12 +3611,18 @@ SESSIONNAME_MUTATIONS = [
      "        if text:\n"),
 
     ("once the CLI is idle, its turns still show only from their first output",
-     "        self._cli_answers_owed = 0\n        text = self._cli_command_resend\n",
-     "        text = self._cli_command_resend\n"),
+     "        n, text = len(owed), owed[-1]\n"
+     "        self._forget_cli_answers_owed()\n",
+     "        n, text = len(owed), owed[-1]\n"),
 
     ("a new CLI is taken to owe the old one's answers",
-     "        self._forget_cli_state()\n        self._cli_answers_owed = 0\n",
+     "        self._forget_cli_state()\n        self._forget_cli_answers_owed()\n",
      "        self._forget_cli_state()\n"),
+
+    ("/clear leaves what the CLI owes, and the old CLI's idle puts back the "
+     "rename /clear dropped",
+     "        self._pending_cli_command = None\n        self._forget_cli_answers_owed()\n",
+     "        self._pending_cli_command = None\n"),
 
     ("a turn's read of the title undoes a /rename made while it read",
      "        if state.session_title_gen == gen and state.session_title == shown:\n"
@@ -3562,9 +3654,9 @@ SESSIONNAME_MUTATIONS = [
      '                log.warning("ghost-turn CLI-command poke failed'),
 
     ("/clear keeps a waiting rename, which then names the new session",
-     "        # being wiped, and would otherwise be run against the new one.\n"
+     "        # CLI's \"idle\" meanwhile would put the last one back.\n"
      "        self._pending_cli_command = None\n",
-     "        # being wiped, and would otherwise be run against the new one.\n"),
+     "        # CLI's \"idle\" meanwhile would put the last one back.\n"),
 ]
 
 SESSIONNAME_CMD_MUTATIONS = [
@@ -3796,8 +3888,8 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        self._note_limit_over()"),
 
     ("a synthetic error under a model's name ends the limit",
-     '                or getattr(msg, "error", None) is not None)',
-     "                or False)"),
+     '                or getattr(msg, "error", None) is not None)\n',
+     "                or False)\n"),
 
     ("a resume the user interrupted counts as running back into the limit, "
      "and is sent again",
@@ -8936,14 +9028,15 @@ MD_TEXT_MUTATIONS = [
 CLITURN_MUTATIONS = [
     ("a turn the CLI starts is not begun at its init, so it looks idle until "
      "it shows -- the report",
-     "                await self._begin_ghost_turn_if_needed(\n"
-     "                    cause=\"the CLI started a turn of its own\")\n",
-     "                pass\n"),
+     "                    await self._begin_ghost_turn_if_needed(\n"
+     "                        cause=\"the CLI started a turn of its own\")\n",
+     "                    pass\n"),
 
     ("any init between turns begins a turn, the CLI idle or not",
-     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)\n"
-     "                    and not self._cli_answers_owed):\n",
-     "                    and not self._cli_answers_owed):\n"),
+     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n"
+     "                if self._cli_answers_owed:\n",
+     "                    ):\n"
+     "                if self._cli_answers_owed:\n"),
 
     ("the CLI going idle is not acted on: nothing waiting is woken",
      "                    and session_state == \"idle\"):\n"
@@ -9014,8 +9107,8 @@ CLITURN_MUTATIONS = [
      "        if False:\n            self._watch_cli_working()\n"),
 
     ("a turn the CLI runs, slow to show, is taken for idle",
-     "            if self.state.busy or self.turn_active.is_set() or self.state.connecting:\n",
-     "            if self.turn_active.is_set() or self.state.connecting:\n"),
+     "            if (self.state.busy or self.turn_active.is_set() or self.state.connecting\n",
+     "            if (self.turn_active.is_set() or self.state.connecting\n"),
 
     ("taken for idle, what waits for it is not woken",
      "                    self._set_cli_state(\"idle\", inferred=True)\n"
@@ -10419,10 +10512,10 @@ BGAGENT_MUTATIONS = [
 
     ("an init after an inferred idle begins nothing: a prompt goes into the "
      "turn the CLI starts for the agent's end",
-     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)\n"
-     "                    and not self._cli_answers_owed):\n",
-     "                    and self._cli_state == \"running\"\n"
-     "                    and not self._cli_answers_owed):\n"),
+     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n"
+     "                if self._cli_answers_owed:\n",
+     "                    and self._cli_state == \"running\"):\n"
+     "                if self._cli_answers_owed:\n"),
 
     ("the CLI's own word does not end the inference",
      "        if value != \"requires_action\":\n            self._cli_idle_inferred = inferred\n",

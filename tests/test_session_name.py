@@ -1034,12 +1034,11 @@ def _drawn_texts(sent):
 
 
 def test_the_clis_other_words_of_its_own_are_not_taken_for_the_answer():
-    """An API error is the CLI's own output too, and opens a turn like the
-    answer: it is drawn."""
+    """An API error's notice is the CLI's own output too, and not all of them
+    say their error: in the turn the answer waits behind, it is drawn."""
     _br, _st, sent = _owing([
+        _said("API Error: Repeated 529 Overloaded errors", "<synthetic>"),
         _result_msg(),
-        _init_msg(), _said("API Error: Repeated 529 Overloaded errors",
-                           "<synthetic>"), _result_msg(),
         _init_msg(), _answer("/rename Lane A"), _result_msg(),
         _state_msg("idle")])
 
@@ -1049,9 +1048,7 @@ def test_the_clis_other_words_of_its_own_are_not_taken_for_the_answer():
 
 def test_the_models_words_are_not_taken_for_the_answer():
     _br, _st, sent = _owing([
-        _result_msg(),
-        _init_msg(), _said("Session renamed to: Lane A, as you asked."),
-        _result_msg(),
+        _said("Session renamed to: Lane A, as you asked."), _result_msg(),
         _init_msg(), _answer("/rename Lane A"), _result_msg(),
         _state_msg("idle")])
 
@@ -1240,6 +1237,60 @@ def test_a_new_cli_holds_nothing_the_old_one_was_sent(monkeypatch):
     assert asyncio.run(go()), "the new CLI's turn did not show from its start"
 
 
+def test_a_turn_held_back_by_the_old_cli_holds_nothing_of_the_new(monkeypatch):
+    """The old CLI died in a turn held back as a possible answer.  The new
+    one says it is running, with no turn: taken for idle as ever."""
+    import sdk_bridge
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
+    br, _st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+    monkeypatch.setattr(sdk_bridge, "ClaudeSDKClient", _NewCLI)
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg()):
+            await br._route(m)
+        await br.connect()
+        br._dispatcher_task.cancel()
+        await asyncio.gather(br._dispatcher_task, return_exceptions=True)
+        await br._route(_state_msg("running"))
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + HANG_S
+        while not br._cli_idle_inferred and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+        return br._cli_idle_inferred
+
+    assert asyncio.run(go()), "the new CLI was never taken for idle"
+
+
+def test_a_turn_slow_to_begin_is_not_taken_for_the_answers_loss():
+    """The CLI begins the turn the command waits behind only after the
+    exchange gave up -- a hook it runs before the turn's init, say -- so the
+    init the exchange did not see comes after.  That turn is not one after
+    the command: the model's words in it say nothing of the answer, which
+    comes after it."""
+    br, _st, cli, sent = _live(lambda text: [])
+    br.CLI_COMMAND_TIMEOUT_S = 0.05
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._route(_result_msg())          # a turn that ended before
+        await br._run_pending_cli_command()
+        for m in (_state_msg("running"), _init_msg(), _said("The build finished."),
+                  _result_msg(), _init_msg(), _answer("/rename Lane A"),
+                  _result_msg(), _state_msg("idle")):
+            await br._route(m)
+
+    asyncio.run(go())
+
+    drawn = json.dumps(sent)
+    assert "The build finished." in drawn
+    assert "Session renamed" not in drawn
+
+
 def test_a_rename_while_a_turn_starts_is_not_undone_by_its_title_read(monkeypatch):
     """A turn's init reads the session's title, off the event loop: a
     /rename made while it read is newer than what the read found."""
@@ -1301,6 +1352,292 @@ def test_a_rename_and_one_back_while_a_turn_starts_are_not_undone(monkeypatch):
     asyncio.run(go())
 
     assert st.session_title == "Old title"
+
+
+def _limit_notice():
+    """The CLI's notice of a usage limit, which ends the turn it comes in:
+    words of its own, which say their error."""
+    return AssistantMessage(content=[TextBlock("You've hit your limit, resets 3pm")],
+                            model="<synthetic>", error="rate_limit")
+
+
+def test_the_clis_notice_in_a_turn_that_got_there_first_is_not_the_answer():
+    """A background task's turn runs into the usage limit in the instant the
+    command is sent: the CLI's notice comes first, where the answer would,
+    but says its error.  It is drawn, and the answer after the turn is not."""
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _limit_notice(), _result_msg(),
+        _init_msg(), _answer(text), _result_msg(), _state_msg("idle")])
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    drawn = json.dumps(sent)
+    assert "You've hit your limit" in drawn
+    assert "Session renamed" not in drawn
+    assert not st.busy
+
+
+def test_a_turn_that_got_there_first_and_showed_nothing_is_not_the_answer():
+    """Its result, with nothing before it -- a turn cut off before its first
+    output -- is not the command's: the answer comes after it."""
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _result_msg(),
+        _init_msg(), _answer(text), _result_msg(), _state_msg("idle")])
+    turns = st.turns
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    assert "Session renamed" not in json.dumps(sent)
+    assert st.turns == turns
+    assert not st.busy
+
+
+def _rate_limit_news():
+    from claude_agent_sdk.types import RateLimitEvent, RateLimitInfo
+    return RateLimitEvent(rate_limit_info=RateLimitInfo(status="allowed"),
+                          uuid="u-1", session_id=SID)
+
+
+def test_news_before_the_answer_is_no_turn():
+    """A RateLimitEvent -- a background agent's call reporting the account's
+    limits -- is the CLI's news, not a turn that got there first: the
+    exchange reads on to the answer, which it knows by where it comes, not
+    by its words."""
+    br, _st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _rate_limit_news(),
+        _said("Renamed this session to Lane A", "<synthetic>"), _result_msg(),
+        _state_msg("idle")])
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    assert "Renamed this session" not in json.dumps(sent)
+    assert not br._cli_answers_owed
+    assert br._pending_cli_command is None
+
+
+def test_an_answer_whose_result_is_later_than_the_wait_is_not_owed():
+    """The wait can run out between the answer and its result: the command
+    was answered all the same, and the CLI's next turn shows from its start."""
+    br, st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _answer(text)])
+    br.CLI_COMMAND_TIMEOUT_S = 0.05
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg()):
+            await br._route(m)
+
+    asyncio.run(go())
+
+    assert not br._cli_answers_owed
+    assert st.busy, "the CLI's next turn did not show from its start"
+
+
+def test_a_turn_of_the_models_where_the_answer_was_due_ends_the_owing():
+    """The CLI runs what it holds before any turn of its own, so a turn of
+    the model's after the one the command met says it lost the command: the
+    turn after shows from its start again, and the command is sent again."""
+    br, st, _sent = _owing([
+        _result_msg(),
+        _init_msg(), _said("A task finished."), _result_msg(),
+        _init_msg()])
+
+    assert st.busy, "the next turn did not show from its start"
+    assert br._pending_cli_command == "/rename Lane A"
+
+
+def test_a_turn_held_back_as_a_possible_answer_is_not_taken_for_over(monkeypatch):
+    """Its init opened no ghost turn, so it shows only from its first output,
+    seconds away.  Until then it is waited for as a ghost turn would be: not
+    taken for over, with a prompt then sent into it."""
+    import sdk_bridge
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
+    br, _st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg()):
+            await br._route(m)
+        await asyncio.sleep(1.0)
+        return br._cli_turn_open
+
+    assert asyncio.run(go()), "taken for over before it showed"
+
+
+def test_clear_does_not_put_back_the_rename_it_dropped(monkeypatch):
+    """/clear drops a /rename: it named the session being wiped.  The old
+    CLI's "idle" can still come while /clear tells the tabs which tasks went
+    with it, owing the answer to one: that is not to be sent again."""
+    br, _st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def idle_meanwhile(_why):
+        for m in (_result_msg(), _state_msg("idle")):
+            await br._route(m)
+
+    async def nothing(*_a, **_k):
+        pass
+
+    monkeypatch.setattr(br, "_orphan_bg_tasks", idle_meanwhile)
+    monkeypatch.setattr(br, "disconnect", nothing)
+    monkeypatch.setattr(br, "connect", nothing)
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        await br._clear_context()
+
+    asyncio.run(go())
+
+    assert br._pending_cli_command is None, "the wiped session's /rename is to go"
+
+
+def test_a_command_lost_again_is_not_sent_a_third_time():
+    """A CLI that loses it every time -- one that hands /rename to the model,
+    say, a paid turn each time -- is sent it again once, not on and on."""
+    br, _st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("I'll rename the session."),
+        _result_msg(), _state_msg("idle")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        for _ in range(3):
+            await br._run_pending_cli_command()
+            await cli.settle()
+
+    asyncio.run(go())
+
+    assert cli.sent == ["/rename Lane A", "/rename Lane A"]
+    assert br._pending_cli_command is None
+
+
+def test_a_rename_asked_for_after_one_sent_again_may_itself_be_sent_again():
+    """Only the command sent again is not sent a third time: one the user
+    asks for meanwhile is a new one."""
+    br, _st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("I'll rename the session."),
+        _result_msg(), _state_msg("idle")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        br.request_cli_command("/rename Lane B")
+        await br._run_pending_cli_command()
+        await cli.settle()
+
+    asyncio.run(go())
+
+    assert br._pending_cli_command == "/rename Lane B"
+
+
+class _Refuses:
+    """An SDK client whose sending fails, though not for a dead CLI."""
+
+    async def query(self, text):
+        raise ValueError("the command could not be written")
+
+
+def test_a_command_that_never_went_out_is_not_owed():
+    """The CLI holds nothing then, and its next turn shows from its start."""
+    br, st, _cli, _sent = _live()
+    br.client = _Refuses()
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        for m in (_state_msg("running"), _init_msg()):
+            await br._route(m)
+
+    asyncio.run(go())
+
+    assert not br._cli_answers_owed
+    assert st.busy
+
+
+def test_a_turn_held_back_that_ended_showing_nothing_holds_nothing(monkeypatch):
+    """Its result ends what held it back: the CLI, still saying it is running
+    with no turn open, is taken for idle as ever."""
+    import sdk_bridge
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
+    br, _st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg(), _result_msg()):
+            await br._route(m)
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + HANG_S
+        while not br._cli_idle_inferred and loop.time() < deadline:
+            await asyncio.sleep(0.05)
+        return br._cli_idle_inferred
+
+    assert asyncio.run(go()), "the CLI was never taken for idle"
+
+
+def test_an_answer_after_the_exchange_failed_is_not_drawn(monkeypatch):
+    """The exchange can fail once the command is out -- handling the init
+    raised -- with the answer queued behind it: owed, it is taken."""
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _answer(text), _result_msg(),
+        _state_msg("idle")], burst=True)
+    real = br._handle_system_message
+
+    async def fails_on_the_init(msg, *, during_turn):
+        if during_turn and msg.subtype == "init":
+            raise RuntimeError("the init's handling failed")
+        await real(msg, during_turn=during_turn)
+
+    monkeypatch.setattr(br, "_handle_system_message", fails_on_the_init)
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    assert "Session renamed" not in json.dumps(sent)
+    assert not st.busy
+
+
+def test_an_answer_that_kept_a_newer_name_is_the_answer_too():
+    """2.1.321 answers a /rename that a newer one overtook with "Session is
+    named: X (a newer rename landed first)": taken all the same."""
+    _br, _st, sent = _owing([
+        _result_msg(),
+        _init_msg(), _said("Session is named: Lane B (a newer rename landed "
+                           "first)", "<synthetic>"), _result_msg(),
+        _state_msg("idle")])
+
+    assert "Session is named" not in json.dumps(sent)
+
+
+def test_the_exchanges_own_answer_is_taken_however_it_is_worded():
+    """In the exchange the answer is told by where it comes -- the CLI's
+    first words after the command -- not by its wording: a build that words
+    it otherwise has it neither drawn nor sent again."""
+    br, _st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(),
+        _said("Renamed this session to Lane A", "<synthetic>"),
+        _result_msg(), _state_msg("idle")])
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    assert "Renamed this session" not in json.dumps(sent)
+    assert not br._cli_answers_owed
+    assert br._pending_cli_command is None
 
 
 def test_a_cli_that_never_answers_releases_the_stream():

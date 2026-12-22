@@ -3249,8 +3249,12 @@ reconnect handling, ahead of anything that starts a turn. It claims the stream
 exactly as `run_turn` does (`turn_active`, so the dispatcher routes the reply
 to it rather than starting a ghost turn), sends the command, handles
 SystemMessages as a turn would (the `init` of a session the command itself
-created lands here), keeps the `<synthetic>` reply for the log, and stops at
-the result.
+created lands here), keeps the CLI's reply for the log, and stops at the
+result after it. The reply is known by where it comes, not by its words: the
+first words of the CLI's own after the command (`_cli_said`: `<synthetic>`,
+carrying no `error`), so a build that words it otherwise
+changes nothing here. The CLI's news, which is no turn (a `RateLimitEvent`),
+is handled as `run_turn` handles it.
 
 **Only when the CLI is free**: never with `state.busy` (a turn, or a ghost
 turn), `state.connecting`, `turn_active`, a dead transport — or
@@ -3270,9 +3274,14 @@ harmless: the new CLI already starts with the name.
 
 **A turn that got there first is handed over, not swallowed.** A turn can
 reach the CLI in the instant after the exchange found it idle: a background
-task's notification, a peer's message. Anything that is not a SystemMessage,
-the `<synthetic>` reply or the result is that turn, the model's. The exchange
-lets go of the stream (`_hand_over_the_stream`), and that message, what is
+task's notification, a peer's message. Anything else before the reply is that
+turn: the model's words, the CLI's notice of an error in it (a usage limit:
+`<synthetic>` too, but carrying its `error`), or its result with nothing
+before it (a turn cut off before its first output). Until 2026-12-22 any
+`<synthetic>` message was taken for the reply and any result for the
+command's, so a limit notice in such a turn was swallowed, and the real answer
+after it drawn as the model's. The exchange lets go of the stream
+(`_hand_over_the_stream`), and that message, what is
 queued behind it and what came after a result among them wait, in the order
 the CLI sent them, where what comes after a turn of ours' result waits
 (`_after_result`, *What comes after a turn's result*), set in the same step as
@@ -3295,30 +3304,50 @@ turn, before it says "idle" (`print.ts`, `drainCommandQueue`; a prompt from
 the SDK is queued `next`, ahead of a task's notification, `later`). So its
 answer -- an `init`, "Session renamed to: X", a result -- comes between turns,
 where it used to be drawn as the model's reply, in a ghost turn of its own.
-Now the exchange counts the answer owed (`_cli_answers_owed`), and while one
-is:
+Now an exchange that ends without reading its reply -- it met a turn, its
+`CLI_COMMAND_TIMEOUT_S` ran out (a turn that got there first may show nothing
+for that long: a long first thought), or it failed once the command was out
+-- leaves the answer owed: `_cli_answers_owed`, one entry per command, oldest
+first, which the answers come in. One read, even with its result late, is not
+owed. While one is:
 
-* an `init` between turns opens no ghost turn: what it opens may be the
-  answer, and a turn of the model's shows from its first output instead;
-* the CLI's own output answering `/rename` (`<synthetic>`, beginning with
-  `_CLI_RENAMED`) is the answer (`_take_late_cli_answer`): logged, not drawn.
-  The CLI's other words of its own, an API error's, and the model's are drawn
-  as ever;
-* should the CLI say "idle" still owing one, it lost it, and the command is
-  pending again (`_cli_idle_with_answers_owed`), unless a newer one is: only
-  the last one sent, and only if a turn was seen to get there first
-  (`_cli_command_resend`). Its own "idle" only: an inferred one may be a turn
-  slow to show, which it still holds the command behind.
+* an `init` between turns opens no ghost turn (`_cli_turn_may_be_answer`):
+  what it opens may be the answer, and its first output says. The turn is
+  waited for as a ghost turn would be: not taken for over by
+  `_cli_running_unseen` before it shows;
+* the CLI's own words answering `/rename` (`_cli_said`, beginning with one of
+  `_CLI_RENAMED`: "Session renamed to:", or "Session is named:" when a newer
+  rename landed first, 2.1.321's two) are the answer (`_take_late_cli_answer`):
+  logged, not drawn. Here the words decide: between turns nothing else tells
+  the answer from the CLI's notices, of which only some carry their `error`.
+  An answer worded otherwise is drawn, as before 2026-12-22, and the command
+  sent again once; a notice taken for the answer would be lost. The CLI's
+  other words and the model's are drawn as ever;
+* a turn of the model's where the answer was due -- its first output is not
+  the answer -- means the CLI lost what it owes, since it runs what it holds
+  before any turn of its own (`_cli_answers_lost`, from
+  `_begin_ghost_turn_if_needed`). Due only once the turn the command waited
+  behind is over (`_cli_owed_turn_over`: a result between turns since the
+  exchange let go): before that, the turn held back is that turn, slow to
+  begin -- the CLI runs its prompt hooks before the turn's `init`, which can
+  then come after the exchange's wait. The CLI's own "idle" means the answers
+  are lost too; an inferred one does not, since it may be a turn slow to
+  show, which it still holds the command behind. Lost, the newest command
+  sent is pending again, unless a newer one
+  is: once, never after a wait that ran out, and never a third time
+  (`_pending_cli_command_again`), since a CLI that does not answer -- a build
+  that hands `/rename` to the model, a paid turn each time -- would be asked
+  forever. Until 2026-12-22 every `init` opened no ghost turn while anything
+  was owed, and the count could stay up: a turn of the model's then went
+  unshown until its first output, and could be taken for over before it.
 
-An exchange whose `CLI_COMMAND_TIMEOUT_S` runs out is owed its answer too (a
-turn that got there first may show nothing for that long: a long first
-thought), but it is not sent again, since a CLI that does not answer would be
-asked forever. A new CLI owes nothing (`connect`): the old one's queue went
-with it, and the new one starts with the name. A dead dispatcher during the
-exchange, or met while it hands the stream over, queues the transport-death
-reconnect itself, because with `turn_active` set the dispatcher left recovery
-to "the turn in progress". `/clear` drops a waiting command: it named the
-session being wiped.
+A new CLI owes nothing (`connect`): the old one's queue went with it, and the
+new one starts with the name. A dead dispatcher during the exchange, or met
+while it hands the stream over, queues the transport-death reconnect itself,
+because with `turn_active` set the dispatcher left recovery to "the turn in
+progress". `/clear` drops a waiting command, and what is owed, before it
+awaits anything: they named the session being wiped, and the old CLI's
+"idle" meanwhile would put the last one back.
 
 The exchange does not wait out the settle after a turn's or a task's end
 (`_wait_out_cli_turn_start`), as a prompt does: a turn that gets there first
