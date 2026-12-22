@@ -106,6 +106,51 @@ and `file-replace-session` 2 touched mutants, all caught;
 `tools/stress.py --runs 3 --mode none,gil,cores` over the 50 touched
 tests: 9 of 9 runs passed. Full suite: 4118 passed, 3 skipped.
 
+After the Opus `xhigh` review of `a17e5f7..d76eedf` (`session._prune`
+now, design.md §8a, §8b, §10): the looks still ran under locks -- inside a
+rename's pin lock, which a title looked up off the event loop waits for,
+and its transcript's title lock, and inside the lock every session's check
+takes turns on as it connects -- so a share slow to answer held them for
+the whole pass. A pruning is now a write of its own, asked by each writer
+after its own write, once it has let its locks go; it looks, then reads the
+file and writes it without the gone entries, the pin file under the pin
+lock. A pruning was taken for made before its write, and one that failed
+was lost for an hour: it is taken for made once written. The rule that a
+key that is no absolute path is an older hub's session id applied to the
+title index and the pins too, where such an entry was dropped at once: it
+is the integrity index's alone, and elsewhere such keys are kept. The
+off-loop assert fired only when a pass was due, and in a flush escaped after
+the scans were taken off the dirty set, never written: it fires at every
+ask, after the writer's own write. The climb to the drive's root counted an
+account's folder moved away for a while, or a drive letter naming another
+volume for now, as deleted, and dropped its pins: the ground is now the
+nearest of the project folder, `projects` and the account's folder, and an
+account deleted for good keeps its entries, as many as it held. A link
+whose target was not there could never be told, so one to a folder deleted
+kept its entries for good: it is judged by where it led (`os.readlink`),
+deleted when the folder that held its target is there, unknown when that is
+missing too or is a drive's root. The suite's guard held only while a test
+ran, and a thread a test left -- the lifespan's warm scan, which flushes the
+title index -- could write the user's index after: the suite's own paths
+are set for the whole session and never put back. Dismissed: judging an
+older hub's entry by when it was written (it records no such time; the cost
+is one more scan by that hub, while it runs), one helper for
+`_a_write_beside` and `file_replace._replace_under_way` (they differ in
+window, clock skew and a failed stat), and one look cache shared by the
+three indexes (a stat a transcript an hour; a cache outliving a pass needs
+an expiry of its own). Under `tools/stress.py --mode gil`,
+`test_a_title_looked_up_on_the_event_loop_does_not_wait_for_a_rename`
+failed 3 of 3 runs: its rename held the pin lock for five seconds, and a
+lookup starved of its GIL took about that long to find the lock free and
+drop the pin. The hold lasts until the test has looked now, a minute at
+most. Commits `ab198d7`, `f0674b3`, `6c41119`, `6accce8`. Evidence: each
+new test failing with its fix reverted; `indexes` 50, `pins` 14 and
+`file-replace-session` 14 mutants, the three targets swept whole, all
+caught; `tools/stress.py --runs 3 --mode none,gil,cores` over
+`tests/test_session_titles.py`, `test_session_integrity.py` and
+`test_suite_guard.py`: 9 of 9 runs passed. Full suite: 4137 passed, 3
+skipped.
+
 ## The startup splash answers a request it has not read, and resets a client a second slow — FIXED (2026-12-21)
 
 Found by `tools/stress.py --mode gil` on `tests/test_detach_identity.py`:
