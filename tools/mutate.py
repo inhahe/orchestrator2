@@ -3410,8 +3410,8 @@ SESSIONNAME_MUTATIONS = [
      "            pass\n"),
 
     ("the stream is not claimed, so the CLI's reply renders as a ghost turn",
-     "        self.turn_active.set()\n        reply = \"\"\n",
-     "        reply = \"\"\n"),
+     "        self.turn_active.set()\n        dispatcher_died = False\n",
+     "        dispatcher_died = False\n"),
 
     ("the stream is never released, so the next ghost turn's output goes to a "
      "queue nobody reads",
@@ -3437,9 +3437,32 @@ SESSIONNAME_MUTATIONS = [
 
     ("a turn that got there first and showed nothing is taken for the "
      "command's answer, and the answer after it drawn",
-     "                if answered and isinstance(msg, ResultMessage):\n",
-     "                if isinstance(msg, ResultMessage):\n"
-     "                    answered = True\n"),
+     "                if handed and isinstance(msg, ResultMessage) and not msg.is_error:\n",
+     "                if isinstance(msg, ResultMessage):\n"),
+
+    ("a notice that says no error is taken for the reply though its result "
+     "reports one: swallowed, and the answer after drawn",
+     "                if handed and isinstance(msg, ResultMessage) and not msg.is_error:\n",
+     "                if handed and isinstance(msg, ResultMessage):\n"),
+
+    ("the reply the exchange took is handed over as well, and a reply worded"
+     " otherwise drawn",
+     "                    handed.clear()\n"
+     "                    break\n",
+     "                    break\n"),
+
+    ("the CLI's words before a turn that went on are dropped, and the notice"
+     " the turn opened with is never drawn",
+     "                handed.append(msg)\n"
+     "                break\n",
+     "                handed[:] = [msg]\n"
+     "                break\n"),
+
+    ("words of the CLI's own whose result is later than the wait are kept, "
+     "and a notice among them is never drawn",
+     "            timed_out = True\n",
+     "            timed_out = True\n"
+     "            handed.clear()\n"),
 
     ("the CLI's news before the answer is taken for a turn that got there "
      "first, and the answer then known only by its words",
@@ -3451,9 +3474,8 @@ SESSIONNAME_MUTATIONS = [
 
     ("in the exchange the reply is known by its words, so one worded "
      "otherwise is drawn",
-     "                said = self._cli_said(msg)\n                if said is not None:\n",
-     "                said = self._cli_said(msg)\n"
-     "                if said is not None and said.startswith(self._CLI_RENAMED):\n"),
+     "                if self._cli_said(msg) is not None:\n",
+     '                if (self._cli_said(msg) or "").startswith(self._CLI_RENAMED):\n'),
 
     ("only the first message of a colliding turn is rendered; what was queued "
      "behind it, or as the exchange's wait ran out, is left for the next "

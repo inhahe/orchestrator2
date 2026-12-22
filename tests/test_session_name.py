@@ -1382,6 +1382,78 @@ def test_the_clis_notice_in_a_turn_that_got_there_first_is_not_the_answer():
     assert not st.busy
 
 
+def _errored_result():
+    """The result of a turn that ended on the CLI's notice of an API error,
+    which reports the error whether the notice said it or not."""
+    return ResultMessage(subtype="success", duration_ms=90, duration_api_ms=40,
+                         is_error=True, num_turns=1, session_id=SID,
+                         total_cost_usd=0)
+
+
+def _notice_without_error():
+    """The CLI's notice of an API error that does not say its error (its
+    source's query.ts makes some so)."""
+    return _said("API Error: Repeated 529 Overloaded errors", "<synthetic>")
+
+
+def test_a_notice_whose_result_reports_its_error_is_not_the_answer():
+    """A turn that got there first fails at once with a notice that says no
+    error: the notice comes where the answer would, but the result after it
+    reports the error.  The notice is drawn, and the answer after the turn
+    is not."""
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _notice_without_error(),
+        _errored_result(), _init_msg(), _answer(text), _result_msg(),
+        _state_msg("idle")])
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    assert _drawn_texts(sent) == ["API Error: Repeated 529 Overloaded errors"]
+    assert "Session renamed" not in json.dumps(sent)
+    assert not st.busy
+    assert br._pending_cli_command is None
+
+
+def test_words_of_the_clis_own_the_model_goes_on_after_are_not_the_answer():
+    """A turn that got there first opens with words of the CLI's own that
+    say no error, and the model goes on: the words were that turn's, drawn
+    with it, and the command is still owed -- sent again should the CLI go
+    idle without answering it."""
+    br, _st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _notice_without_error(),
+        _said("The build finished."), _result_msg(), _state_msg("idle")])
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    assert _drawn_texts(sent) == ["API Error: Repeated 529 Overloaded errors",
+                                  "The build finished."]
+    assert _waiting(br) == "/rename Lane A", "no longer owed, never sent again"
+
+
+def test_words_of_the_clis_own_whose_result_is_late_are_judged_by_them():
+    """The wait ran out after words of the CLI's own and before their
+    result: whether they were the answer, their words say, between turns --
+    a notice is drawn."""
+    br, _st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _notice_without_error()])
+    br.CLI_COMMAND_TIMEOUT_S = 0.05
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_errored_result(), _init_msg(), _answer("/rename Lane A"),
+                  _result_msg(), _state_msg("idle")):
+            await br._route(m)
+
+    asyncio.run(go())
+
+    assert _drawn_texts(sent) == ["API Error: Repeated 529 Overloaded errors"]
+    assert "Session renamed" not in json.dumps(sent)
+
+
 def test_a_turn_that_got_there_first_and_showed_nothing_is_not_the_answer():
     """Its result, with nothing before it -- a turn cut off before its first
     output -- is not the command's: the answer comes after it."""

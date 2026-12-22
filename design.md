@@ -3265,9 +3265,22 @@ SystemMessages as a turn would (the `init` of a session the command itself
 created lands here), keeps the CLI's reply for the log, and stops at the
 result after it. The reply is known by where it comes, not by its words: the
 first words of the CLI's own after the command (`_cli_said`: `<synthetic>`,
-carrying no `error`), so a build that words it otherwise
-changes nothing here. The CLI's news, which is no turn (a `RateLimitEvent`),
-is handled as `run_turn` handles it.
+carrying no `error`), so a build that words it otherwise changes nothing
+here -- and is the reply only once its result, which reports no error,
+says so. A turn that got there first can open with the CLI's words too: a
+notice of an API error that does not say its error (its `query.ts` makes
+some without). Such a turn ends on a result that does
+(`ResultMessage.is_error`: both the source and 2.1.321's bundle set it for
+a turn whose last message is the CLI's notice of an API error, bar a
+trailing one 2.1.321 decides to skip, its
+`tengu_trailing_api_error_notice_skipped`), or goes on
+with the model's words; either way the words were that turn's, and go with
+it to the ghost-turn path. Until 2026-12-22 the first such words were taken
+for the reply whatever followed: a notice whose result reported the error
+was swallowed with that result, and one the model went on after was
+swallowed, the rest of its turn handed over with the command no longer owed.
+The CLI's news, which is no turn (a `RateLimitEvent`), is handled as
+`run_turn` handles it.
 
 **Only when the CLI is free**: never with `state.busy` (a turn, or a ghost
 turn), `state.connecting`, `turn_active`, a dead transport — or
@@ -3304,7 +3317,9 @@ by one, and what the dispatcher routed during each await went straight to the
 ghost path: the turn's result could end its ghost turn before the rest of
 what had been handed over was drawn, and that rest opened a ghost turn
 nothing ended. However else the exchange ends -- its result, its wait run
-out, a failure -- what is still queued is handed over the same way. Until
+out, a failure -- what is still queued is handed over the same way, and so
+are words of the CLI's it read whose result had not come: between turns
+they are judged by their words. Until
 then it was left for the next claim to drop: a turn's output queued as the
 wait ran out (Python's `wait_for` cancels a get that has no time left before
 it runs, item or no item), or a dying dispatcher's `DISPATCHER_DEAD` queued

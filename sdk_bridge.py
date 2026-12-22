@@ -7660,9 +7660,11 @@ class SDKBridge:
             except asyncio.QueueEmpty:
                 break
         self.turn_active.set()
-        reply = ""
         dispatcher_died = False
-        # What the exchange read that is not its own: a turn's.
+        # What the exchange read and has not taken for its own, in the order
+        # it came: the CLI's words of its own since the command -- its answer
+        # by where they come, once its result says so -- then, if what came
+        # next says they were a turn's, that too.
         handed: list[Any] = []
         sent = answered = timed_out = False
         try:
@@ -7692,16 +7694,22 @@ class SDKBridge:
                     # exactly as during a turn.
                     await self._handle_system_message(msg, during_turn=True)
                     continue
-                said = self._cli_said(msg)
-                if said is not None:
-                    # Its answer: the first thing the CLI says after the
-                    # command, unless a turn got there first -- whose words of
-                    # the CLI's own are notices, which mostly carry their error.
-                    answered = True
-                    reply += said
+                if self._cli_said(msg) is not None:
+                    # Its answer, by where it comes: the CLI's first words of
+                    # its own after the command.  Unless a turn got there
+                    # first, whose notices are the CLI's words too: most say
+                    # their error, and of one that does not, what follows
+                    # tells.
+                    handed.append(msg)
                     continue
-                if answered and isinstance(msg, ResultMessage):
-                    log.info("CLI command %r -> %r", text, reply[:200])
+                if handed and isinstance(msg, ResultMessage) and not msg.is_error:
+                    # The answer's result.  A turn that ends on the CLI's
+                    # notice of an API error ends on a result that reports
+                    # one, whether the notice said it or not.
+                    answered = True
+                    log.info("CLI command %r -> %r", text,
+                             "".join(map(self._cli_said, handed))[:200])
+                    handed.clear()
                     break
                 if not isinstance(msg, (AssistantMessage, UserMessage, ResultMessage)):
                     # The CLI's news, which is no turn: a RateLimitEvent.
@@ -7710,9 +7718,11 @@ class SDKBridge:
                 # Anything else is a turn that reached the CLI first -- a
                 # background task's notification waking it in the instant we
                 # looked idle: the model's words, the CLI's notice of an error,
-                # or a result with nothing before it.  It goes to the
-                # ghost-turn path, which renders it, rather than being
-                # swallowed here.
+                # or a result with nothing before it -- and the CLI's words
+                # before it, if any, were that turn's: a notice that said no
+                # error, after which the model went on or the result reported
+                # one.  All of it goes to the ghost-turn path, which renders
+                # it, rather than being swallowed here.
                 log.warning(
                     "CLI command %r met a turn that got there first (%s); "
                     "handing the stream to the ghost-turn path",
@@ -7735,9 +7745,12 @@ class SDKBridge:
                 # wait, a long first thought), and one that never answers
                 # would hold the stream for another whole wait.
                 self._cli_command_owed = text
-            # However it ended, what is still queued -- the rest of a turn
-            # that got there first, what came as a wait ran out -- goes with
-            # the stream, never left for the next claim to drop.
+            # However it ended, what it read and did not take for its own --
+            # words of the CLI's whose result came later than the wait, judged
+            # between turns by their words -- and what is still queued -- the
+            # rest of a turn that got there first, what came as a wait ran
+            # out -- go with the stream, never left for the next claim to
+            # drop.
             if self._hand_over_the_stream(handed):
                 dispatcher_died = True
         # That, then what came after the command's result, while it held
@@ -7750,8 +7763,9 @@ class SDKBridge:
 
     def _hand_over_the_stream(self, handed: list[Any]) -> bool:
         """Let go of the stream a CLI command claimed, to the between-turns
-        path.  *handed*: what the exchange read that was not its own, a
-        turn's that reached the CLI before the command, if any.  It, what is
+        path.  *handed*: what the exchange read and did not take for its own
+        -- a turn's that reached the CLI before the command, words of the
+        CLI's whose result came later than the wait -- if any.  It, what is
         still queued behind it and what came after a result among them wait,
         in that order, where what comes after a turn of ours' result waits
         (``_after_result``), and the stream is let go with no await between:
