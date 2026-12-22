@@ -1245,16 +1245,6 @@ class SDKBridge:
         # sent, sent again already, or one whose wait ran out.  The answers
         # are told apart only by their order, which is the CLI's.
         self._cli_answers_owed: deque[str | None] = deque()
-        # An init between turns, while an answer was owed, opened no ghost
-        # turn: what it opened may be that answer, and its first output says.
-        self._cli_turn_may_be_answer = False
-        # A turn of the CLI's has ended between turns since an exchange last
-        # left an answer owed: the turn the command waited behind, whose
-        # result the exchange hands over if it reads it.  Until then, a turn
-        # held back as a possible answer may be that turn, slow to begin (a
-        # hook run before its init), and the model's words in it prove
-        # nothing lost.
-        self._cli_owed_turn_over = False
         # The session id whose remembered name connect() last looked up, and
         # the (session id, name) last written -- so neither costs a database
         # round trip per reconnect or per tick.  See _remember_agent_name.
@@ -3681,6 +3671,25 @@ class SDKBridge:
         self._turn_for_task = False
         return elapsed
 
+    async def _withdraw_ghost_turn(self) -> None:
+        """Take back the ghost turn open, whose first output is the answer to
+        a command of ours (_take_late_cli_answer): the CLI answering it, which
+        is no turn.  Its init began it -- the CLI runs a command it held only
+        between its turns, so the turn before has had its result, which
+        ended that one's ghost turn.  Not booked, and no turn_end: the tabs
+        are told only that the session is not working.  What the turn
+        before left stands -- the bg-done it rings at idle
+        (``_turn_for_task``) -- and the answer's result, which comes next,
+        is the end of the CLI's work, as any result is (_handle_async_message)."""
+        state = self.state
+        log.info("ghost turn withdrawn: it was the answer to a command of "
+                 "ours (elapsed=%.1fs)",
+                 time.monotonic() - (state.turn_started_at or time.monotonic()))
+        state.busy = False
+        state.turn_started_at = None
+        self._ghost_settled.set()
+        await self._broadcast_status()
+
     def _watch_interrupted_ghost_turn(self) -> None:
         """Have :meth:`_close_ghost_turn_if_quiet` watch the open ghost turn,
         the user having just interrupted it; a watch already running takes it
@@ -4044,6 +4053,8 @@ class SDKBridge:
             # the UI shows narration referring to tool calls that were
             # silently dropped.
             if self._take_late_cli_answer(msg):
+                if state.busy:
+                    await self._withdraw_ghost_turn()
                 return
 
             # Diagnostic: any AssistantMessage outside a turn is suspicious
@@ -4222,10 +4233,6 @@ class SDKBridge:
                         await self.broadcast(ws_msg)
 
         elif isinstance(msg, ResultMessage):
-            # A turn whose init was held back ends here, answer or not; and
-            # any turn ending here is over before a command owed is run.
-            self._cli_turn_may_be_answer = False
-            self._cli_owed_turn_over = True
             if msg.session_id:
                 self._take_session_id(msg.session_id)
             raw_usage = getattr(msg, "usage", None)
@@ -5400,12 +5407,6 @@ class SDKBridge:
             return False
         if state.busy:
             return True
-        if self._cli_turn_may_be_answer and self._cli_owed_turn_over:
-            # The turn an init opened where an answer was due is the model's,
-            # which the CLI runs only once it has run all it held.  (Before
-            # the turn the command waited behind is over, it is that turn.)
-            self._cli_answers_lost("a turn of the model's came where an answer "
-                                   "was due")
         # This ghost turn IS the post-compact continuation that the deferred
         # turn_end was waiting for — it will book the turn and emit its own
         # turn_end, so drop the pending one to avoid a duplicate marker.
@@ -5647,15 +5648,12 @@ class SDKBridge:
         its init came into a turn of ours, or we stopped waiting for its
         result (an interrupt run_turn gave up on, a /rename that timed out) --
         is taken for over after CLI_RUNNING_UNSEEN_S: past the first output of
-        any turn measured, and a result that has not come may never.  One
-        whose init opened no ghost turn only because it may be an answer owed
-        (_cli_turn_may_be_answer) is shown, as if it had: its first output is
-        awaited, as a ghost turn's is.  Ends when the CLI is not working, or
-        the bridge stops; a CLI being replaced will say it afresh."""
+        any turn measured, and a result that has not come may never.  Ends
+        when the CLI is not working, or the bridge stops; a CLI being replaced
+        will say it afresh."""
         unseen_since: float | None = None
         while self._cli_working() and not self.stop_event.is_set():
-            if (self.state.busy or self.turn_active.is_set() or self.state.connecting
-                    or self._cli_turn_may_be_answer):
+            if self.state.busy or self.turn_active.is_set() or self.state.connecting:
                 unseen_since = None
             elif unseen_since is None:
                 unseen_since = time.monotonic()
@@ -6161,18 +6159,14 @@ class SDKBridge:
             # says it is running, or has been taken for idle without saying so
             # (still in its run loop, waiting for its background tasks), this is
             # a turn of its own starting: working from now, not from its first
-            # output, seconds away.  Not while it owes us the answer to a
-            # command it held behind a turn: what this opens may be that
-            # answer, which is no turn, and its first output says.  A turn of
-            # the model's shows from there, and the answers owed are lost
-            # (_begin_ghost_turn_if_needed): the CLI runs what it holds first.
+            # output, seconds away.  So is the answer to a command of ours it
+            # held behind a turn, which opens with an init too: that turn is
+            # taken back when its first output is the answer
+            # (_withdraw_ghost_turn).
             if (not during_turn and not self.turn_active.is_set()
                     and (self._cli_state == "running" or self._cli_idle_inferred)):
-                if self._cli_answers_owed:
-                    self._cli_turn_may_be_answer = True
-                else:
-                    await self._begin_ghost_turn_if_needed(
-                        cause="the CLI started a turn of its own")
+                await self._begin_ghost_turn_if_needed(
+                    cause="the CLI started a turn of its own")
             first_init = not state.init_seen
             state.init_seen = True
             # The init SystemMessage has no ``session_id`` attribute — it
@@ -7730,7 +7724,6 @@ class SDKBridge:
                 # time: a CLI that does not answer would be asked forever.
                 self._cli_answers_owed.append(
                     None if again or timed_out else text)
-                self._cli_owed_turn_over = False
             # However it ended, what is still queued -- the rest of a turn
             # that got there first, what came as a wait ran out -- goes with
             # the stream, never left for the next claim to drop.
@@ -7814,11 +7807,8 @@ class SDKBridge:
     def _forget_cli_answers_owed(self) -> None:
         """Owe nothing: for a new CLI, which holds nothing the last one was
         sent, for /clear, which drops what named the session it wipes, and
-        for a CLI that lost them.  Nor is a turn held back as a possible
-        answer any more: left marked, it would be taken for one again once
-        a later command is owed."""
+        for a CLI that lost them."""
         self._cli_answers_owed.clear()
-        self._cli_turn_may_be_answer = False
 
     # ------------------------------------------------------------------
     # worker_loop() — main turn driver

@@ -3314,10 +3314,16 @@ for that long: a long first thought), or it failed once the command was out
 first, which the answers come in. One read, even with its result late, is not
 owed. While one is:
 
-* an `init` between turns opens no ghost turn (`_cli_turn_may_be_answer`):
-  what it opens may be the answer, and its first output says. The turn is
-  waited for as a ghost turn would be: not taken for over by
-  `_cli_running_unseen` before it shows;
+* an `init` between turns opens a ghost turn, as it does whatever is owed:
+  the session shows working from it, and the turn can be interrupted and is
+  closed as any ghost turn is. What it opens may be the answer, which is no
+  turn: when its first output is the answer, the ghost turn is taken back
+  (`_withdraw_ghost_turn`) -- not booked, no `turn_end`, the tabs told only
+  that the session is not working -- and the answer's result ends the CLI's
+  work as any result does. What the turn before it left stands: the bg-done
+  it rings at idle (`_turn_for_task`). The CLI answers a command only
+  between its turns, so the ghost turn open then is the one the answer's
+  `init` began;
 * the CLI's own words answering `/rename` (`_cli_said`, beginning with one of
   `_CLI_RENAMED`: "Session renamed to:", or "Session is named:" when a newer
   rename landed first, 2.1.321's two) are the answer (`_take_late_cli_answer`):
@@ -3326,23 +3332,26 @@ owed. While one is:
   An answer worded otherwise is drawn, as before 2026-12-22, and the command
   sent again once; a notice taken for the answer would be lost. The CLI's
   other words and the model's are drawn as ever;
-* a turn of the model's where the answer was due -- its first output is not
-  the answer -- means the CLI lost what it owes, since it runs what it holds
-  before any turn of its own (`_cli_answers_lost`, from
-  `_begin_ghost_turn_if_needed`). Due only once the turn the command waited
-  behind is over (`_cli_owed_turn_over`: a result between turns since the
-  exchange let go): before that, the turn held back is that turn, slow to
-  begin -- the CLI runs its prompt hooks before the turn's `init`, which can
-  then come after the exchange's wait. The CLI's own "idle" means the answers
-  are lost too; an inferred one does not, since it may be a turn slow to
-  show, which it still holds the command behind. Lost, the newest command
-  sent is pending again, unless a newer one
-  is: once, never after a wait that ran out, and never a third time
-  (`_pending_cli_command_again`), since a CLI that does not answer -- a build
-  that hands `/rename` to the model, a paid turn each time -- would be asked
-  forever. Until 2026-12-22 every `init` opened no ghost turn while anything
-  was owed, and the count could stay up: a turn of the model's then went
-  unshown until its first output, and could be taken for over before it;
+* the CLI's own "idle" means the answers it owes are lost: it says it only
+  once it has run all it holds (`_cli_answers_lost`). An inferred one does
+  not, since it may be a turn slow to show, which it still holds the command
+  behind; nor does a turn of the model's, which may be the one the command
+  waits behind, slow to begin -- the CLI runs its prompt hooks before a
+  turn's `init`, which can then come after the exchange's wait -- or one the
+  CLI ran before it. Lost, the newest command sent is pending again, unless
+  a newer one is: once, never after a wait that ran out, and never a third
+  time (`_pending_cli_command_again`), since a CLI that does not answer -- a
+  build that hands `/rename` to the model, a paid turn each time -- would be
+  asked forever. Until 2026-12-22 every `init` opened no ghost turn while
+  anything was owed, and the count could stay up: a turn of the model's then
+  went unshown until its first output, and could be taken for over before
+  it. For a while after, such an `init` was held back only until its first
+  output (`_cli_turn_may_be_answer`), and a turn of the model's after the
+  one the command waited behind was taken for the answers' loss: the held
+  turn showed idle for the whole of its first thought, could not be
+  interrupted, and nothing bounded it; and a turn the CLI ran before the
+  command had what was owed forgotten and the command sent again, the
+  answer after it drawn;
 * an answer that reaches a turn of ours is taken there too, and its result is
   not that turn's (`_reclaim_after_result`, *What comes after a turn's
   result*): an exchange that heard nothing for its whole wait (a CLI slow to

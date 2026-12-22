@@ -3491,54 +3491,52 @@ SESSIONNAME_MUTATIONS = [
 
     ("the CLI's answer after a turn that got there first is drawn as the "
      "model's, in a turn of its own",
-     "            if self._take_late_cli_answer(msg):\n                return\n",
+     "            if self._take_late_cli_answer(msg):\n"
+     "                if state.busy:\n"
+     "                    await self._withdraw_ghost_turn()\n"
+     "                return\n",
      ""),
 
-    ("an init while the CLI owes an answer opens a turn, which the answer "
-     "then is",
-     "                if self._cli_answers_owed:\n"
-     "                    self._cli_turn_may_be_answer = True\n",
-     "                if False:\n"
-     "                    self._cli_turn_may_be_answer = True\n"),
+    ("the turn the answer's init began is not taken back: it stays open "
+     "until the answer's result, which books it",
+     "            if self._take_late_cli_answer(msg):\n"
+     "                if state.busy:\n"
+     "                    await self._withdraw_ghost_turn()\n"
+     "                return\n",
+     "            if self._take_late_cli_answer(msg):\n"
+     "                return\n"),
 
-    ("a turn of the model's where an answer was due leaves it owed: the "
-     "CLI's turns after it show only from their first output",
-     "        if self._cli_turn_may_be_answer and self._cli_owed_turn_over:\n",
-     "        if False:\n"),
+    ("the turn taken back still shows working until the answer's result",
+     "        self._ghost_settled.set()\n"
+     "        await self._broadcast_status()\n\n"
+     "    def _watch_interrupted_ghost_turn(self) -> None:",
+     "        self._ghost_settled.set()\n\n"
+     "    def _watch_interrupted_ghost_turn(self) -> None:"),
 
-    ("a turn slow to begin, the one the command waits behind, is taken for "
-     "the answer's loss, and the answer after it drawn",
-     "        if self._cli_turn_may_be_answer and self._cli_owed_turn_over:\n",
-     "        if self._cli_turn_may_be_answer:\n"),
+    ("the turn taken back keeps a prompt waiting for its end, which never "
+     "comes",
+     "        state.turn_started_at = None\n"
+     "        self._ghost_settled.set()\n"
+     "        await self._broadcast_status()\n",
+     "        state.turn_started_at = None\n"
+     "        await self._broadcast_status()\n"),
 
-    ("the end of the turn the command waits behind is never noted: a turn of "
-     "the model's after it says nothing of the answer",
-     "            self._cli_turn_may_be_answer = False\n"
-     "            self._cli_owed_turn_over = True\n",
-     "            self._cli_turn_may_be_answer = False\n"),
+    ("an init while the CLI owes an answer opens no turn: a turn of the "
+     "model's looks idle until it shows",
+     "                await self._begin_ghost_turn_if_needed(\n"
+     "                    cause=\"the CLI started a turn of its own\")\n",
+     "                if not self._cli_answers_owed:\n"
+     "                    await self._begin_ghost_turn_if_needed(\n"
+     "                        cause=\"the CLI started a turn of its own\")\n"),
 
-    ("a turn that ended before the exchange is taken for the one the command "
-     "waits behind: a turn slow to begin is taken for the answer's loss",
-     "                    None if again or timed_out else text)\n"
-     "                self._cli_owed_turn_over = False\n",
-     "                    None if again or timed_out else text)\n"),
-
-    ("a turn held back as a possible answer is taken for over before it shows",
-     "            if (self.state.busy or self.turn_active.is_set() or self.state.connecting\n"
-     "                    or self._cli_turn_may_be_answer):\n",
-     "            if self.state.busy or self.turn_active.is_set() or self.state.connecting:\n"),
-
-    ("a turn held back that ended showing nothing keeps the CLI from being "
-     "taken for idle",
-     "            self._cli_turn_may_be_answer = False\n"
-     "            self._cli_owed_turn_over = True\n",
-     "            self._cli_owed_turn_over = True\n"),
-
-    ("a turn the old CLI held back keeps the new one from being taken for "
-     "idle",
-     "        self._cli_answers_owed.clear()\n"
-     "        self._cli_turn_may_be_answer = False\n",
-     "        self._cli_answers_owed.clear()\n"),
+    ("a turn of the model's while an answer is owed is taken for the "
+     "answer's loss: the command is sent again and the answer after drawn",
+     "        if state.busy:\n            return True\n"
+     "        # This ghost turn IS",
+     "        if state.busy:\n            return True\n"
+     "        if self._cli_answers_owed:\n"
+     "            self._cli_answers_lost(\"a turn of the model's\")\n"
+     "        # This ghost turn IS"),
 
     ("a second answer owed is not kept, and is drawn",
      "                self._cli_answers_owed.append(\n",
@@ -3624,7 +3622,7 @@ SESSIONNAME_MUTATIONS = [
      "        if text and self._pending_cli_command is None:\n",
      "        if text:\n"),
 
-    ("once the CLI is idle, its turns still show only from their first output",
+    ("once the CLI is idle, what it lost is owed still",
      "        n, text = len(owed), owed[-1]\n"
      "        self._forget_cli_answers_owed()\n",
      "        n, text = len(owed), owed[-1]\n"),
@@ -9042,15 +9040,15 @@ MD_TEXT_MUTATIONS = [
 CLITURN_MUTATIONS = [
     ("a turn the CLI starts is not begun at its init, so it looks idle until "
      "it shows -- the report",
-     "                    await self._begin_ghost_turn_if_needed(\n"
-     "                        cause=\"the CLI started a turn of its own\")\n",
-     "                    pass\n"),
+     "                await self._begin_ghost_turn_if_needed(\n"
+     "                    cause=\"the CLI started a turn of its own\")\n",
+     "                pass\n"),
 
     ("any init between turns begins a turn, the CLI idle or not",
      "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n"
-     "                if self._cli_answers_owed:\n",
+     "                await self._begin_ghost_turn_if_needed(\n",
      "                    ):\n"
-     "                if self._cli_answers_owed:\n"),
+     "                await self._begin_ghost_turn_if_needed(\n"),
 
     ("the CLI going idle is not acted on: nothing waiting is woken",
      "                    and session_state == \"idle\"):\n"
@@ -9121,8 +9119,8 @@ CLITURN_MUTATIONS = [
      "        if False:\n            self._watch_cli_working()\n"),
 
     ("a turn the CLI runs, slow to show, is taken for idle",
-     "            if (self.state.busy or self.turn_active.is_set() or self.state.connecting\n",
-     "            if (self.turn_active.is_set() or self.state.connecting\n"),
+     "            if self.state.busy or self.turn_active.is_set() or self.state.connecting:\n",
+     "            if self.turn_active.is_set() or self.state.connecting:\n"),
 
     ("taken for idle, what waits for it is not woken",
      "                    self._set_cli_state(\"idle\", inferred=True)\n"
@@ -10527,9 +10525,9 @@ BGAGENT_MUTATIONS = [
     ("an init after an inferred idle begins nothing: a prompt goes into the "
      "turn the CLI starts for the agent's end",
      "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n"
-     "                if self._cli_answers_owed:\n",
+     "                await self._begin_ghost_turn_if_needed(\n",
      "                    and self._cli_state == \"running\"):\n"
-     "                if self._cli_answers_owed:\n"),
+     "                await self._begin_ghost_turn_if_needed(\n"),
 
     ("the CLI's own word does not end the inference",
      "        if value != \"requires_action\":\n            self._cli_idle_inferred = inferred\n",

@@ -1056,12 +1056,12 @@ def test_the_models_words_are_not_taken_for_the_answer():
                                   "Session renamed to: Lane A, as you asked."]
 
 
-def test_once_the_cli_is_idle_its_turns_show_from_their_start_again():
-    """It owes nothing then: an init opens a turn of its own again."""
-    _br, st, _sent = _owing([_result_msg(), _state_msg("idle"),
-                             _state_msg("running"), _init_msg()])
+def test_once_the_cli_is_idle_it_owes_nothing():
+    """It has run all it held then: what it owed is lost, and nothing of it
+    is owed any more."""
+    br, _st, _sent = _owing([_result_msg(), _state_msg("idle")])
 
-    assert st.busy
+    assert not br._cli_answers_owed
 
 
 def test_a_command_the_cli_goes_idle_without_answering_is_sent_again():
@@ -1216,9 +1216,9 @@ class _NewCLI:
 
 def test_a_new_cli_holds_nothing_the_old_one_was_sent(monkeypatch):
     """The command went with the CLI that held it, and the new one starts
-    with the name.  Its turns show from their start again."""
+    with the name: its going idle sends nothing again."""
     import sdk_bridge
-    br, st, cli, _sent = _live(lambda text: [
+    br, _st, cli, _sent = _live(lambda text: [
         _state_msg("running"), _init_msg(), _said("The build finished."),
         _result_msg()])
     br.request_cli_command("/rename Lane A")
@@ -1230,40 +1230,12 @@ def test_a_new_cli_holds_nothing_the_old_one_was_sent(monkeypatch):
         await br.connect()
         br._dispatcher_task.cancel()
         await asyncio.gather(br._dispatcher_task, return_exceptions=True)
-        for m in (_state_msg("running"), _init_msg()):
+        for m in (_state_msg("running"), _state_msg("idle")):
             await br._route(m)
-        return st.busy
 
-    assert asyncio.run(go()), "the new CLI's turn did not show from its start"
+    asyncio.run(go())
 
-
-def test_a_turn_held_back_by_the_old_cli_holds_nothing_of_the_new(monkeypatch):
-    """The old CLI died in a turn held back as a possible answer.  The new
-    one says it is running, with no turn: taken for idle as ever."""
-    import sdk_bridge
-    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
-    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
-    br, _st, cli, _sent = _live(lambda text: [
-        _state_msg("running"), _init_msg(), _said("The build finished.")])
-    br.request_cli_command("/rename Lane A")
-    monkeypatch.setattr(sdk_bridge, "ClaudeSDKClient", _NewCLI)
-
-    async def go():
-        await br._run_pending_cli_command()
-        await cli.settle()
-        for m in (_result_msg(), _init_msg()):
-            await br._route(m)
-        await br.connect()
-        br._dispatcher_task.cancel()
-        await asyncio.gather(br._dispatcher_task, return_exceptions=True)
-        await br._route(_state_msg("running"))
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + HANG_S
-        while not br._cli_idle_inferred and loop.time() < deadline:
-            await asyncio.sleep(0.05)
-        return br._cli_idle_inferred
-
-    assert asyncio.run(go()), "the new CLI was never taken for idle"
+    assert br._pending_cli_command is None, "sent again to the new CLI"
 
 
 def test_a_turn_slow_to_begin_is_not_taken_for_the_answers_loss():
@@ -1438,27 +1410,91 @@ def test_an_answer_whose_result_is_later_than_the_wait_is_not_owed():
     assert st.busy, "the CLI's next turn did not show from its start"
 
 
-def test_a_turn_of_the_models_where_the_answer_was_due_ends_the_owing():
-    """The CLI runs what it holds before any turn of its own, so a turn of
-    the model's after the one the command met says it lost the command: the
-    turn after shows from its start again, and the command is sent again."""
-    br, st, _sent = _owing([
+def test_a_turn_the_cli_runs_before_the_answer_leaves_it_owed():
+    """A turn of the model's after the one the command met -- one the CLI ran
+    before the command, which no measurement rules out -- says nothing of
+    the answer: it is drawn, and the answer after it is not, nor is the
+    command sent again."""
+    br, st, sent = _owing([
         _result_msg(),
         _init_msg(), _said("A task finished."), _result_msg(),
-        _init_msg()])
+        _init_msg(), _answer("/rename Lane A"), _result_msg(),
+        _state_msg("idle")])
 
-    assert st.busy, "the next turn did not show from its start"
-    assert br._pending_cli_command == "/rename Lane A"
+    assert _drawn_texts(sent) == ["The build finished.", "A task finished."]
+    assert [m["type"] for m in sent].count("turn_end") == 2
+    assert br._pending_cli_command is None, "sent again though answered"
+    assert not st.busy
 
 
-def test_a_turn_held_back_as_a_possible_answer_is_not_taken_for_over(monkeypatch):
-    """Its init opened no ghost turn, so it shows only from its first output,
-    seconds away.  Until then it is waited for as a ghost turn would be: not
-    taken for over, with a prompt then sent into it."""
+def _statuses(sent):
+    return [m["status"]["busy"] for m in sent if m["type"] == "status_update"]
+
+
+def test_a_turn_the_cli_starts_while_an_answer_is_owed_shows_from_its_init():
+    """The CLI's turn is working from its init, whether or not it owes an
+    answer: what it opens may be the answer, but it may as well be the
+    model's, whose first thought can take a minute."""
+    _br, st, sent = _owing([_result_msg(), _init_msg()])
+
+    assert st.busy, "the turn the CLI started looks idle until it shows"
+    assert _statuses(sent)[-1] is True
+
+
+def test_the_answer_takes_back_the_turn_its_init_began():
+    """Its init showed the session working; the answer was no turn, so the
+    tabs are told at once that the session is not working, with no turn
+    ended."""
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg()):
+            await br._route(m)
+        shown = st.busy, len(sent)
+        await br._route(_answer("/rename Lane A"))
+        return shown
+
+    (began, before) = asyncio.run(go())
+
+    assert began, "the init began no turn"
+    assert not st.busy
+    assert _statuses(sent[before:]) == [False]
+    assert "turn_end" not in [m["type"] for m in sent[before:]]
+
+
+def test_a_prompt_after_the_answer_is_not_held_by_the_turn_taken_back():
+    """A prompt waits for a ghost turn to end; the one the answer's init
+    began ended when it was taken back."""
+    br, _st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg(), _answer("/rename Lane A"),
+                  _result_msg(), _state_msg("idle")):
+            await br._route(m)
+        cli.script = _model_turn
+        return await asyncio.wait_for(
+            br.run_turn("Reply with just the word OK."), HANG_S)
+
+    reply, _interrupted = asyncio.run(go())
+
+    assert reply == "OK"
+
+
+def test_a_turn_begun_while_an_answer_is_owed_is_not_taken_for_over(monkeypatch):
+    """A ghost turn from its init, it is waited for as one: not taken for
+    over before it shows, with a prompt then sent into it."""
     import sdk_bridge
     monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
     monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
-    br, _st, cli, _sent = _live(lambda text: [
+    br, st, cli, _sent = _live(lambda text: [
         _state_msg("running"), _init_msg(), _said("The build finished.")])
     br.request_cli_command("/rename Lane A")
 
@@ -1468,9 +1504,72 @@ def test_a_turn_held_back_as_a_possible_answer_is_not_taken_for_over(monkeypatch
         for m in (_result_msg(), _init_msg()):
             await br._route(m)
         await asyncio.sleep(1.0)
-        return br._cli_turn_open
+        return br._cli_turn_open and st.busy
 
     assert asyncio.run(go()), "taken for over before it showed"
+
+
+def _until(cond):
+    """Wait, polling, until *cond()* holds, for at most HANG_S."""
+    async def wait():
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + HANG_S
+        while not cond() and loop.time() < deadline:
+            await asyncio.sleep(0.02)
+        return cond()
+    return wait()
+
+
+def test_a_turn_begun_while_an_answer_is_owed_is_closed_as_any_ghost_turn(
+        monkeypatch):
+    """One that shows nothing -- an API stall, a result that never comes --
+    can be interrupted, and is closed once nothing more of it comes, as any
+    ghost turn is.  Held back as a possible answer, it was neither shown nor
+    ever taken for over."""
+    import sdk_bridge
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
+    br, st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg()):
+            await br._route(m)
+        await br.interrupt()
+        return await _until(lambda: not st.busy and not br._cli_turn_open)
+
+    assert asyncio.run(go()), "the turn was never closed"
+
+
+def test_a_turn_closed_without_its_result_leaves_the_cli_to_be_taken_for_idle(
+        monkeypatch):
+    """The exchange's wait ran out; the slow turn's init and first output
+    come after, and the user interrupts it, closed with no result.  The CLI,
+    still saying it is running, is taken for idle as ever -- a mark left by
+    the held-back turn kept it from that."""
+    import sdk_bridge
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
+    monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
+    br, st, cli, _sent = _live(lambda text: [_state_msg("running")])
+    br.CLI_COMMAND_TIMEOUT_S = 0.05
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_init_msg(), _said("The build finished.")):
+            await br._route(m)
+        await br.interrupt()
+        if not await _until(lambda: not st.busy):
+            return "the turn was never closed"
+        if not await _until(lambda: br._cli_idle_inferred):
+            return "the CLI was never taken for idle"
+        return None
+
+    assert asyncio.run(go()) is None
 
 
 def test_clear_does_not_put_back_the_rename_it_dropped(monkeypatch):
@@ -1565,9 +1664,10 @@ def test_a_command_that_never_went_out_is_not_owed():
     assert st.busy
 
 
-def test_a_turn_held_back_that_ended_showing_nothing_holds_nothing(monkeypatch):
-    """Its result ends what held it back: the CLI, still saying it is running
-    with no turn open, is taken for idle as ever."""
+def test_a_turn_begun_while_owed_that_ended_showing_nothing_holds_nothing(
+        monkeypatch):
+    """Its result ends it: the CLI, still saying it is running with no turn
+    open, is taken for idle as ever."""
     import sdk_bridge
     monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
     monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
