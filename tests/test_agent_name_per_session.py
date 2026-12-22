@@ -871,7 +871,7 @@ def test_adopting_a_name_tells_the_running_cli():
 
     asyncio.run(br.adopt_agent_name("Lane-D"))
 
-    assert br._pending_cli_command == "/rename Lane-D"
+    assert br._pending_cli_command.text == "/rename Lane-D"
 
 
 # --------------------------------------------------------------------------

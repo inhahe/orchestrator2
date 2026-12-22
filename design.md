@@ -3246,9 +3246,15 @@ the result. Neither of the two existing ways to send the CLI text fits:
 
 So `server._forward_cli_command` calls `SDKBridge.request_cli_command(text)`:
 one slot (`_pending_cli_command`, newest wins) plus a `cli-command` poke. The
-worker runs it in `_run_pending_cli_command()` at its idle points — the top of
-every `_await_next_prompt` iteration, and in `_between_turns` right after the
-reconnect handling, ahead of anything that starts a turn. It claims the stream
+slot holds a `CliCommand`: the command, and whether it is being sent again
+(`resent`), which no writer can then set apart from it. The worker runs it
+in `_run_pending_cli_command()` at its idle points — the top of every
+`_await_next_prompt` iteration, and in `_between_turns` right after the
+reconnect handling, ahead of anything that starts a turn. It reads the slot
+after its last await before claiming the stream, so a rename asked for
+during that await is the one sent. Until 2026-12-22 it read the command
+before that await and emptied the slot after, so a rename asked for during
+it was dropped. It claims the stream
 exactly as `run_turn` does (`turn_active`, so the dispatcher routes the reply
 to it rather than starting a ghost turn), sends the command, handles
 SystemMessages as a turn would (the `init` of a session the command itself
@@ -3357,7 +3363,7 @@ for that long: a long first thought), or it failed once the command was out
   waits behind, slow to begin -- the CLI runs its prompt hooks before a
   turn's `init`, which can then come after the exchange's wait -- or one the
   CLI ran before it. Lost, the command owed is pending again, unless a newer
-  one is: once, and never a third time (`_pending_cli_command_again`), since
+  one is: once, and never a third time (`CliCommand.resent`), since
   a CLI that does not answer -- a build that hands `/rename` to the model, a
   paid turn each time -- would be asked forever. Until 2026-12-22 every
   `init` opened no ghost turn while anything was owed, and the count could

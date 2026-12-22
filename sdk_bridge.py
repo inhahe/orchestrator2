@@ -21,7 +21,7 @@ import traceback
 from collections import OrderedDict, deque
 from contextlib import nullcontext
 from pathlib import Path
-from typing import Any, Callable, Awaitable, Iterable
+from typing import Any, Callable, Awaitable, Iterable, NamedTuple
 
 import proc_guard
 import result_images
@@ -678,6 +678,17 @@ class UnusableCwd(Exception):
         super().__init__(f"working directory does not exist: {cwd}")
 
 
+class CliCommand(NamedTuple):
+    """One of the CLI's own slash commands, waiting to be sent
+    (``SDKBridge._pending_cli_command``)."""
+
+    #: The command: ``/rename NAME``.
+    text: str
+    #: Sent again, the CLI having lost it (``SDKBridge._cli_answers_lost``):
+    #: lost again, it is not sent a third time.
+    resent: bool = False
+
+
 def _is_transport_death(exc: BaseException) -> bool:
     """Does *exc* mean the CLI subprocess is gone, rather than a bad turn?
 
@@ -1232,11 +1243,7 @@ class SDKBridge:
         # One of the CLI's own slash commands -- today only ``/rename`` --
         # waiting for the CLI to be idle.  Not a prompt and not a turn; see
         # _run_pending_cli_command.  One slot: the newest request wins.
-        self._pending_cli_command: str | None = None
-        # Whether the waiting command is one sent again (_cli_answers_lost):
-        # lost again, it is not sent a third time.  Written with the slot by
-        # whoever fills it, and read only with it.
-        self._pending_cli_command_again = False
+        self._pending_cli_command: CliCommand | None = None
         # The newest command sent whose answer an exchange let go of the
         # stream before reading -- the CLI holds a slash command behind the
         # turn it is in, and answers it after -- to be sent again should the
@@ -5581,7 +5588,7 @@ class SDKBridge:
                 self.event_queue.put_nowait(("wakeup", "queue-edit-done"))
             except Exception as exc:
                 log.warning("ghost-turn queue poke failed: %r", exc)
-        if self._pending_cli_command:
+        if self._pending_cli_command is not None:
             try:
                 self.event_queue.put_nowait(("cli-command", ""))
             except Exception as exc:
@@ -7594,8 +7601,7 @@ class SDKBridge:
         on the worker, which owns the client.  One slot, newest wins: two
         renames before the CLI is free mean the second one.
         """
-        self._pending_cli_command = text
-        self._pending_cli_command_again = False
+        self._pending_cli_command = CliCommand(text)
         try:
             self.event_queue.put_nowait(("cli-command", ""))
         except Exception:
@@ -7630,19 +7636,21 @@ class SDKBridge:
         (_take_late_cli_answer), and the command owed (``_cli_command_owed``)
         to be sent again should the CLI go idle without it.
         """
-        text = self._pending_cli_command
-        if not text:
+        if self._pending_cli_command is None:
             return
         # What came after the last turn's result goes where it belongs before
         # this claims the stream; nothing is awaited after it until then.
         await self._flush_after_result()
+        # Read after that: a newer rename asked for meanwhile is the one to
+        # send.
+        cmd = self._pending_cli_command
         state = self.state
         if (self.client is None or state.busy or state.connecting
                 or self.turn_active.is_set() or self._transport_dead
-                or self._cli_working()):
+                or self._cli_working() or cmd is None):
             return
         self._pending_cli_command = None
-        again = self._pending_cli_command_again
+        text, again = cmd
         # Newer than any the CLI still owes an answer to: that one is not
         # sent again.
         self._cli_command_owed = None
@@ -7827,8 +7835,7 @@ class SDKBridge:
             return
         if self._pending_cli_command is None:
             log.warning("%s without answering %r: sending it again", why, text)
-            self._pending_cli_command = text
-            self._pending_cli_command_again = True
+            self._pending_cli_command = CliCommand(text, resent=True)
         else:
             log.warning("%s without answering %r, which a newer command "
                         "waiting supersedes", why, text)

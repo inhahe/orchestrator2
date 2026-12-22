@@ -469,7 +469,7 @@ def test_an_idle_session_gets_it_straight_away():
 
     _forward(rt)
 
-    assert rt.bridge._pending_cli_command == "/rename Lane A"
+    assert _waiting(rt.bridge) == "/rename Lane A"
     assert rt.bridge.event_queue.get_nowait() == ("cli-command", "")
 
 
@@ -482,7 +482,7 @@ def test_a_busy_session_does_not_get_it_as_a_queued_prompt():
     _forward(rt)
 
     assert not rt.state.queued_prompts
-    assert rt.bridge._pending_cli_command == "/rename Lane A"
+    assert _waiting(rt.bridge) == "/rename Lane A"
 
 
 def test_no_connected_cli_means_nothing_to_tell():
@@ -509,7 +509,7 @@ def test_the_newest_rename_wins():
     br.request_cli_command("/rename Lane A")
     br.request_cli_command("/rename Lane B")
 
-    assert br._pending_cli_command == "/rename Lane B"
+    assert _waiting(br) == "/rename Lane B"
 
 
 # --------------------------------------------------------------------------
@@ -718,7 +718,7 @@ def test_it_waits_when_the_cli_is_not_free(why):
     _run(br, cli)
 
     assert cli.sent == []
-    assert br._pending_cli_command == "/rename Lane A", "dropped instead of kept"
+    assert _waiting(br) == "/rename Lane A", "dropped instead of kept"
 
 
 def _model_turn(text):
@@ -767,6 +767,32 @@ def test_a_second_rename_is_not_held_up_by_the_first():
     asyncio.run(go())
 
     assert cli.sent == ["/rename Lane A", "/rename Lane B"]
+
+
+def test_a_rename_asked_for_while_the_last_turn_is_handed_on_is_the_one_sent(
+        monkeypatch):
+    """Before it claims the stream, the exchange hands on what came after the
+    last turn's result, which awaits: a rename asked for meanwhile is the
+    newest, and the one sent.  Read before that and emptied after, the slot
+    lost it, and sent the older one."""
+    br, _st, cli, _sent = _live()
+    br.request_cli_command("/rename Lane A")
+    br._after_result = [_rate_limit_news()]
+    real = br._handle_async_message
+    asked = []
+
+    async def renamed_meanwhile(msg):
+        if not asked:
+            asked.append(True)
+            br.request_cli_command("/rename Lane B")
+        await real(msg)
+
+    monkeypatch.setattr(br, "_handle_async_message", renamed_meanwhile)
+
+    _run(br, cli)
+
+    assert cli.sent == ["/rename Lane B"]
+    assert br._pending_cli_command is None
 
 
 def test_the_cli_saying_it_started_a_turn_is_recorded():
@@ -843,6 +869,12 @@ def _said(text, model="claude-opus-5"):
 def _answer(text):
     """The CLI's own answer to *text*, a /rename (measured)."""
     return _said(f"Session renamed to: {text.split(' ', 1)[1]}", "<synthetic>")
+
+
+def _waiting(br):
+    """The text of the CLI command waiting to be sent, if any."""
+    cmd = br._pending_cli_command
+    return cmd and cmd.text
 
 
 def _drop_wakeups(br):
@@ -1102,7 +1134,7 @@ def test_a_rename_asked_for_since_is_not_undone_by_the_one_dropped():
 
     asyncio.run(go())
 
-    assert br._pending_cli_command == "/rename Lane B"
+    assert _waiting(br) == "/rename Lane B"
 
 
 def test_a_command_older_than_one_sent_since_is_never_sent_again():
@@ -1672,7 +1704,7 @@ def test_a_rename_asked_for_after_one_sent_again_may_itself_be_sent_again():
 
     asyncio.run(go())
 
-    assert br._pending_cli_command == "/rename Lane B"
+    assert _waiting(br) == "/rename Lane B"
 
 
 class _Refuses:
@@ -1763,7 +1795,7 @@ def test_a_command_out_before_the_exchange_failed_is_owed(monkeypatch):
 
     _run(br, cli)
 
-    assert br._pending_cli_command == "/rename Lane A"
+    assert _waiting(br) == "/rename Lane A"
 
 
 def test_an_answer_owed_that_comes_into_a_turn_of_ours_is_not_its_reply():
@@ -1875,7 +1907,7 @@ def test_an_older_commands_answer_does_not_settle_a_newer_one():
     asyncio.run(go())
 
     assert "Session renamed" not in json.dumps(sent)
-    assert br._pending_cli_command == "/rename Lane B"
+    assert _waiting(br) == "/rename Lane B"
 
 
 def test_the_exchanges_own_answer_is_taken_however_it_is_worded():
@@ -2030,7 +2062,7 @@ def test_the_router_hands_rename_to_the_bridge(hub):
 
     asyncio.run(_slash_rename(ws))
 
-    assert hub.bridge._pending_cli_command == "/rename Lane A"
+    assert _waiting(hub.bridge) == "/rename Lane A"
 
 
 def test_the_router_never_queues_rename_as_a_prompt(hub):

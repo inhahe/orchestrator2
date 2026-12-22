@@ -3349,17 +3349,22 @@ SESSIONNAME_MUTATIONS = [
      '            log.debug("could not poke the worker for a CLI command",'),
 
     ("the first of two renames wins",
-     "        self._pending_cli_command = text\n"
-     "        self._pending_cli_command_again = False\n        try:\n",
-     "        self._pending_cli_command = self._pending_cli_command or text\n"
-     "        self._pending_cli_command_again = False\n        try:\n"),
+     "        self._pending_cli_command = CliCommand(text)\n        try:\n",
+     "        self._pending_cli_command = (self._pending_cli_command\n"
+     "                                    or CliCommand(text))\n        try:\n"),
 
     ("a rename is dropped, not kept, when the CLI is not free for it",
-     "        text = self._pending_cli_command\n        if not text:\n"
-     "            return\n",
-     "        text = self._pending_cli_command\n"
-     "        self._pending_cli_command = None\n"
-     "        if not text:\n            return\n"),
+     "        cmd = self._pending_cli_command\n        state = self.state\n",
+     "        cmd, self._pending_cli_command = self._pending_cli_command, None\n"
+     "        state = self.state\n"),
+
+    ("a rename asked for while the last turn's end is handed on is dropped, "
+     "and the older one sent",
+     "        await self._flush_after_result()\n"
+     "        # Read after that: a newer rename asked for meanwhile is the one to\n"
+     "        # send.\n        cmd = self._pending_cli_command\n",
+     "        cmd = self._pending_cli_command\n"
+     "        await self._flush_after_result()\n"),
 
     ("a rename is sent into a running turn, where the CLI can absorb it",
      "        if (self.client is None or state.busy or state.connecting\n",
@@ -3380,8 +3385,9 @@ SESSIONNAME_MUTATIONS = [
     ("a rename is sent into a turn the CLI has announced but not yet shown "
      "output for -- a background task's notification waking the model",
      "                or self.turn_active.is_set() or self._transport_dead\n"
-     '                or self._cli_working()):\n',
-     "                or self.turn_active.is_set() or self._transport_dead):\n"),
+     '                or self._cli_working() or cmd is None):\n',
+     "                or self.turn_active.is_set() or self._transport_dead\n"
+     "                or cmd is None):\n"),
 
     ("the CLI's own report that it started a turn is ignored",
      "        was_inferred = self._cli_idle_inferred\n        self._set_cli_state(value)\n",
@@ -3389,7 +3395,7 @@ SESSIONNAME_MUTATIONS = [
 
     ("the CLI going idle does not wake a worker that deferred a rename, which "
      "then waits for the next prompt",
-     "        if self._pending_cli_command:\n"
+     "        if self._pending_cli_command is not None:\n"
      "            try:\n"
      '                self.event_queue.put_nowait(("cli-command", ""))\n'
      "            except Exception as exc:\n"
@@ -3569,14 +3575,12 @@ SESSIONNAME_MUTATIONS = [
      "        # sent again.\n"),
 
     ("a rename asked for after one sent again is never sent again itself",
-     "        self._pending_cli_command = text\n"
-     "        self._pending_cli_command_again = False\n",
-     "        self._pending_cli_command = text\n"),
+     "        self._pending_cli_command = CliCommand(text)\n",
+     "        self._pending_cli_command = CliCommand(text, resent=True)\n"),
 
     ("a command sent again is not marked so, and is sent on and on",
-     "            self._pending_cli_command = text\n"
-     "            self._pending_cli_command_again = True\n",
-     "            self._pending_cli_command = text\n"),
+     "            self._pending_cli_command = CliCommand(text, resent=True)\n",
+     "            self._pending_cli_command = CliCommand(text)\n"),
 
     ("the CLI's other words of its own are taken for the answer",
      "        if said is None or not said.startswith(\n"
@@ -3685,7 +3689,7 @@ SESSIONNAME_MUTATIONS = [
      "        # is not a turn, so it goes before anything that starts one.\n"),
 
     ("the end of a ghost turn does not wake the worker for a waiting rename",
-     "        if self._pending_cli_command:\n            try:\n"
+     "        if self._pending_cli_command is not None:\n            try:\n"
      '                self.event_queue.put_nowait(("cli-command", ""))\n'
      "            except Exception as exc:\n"
      '                log.warning("ghost-turn CLI-command poke failed',

@@ -1223,7 +1223,7 @@ def test_a_cli_command_hands_on_what_came_after_its_result():
     """/rename claims the stream like a turn, and its result is followed by
     the CLI's "idle"."""
     br, _state, _sent = _bridge()
-    br._pending_cli_command = "/rename X"
+    br.request_cli_command("/rename X")
     br.client = _Routing(br, [_cli("running"), _init(),
                               AssistantMessage(content=[TextBlock("Session renamed to: X")],
                                                model="<synthetic>"),
@@ -1273,7 +1273,7 @@ def test_what_a_cli_command_hands_on_is_judged_as_it_arrived():
     handed to the ghost-turn path after the CLI has said more, and was part
     of that turn, not after its "idle"."""
     br, state, sent = _bridge()
-    br._pending_cli_command = "/rename X"
+    br.request_cli_command("/rename X")
     script = [_cli("running"), _init(), _said("a turn of the model's"),
               _result(), _cli("idle")]
 
