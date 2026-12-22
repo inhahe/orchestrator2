@@ -2029,18 +2029,24 @@ def test_an_answer_that_kept_a_newer_name_is_the_answer_too():
     ("Session renamed to: Lane A. The new name may not last: the session "
      "transcript could not be updated. Run /rename Lane A to try again (run "
      "with --debug for the cause)", True),
+    ("Session renamed to: Lane A. Other sessions may still show the old "
+     "name: the session registry could not be updated (run with --debug for "
+     "the cause)", True),
     ('Session renamed to: Lane A 2 ("Lane A" is held by another live session '
      'on this machine)', True),
     ("Session is named: Lane B (a newer rename landed first)", True),
     ("Session renamed to: Lane B", False),
     ("Session renamed to: Lane A 2", False),
+    ("Session renamed to: Lane A (old)", False),
+    ("Session renamed to: Lane A. Beta", False),
     ('Session renamed to: Lane B 2 ("Lane B" is held by another live session '
      'on this machine)', False),
 ])
 def test_an_answer_settles_the_command_it_names(said, settled):
     """Which command an answer answers, its words say -- the name the session
     took, or the one asked for that another session holds -- not its place
-    among the answers.  One that says a newer rename landed first settles
+    among the answers; and a longer name that begins with the one owed is
+    another name.  One that says a newer rename landed first settles
     whatever was asked: sent again, the command would undo that rename."""
     assert SDKBridge._cli_answer_settles(said, "/rename Lane A") is settled
 

@@ -3372,7 +3372,11 @@ for that long: a long first thought), or it failed once the command was out
   whole wait. An answer settles it (`_cli_answer_settles`) by naming its
   name -- as the one the session took, or as the one asked for that another
   session holds -- or by saying a rename newer than the command it answers
-  landed first, which sending it again would undo. Whichever command the
+  landed first, which sending it again would undo. Named exactly: "Session
+  renamed to: NAME", alone or followed by ". " and one of the CLI's warnings
+  (`_CLI_RENAME_WARNINGS`), so that a longer name beginning with NAME does
+  not settle it; until 2026-12-22 any name beginning "NAME. " or "NAME ("
+  did. Whichever command the
   answer answers: a command the CLI lost is still sent again when an older
   one's answer comes after the exchange, and one answered is not sent again
   because an older one was lost. A name the CLI changed (it drops invisible

@@ -3718,13 +3718,25 @@ SESSIONNAME_MUTATIONS = [
 
     ("an answer that names the name followed by the CLI's warnings settles "
      "nothing",
-     '        return (said == took or said.startswith((took + ". ", took + " ("))\n',
-     '        return (said == took or said.startswith((took + " (",))\n'),
+     "                or said.startswith(tuple(f\"{took}. {w}\"\n"
+     "                                         for w in cls._CLI_RENAME_WARNINGS))\n",
+     "                or False\n"),
 
     ("an answer that names a longer name settles the command for a shorter "
      "one",
-     '        return (said == took or said.startswith((took + ". ", took + " ("))\n',
+     "        return (said == took\n",
      "        return (said.startswith(took)\n"),
+
+    ("an answer that names a longer name beginning \"NAME. \" settles the "
+     "command for NAME",
+     "                or said.startswith(tuple(f\"{took}. {w}\"\n"
+     "                                         for w in cls._CLI_RENAME_WARNINGS))\n",
+     "                or said.startswith(took + \". \")\n"),
+
+    ("an answer that names a longer name beginning \"NAME (\" settles the "
+     "command for NAME",
+     "        return (said == took\n",
+     "        return (said == took or said.startswith(took + \" (\")\n"),
 
     ("an answer that names the name asked for, held by another session, "
      "settles nothing",

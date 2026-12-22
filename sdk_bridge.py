@@ -7639,6 +7639,11 @@ class SDKBridge:
     #: once.
     _CLI_RENAMED = "Session renamed to:"
     _CLI_KEPT_NEWER = "Session is named:"
+    #: How a rename's answer goes on, after ". ", when the CLI could not
+    #: record the name everywhere (2.1.321's bundle): what tells "NAME"
+    #: with these from another name that begins "NAME. ".
+    _CLI_RENAME_WARNINGS = ("The new name may not last:",
+                            "Other sessions may still show the old name:")
 
     def request_cli_command(self, text: str) -> None:
         """Have the CLI run one of its own slash commands once it is idle.
@@ -7895,20 +7900,24 @@ class SDKBridge:
         (``/rename NAME``), the command owed, whichever command *said*
         answers: it names NAME as the name the session took ("Session
         renamed to: NAME", with ". " and the CLI's warnings after it, if
-        any), or as the one asked for that another session holds ('Session
-        renamed to: OTHER ("NAME" is held by another live session on this
-        machine)'); or it says a rename newer than the command it answers
-        landed first ("Session is named: OTHER (a newer rename landed
-        first)"), which sending NAME again would undo.  A name the CLI
-        changed -- it drops invisible characters -- is not named: sent again
-        once, its answer is read in that exchange."""
+        any: _CLI_RENAME_WARNINGS), or as the one asked for that another
+        session holds ('Session renamed to: OTHER ("NAME" is held by another
+        live session on this machine)'); or it says a rename newer than the
+        command it answers landed first ("Session is named: OTHER (a newer
+        rename landed first)"), which sending NAME again would undo.  Only
+        so: an answer that names a longer name beginning with NAME does not
+        name NAME.  A name the CLI changed -- it drops invisible characters
+        -- is not named either: sent again once, its answer is read in that
+        exchange."""
         if said.startswith(cls._CLI_KEPT_NEWER):
             return True
         name = text.partition(" ")[2].strip()
         if not name:
             return False
         took = f"{cls._CLI_RENAMED} {name}"
-        return (said == took or said.startswith((took + ". ", took + " ("))
+        return (said == took
+                or said.startswith(tuple(f"{took}. {w}"
+                                         for w in cls._CLI_RENAME_WARNINGS))
                 or f'("{name}" is held' in said)
 
     def _cli_answers_lost(self, why: str) -> None:
