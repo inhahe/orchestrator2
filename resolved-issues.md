@@ -19,6 +19,63 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## What the Opus review of 4168339..90a523d changed — FIXED (2026-12-22)
+
+Opus, at `xhigh`, reviewed `90a523d`, which narrowed which `init` is held
+back while a `/rename`'s answer is owed (the entry below): 12 findings,
+each checked against the code at `60e71bf` and against the CLI, its source
+and 2.1.321's bundle. Design: design.md §6, "CLI-native commands are an
+exchange, not a turn".
+
+- **Altitude: the held-back `init` imitated a ghost turn**
+  (`_cli_turn_may_be_answer`, `_cli_owed_turn_over`, an exception in
+  `_cli_running_unseen`). Adopted: an `init` between turns opens a ghost
+  turn whatever is owed, and the answer, when it is the turn's first
+  output, takes it back (`_withdraw_ghost_turn`): not booked, no
+  `turn_end`. Both flags and the exception are gone, and with them three
+  findings that were their symptoms: a held turn showed idle for its whole
+  first thought, could not be interrupted and was never taken for over; a
+  held turn that became a ghost turn and closed without its result left the
+  flag set, so the CLI was never taken for idle again; and a turn of the
+  model's after the one the command waited behind was taken for the
+  answers' loss -- what was owed forgotten, the command queued again, the
+  answer after it drawn and booked. Only the CLI's own "idle" says the
+  answers are lost now.
+- **The answers owed were matched to the commands by order alone**, though
+  the answer says which name it settled, and **only the deque's last entry
+  could ever be sent again**. The answers are known by their words wherever
+  they come, owed or not, so nothing counts them: what is owed is one slot
+  (`_cli_command_owed`), settled by an answer that names its name or says a
+  newer rename landed first (`_cli_answer_settles`), whichever command it
+  answers.
+- **`/clear` forgot what was owed before awaiting**, so an answer still in
+  flight was drawn into the session being wiped, and the ghost turn its
+  `init` opened stayed open into the new one if `disconnect` came first.
+  The answer is known by its words now; and `/clear` closes a ghost turn
+  its old CLI had open, as `reconnect()` does -- which no ghost turn had
+  had from it before.
+- **`_pending_cli_command` and `_pending_cli_command_again` were paired by
+  convention**: one `CliCommand` now. Checking the pairing found it broken
+  already: the exchange read the command before its last await and the
+  flag, and emptied the slot, after it, so a rename asked for during that
+  await was dropped and the older one sent with the newer one's flag.
+- **The exchange knew its reply by position alone**: some of the CLI's
+  notices of an API error carry no `error`, and a turn that got there first
+  and failed at once had its notice swallowed as the reply; and a turn that
+  went on after such words went to the ghost path with the command no
+  longer owed. The CLI's words are the reply now only once an error-free
+  result follows: a turn that ends on such a notice ends on a result with
+  `is_error`, set by the CLI from the notice itself, so no wording is read
+  for it.
+- **The exchange ignored the CLI's own "idle"**: one that said running and
+  then idle without answering held the stream for the whole wait and then
+  owed a command never sent again. That "idle" ends the exchange now, the
+  command lost, sent again once.
+
+Dismissed: **`_take_late_cli_answer`'s docstring claims `run_turn` calls
+it.** At `90a523d` it did not; `5eb3404` wired it in, so at the tip it was
+true. It was rewritten for the new rules anyway.
+
 ## A test of the ghost turn's quiet watch never let the watch see the next turn — FIXED (2026-12-22)
 
 `tests/test_background_agent_stream.py::test_the_watch_is_for_the_turn_it_was_started_on`

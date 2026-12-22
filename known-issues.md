@@ -106,6 +106,29 @@ says ..."). It is open only because that date has not come.
 **Blocked on:** a date: 2026-12-25, after which no such record can be
 left.
 
+## A ghost turn taken back as a /rename's answer may already have said what a connect's first turn says — OPEN, for the user (found 2026-12-22)
+
+When the first output of a ghost turn an `init` began is the answer to a
+`/rename` (`_withdraw_ghost_turn`, design.md §6, "CLI-native commands are
+an exchange, not a turn"), what `_begin_ghost_turn_if_needed` does once
+per connect has been done for it: the notice that the CLI is finishing a
+cut-off turn (`_unprompted_resume_pending`), the notifications the CLI
+carried on resume (`_show_carried`), and the clearing of what the session
+said when it was opened (`open_notices`). The answer comes between turns
+after the turn the command waited behind, which did them already -- except
+after an exchange that heard nothing at all for its whole wait
+(`CLI_COMMAND_TIMEOUT_S`, 30 s), right after a connect that lets the CLI
+finish a cut-off turn. If the CLI had none to finish, the notice then says
+it is finishing one, and the carried notifications show at the answer
+rather than with the turn that takes them to the model. No exchange in the
+hub's log had ever run out of time (none of 38, to 2026-12-22). The fix is
+one of two: do those three at a ghost turn's first output rather than at
+its beginning -- for every turn the CLI starts by itself, which shows the
+resumed-turn notice the whole first thought later than now -- or keep them
+where they are and accept this.
+
+**Blocked on:** the user's choice between those two.
+
 ## Five tests of a ghost turn's quiet fail starved of the GIL — OPEN (found 2026-12-22)
 
 In `tests/test_background_agent_stream.py`:
