@@ -3427,6 +3427,10 @@ SESSIONNAME_MUTATIONS = [
      "            return\n        if not handoff:\n",
      "            return\n        if not handoff:\n"),
 
+    ("a turn's read of the title undoes a /rename made while it read",
+     "        if state.session_title == shown:\n            state.session_title = title\n",
+     "        state.session_title = title\n"),
+
     ("an idle, parked worker never runs the rename",
      "            await self._run_pending_cli_command()\n"
      "            kind, payload = await self.event_queue.get()\n",

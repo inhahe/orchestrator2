@@ -6823,6 +6823,13 @@ follow:
 * **`/rename` is handed to the live CLI** (`request_cli_command`), as a short
   exchange rather than a turn — see §6, *CLI-native commands*.
 
+**The title shown** (`state.session_title`) is set by `/rename`, and read from
+the transcript again at each turn's `init`, and at a turn's result when none
+is known (`_reread_title`, off the event loop). A `/rename`, off the loop too,
+that sets it while such a read runs is newer than what the read finds, and
+the read leaves it be. Until 2026-12-22 a read begun before the rename and
+ended after it put the old title back until the next turn's read.
+
 **An explicit name outranks the title**, so a session launched with
 `--agent-name Lane-D` answers to `Lane-D` in both registries whatever its tab
 is called, and `/rename` there changes only the title: handing the CLI that

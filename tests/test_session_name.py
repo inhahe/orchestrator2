@@ -836,6 +836,37 @@ def test_a_tool_call_is_the_model_too():
     assert st.busy, "the model's turn was not handed to the ghost-turn path"
 
 
+def test_a_rename_while_a_turn_starts_is_not_undone_by_its_title_read(monkeypatch):
+    """A turn's init reads the session's title, off the event loop: a
+    /rename made while it read is newer than what the read found."""
+    import threading
+    import sdk_bridge
+    reading, go_on = threading.Event(), threading.Event()
+
+    def slow_read(sid, cfg=None):
+        reading.set()
+        go_on.wait(30)
+        return "Old title"
+
+    monkeypatch.setattr(sdk_bridge, "read_session_title", slow_read)
+    monkeypatch.setattr(commands, "write_session_title", lambda *a, **k: None)
+    br, st, _cli, _sent = _live()
+    st.session_id = SID
+    st.session_title = "Old title"
+
+    async def go():
+        init = asyncio.create_task(
+            br._handle_system_message(_init_msg(), during_turn=False))
+        assert await asyncio.to_thread(reading.wait, 30)
+        await commands.run_immediate_command("rename", "Lane A", st, br.config)
+        go_on.set()
+        await init
+
+    asyncio.run(go())
+
+    assert st.session_title == "Lane A"
+
+
 def test_a_cli_that_never_answers_releases_the_stream():
     br, _st, cli, _sent = _live(lambda text: [])
     br.CLI_COMMAND_TIMEOUT_S = 0.05

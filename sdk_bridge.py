@@ -5914,6 +5914,20 @@ class SDKBridge:
         log.info("applied pending rename: %s → '%s'", sid[:8], title)
         return True
 
+    async def _reread_title(self, sid: str) -> None:
+        """Take session *sid*'s title from its transcript as the one shown.
+        Read off the event loop: the first read of a transcript scans it,
+        seconds on a large one, and on the loop it would freeze the status
+        ticker through a whole turn.  Not taken if a ``/rename`` -- off the
+        loop too -- set the title while it read: that is newer than what the
+        read found."""
+        state = self.state
+        shown = state.session_title
+        title = await asyncio.to_thread(
+            read_session_title, sid, getattr(self.config, "config_dir", None))
+        if state.session_title == shown:
+            state.session_title = title
+
     # ------------------------------------------------------------------
     # System message handling (shared by turn + async paths)
     # ------------------------------------------------------------------
@@ -6139,14 +6153,7 @@ class SDKBridge:
                 # disk read — keep showing what /rename set until we can
                 # persist it.
                 if not state.pending_rename:
-                    # Off-load the disk read: reading a session's title means
-                    # scanning its (potentially huge) JSONL line-by-line, which
-                    # would block the event loop — freezing the status ticker so
-                    # the toolbar stays "idle" through a whole turn.
-                    state.session_title = await asyncio.to_thread(
-                        read_session_title, sid,
-                        getattr(self.config, "config_dir", None),
-                    )
+                    await self._reread_title(sid)
                 # Apply a pending rename (from /rename before first turn).
                 # May legitimately fail here — the CLI often hasn't flushed
                 # the session JSONL to disk yet, so the write can't find the
@@ -7067,11 +7074,7 @@ class SDKBridge:
                             # burn I/O — and, done on the event loop, froze the
                             # status ticker at "idle" for the whole turn.
                             if not state.pending_rename and not state.session_title:
-                                state.session_title = await asyncio.to_thread(
-                                    read_session_title,
-                                    state.session_id,
-                                    getattr(self.config, "config_dir", None),
-                                )
+                                await self._reread_title(state.session_id)
 
                     # Rate limit info may be on ResultMessage too.
                     rate_info = getattr(msg, "rate_limit_info", None)
