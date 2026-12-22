@@ -1061,7 +1061,7 @@ def test_once_the_cli_is_idle_it_owes_nothing():
     is owed any more."""
     br, _st, _sent = _owing([_result_msg(), _state_msg("idle")])
 
-    assert not br._cli_answers_owed
+    assert br._cli_command_owed is None
 
 
 def test_a_command_the_cli_goes_idle_without_answering_is_sent_again():
@@ -1386,13 +1386,14 @@ def test_news_before_the_answer_is_no_turn():
     _run(br, cli)
 
     assert "Renamed this session" not in json.dumps(sent)
-    assert not br._cli_answers_owed
+    assert br._cli_command_owed is None
     assert br._pending_cli_command is None
 
 
 def test_an_answer_whose_result_is_later_than_the_wait_is_not_owed():
     """The wait can run out between the answer and its result: the command
-    was answered all the same, and the CLI's next turn shows from its start."""
+    was answered all the same.  The late result is harmless, the CLI's next
+    turn shows from its start, and its going idle sends nothing again."""
     br, st, cli, _sent = _live(lambda text: [
         _state_msg("running"), _init_msg(), _answer(text)])
     br.CLI_COMMAND_TIMEOUT_S = 0.05
@@ -1403,11 +1404,13 @@ def test_an_answer_whose_result_is_later_than_the_wait_is_not_owed():
         await cli.settle()
         for m in (_result_msg(), _init_msg()):
             await br._route(m)
+        busy = st.busy
+        for m in (_said("A task finished."), _result_msg(), _state_msg("idle")):
+            await br._route(m)
+        return busy
 
-    asyncio.run(go())
-
-    assert not br._cli_answers_owed
-    assert st.busy, "the CLI's next turn did not show from its start"
+    assert asyncio.run(go()), "the CLI's next turn did not show from its start"
+    assert br._pending_cli_command is None
 
 
 def test_a_turn_the_cli_runs_before_the_answer_leaves_it_owed():
@@ -1601,6 +1604,38 @@ def test_clear_does_not_put_back_the_rename_it_dropped(monkeypatch):
     assert br._pending_cli_command is None, "the wiped session's /rename is to go"
 
 
+def test_an_answer_in_flight_as_clear_runs_is_not_drawn(monkeypatch):
+    """/clear forgets the command owed before it awaits anything, and the
+    old CLI can answer it meanwhile: that answer is still known by its
+    words, not drawn as the model's in the session being wiped."""
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def answer_meanwhile(_why):
+        for m in (_result_msg(), _init_msg(), _answer("/rename Lane A"),
+                  _result_msg(), _state_msg("idle")):
+            await br._route(m)
+
+    async def nothing(*_a, **_k):
+        pass
+
+    monkeypatch.setattr(br, "_orphan_bg_tasks", answer_meanwhile)
+    monkeypatch.setattr(br, "disconnect", nothing)
+    monkeypatch.setattr(br, "connect", nothing)
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        await br._clear_context()
+
+    asyncio.run(go())
+
+    assert "Session renamed" not in json.dumps(sent)
+    assert not st.busy
+    assert br._pending_cli_command is None
+
+
 def test_a_command_lost_again_is_not_sent_a_third_time():
     """A CLI that loses it every time -- one that hands /rename to the model,
     say, a paid turn each time -- is sent it again once, not on and on."""
@@ -1648,20 +1683,19 @@ class _Refuses:
 
 
 def test_a_command_that_never_went_out_is_not_owed():
-    """The CLI holds nothing then, and its next turn shows from its start."""
-    br, st, _cli, _sent = _live()
+    """The CLI holds nothing then: its going idle sends nothing again."""
+    br, _st, _cli, _sent = _live()
     br.client = _Refuses()
     br.request_cli_command("/rename Lane A")
 
     async def go():
         await br._run_pending_cli_command()
-        for m in (_state_msg("running"), _init_msg()):
+        for m in (_state_msg("running"), _state_msg("idle")):
             await br._route(m)
 
     asyncio.run(go())
 
-    assert not br._cli_answers_owed
-    assert st.busy
+    assert br._pending_cli_command is None
 
 
 def test_a_turn_begun_while_owed_that_ended_showing_nothing_holds_nothing(
@@ -1711,6 +1745,27 @@ def test_an_answer_after_the_exchange_failed_is_not_drawn(monkeypatch):
     assert not st.busy
 
 
+def test_a_command_out_before_the_exchange_failed_is_owed(monkeypatch):
+    """The exchange can fail once the command is out: the CLI holds it as
+    ever, and going idle without answering it, it lost it -- sent again."""
+    br, _st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _result_msg(), _state_msg("idle")],
+        burst=True)
+    real = br._handle_system_message
+
+    async def fails_on_the_init(msg, *, during_turn):
+        if during_turn and msg.subtype == "init":
+            raise RuntimeError("the init's handling failed")
+        await real(msg, during_turn=during_turn)
+
+    monkeypatch.setattr(br, "_handle_system_message", fails_on_the_init)
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    assert br._pending_cli_command == "/rename Lane A"
+
+
 def test_an_answer_owed_that_comes_into_a_turn_of_ours_is_not_its_reply():
     """The exchange heard nothing for its whole wait -- a CLI slow to take its
     input -- and a prompt went after it.  The CLI runs the command first, so
@@ -1735,14 +1790,92 @@ def test_an_answer_owed_that_comes_into_a_turn_of_ours_is_not_its_reply():
 
 def test_an_answer_that_kept_a_newer_name_is_the_answer_too():
     """2.1.321 answers a /rename that a newer one overtook with "Session is
-    named: X (a newer rename landed first)": taken all the same."""
-    _br, _st, sent = _owing([
+    named: X (a newer rename landed first)": taken all the same, and the
+    command is not sent again, which would undo that newer rename."""
+    br, _st, sent = _owing([
         _result_msg(),
         _init_msg(), _said("Session is named: Lane B (a newer rename landed "
                            "first)", "<synthetic>"), _result_msg(),
         _state_msg("idle")])
 
     assert "Session is named" not in json.dumps(sent)
+    assert br._pending_cli_command is None, "sent again over the newer name"
+
+
+@pytest.mark.parametrize("said, settled", [
+    ("Session renamed to: Lane A", True),
+    ("Session renamed to: Lane A. The new name may not last: the session "
+     "transcript could not be updated. Run /rename Lane A to try again (run "
+     "with --debug for the cause)", True),
+    ('Session renamed to: Lane A 2 ("Lane A" is held by another live session '
+     'on this machine)', True),
+    ("Session is named: Lane B (a newer rename landed first)", True),
+    ("Session renamed to: Lane B", False),
+    ("Session renamed to: Lane A 2", False),
+    ('Session renamed to: Lane B 2 ("Lane B" is held by another live session '
+     'on this machine)', False),
+])
+def test_an_answer_settles_the_command_it_names(said, settled):
+    """Which command an answer answers, its words say -- the name the session
+    took, or the one asked for that another session holds -- not its place
+    among the answers.  One that says a newer rename landed first settles
+    whatever was asked: sent again, the command would undo that rename."""
+    assert SDKBridge._cli_answer_settles(said, "/rename Lane A") is settled
+
+
+def test_a_command_answered_is_not_sent_again_for_an_older_one_lost():
+    """Lane A met a turn, and the CLI lost it; Lane B, sent once the CLI was
+    taken for idle, met a turn too, and was answered.  The answer names
+    Lane B: Lane B is not sent again when the CLI goes idle -- the answers
+    matched by their order took Lane B's for Lane A's."""
+    br, _st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        await br._route(_result_msg())
+        br._set_cli_state("idle", inferred=True)
+        cli.script = lambda text: [_init_msg(), _said("A task finished.")]
+        br.request_cli_command("/rename Lane B")
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg(), _answer("/rename Lane B"),
+                  _result_msg(), _state_msg("idle")):
+            await br._route(m)
+
+    asyncio.run(go())
+
+    assert cli.sent == ["/rename Lane A", "/rename Lane B"]
+    assert "Session renamed" not in json.dumps(sent)
+    assert br._pending_cli_command is None, "Lane B was sent again"
+
+
+def test_an_older_commands_answer_does_not_settle_a_newer_one():
+    """Lane A's answer comes after the exchange of Lane B, which the CLI then
+    loses: Lane B is sent again when the CLI goes idle."""
+    br, _st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        await br._route(_result_msg())
+        br._set_cli_state("idle", inferred=True)
+        cli.script = lambda text: [_init_msg(), _said("A task finished.")]
+        br.request_cli_command("/rename Lane B")
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _init_msg(), _answer("/rename Lane A"),
+                  _result_msg(), _state_msg("idle")):
+            await br._route(m)
+
+    asyncio.run(go())
+
+    assert "Session renamed" not in json.dumps(sent)
+    assert br._pending_cli_command == "/rename Lane B"
 
 
 def test_the_exchanges_own_answer_is_taken_however_it_is_worded():
@@ -1758,7 +1891,7 @@ def test_the_exchanges_own_answer_is_taken_however_it_is_worded():
     _run(br, cli)
 
     assert "Renamed this session" not in json.dumps(sent)
-    assert not br._cli_answers_owed
+    assert br._cli_command_owed is None
     assert br._pending_cli_command is None
 
 

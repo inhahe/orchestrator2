@@ -3310,9 +3310,7 @@ where it used to be drawn as the model's reply, in a ghost turn of its own.
 Now an exchange that ends without reading its reply -- it met a turn, its
 `CLI_COMMAND_TIMEOUT_S` ran out (a turn that got there first may show nothing
 for that long: a long first thought), or it failed once the command was out
--- leaves the answer owed: `_cli_answers_owed`, one entry per command, oldest
-first, which the answers come in. One read, even with its result late, is not
-owed. While one is:
+-- leaves its answer to come after. Then:
 
 * an `init` between turns opens a ghost turn, as it does whatever is owed:
   the session shows working from it, and the turn can be interrupted and is
@@ -3324,28 +3322,47 @@ owed. While one is:
   it rings at idle (`_turn_for_task`). The CLI answers a command only
   between its turns, so the ghost turn open then is the one the answer's
   `init` began;
-* the CLI's own words answering `/rename` (`_cli_said`, beginning with one of
-  `_CLI_RENAMED`: "Session renamed to:", or "Session is named:" when a newer
-  rename landed first, 2.1.321's two) are the answer (`_take_late_cli_answer`):
-  logged, not drawn. Here the words decide: between turns nothing else tells
-  the answer from the CLI's notices, of which only some carry their `error`.
-  An answer worded otherwise is drawn, as before 2026-12-22, and the command
-  sent again once; a notice taken for the answer would be lost. The CLI's
-  other words and the model's are drawn as ever;
+* the CLI's own words answering `/rename` (`_cli_said`, beginning "Session
+  renamed to:", `_CLI_RENAMED`, or "Session is named:" when a newer rename
+  landed first, `_CLI_KEPT_NEWER`: 2.1.321's two) are an answer wherever
+  they come outside an exchange (`_take_late_cli_answer`): logged, not
+  drawn. Whether or not one is owed, since nothing else says them: one
+  still in flight when `/clear` forgot what was owed is an answer all the
+  same. Here the words
+  decide: between turns nothing else tells the answer from the CLI's
+  notices, of which only some carry their `error`. An answer worded
+  otherwise is drawn, as before 2026-12-22, and the command sent again once;
+  a notice taken for the answer would be lost. The CLI's other words and the
+  model's are drawn as ever;
+* the newest command sent whose answer is unread is owed
+  (`_cli_command_owed`), to be sent again should the CLI lose it -- unless
+  it was sent again already, or its wait ran out: the CLI may only be slow
+  to answer it, and one that never answers would hold the stream for another
+  whole wait. An answer settles it (`_cli_answer_settles`) by naming its
+  name -- as the one the session took, or as the one asked for that another
+  session holds -- or by saying a rename newer than the command it answers
+  landed first, which sending it again would undo. Whichever command the
+  answer answers: a command the CLI lost is still sent again when an older
+  one's answer comes after the exchange, and one answered is not sent again
+  because an older one was lost. A name the CLI changed (it drops invisible
+  characters) is not named, and is sent again once. Until
+  2026-12-22 the answers owed were a deque of commands matched to the
+  answers by order alone, of which only the last entry could ever be sent
+  again, and an answer was taken only while one was owed, so one in flight
+  as `/clear` ran was drawn;
 * the CLI's own "idle" means the answers it owes are lost: it says it only
   once it has run all it holds (`_cli_answers_lost`). An inferred one does
   not, since it may be a turn slow to show, which it still holds the command
   behind; nor does a turn of the model's, which may be the one the command
   waits behind, slow to begin -- the CLI runs its prompt hooks before a
   turn's `init`, which can then come after the exchange's wait -- or one the
-  CLI ran before it. Lost, the newest command sent is pending again, unless
-  a newer one is: once, never after a wait that ran out, and never a third
-  time (`_pending_cli_command_again`), since a CLI that does not answer -- a
-  build that hands `/rename` to the model, a paid turn each time -- would be
-  asked forever. Until 2026-12-22 every `init` opened no ghost turn while
-  anything was owed, and the count could stay up: a turn of the model's then
-  went unshown until its first output, and could be taken for over before
-  it. For a while after, such an `init` was held back only until its first
+  CLI ran before it. Lost, the command owed is pending again, unless a newer
+  one is: once, and never a third time (`_pending_cli_command_again`), since
+  a CLI that does not answer -- a build that hands `/rename` to the model, a
+  paid turn each time -- would be asked forever. Until 2026-12-22 every
+  `init` opened no ghost turn while anything was owed, and the count could
+  stay up: a turn of the model's then went unshown until its first output,
+  and could be taken for over before it. For a while after, such an `init` was held back only until its first
   output (`_cli_turn_may_be_answer`), and a turn of the model's after the
   one the command waited behind was taken for the answers' loss: the held
   turn showed idle for the whole of its first thought, could not be
@@ -3361,9 +3378,10 @@ A new CLI owes nothing (`connect`): the old one's queue went with it, and the
 new one starts with the name. A dead dispatcher during the exchange, or met
 while it hands the stream over, queues the transport-death reconnect itself,
 because with `turn_active` set the dispatcher left recovery to "the turn in
-progress". `/clear` drops a waiting command, and what is owed, before it
+progress". `/clear` drops a waiting command, and the one owed, before it
 awaits anything: they named the session being wiped, and the old CLI's
-"idle" meanwhile would put the last one back.
+"idle" meanwhile would put the one owed back. An answer that comes
+meanwhile is still known by its words, and not drawn.
 
 The exchange does not wait out the settle after a turn's or a task's end
 (`_wait_out_cli_turn_start`), as a prompt does: a turn that gets there first

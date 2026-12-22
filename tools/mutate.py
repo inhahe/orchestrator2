@@ -3525,7 +3525,7 @@ SESSIONNAME_MUTATIONS = [
      "model's looks idle until it shows",
      "                await self._begin_ghost_turn_if_needed(\n"
      "                    cause=\"the CLI started a turn of its own\")\n",
-     "                if not self._cli_answers_owed:\n"
+     "                if self._cli_command_owed is None:\n"
      "                    await self._begin_ghost_turn_if_needed(\n"
      "                        cause=\"the CLI started a turn of its own\")\n"),
 
@@ -3534,48 +3534,39 @@ SESSIONNAME_MUTATIONS = [
      "        if state.busy:\n            return True\n"
      "        # This ghost turn IS",
      "        if state.busy:\n            return True\n"
-     "        if self._cli_answers_owed:\n"
+     "        if self._cli_command_owed is not None:\n"
      "            self._cli_answers_lost(\"a turn of the model's\")\n"
      "        # This ghost turn IS"),
 
-    ("a second answer owed is not kept, and is drawn",
-     "                self._cli_answers_owed.append(\n",
-     "                self._cli_answers_owed = deque()\n"
-     "                self._cli_answers_owed.append(\n"),
-
     ("a command that met a turn is never sent again when the CLI drops it",
-     "                    None if again or timed_out else text)\n",
-     "                    None)\n"),
+     "                self._cli_command_owed = text\n",
+     "                pass\n"),
 
     ("a command lost again is sent a third time, and on and on",
-     "                    None if again or timed_out else text)\n",
-     "                    None if timed_out else text)\n"),
+     "            if sent and not answered and not (again or timed_out):\n",
+     "            if sent and not answered and not timed_out:\n"),
 
     ("a command whose wait ran out, with nothing said, is sent again",
-     "                    None if again or timed_out else text)\n",
-     "                    None if again else text)\n"),
+     "            if sent and not answered and not (again or timed_out):\n",
+     "            if sent and not answered and not again:\n"),
 
-    ("an answer later than the exchange's wait is drawn as a turn",
-     "            timed_out = True\n",
-     "            timed_out = answered = True\n"),
-
-    ("an answer read is owed still when its result is later than the wait",
-     "            if sent and not answered:\n",
-     "            if sent:\n"),
+    ("a command answered is owed still, and sent again when the CLI goes idle",
+     "            if sent and not answered and not (again or timed_out):\n",
+     "            if sent and not (again or timed_out):\n"),
 
     ("a command that never went out is owed an answer",
-     "            if sent and not answered:\n",
-     "            if not answered:\n"),
+     "            if sent and not answered and not (again or timed_out):\n",
+     "            if not answered and not (again or timed_out):\n"),
 
     ("an exchange that failed once the command was out owes nothing, and the "
-     "answer after is drawn",
+     "command is never sent again",
      '            log.warning("CLI command %r failed", text, exc_info=True)\n',
      '            log.warning("CLI command %r failed", text, exc_info=True)\n'
      "            sent = False\n"),
 
     ("a command older than one sent since is sent again after it",
-     "        for i in range(len(owed)):\n            owed[i] = None\n",
-     "        for i in range(len(owed)):\n            pass\n"),
+     "        # sent again.\n        self._cli_command_owed = None\n",
+     "        # sent again.\n"),
 
     ("a rename asked for after one sent again is never sent again itself",
      "        self._pending_cli_command = text\n"
@@ -3588,16 +3579,53 @@ SESSIONNAME_MUTATIONS = [
      "            self._pending_cli_command = text\n"),
 
     ("the CLI's other words of its own are taken for the answer",
-     "        if said is None or not said.startswith(self._CLI_RENAMED):\n",
+     "        if said is None or not said.startswith(\n"
+     "                (self._CLI_RENAMED, self._CLI_KEPT_NEWER)):\n",
      "        if said is None:\n"),
 
     ("an answer that kept the name a newer rename gave is drawn",
-     '    _CLI_RENAMED = ("Session renamed to:", "Session is named:")\n',
-     '    _CLI_RENAMED = ("Session renamed to:",)\n'),
+     "        if said is None or not said.startswith(\n"
+     "                (self._CLI_RENAMED, self._CLI_KEPT_NEWER)):\n",
+     "        if said is None or not said.startswith(self._CLI_RENAMED):\n"),
 
-    ("an answer taken is still owed, and the command is sent again",
-     "        self._cli_answers_owed.popleft()\n",
+    ("an answer is taken only while one is owed: one in flight as /clear "
+     "runs is drawn",
+     "        said = self._cli_said(msg)\n"
+     "        if said is None or not said.startswith(\n",
+     "        said = self._cli_said(msg) if self._cli_command_owed else None\n"
+     "        if said is None or not said.startswith(\n"),
+
+    ("an answer taken does not settle the command it names, which is sent "
+     "again",
+     "        if owed is not None and self._cli_answer_settles(said, owed):\n"
+     "            self._cli_command_owed = None\n",
+     "        if owed is not None and self._cli_answer_settles(said, owed):\n"
+     "            pass\n"),
+
+    ("any answer settles the command owed, an older command's too: a newer "
+     "one the CLI lost is never sent again",
+     "        if owed is not None and self._cli_answer_settles(said, owed):\n",
+     "        if owed is not None:\n"),
+
+    ("an answer that kept a newer rename settles nothing: the command sent "
+     "again undoes that rename",
+     "        if said.startswith(cls._CLI_KEPT_NEWER):\n            return True\n",
      ""),
+
+    ("an answer that names the name followed by the CLI's warnings settles "
+     "nothing",
+     '        return (said == took or said.startswith((took + ". ", took + " ("))\n',
+     '        return (said == took or said.startswith((took + " (",))\n'),
+
+    ("an answer that names a longer name settles the command for a shorter "
+     "one",
+     '        return (said == took or said.startswith((took + ". ", took + " ("))\n',
+     "        return (said.startswith(took)\n"),
+
+    ("an answer that names the name asked for, held by another session, "
+     "settles nothing",
+     "                or f'(\"{name}\" is held' in said)\n",
+     "                or False)\n"),
 
     ("an answer owed that reaches a turn of ours is drawn as its reply, and "
      "its result ends the turn",
@@ -3619,21 +3647,22 @@ SESSIONNAME_MUTATIONS = [
      ""),
 
     ("a command the CLI dropped is sent again over a newer one",
-     "        if text and self._pending_cli_command is None:\n",
-     "        if text:\n"),
+     "        if self._pending_cli_command is None:\n"
+     '            log.warning("%s without answering %r: sending it again", why, text)\n',
+     "        if True:\n"
+     '            log.warning("%s without answering %r: sending it again", why, text)\n'),
 
     ("once the CLI is idle, what it lost is owed still",
-     "        n, text = len(owed), owed[-1]\n"
-     "        self._forget_cli_answers_owed()\n",
-     "        n, text = len(owed), owed[-1]\n"),
+     "        text, self._cli_command_owed = self._cli_command_owed, None\n",
+     "        text = self._cli_command_owed\n"),
 
-    ("a new CLI is taken to owe the old one's answers",
-     "        self._forget_cli_state()\n        self._forget_cli_answers_owed()\n",
+    ("a new CLI is taken to owe the old one's command",
+     "        self._forget_cli_state()\n        self._cli_command_owed = None\n",
      "        self._forget_cli_state()\n"),
 
-    ("/clear leaves what the CLI owes, and the old CLI's idle puts back the "
+    ("/clear leaves the command owed, and the old CLI's idle puts back the "
      "rename /clear dropped",
-     "        self._pending_cli_command = None\n        self._forget_cli_answers_owed()\n",
+     "        self._pending_cli_command = None\n        self._cli_command_owed = None\n",
      "        self._pending_cli_command = None\n"),
 
     ("a turn's read of the title undoes a /rename made while it read",
@@ -3666,9 +3695,9 @@ SESSIONNAME_MUTATIONS = [
      '                log.warning("ghost-turn CLI-command poke failed'),
 
     ("/clear keeps a waiting rename, which then names the new session",
-     "        # CLI's \"idle\" meanwhile would put the last one back.\n"
+     "        # still known by its words (_take_late_cli_answer).\n"
      "        self._pending_cli_command = None\n",
-     "        # CLI's \"idle\" meanwhile would put the last one back.\n"),
+     "        # still known by its words (_take_late_cli_answer).\n"),
 ]
 
 SESSIONNAME_CMD_MUTATIONS = [

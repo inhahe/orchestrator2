@@ -1237,14 +1237,15 @@ class SDKBridge:
         # lost again, it is not sent a third time.  Written with the slot by
         # whoever fills it, and read only with it.
         self._pending_cli_command_again = False
-        # The commands sent whose answers the CLI still owes, oldest first: an
-        # exchange that let go of the stream before reading its answer -- the
-        # CLI holds a slash command behind the turn it is in, and answers it
-        # after (_take_late_cli_answer).  Each is the command, to be sent again
-        # should the CLI lose it (_cli_answers_lost), or None: not the newest
-        # sent, sent again already, or one whose wait ran out.  The answers
-        # are told apart only by their order, which is the CLI's.
-        self._cli_answers_owed: deque[str | None] = deque()
+        # The newest command sent whose answer an exchange let go of the
+        # stream before reading -- the CLI holds a slash command behind the
+        # turn it is in, and answers it after -- to be sent again should the
+        # CLI go idle without it (_cli_answers_lost).  None once an answer
+        # names it (_take_late_cli_answer), once a newer one is sent, and for
+        # one that may not be sent again: sent again already, or whose wait
+        # ran out.  The answers themselves are known by their words wherever
+        # they come, owed or not, so nothing counts them.
+        self._cli_command_owed: str | None = None
         # The session id whose remembered name connect() last looked up, and
         # the (session id, name) last written -- so neither costs a database
         # round trip per reconnect or per tick.  See _remember_agent_name.
@@ -2139,7 +2140,7 @@ class SDKBridge:
         # turn open.  Nor does it hold a command of ours: the one the last
         # held went with it, and this one starts with the name.
         self._forget_cli_state()
-        self._forget_cli_answers_owed()
+        self._cli_command_owed = None
 
         # Join the cross-account agent registry now that the session id is
         # known: a resumed session inherits its prior identity by that id,
@@ -7575,13 +7576,15 @@ class SDKBridge:
     _CLI_SYNTHETIC_MODEL = "<synthetic>"
 
     #: How the CLI's answers to ``/rename`` that name the session begin (its
-    #: rename command, in 2.1.321's bundle: renamed, or kept the name a newer
-    #: rename gave it).  Read only of an answer that comes after the exchange
-    #: let go (_take_late_cli_answer): between turns nothing else tells it
-    #: from the CLI's notices of its own, an API error's among them, of
-    #: which only some carry their ``error``.  An answer worded otherwise is
-    #: drawn, as the model's words would be, and the command sent again once.
-    _CLI_RENAMED = ("Session renamed to:", "Session is named:")
+    #: rename command, in 2.1.321's bundle): renamed, or kept the name a
+    #: newer rename gave it.  Read only of an answer that comes after the
+    #: exchange let go (_take_late_cli_answer): between turns nothing else
+    #: tells it from the CLI's notices of its own, an API error's among them,
+    #: of which only some carry their ``error``.  An answer worded otherwise
+    #: is drawn, as the model's words would be, and the command sent again
+    #: once.
+    _CLI_RENAMED = "Session renamed to:"
+    _CLI_KEPT_NEWER = "Session is named:"
 
     def request_cli_command(self, text: str) -> None:
         """Have the CLI run one of its own slash commands once it is idle.
@@ -7623,8 +7626,9 @@ class SDKBridge:
         A turn can still reach the CLI in the instant after it looked idle.
         The CLI then holds the command behind that turn -- it drains no
         slash command into one -- and answers it after.  So the exchange
-        lets go of the stream, and the command is owed an answer
-        (``_cli_answers_owed``), taken when it comes (_take_late_cli_answer).
+        lets go of the stream, its answer taken when it comes
+        (_take_late_cli_answer), and the command owed (``_cli_command_owed``)
+        to be sent again should the CLI go idle without it.
         """
         text = self._pending_cli_command
         if not text:
@@ -7639,11 +7643,9 @@ class SDKBridge:
             return
         self._pending_cli_command = None
         again = self._pending_cli_command_again
-        # Newer than any the CLI still owes an answer to: none of those is
+        # Newer than any the CLI still owes an answer to: that one is not
         # sent again.
-        owed = self._cli_answers_owed
-        for i in range(len(owed)):
-            owed[i] = None
+        self._cli_command_owed = None
         while not self.turn_msg_queue.empty():
             try:
                 self.turn_msg_queue.get_nowait()
@@ -7716,14 +7718,15 @@ class SDKBridge:
         except Exception:
             log.warning("CLI command %r failed", text, exc_info=True)
         finally:
-            if sent and not answered:
-                # The CLI holds it behind a turn that got there first, or is
+            if sent and not answered and not (again or timed_out):
+                # The CLI holds it behind a turn that got there first: owed,
+                # to be sent again should the CLI lose it.  Not one sent again
+                # already: a CLI that loses it every time would be asked
+                # forever.  Nor one whose wait ran out: the CLI may only be
                 # slow to answer it (a turn that shows nothing for the whole
-                # wait: a long first thought): owed.  Sent again should the
-                # CLI lose it -- not after a wait that ran out, nor a second
-                # time: a CLI that does not answer would be asked forever.
-                self._cli_answers_owed.append(
-                    None if again or timed_out else text)
+                # wait, a long first thought), and one that never answers
+                # would hold the stream for another whole wait.
+                self._cli_command_owed = text
             # However it ended, what is still queued -- the rest of a turn
             # that got there first, what came as a wait ran out -- goes with
             # the stream, never left for the next claim to drop.
@@ -7773,42 +7776,62 @@ class SDKBridge:
         return "".join(getattr(b, "text", "") or "" for b in msg.content)
 
     def _take_late_cli_answer(self, msg: Any) -> bool:
-        """Whether *msg*, between turns or in a turn of ours, is an answer
-        the CLI owes (``_cli_answers_owed``) to a command the exchange let go
-        of the stream before: its own words answering ``/rename``.  Taken as
-        the exchange would have -- logged, not drawn -- as the oldest owed:
-        the CLI answers what it holds in the order it was sent."""
-        said = self._cli_said(msg) if self._cli_answers_owed else None
-        if said is None or not said.startswith(self._CLI_RENAMED):
+        """Whether *msg*, between turns or in a turn of ours, is the CLI's
+        answer to a ``/rename`` an exchange let go of the stream before
+        reading: its own words (_cli_said), worded as that answer
+        (_CLI_RENAMED, _CLI_KEPT_NEWER).  Known by them whether or not one
+        is owed: nothing else says them, and one still in flight when /clear
+        forgot what was owed is an answer all the same.  Taken as the
+        exchange would have -- logged, not drawn -- and the command owed
+        (``_cli_command_owed``) settled if the answer settles it
+        (_cli_answer_settles), whichever command it answers."""
+        said = self._cli_said(msg)
+        if said is None or not said.startswith(
+                (self._CLI_RENAMED, self._CLI_KEPT_NEWER)):
             return False
-        self._cli_answers_owed.popleft()
+        owed = self._cli_command_owed
+        if owed is not None and self._cli_answer_settles(said, owed):
+            self._cli_command_owed = None
         log.info("a CLI command's answer, come after its exchange let go: %r",
                  said[:200])
         return True
 
+    @classmethod
+    def _cli_answer_settles(cls, said: str, text: str) -> bool:
+        """Whether *said*, the CLI's answer to a ``/rename``, settles *text*
+        (``/rename NAME``), the command owed, whichever command *said*
+        answers: it names NAME as the name the session took ("Session
+        renamed to: NAME", with ". " and the CLI's warnings after it, if
+        any), or as the one asked for that another session holds ('Session
+        renamed to: OTHER ("NAME" is held by another live session on this
+        machine)'); or it says a rename newer than the command it answers
+        landed first ("Session is named: OTHER (a newer rename landed
+        first)"), which sending NAME again would undo.  A name the CLI
+        changed -- it drops invisible characters -- is not named: sent again
+        once, its answer is read in that exchange."""
+        if said.startswith(cls._CLI_KEPT_NEWER):
+            return True
+        name = text.partition(" ")[2].strip()
+        if not name:
+            return False
+        took = f"{cls._CLI_RENAMED} {name}"
+        return (said == took or said.startswith((took + ". ", took + " ("))
+                or f'("{name}" is held' in said)
+
     def _cli_answers_lost(self, why: str) -> None:
-        """The CLI has run all it held (*why*: what shows it), so the answers
-        it still owes will not come.  The newest command sent is pending once
-        more, if it may be sent again (``_cli_answers_owed``) and no newer
-        one waits."""
-        owed = self._cli_answers_owed
-        if not owed:
+        """The CLI has run all it held (*why*: what shows it), so an answer it
+        still owes will not come: the command owed (``_cli_command_owed``) is
+        pending once more, unless a newer one waits."""
+        text, self._cli_command_owed = self._cli_command_owed, None
+        if text is None:
             return
-        n, text = len(owed), owed[-1]
-        self._forget_cli_answers_owed()
-        if text and self._pending_cli_command is None:
-            log.warning("%s owing %d command answer(s): sending %r again",
-                        why, n, text)
+        if self._pending_cli_command is None:
+            log.warning("%s without answering %r: sending it again", why, text)
             self._pending_cli_command = text
             self._pending_cli_command_again = True
         else:
-            log.warning("%s owing %d command answer(s)", why, n)
-
-    def _forget_cli_answers_owed(self) -> None:
-        """Owe nothing: for a new CLI, which holds nothing the last one was
-        sent, for /clear, which drops what named the session it wipes, and
-        for a CLI that lost them."""
-        self._cli_answers_owed.clear()
+            log.warning("%s without answering %r, which a newer command "
+                        "waiting supersedes", why, text)
 
     # ------------------------------------------------------------------
     # worker_loop() — main turn driver
@@ -8598,11 +8621,12 @@ class SDKBridge:
         self._rerun_refused_turn = False
         self._refused_model = None
         # ...and a /rename still waiting for the CLI: it named the session
-        # being wiped, and would otherwise be run against the new one.  So do
-        # those the CLI owes an answer to, before the awaits below: the old
-        # CLI's "idle" meanwhile would put the last one back.
+        # being wiped, and would otherwise be run against the new one.  So
+        # does the one owed, before the awaits below: the old CLI's "idle"
+        # meanwhile would put it back.  Its answer, if it comes meanwhile, is
+        # still known by its words (_take_late_cli_answer).
         self._pending_cli_command = None
-        self._forget_cli_answers_owed()
+        self._cli_command_owed = None
         # Wiping the session discards the running tasks along with everything
         # else.  That is what /clear means, but the user should still be told
         # which tasks went with it — the bulk clear below is silent.
