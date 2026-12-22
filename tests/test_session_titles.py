@@ -990,7 +990,11 @@ def test_a_title_looked_up_on_the_event_loop_does_not_wait_for_a_rename(
         with session_mod._rename_pin_lock:
             _cli_restamp(jsonl, "A2")
             held.set()
-            looked.wait(5)
+            # Until the test has looked, however long a lookup starved of
+            # its GIL takes (tools/stress.py --mode gil): one that found the
+            # lock free would drop the pin.  A lookup that waits for the
+            # lock gets it a minute on, and drops the pin then.
+            looked.wait(60)
 
     rename = threading.Thread(target=renaming)
     rename.start()
@@ -1002,8 +1006,8 @@ def test_a_title_looked_up_on_the_event_loop_does_not_wait_for_a_rename(
     import file_replace
     try:
         assert asyncio.run(on_the_loop()) == "A2"
-        # Not dropped: had it waited -- for the hold's five seconds here --
-        # it would have judged A1's pin and dropped it.
+        # Not dropped: had it waited -- for the hold here -- it would have
+        # judged A1's pin and dropped it.
         assert file_replace.drain(10)
         assert _pins_on_disk(tmp_path)[str(jsonl)]["title"] == "A1"
     finally:
