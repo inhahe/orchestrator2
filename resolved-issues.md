@@ -53,6 +53,59 @@ written. `tests/test_session_titles.py`, `tests/test_session_integrity.py`,
 `tests/test_file_replace.py`; mutation targets `indexes`, `pins`,
 `file-replace`.
 
+After the Opus and Fable `xhigh` reviews of `2c86ec6..a17e5f7`
+(`session._gone_transcripts`, `_to_prune` now, design.md §8a): `_there`
+followed links, so a project or account folder that is a junction to a
+drive not mounted read as deleted while the folder above it was there, and
+every entry in it was dropped; a link found missing is looked at once more
+with `os.lstat`, and one that is there cannot tell. The looks sat between
+each writer's read of the shared file and its write, widening from
+microseconds to the whole pass the window in which another hub's write is
+lost; each writer now makes them before it reads the file it writes over.
+Every write looked at every entry again, a folder listed once per
+transcript missing from it, entries kept for now (a drive not mounted)
+looked at for ever: a pass now looks at each folder once, lists a folder
+once, after the first look at each of its missing transcripts and before
+the second, looks at no transcript whose ground cannot be told, and runs at
+a writer's first write of the file and then at most once an hour. The
+integrity index's session-id keys, which hubs of older code still write,
+were judged as paths against the hub's working directory and dropped at
+every check, an older hub's cache lost each time: such a key is never
+looked for as a file, and goes once its transcript was last written over 30
+days ago. The pass asserts it is off the event loop, and the one test that
+wrote the title and integrity indexes there is the pins' alone. Entries
+whose project folder and the folder above were both gone were never
+dropped; an entry missing with its project folder is now dropped when a
+folder above it, up to its drive's root, is there (an account's folder
+deleted), and kept only while none is. A write's temporary file of any
+age kept its transcript's entries for good; one older than a day is a
+write that died. Leftover temporary files are not removed: the repair tool
+leaves its verified rewrite beside a transcript on purpose, and beside one
+deleted since it may be the only copy left. The suite wrote the user's real
+indexes: `tests/test_move_directory.py` renamed a session of a temporary
+account through the real lookup, pinning that transcript in
+`~/.orchestrator2_renames.json`, kept there for good under the old rule once
+pytest removed the account, and dropped by the next rename's pruning
+under this one;
+`conftest._indexes_of_its_own` now gives every test a folder of its own for
+the three files. The flush test's "renamed over as it is looked at" case
+never reached the second look (another key's look made the transcript
+again first): it has a folder of its own. `file_replace`'s `however_old`
+flag, which switched both the age a temporary file counts at and the answer
+for a folder that cannot be listed, is gone: `temporary_files` and
+`writes_of` say whose writes a folder's temporary files are, and each
+caller judges age and an unlistable folder itself. The test docstrings say
+what holds, not what used to. Dismissed: on POSIX a mount point left empty
+is an ordinary folder, which cannot be told from one emptied, and
+transcripts below it are taken for deleted; the hub runs on Windows, where
+the folder a volume is mounted on is a reparse point of a junction's kind,
+looked at as one.
+Commits `b5e5e24` (the suite's guard) and `f8d0d15`. Evidence: each new
+test failing with its fix reverted; `indexes` 32, `pins` 3, `file-replace` 7
+and `file-replace-session` 2 touched mutants, all caught;
+`tools/stress.py --runs 3 --mode none,gil,cores` over the 50 touched
+tests: 9 of 9 runs passed. Full suite: 4118 passed, 3 skipped.
+
 ## The startup splash answers a request it has not read, and resets a client a second slow — FIXED (2026-12-21)
 
 Found by `tools/stress.py --mode gil` on `tests/test_detach_identity.py`:
