@@ -2028,6 +2028,48 @@ def test_the_exchanges_own_answer_is_taken_however_it_is_worded():
     assert br._pending_cli_command is None
 
 
+def test_a_cli_that_goes_idle_without_answering_ends_the_exchange():
+    """A build that ignores /rename says running, then idle, and nothing
+    else: the exchange ends there rather than holding the stream, every
+    prompt and ghost turn with it, for its whole wait; the command, lost, is
+    sent again once, and no more."""
+    br, _st, cli, _sent = _live(lambda text: [_state_msg("running"),
+                                             _state_msg("idle")])
+    br.CLI_COMMAND_TIMEOUT_S = 3600
+    br.request_cli_command("/rename Lane A")
+    _drop_wakeups(br)
+
+    async def go():
+        await asyncio.wait_for(br._run_pending_cli_command(), HANG_S)
+        await cli.settle()
+        woken = ("cli-command", "") in list(br.event_queue._queue)
+        for _ in range(2):
+            await asyncio.wait_for(br._run_pending_cli_command(), HANG_S)
+            await cli.settle()
+        return woken
+
+    assert asyncio.run(go()), "the worker was not woken to send it again"
+    assert cli.sent == ["/rename Lane A", "/rename Lane A"]
+    assert br._pending_cli_command is None
+    assert not br.turn_active.is_set()
+
+
+def test_an_idle_before_the_cli_takes_the_command_up_is_not_its_loss():
+    """Taken for idle while still in its run loop, the CLI says "idle" once
+    its tasks end, and only then takes the command up and answers it."""
+    br, _st, cli, sent = _live(lambda text: [
+        _state_msg("idle"), _state_msg("running"), _init_msg(), _answer(text),
+        _result_msg(), _state_msg("idle")])
+    br._set_cli_state("idle", inferred=True)
+    br.request_cli_command("/rename Lane A")
+
+    _run(br, cli)
+
+    assert "Session renamed" not in json.dumps(sent)
+    assert br._pending_cli_command is None, "taken for lost and sent again"
+    assert cli.sent == ["/rename Lane A"]
+
+
 def test_a_cli_that_never_answers_releases_the_stream():
     br, _st, cli, _sent = _live(lambda text: [])
     br.CLI_COMMAND_TIMEOUT_S = 0.05

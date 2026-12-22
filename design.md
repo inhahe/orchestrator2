@@ -3258,24 +3258,23 @@ reconnect handling, ahead of anything that starts a turn. It reads the slot
 after its last await before claiming the stream, so a rename asked for
 during that await is the one sent. Until 2026-12-22 it read the command
 before that await and emptied the slot after, so a rename asked for during
-it was dropped. It claims the stream
-exactly as `run_turn` does (`turn_active`, so the dispatcher routes the reply
-to it rather than starting a ghost turn), sends the command, handles
-SystemMessages as a turn would (the `init` of a session the command itself
-created lands here), keeps the CLI's reply for the log, and stops at the
-result after it. The reply is known by where it comes, not by its words: the
-first words of the CLI's own after the command (`_cli_said`: `<synthetic>`,
-carrying no `error`), so a build that words it otherwise changes nothing
-here -- and is the reply only once its result, which reports no error,
-says so. A turn that got there first can open with the CLI's words too: a
-notice of an API error that does not say its error (its `query.ts` makes
-some without). Such a turn ends on a result that does
-(`ResultMessage.is_error`: both the source and 2.1.321's bundle set it for
-a turn whose last message is the CLI's notice of an API error, bar a
-trailing one 2.1.321 decides to skip, its
-`tengu_trailing_api_error_notice_skipped`), or goes on
-with the model's words; either way the words were that turn's, and go with
-it to the ghost-turn path. Until 2026-12-22 the first such words were taken
+it was dropped. It claims the stream exactly as `run_turn` does
+(`turn_active`, so the dispatcher routes the reply to it rather than
+starting a ghost turn), sends the command, handles SystemMessages as a turn
+would (the `init` of a session the command itself created lands here),
+keeps the CLI's reply for the log, and stops at the result after it. The
+reply is known by where it comes, not by its words: the first words of the
+CLI's own after the command (`_cli_said`: `<synthetic>`, carrying no
+`error`), so a build that words it otherwise changes nothing here -- and
+it is the reply only once its result, which reports no error, says so. A
+turn that got there first can open with the CLI's words too: a notice of an
+API error that does not say its error (its `query.ts` makes some without).
+Such a turn ends on a result that does (`ResultMessage.is_error`: both the
+source and 2.1.321's bundle set it for a turn whose last message is the
+CLI's notice of an API error, bar a trailing one 2.1.321 decides to skip,
+its `tengu_trailing_api_error_notice_skipped`), or goes on with the model's
+words; either way the words were that turn's, and go with it to the
+ghost-turn path. Until 2026-12-22 the first such words were taken
 for the reply whatever followed: a notice whose result reported the error
 was swallowed with that result, and one the model went on after was
 swallowed, the rest of its turn handed over with the command no longer owed.
@@ -3319,11 +3318,11 @@ what had been handed over was drawn, and that rest opened a ghost turn
 nothing ended. However else the exchange ends -- its result, its wait run
 out, a failure -- what is still queued is handed over the same way, and so
 are words of the CLI's it read whose result had not come: between turns
-they are judged by their words. Until
-then it was left for the next claim to drop: a turn's output queued as the
-wait ran out (Python's `wait_for` cancels a get that has no time left before
-it runs, item or no item), or a dying dispatcher's `DISPATCHER_DEAD` queued
-just after the result, which then reconnected nothing.
+they are judged by their words. Until then it was left for the next claim
+to drop: a turn's output queued as the wait ran out (Python's `wait_for`
+cancels a get that has no time left before it runs, item or no item), or a
+dying dispatcher's `DISPATCHER_DEAD` queued just after the result, which
+then reconnected nothing.
 
 **The command is still answered, after that turn.** The CLI drains no slash
 command into a turn (its source's `query.ts` keeps them out of what a turn
@@ -3353,12 +3352,11 @@ for that long: a long first thought), or it failed once the command was out
   they come outside an exchange (`_take_late_cli_answer`): logged, not
   drawn. Whether or not one is owed, since nothing else says them: one
   still in flight when `/clear` forgot what was owed is an answer all the
-  same. Here the words
-  decide: between turns nothing else tells the answer from the CLI's
-  notices, of which only some carry their `error`. An answer worded
-  otherwise is drawn, as before 2026-12-22, and the command sent again once;
-  a notice taken for the answer would be lost. The CLI's other words and the
-  model's are drawn as ever;
+  same. Here the words decide: between turns nothing else tells the answer
+  from the CLI's notices, of which only some carry their `error`. An answer
+  worded otherwise is drawn, as before 2026-12-22, and the command sent
+  again once; a notice taken for the answer would be lost. The CLI's other
+  words and the model's are drawn as ever;
 * the newest command sent whose answer is unread is owed
   (`_cli_command_owed`), to be sent again should the CLI lose it -- unless
   it was sent again already, or its wait ran out: the CLI may only be slow
@@ -3370,24 +3368,32 @@ for that long: a long first thought), or it failed once the command was out
   answer answers: a command the CLI lost is still sent again when an older
   one's answer comes after the exchange, and one answered is not sent again
   because an older one was lost. A name the CLI changed (it drops invisible
-  characters) is not named, and is sent again once. Until
-  2026-12-22 the answers owed were a deque of commands matched to the
-  answers by order alone, of which only the last entry could ever be sent
-  again, and an answer was taken only while one was owed, so one in flight
-  as `/clear` ran was drawn;
+  characters) is not named, and is sent again once. Until 2026-12-22 the
+  answers owed were a deque of commands matched to the answers by order
+  alone, of which only the last entry could ever be sent again, and an
+  answer was taken only while one was owed, so one in flight as `/clear`
+  ran was drawn;
 * the CLI's own "idle" means the answers it owes are lost: it says it only
   once it has run all it holds (`_cli_answers_lost`). An inferred one does
-  not, since it may be a turn slow to show, which it still holds the command
-  behind; nor does a turn of the model's, which may be the one the command
-  waits behind, slow to begin -- the CLI runs its prompt hooks before a
-  turn's `init`, which can then come after the exchange's wait -- or one the
-  CLI ran before it. Lost, the command owed is pending again, unless a newer
-  one is: once, and never a third time (`CliCommand.resent`), since
-  a CLI that does not answer -- a build that hands `/rename` to the model, a
-  paid turn each time -- would be asked forever. Until 2026-12-22 every
-  `init` opened no ghost turn while anything was owed, and the count could
-  stay up: a turn of the model's then went unshown until its first output,
-  and could be taken for over before it. For a while after, such an `init` was held back only until its first
+  not, since it may be a turn slow to show, which it still holds the
+  command behind; nor does a turn of the model's, which may be the one the
+  command waits behind, slow to begin -- the CLI runs its prompt hooks
+  before a turn's `init`, which can then come after the exchange's wait --
+  or one the CLI ran before it. Lost, the command owed is pending again,
+  unless a newer one is: once, and never a third time (`CliCommand.resent`),
+  since a CLI that does not answer -- a build that hands `/rename` to the
+  model, a paid turn each time -- would be asked forever. The exchange
+  heeds that "idle" too: one after the "running" the CLI said for the
+  command ends the exchange at once, the command lost, as between turns
+  (with `_on_cli_idle`, which that "idle" would otherwise not reach). An
+  "idle" before any "running" is not that: a CLI taken for idle while still
+  in its run loop says it once its tasks end, and only then takes the
+  command up. Until 2026-12-22 the exchange held the stream for its whole
+  wait there, every prompt and ghost turn with it, and then owed a command
+  it never sent again; and every `init` opened no ghost turn while anything
+  was owed, the count able to stay up, so a turn of the model's went
+  unshown until its first output and could be taken for over before it.
+  For a while after, such an `init` was held back only until its first
   output (`_cli_turn_may_be_answer`), and a turn of the model's after the
   one the command waited behind was taken for the answers' loss: the held
   turn showed idle for the whole of its first thought, could not be

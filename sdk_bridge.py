@@ -7601,7 +7601,13 @@ class SDKBridge:
         on the worker, which owns the client.  One slot, newest wins: two
         renames before the CLI is free mean the second one.
         """
-        self._pending_cli_command = CliCommand(text)
+        self._queue_cli_command(CliCommand(text))
+
+    def _queue_cli_command(self, cmd: CliCommand) -> None:
+        """Make *cmd* the command waiting, over any older one, and wake the
+        worker to run it at its next idle point (_run_pending_cli_command):
+        asked for, or sent again (_cli_answers_lost)."""
+        self._pending_cli_command = cmd
         try:
             self.event_queue.put_nowait(("cli-command", ""))
         except Exception:
@@ -7667,6 +7673,9 @@ class SDKBridge:
         # next says they were a turn's, that too.
         handed: list[Any] = []
         sent = answered = timed_out = False
+        # The CLI has said "running" since the command went out, and then its
+        # own "idle".
+        ran = went_idle = False
         try:
             try:
                 await self.client.query(text)
@@ -7693,6 +7702,18 @@ class SDKBridge:
                     # command just created), a background task's news: handled
                     # exactly as during a turn.
                     await self._handle_system_message(msg, during_turn=True)
+                    word = self._cli_word(msg)
+                    if word == "running":
+                        ran = True
+                    elif word == "idle" and ran:
+                        # It took the command up and has run all it holds,
+                        # with nothing read as the answer: lost.  Waiting on
+                        # would only hold the stream.  (An "idle" before any
+                        # "running" is not that: a CLI taken for idle while
+                        # still in its run loop says it once its tasks end,
+                        # and only then takes the command up.)
+                        went_idle = True
+                        break
                     continue
                 if self._cli_said(msg) is not None:
                     # Its answer, by where it comes: the CLI's first words of
@@ -7756,6 +7777,11 @@ class SDKBridge:
         # That, then what came after the command's result, while it held
         # the stream.
         await self._flush_after_result()
+        if went_idle:
+            # As between turns, once what it said before its idle has been
+            # judged.
+            self._cli_answers_lost("the CLI went idle")
+            await self._on_cli_idle()
         if dispatcher_died:
             # The dispatcher saw ``turn_active`` set and left recovery to the
             # turn in progress -- which was us.
@@ -7849,7 +7875,7 @@ class SDKBridge:
             return
         if self._pending_cli_command is None:
             log.warning("%s without answering %r: sending it again", why, text)
-            self._pending_cli_command = CliCommand(text, resent=True)
+            self._queue_cli_command(CliCommand(text, resent=True))
         else:
             log.warning("%s without answering %r, which a newer command "
                         "waiting supersedes", why, text)
