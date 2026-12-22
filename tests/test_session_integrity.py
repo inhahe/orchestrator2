@@ -696,7 +696,7 @@ def test_a_check_keeps_an_older_hubs_scans_while_it_may_use_them(monkeypatch, tm
 
 def test_a_check_keeps_the_scans_another_hub_makes_as_it_looks(monkeypatch, tmp_path):
     """The looks at every entry's transcript may take seconds, and are made
-    before the index the check writes over is read: another hub's scan
+    before the index the pruning writes over is read: another hub's scan
     written meanwhile is kept."""
     sid, p = _damaged(tmp_path)
     _isolate(monkeypatch, tmp_path, p)
@@ -706,8 +706,8 @@ def test_a_check_keeps_the_scans_another_hub_makes_as_it_looks(monkeypatch, tmp_
     index.write_text(json.dumps({deleted: scan}), encoding="utf-8")
     real = session_mod._gone_transcripts
 
-    def looks_as_another_hub_checks(table):
-        found = real(table)
+    def looks_as_another_hub_checks(*args):
+        found = real(*args)
         index.write_text(json.dumps({**json.loads(index.read_bytes()), theirs: scan}),
                          encoding="utf-8")
         return found
@@ -716,3 +716,40 @@ def test_a_check_keeps_the_scans_another_hub_makes_as_it_looks(monkeypatch, tmp_
     assert check_session_integrity(sid) is not None
     kept = json.loads(index.read_bytes())
     assert kept.pop(str(p))["holes"] and kept == {theirs: scan}
+
+
+def test_a_check_looks_at_the_transcripts_holding_no_lock(monkeypatch, tmp_path):
+    """The looks may take seconds -- a share slow to answer -- and every
+    session's check, as it connects, takes turns on one lock: a check looks
+    once it has let it go."""
+    sid, p = _damaged(tmp_path)
+    _isolate(monkeypatch, tmp_path, p)
+    held, real = [], session_mod._gone_transcripts
+    monkeypatch.setattr(session_mod, "_gone_transcripts",
+                        lambda *args: held.append(session_mod._integrity_lock.locked())
+                        or real(*args))
+    assert check_session_integrity(sid) is not None
+    assert held == [False]
+
+
+@pytest.mark.parametrize("due", [True, False], ids=["pruning due", "pruning not due"])
+def test_a_check_on_the_event_loop_fails_at_once_its_own_scan_kept(monkeypatch, tmp_path,
+                                                                   due):
+    """The looks at every entry's transcript would stall everything the
+    loop serves: a check made there fails every time, a pruning due or not
+    -- not once an hour, when one is -- once its scan is on its way to the
+    index."""
+    import asyncio
+    import file_replace
+    sid, p = _damaged(tmp_path)
+    _isolate(monkeypatch, tmp_path, p)
+    if not due:
+        session_mod._pruned_at[session_mod._INTEGRITY_INDEX_PATH] = time.monotonic()
+
+    async def on_the_loop():
+        check_session_integrity(sid)
+
+    with pytest.raises(AssertionError):
+        asyncio.run(on_the_loop())
+    assert file_replace.drain(10)
+    assert json.loads((tmp_path / "_integrity.json").read_bytes())[str(p)]["holes"]

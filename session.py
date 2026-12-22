@@ -7,6 +7,7 @@ window trim, and markdown export.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import html
 import json
@@ -987,11 +988,12 @@ def recorded_cwd(jsonl: Path) -> str | None:
 # over it takes -- so an entry is dropped only when what is missing is the
 # transcript, and the ground it stands on is there.
 
-#: Seconds between two prunings of one index by this hub (``_to_prune``):
-#: each looks at the transcript of every entry, and transcripts go seldom --
-#: the CLI's clean-up of old ones runs as a CLI starts.
+#: Seconds between two prunings of one index by this hub (``_prune``): each
+#: looks at the transcript of every entry, and transcripts go seldom -- the
+#: CLI's clean-up of old ones runs as a CLI starts.
 _PRUNE_EVERY_S = 3600.0
-#: When this hub last pruned each index (time.monotonic()), by its path.
+#: When this hub last pruned each index (time.monotonic()), by its path: a
+#: pruning made, its file written if it dropped any entry.
 _pruned_at: dict[Path, float] = {}
 #: Seconds after it was written that a write's temporary file beside a
 #: missing transcript is taken for a write that died -- a repair killed, a
@@ -1072,7 +1074,8 @@ def _older_hubs_done(entry: Any) -> bool:
     return time.time() - fingerprint[1] / 1e9 > _OLDER_HUBS_S
 
 
-def _gone_transcripts(table: dict[str, Any]) -> set[str]:
+def _gone_transcripts(table: dict[str, Any],
+                      done: Callable[[Any], bool] | None = None) -> set[str]:
     """The keys of *table* -- an index's: transcripts' paths -- whose
     transcripts are gone, so far as can be told: missing from their project
     folder while it is there, with no rename over them that may be under way
@@ -1082,21 +1085,20 @@ def _gone_transcripts(table: dict[str, Any]) -> set[str]:
     folder up to the root of the drive or share is there -- not mounted,
     offline -- nor while one on the way cannot be looked at (``_there``): the
     transcript may come back, and its entry then spares a scan, or keeps a
-    rename.  A key that is no path is not looked at as one
-    (``_older_hubs_done``).
+    rename.  A key that is no absolute path is not looked for as a file: it
+    is kept -- or, given *done*, dropped once *done* says its entry is done
+    with (``_older_hubs_done``, for the integrity index's session ids).
 
     Each folder is looked at, and listed, once.  A folder is listed after
     the first look at each transcript missing from it and before the second,
     so that a rename over one under way at its first look is seen beside it,
-    or has ended by its second.  It looks at every entry: never on the event
-    loop."""
-    assert not on_event_loop(), "an index's transcripts are looked at off the event loop"
+    or has ended by its second."""
     there = functools.cache(_there)
     missing: dict[Path, list[str]] = {}
     gone = set()
     for key, entry in table.items():
         if not os.path.isabs(key):
-            if _older_hubs_done(entry):
+            if done is not None and done(entry):
                 gone.add(key)
             continue
         p = Path(key)
@@ -1114,23 +1116,44 @@ def _gone_transcripts(table: dict[str, Any]) -> set[str]:
     return gone
 
 
-def _to_prune(index: Path, read: Callable[[], dict[str, Any] | None]) -> set[str]:
-    """The keys to drop from the index file *index* as it is written: of its
-    entries as *read* reads them -- None, or OSError raised, when it cannot
-    be read -- those that are gone (``_gone_transcripts``); at this hub's
-    first write of it, and then at most every ``_PRUNE_EVERY_S``, none at
-    the writes between.  For the writer to ask before it reads the file it
-    writes over, not between: another hub's write between that read and its
-    own is lost, and the looks may take seconds."""
+def _prune(index: Path, read: Callable[[], dict[str, Any] | None], *,
+           done: Callable[[Any], bool] | None = None, indent: int | None = None,
+           lock: contextlib.AbstractContextManager = contextlib.nullcontext()) -> None:
+    """Drop from the index file *index* the entries of transcripts that are
+    gone (``_gone_transcripts``, given *done*), of the entries as *read*
+    reads them -- None, or OSError raised, when it cannot be read -- and
+    write it again (``json.dumps``'s *indent*), the read before that write
+    and the write under *lock*.  Asked by each writer of it after its own
+    write, outside the locks it writes under: the looks may take seconds.
+    Made at this hub's first ask, and then once ``_PRUNE_EVERY_S`` has
+    passed since the last made; one that cannot read or write the file is
+    made again at the next ask.  The looks are made before the file written
+    over is read, not between: another hub's write between that read and
+    this write is lost.
+
+    Never on the event loop -- it looks at every entry's transcript --
+    asserted at every ask, made or not: a writer asking there fails at
+    once, not once an hour."""
+    assert not on_event_loop(), "an index's transcripts are looked at off the event loop"
     last = _pruned_at.get(index)
     if last is not None and time.monotonic() - last < _PRUNE_EVERY_S:
-        return set()
-    table = read()
-    if table is None:
-        return set()
-    gone = _gone_transcripts(table)
+        return
+    try:
+        table = read()
+        if table is None:
+            return
+        gone = _gone_transcripts(table, done)
+        if gone:
+            with lock:
+                table = read()
+                if table is None:
+                    return
+                kept = {k: v for k, v in table.items() if k not in gone}
+                if len(kept) < len(table):
+                    write_whole(index, json.dumps(kept, indent=indent).encode("utf-8"))
+    except OSError:
+        return
     _pruned_at[index] = time.monotonic()
-    return gone
 
 
 # ---------------------------------------------------------------------------
@@ -1189,10 +1212,10 @@ def flush_title_index() -> None:
     now: every hub of the user's keeps its titles there, and one that could
     not read it -- or read it before another hub scanned on -- must not save
     over what it does not know, nor put back an entry it only loaded, older
-    than the one another hub has written since.  The entries of transcripts
-    that are gone, any hub's, are dropped from it (``_to_prune``).  A file
-    that cannot be read now is not written: the flush is tried again next
-    time."""
+    than the one another hub has written since.  A file that cannot be read
+    now is not written: the flush is tried again next time.  Then the
+    entries of transcripts that are gone, any hub's, are dropped from it
+    (``_prune``)."""
     global _title_index_dirty
     with _title_index_lock:
         if not _title_index_dirty or _title_index is None:
@@ -1200,14 +1223,14 @@ def flush_title_index() -> None:
         scanned = {k: _title_index[k] for k in _title_index_dirty if k in _title_index}
         _title_index_dirty = set()
     try:
-        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)
         table = {**_read_title_index(), **scanned}
-        write_whole(_TITLE_INDEX_PATH, json.dumps(
-            {k: v for k, v in table.items() if k not in gone}).encode("utf-8"))
+        write_whole(_TITLE_INDEX_PATH, json.dumps(table).encode("utf-8"))
     except OSError:
         # Couldn't persist — keep the in-memory index; retry on next flush.
         with _title_index_lock:
             _title_index_dirty |= scanned.keys()
+        return
+    _prune(_TITLE_INDEX_PATH, _read_title_index)
 
 
 def _scan_titles(jsonl: Path, start: int) -> tuple[str | None, str | None]:
@@ -1353,12 +1376,10 @@ def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
 
     Made on the table as its file has it now, not as this hub first read it:
     another hub of this user's may have pinned a rename since.  Not made if
-    the file cannot be read (``_read_rename_pins``).  The pins of
-    transcripts that are gone are dropped from it (``_to_prune``).
+    the file cannot be read (``_read_rename_pins``).
     """
     global _rename_pins
     key = str(jsonl)
-    gone = _to_prune(_RENAME_PIN_PATH, _read_rename_pins)
     with _rename_pin_lock:
         pins = _read_rename_pins()
         if pins is None:
@@ -1374,7 +1395,6 @@ def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
             stale.add(prev)
         stale.discard(title)
         pins[key] = {"title": title, "stale": sorted(stale), "at": time.time()}
-        pins = {k: v for k, v in pins.items() if k not in gone}
         _save_rename_pins(pins)
         _rename_pins = pins
 
@@ -2202,7 +2222,9 @@ def write_session_title(
 
     The rename is also *pinned* on our side (``_pin_rename``), because
     appending to the JSONL alone does not make a rename stick — see the long
-    note above ``_RENAME_PIN_PATH``.
+    note above ``_RENAME_PIN_PATH``.  Then the pins of transcripts that are
+    gone are dropped from the pin file (``_prune``), once the locks the
+    rename holds are let go: its looks may take seconds.
     """
     project = find_session_dir(session_id, config_dir)
     if project is None:
@@ -2210,6 +2232,7 @@ def write_session_title(
     jsonl = project / f"{session_id}.jsonl"
     with _title_write_lock(jsonl):
         _append_title(jsonl, session_id, title)
+    _prune(_RENAME_PIN_PATH, _read_rename_pins, indent=1, lock=_rename_pin_lock)
 
 
 def _append_title(jsonl: Path, session_id: str, title: str) -> None:
@@ -2351,17 +2374,13 @@ def _read_integrity_index() -> dict[str, Any]:
 def _keep_integrity_entry(path: Path, entry: dict[str, Any]) -> None:
     """Make *entry* the transcript *path*'s in the integrity index as its
     file has it now -- every hub of the user's keeps its sessions' there --
-    through its lane (file_replace.write_whole), dropping the entries of
-    transcripts that are gone (``_to_prune``) -- and those of hubs of older
-    code, which key it by session id, once done with.  An index that cannot
-    be read is not saved over: it would lose every other session's scan.  A
+    through its lane (file_replace.write_whole).  An index that cannot be
+    read is not saved over: it would lose every other session's scan.  A
     failure is logged there, and costs only a rescan."""
     try:
-        gone = _to_prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)
         index = _read_integrity_index()
         index[str(path)] = entry
-        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(
-            {k: v for k, v in index.items() if k not in gone}).encode("utf-8"))
+        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(index).encode("utf-8"))
     except (OSError, TypeError, ValueError):
         pass
 
@@ -2596,7 +2615,19 @@ def check_session_integrity(
     compacted afterwards and its chain now starts at that fresh root.  Warning on
     the hole alone would have told the user they had lost 318,916 records that
     they had not lost.
+
+    Then the entries of transcripts that are gone, and those of hubs of older
+    code once done with, are dropped from the index (``_prune``), outside the
+    lock every check takes turns on: its looks may take seconds.
     """
+    report = _check_integrity(session_id, config_dir, force)
+    _prune(_INTEGRITY_INDEX_PATH, _read_integrity_index, done=_older_hubs_done)
+    return report
+
+
+def _check_integrity(session_id: str, config_dir: str | None,
+                     force: bool) -> dict[str, Any] | None:
+    """``check_session_integrity``'s check, its index not yet pruned."""
     project = find_session_dir(session_id, config_dir)
     if project is None:
         return None

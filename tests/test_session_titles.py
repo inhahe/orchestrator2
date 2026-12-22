@@ -497,15 +497,15 @@ def test_a_flush_looks_at_the_transcripts_at_most_every_so_often(tmp_path: Path)
 def test_a_flush_keeps_what_another_hub_flushes_as_it_looks(tmp_path: Path,
                                                             monkeypatch) -> None:
     """The looks may take seconds -- a share slow to answer -- and are made
-    before the file the flush writes over is read: another hub's titles
-    flushed meanwhile are kept."""
+    before the file the flush's pruning writes over is read: another hub's
+    titles flushed meanwhile are kept."""
     idx_path, others, gone = tmp_path / "_title_index.json", _others(tmp_path), _gone(tmp_path)
     theirs = {str(_write_session(_make_account(tmp_path, "account-other"), "slug", "new",
                                  [])): _entry("New")}
     real = session_mod._gone_transcripts
 
-    def looks_as_another_hub_flushes(table):
-        found = real(table)
+    def looks_as_another_hub_flushes(*args):
+        found = real(*args)
         idx_path.write_text(json.dumps({**json.loads(idx_path.read_bytes()), **theirs}),
                             encoding="utf-8")
         return found
@@ -514,14 +514,74 @@ def test_a_flush_keeps_what_another_hub_flushes_as_it_looks(tmp_path: Path,
     assert _flushed(tmp_path, {**others, gone: _entry("G")}) == {**others, **theirs}
 
 
-def test_the_transcripts_are_never_looked_at_on_the_event_loop() -> None:
-    """Each look may take seconds -- a share slow to answer -- and would
-    stall everything the loop serves."""
+def test_a_flush_whose_pruning_cannot_be_written_prunes_at_the_next(tmp_path: Path,
+                                                                    monkeypatch) -> None:
+    """A pruning is taken for made only once its file is written: one that
+    failed is made again at the next flush, not an hour on."""
+    others, gone = _others(tmp_path), _gone(tmp_path)
+    real, failed = session_mod.write_whole, []
+
+    def write_whole(path, data):
+        if gone not in json.loads(data) and not failed:
+            failed.append(path)
+            raise OSError(errno.EACCES, "refused", str(path))
+        real(path, data)
+
+    monkeypatch.setattr(session_mod, "write_whole", write_whole)
+    idx_path = tmp_path / "_title_index.json"
+    idx_path.write_text(json.dumps({**others, gone: _entry("G")}), encoding="utf-8")
+    jsonl = _write_session(tmp_path, "slug", "sid1", [])
+    for title in ("mine", "again"):
+        _append(jsonl, {"type": "custom-title", "customTitle": title})
+        assert session_mod._resolve_title(jsonl) == title
+        session_mod.flush_title_index()
+    kept = json.loads(idx_path.read_bytes())
+    assert failed and kept.pop(str(jsonl))["custom"] == "again" and kept == others
+
+
+@pytest.mark.parametrize("writer", ["a flush", "a rename"])
+def test_a_key_that_is_no_absolute_path_is_kept(tmp_path: Path, monkeypatch, writer) -> None:
+    """Never looked for as a file -- against the hub's working directory --
+    nor taken for the session id an older hub keys the integrity index by:
+    a title's or a pin's, kept."""
+    key = "account/projects/slug/kept.jsonl"
+    if writer == "a flush":
+        others = _others(tmp_path)
+        assert _flushed(tmp_path, {**others, _gone(tmp_path): _entry("G"),
+                                   key: _entry("K")}) == {**others, key: _entry("K")}
+    else:
+        assert set(_renamed_with_pins(tmp_path, monkeypatch, [key, _gone(tmp_path)])) == {key}
+
+
+@pytest.mark.parametrize("due", [True, False], ids=["pruning due", "pruning not due"])
+@pytest.mark.parametrize("writer", ["a flush", "a rename"])
+def test_a_write_on_the_event_loop_fails_at_once_its_own_entry_kept(tmp_path: Path,
+                                                                   monkeypatch,
+                                                                   writer, due) -> None:
+    """The looks at every entry's transcript may take seconds -- a share
+    slow to answer -- and would stall everything the loop serves.  A write
+    asked there fails every time, a pruning due or not -- not once an hour,
+    when one is -- once what it writes is on its way: none of it lost."""
+    jsonl = _write_session(_acct(tmp_path, monkeypatch), "slug",
+                           "19191919-1919-1919-1919-191919191919",
+                           [{"type": "custom-title", "customTitle": "OS"}])
+    path = session_mod._TITLE_INDEX_PATH if writer == "a flush" else session_mod._RENAME_PIN_PATH
+    if not due:
+        session_mod._pruned_at[path] = time.monotonic()
+    assert session_mod._resolve_title(jsonl) == "OS"
+
     async def on_the_loop():
-        session_mod._gone_transcripts({})
+        if writer == "a flush":
+            session_mod.flush_title_index()
+        else:
+            session_mod.write_session_title(jsonl.stem, "OSc", str(jsonl.parents[2]))
 
     with pytest.raises(AssertionError):
         asyncio.run(on_the_loop())
+    assert file_replace.drain(10)
+    kept = json.loads(path.read_bytes())[str(jsonl)]
+    assert kept["custom" if writer == "a flush" else "title"] == (
+        "OS" if writer == "a flush" else "OSc")
 
 
 def test_a_flush_drops_the_gone_from_the_file_as_it_is_not_as_this_hub_loaded_it(
@@ -958,13 +1018,13 @@ def test_a_rename_keeps_the_pins_of_transcripts_missing_only_for_now(tmp_path: P
 
 def test_a_rename_keeps_a_pin_another_hub_makes_as_it_looks(tmp_path: Path,
                                                             monkeypatch) -> None:
-    """The looks are made before the pin file the rename saves over is
-    read: another hub's rename pinned meanwhile is kept."""
+    """The looks are made before the pin file the rename's pruning saves
+    over is read: another hub's rename pinned meanwhile is kept."""
     theirs = str(_write_session(_make_account(tmp_path, "account-other"), "slug", "new", []))
     path, real = tmp_path / "_renames.json", session_mod._gone_transcripts
 
-    def looks_as_another_hub_pins(table):
-        found = real(table)
+    def looks_as_another_hub_pins(*args):
+        found = real(*args)
         pins = json.loads(path.read_bytes())
         pins[theirs] = {"title": "Theirs", "stale": [], "at": 2.0}
         path.write_text(json.dumps(pins), encoding="utf-8")
@@ -972,6 +1032,40 @@ def test_a_rename_keeps_a_pin_another_hub_makes_as_it_looks(tmp_path: Path,
 
     monkeypatch.setattr(session_mod, "_gone_transcripts", looks_as_another_hub_pins)
     assert set(_renamed_with_pins(tmp_path, monkeypatch, [_gone(tmp_path)])) == {theirs}
+
+
+def test_a_rename_looks_at_the_pins_transcripts_holding_no_lock(tmp_path: Path,
+                                                                monkeypatch) -> None:
+    """The looks may take seconds -- a share slow to answer -- and a rename
+    holds the pin lock, which a title looked up off the event loop waits
+    for, and its transcript's title lock: it looks once it has let both
+    go."""
+    held, real = [], session_mod._gone_transcripts
+
+    def looks(*args):
+        held.append((session_mod._rename_pin_lock.locked(),
+                     any(lock.locked() for lock in session_mod._title_write_locks.values())))
+        return real(*args)
+
+    monkeypatch.setattr(session_mod, "_gone_transcripts", looks)
+    assert _renamed_with_pins(tmp_path, monkeypatch, [_gone(tmp_path)]) == {}
+    assert held == [(False, False)]
+
+
+def test_a_rename_prunes_the_pin_file_under_the_pin_lock(tmp_path: Path,
+                                                         monkeypatch) -> None:
+    """A pin this hub makes or drops between the pruning's read of the file
+    and its write would be lost: from the one to the other the pin lock is
+    held -- not while it looks."""
+    held, real = [], session_mod._read_rename_pins
+
+    def read():
+        held.append(session_mod._rename_pin_lock.locked())
+        return real()
+
+    monkeypatch.setattr(session_mod, "_read_rename_pins", read)
+    assert _renamed_with_pins(tmp_path, monkeypatch, [_gone(tmp_path)]) == {}
+    assert held[-2:] == [False, True]          # the pruning's read to look, its read to write
 
 
 def test_the_manual_append_is_compact_like_the_cli(tmp_path: Path, monkeypatch) -> None:

@@ -1070,8 +1070,8 @@ def test_the_rename_pins_written_on_the_loop_wait_a_refusal_out_off_it(tmp_path,
     (session._apply_rename_pin): tried once there, a refusal would lose the
     drop, and the stale pin come back at the next start.  Through the file's
     lane, which waits the refusal out on its own thread.  (The title and
-    integrity indexes are written off the loop only: each write may look at
-    every entry's transcript, session._gone_transcripts.)"""
+    integrity indexes are written off the loop only: each write is followed
+    by a pruning that may look at every entry's transcript, session._prune.)"""
     save, saved = _rename_pins(tmp_path, monkeypatch)
     refused, _slept = refuse_replace(monkeypatch, 2, lambda: held_open_error(32))
 

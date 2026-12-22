@@ -15066,14 +15066,15 @@ FILE_REPLACE_SESSION_MUTATIONS = [
      "            (lambda p, d: p.write_bytes(d))(path, json.dumps({\"cwd\": cwd, "
      "\"session_id\": session_id,\n"),
     ("the title index is written there and then, its refusal not waited out",
-     "        write_whole(_TITLE_INDEX_PATH, json.dumps(\n",
-     "        (lambda p, d: p.write_bytes(d))(_TITLE_INDEX_PATH, json.dumps(\n"),
+     '        write_whole(_TITLE_INDEX_PATH, json.dumps(table).encode("utf-8"))\n',
+     '        (lambda p, d: p.write_bytes(d))(_TITLE_INDEX_PATH, json.dumps(table).encode("utf-8"))\n'),
     ("the rename pins are written there and then, their refusal not waited out",
      '        write_whole(_RENAME_PIN_PATH, json.dumps(pins, indent=1).encode("utf-8"))\n',
      '        _RENAME_PIN_PATH.write_bytes(json.dumps(pins, indent=1).encode("utf-8"))\n'),
     ("the integrity index is written there and then, its refusal not waited out",
-     "        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(\n",
-     "        (lambda p, d: p.write_bytes(d))(_INTEGRITY_INDEX_PATH, json.dumps(\n"),
+     '        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(index).encode("utf-8"))\n',
+     '        (lambda p, d: p.write_bytes(d))(_INTEGRITY_INDEX_PATH, json.dumps(index)'
+     '.encode("utf-8"))\n'),
     ("the queue's and background tasks' read is not tried again",
      "        data = read_json(path)\n    except OSError:\n        return []\n",
      '        data = json.loads(path.read_text(encoding="utf-8"))\n'
@@ -15223,25 +15224,27 @@ PINS_MUTATIONS = [
      "        kept = _read_rename_pins()\n",
      "        kept = _load_rename_pins()\n"),
     ("a rename keeps the pins of transcripts that are gone: the file only ever grows",
-     "        pins = {k: v for k, v in pins.items() if k not in gone}\n",
+     "    _prune(_RENAME_PIN_PATH, _read_rename_pins, indent=1, lock=_rename_pin_lock)\n",
      ""),
-    ("a rename drops every pin whose transcript is not there that moment: a drive "
-     "not mounted, a rename over it under way",
-     "        pins = {k: v for k, v in pins.items() if k not in gone}\n",
-     "        pins = {k: v for k, v in pins.items() if os.path.exists(k)}\n"),
-    ("a rename looks at the pins' transcripts after reading the file it saves over: "
-     "another hub's pin made meanwhile is lost",
-     "    gone = _to_prune(_RENAME_PIN_PATH, _read_rename_pins)\n"
-     "    with _rename_pin_lock:\n        pins = _read_rename_pins()\n",
-     "    with _rename_pin_lock:\n        pins = _read_rename_pins()\n"
-     "        gone = _to_prune(_RENAME_PIN_PATH, _read_rename_pins)\n"),
+    ("a rename looks at the pins' transcripts holding its locks: a title looked up "
+     "off the event loop waits out every look",
+     "        _append_title(jsonl, session_id, title)\n"
+     "    _prune(_RENAME_PIN_PATH, _read_rename_pins, indent=1, lock=_rename_pin_lock)\n",
+     "        _append_title(jsonl, session_id, title)\n"
+     "        with _rename_pin_lock:\n"
+     "            _prune(_RENAME_PIN_PATH, _read_rename_pins, indent=1)\n"),
+    ("a rename's pruning reads and writes the pin file without the pin lock: a pin "
+     "this hub makes or drops between the two is lost",
+     "    _prune(_RENAME_PIN_PATH, _read_rename_pins, indent=1, lock=_rename_pin_lock)\n",
+     "    _prune(_RENAME_PIN_PATH, _read_rename_pins, indent=1)\n"),
 ]
 
 # The title and integrity indexes are every hub's of the user's: one that
 # cannot be read is not saved over, a write keeps what the file holds, and
 # drops the entries of transcripts that are gone -- not of those missing only
-# for now (session._gone_transcripts), looked at before the file the write
-# merges with is read, and at most every so often (session._to_prune).
+# for now (session._gone_transcripts) -- after its write, outside its locks,
+# looked at before the file written over is read, and at most every so often
+# (session._prune).
 # tests/test_session_titles.py, tests/test_session_integrity.py.
 INDEXES_MUTATIONS = [
     ("a title index flush saves this hub's table over every hub's",
@@ -15249,17 +15252,12 @@ INDEXES_MUTATIONS = [
      "        table = scanned\n"),
     ("a title index flush keeps the entries of transcripts that are gone: the file "
      "only ever grows",
-     "        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)\n",
-     "        gone = set()\n"),
-    ("a title index flush drops only this hub's own scans of transcripts that are gone",
-     "        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)\n",
-     "        gone = _to_prune(_TITLE_INDEX_PATH, lambda: scanned)\n"),
-    ("a title index flush looks at the transcripts after reading the file it writes "
-     "over: another hub's titles flushed meanwhile are lost",
-     "        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)\n"
-     "        table = {**_read_title_index(), **scanned}\n",
-     "        table = {**_read_title_index(), **scanned}\n"
-     "        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)\n"),
+     "    _prune(_TITLE_INDEX_PATH, _read_title_index)\n",
+     ""),
+    ("a title index flush looks only at its own scans: the entries of transcripts "
+     "other hubs scanned, gone since, stay",
+     "    _prune(_TITLE_INDEX_PATH, _read_title_index)\n",
+     "    _prune(_TITLE_INDEX_PATH, lambda: dict(scanned))\n"),
     ("a title index flush drops what this hub has not loaded: another hub's titles "
      "flushed since",
      "        table = {**_read_title_index(), **scanned}\n",
@@ -15290,14 +15288,15 @@ INDEXES_MUTATIONS = [
      "            entry = _read_integrity_index().get(str(path))\n"
      "        except ZeroDivisionError:\n"),
     ("a check keeps the scans of transcripts that are gone: the file only ever grows",
-     "        gone = _to_prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)\n",
-     "        gone = set()\n"),
-    ("a check looks at the transcripts after reading the index it writes over: "
-     "another hub's scans written meanwhile are lost",
-     "        gone = _to_prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)\n"
-     "        index = _read_integrity_index()\n",
-     "        index = _read_integrity_index()\n"
-     "        gone = _to_prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)\n"),
+     "    _prune(_INTEGRITY_INDEX_PATH, _read_integrity_index, done=_older_hubs_done)\n",
+     ""),
+    ("a check keeps an older hub's scans for good: the keys it no longer writes",
+     "    _prune(_INTEGRITY_INDEX_PATH, _read_integrity_index, done=_older_hubs_done)\n",
+     "    _prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)\n"),
+    ("a check looks at the transcripts holding the lock every check takes turns on",
+     "    _prune(_INTEGRITY_INDEX_PATH, _read_integrity_index, done=_older_hubs_done)\n",
+     "    with _integrity_lock:\n"
+     "        _prune(_INTEGRITY_INDEX_PATH, _read_integrity_index, done=_older_hubs_done)\n"),
     ("a session's scan is kept under its session id, a key no check prunes as "
      "a transcript's, nor finds",
      "        index[str(path)] = entry\n",
@@ -15305,7 +15304,7 @@ INDEXES_MUTATIONS = [
     ("a check looks its session's scan up by session id, and walks it again each time",
      "            entry = _read_integrity_index().get(str(path))\n",
      "            entry = _read_integrity_index().get(path.stem)\n"),
-    # How often the transcripts are looked at (_to_prune).
+    # A pruning (_prune): how often, when taken for made, in what order.
     ("the transcripts are looked at at every write: a stat each, every few seconds "
      "while a lobby is open",
      "    if last is not None and time.monotonic() - last < _PRUNE_EVERY_S:\n",
@@ -15313,12 +15312,38 @@ INDEXES_MUTATIONS = [
     ("the transcripts are looked at at a hub's first write only",
      "    if last is not None and time.monotonic() - last < _PRUNE_EVERY_S:\n",
      "    if last is not None:\n"),
-    ("a write that could not read its file is taken for one that looked at its "
-     "transcripts",
-     "    table = read()\n    if table is None:\n        return set()\n"
-     "    gone = _gone_transcripts(table)\n    _pruned_at[index] = time.monotonic()\n",
-     "    _pruned_at[index] = time.monotonic()\n    table = read()\n"
-     "    if table is None:\n        return set()\n    gone = _gone_transcripts(table)\n"),
+    ("a pruning that could not read or write its file is taken for made, the next "
+     "an hour on",
+     "        return\n    try:\n        table = read()\n",
+     "        return\n    _pruned_at[index] = time.monotonic()\n    try:\n        table = read()\n"),
+    ("a pruning writes back the file as it was before its looks: another hub's "
+     "write meanwhile is lost",
+     "        if gone:\n            with lock:\n                table = read()\n"
+     "                if table is None:\n                    return\n",
+     "        if gone:\n            with lock:\n"),
+    ("a pruning keeps nothing missing that moment: a drive not mounted, a rename "
+     "over it under way",
+     "                kept = {k: v for k, v in table.items() if k not in gone}\n",
+     "                kept = {k: v for k, v in table.items() if os.path.exists(k)}\n"),
+    ("a writer on the event loop fails only when a pruning is due, once an hour",
+     "    assert not on_event_loop(), \"an index's transcripts are looked at off the "
+     "event loop\"\n    last = _pruned_at.get(index)\n"
+     "    if last is not None and time.monotonic() - last < _PRUNE_EVERY_S:\n"
+     "        return\n",
+     "    last = _pruned_at.get(index)\n"
+     "    if last is not None and time.monotonic() - last < _PRUNE_EVERY_S:\n"
+     "        return\n"
+     "    assert not on_event_loop(), \"an index's transcripts are looked at off the "
+     "event loop\"\n"),
+    ("a flush on the event loop fails before its write, its scans never flushed",
+     "        _title_index_dirty = set()\n    try:\n"
+     "        table = {**_read_title_index(), **scanned}\n",
+     "        _title_index_dirty = set()\n    _prune(_TITLE_INDEX_PATH, _read_title_index)\n"
+     "    try:\n        table = {**_read_title_index(), **scanned}\n"),
+    ("a title or a pin under a key that is no path is taken for an older hub's "
+     "session id, and dropped",
+     "            if done is not None and done(entry):\n",
+     "            if done is None or done(entry):\n"),
     # Which transcripts are gone (_gone_transcripts), for all three files.
     ("a transcript that cannot be looked at is taken for one not there",
      "        return True\n    except (FileNotFoundError, ValueError):\n        pass\n"

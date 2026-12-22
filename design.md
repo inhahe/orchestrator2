@@ -6629,10 +6629,10 @@ is tried again next time. Until the Opus and Fable reviews of
 `e2e3bbc..5c68577` such a read cached an empty table and the next flush
 saved this hub's few titles over every hub's, a full rescan for each.
 
-**A flush drops the entries of transcripts that are gone** from the table
-it writes, whichever hub's they are (`_to_prune`, `_gone_transcripts`); the
-rename pins and the integrity index drop theirs by the same rule as they are
-written (below, §8b). Transcripts get deleted -- by the user, or by the
+**After a flush, the entries of transcripts that are gone are dropped**
+from the file, whichever hub's they are (`_prune`, `_gone_transcripts`);
+the rename pins and the integrity index drop theirs by the same rule after
+each rename and each check (below, §8b). Transcripts get deleted -- by the user, or by the
 CLI's clean-up of those older than `cleanupPeriodDays` (30 days by default),
 which removes a project folder it empties as well -- and until 2026-12-21
 the file only ever grew. But a transcript may be missing only for now, so
@@ -6676,14 +6676,26 @@ not mounted, whose every look may take seconds on a share offline -- and
 lists a folder transcripts are missing from once
 (`file_replace.temporary_files`), after the first look at each and before
 the second, so that a rename under way at a transcript's first look is seen
-beside it or has ended by its second. Each writer -- a flush, a rename, a
-check -- prunes at its first write of the file and then at most once an
-hour (`_PRUNE_EVERY_S`, per file, `_pruned_at`), and makes the looks before
-it reads the file it merges its own entries into and writes over: made
-between, they widened the window in which another hub's write is lost from
-microseconds to the whole pass. A pass is never made on the event loop (it
-asserts so): the flush is the lobby's scan's, on a worker thread; a rename
-and a check run off the loop too.
+beside it or has ended by its second. A pruning is a write of its own
+(`_prune`), asked by each writer -- a flush, a rename, a check -- after its
+own write, once it has let go of the locks it writes under: a rename's pin
+lock, which a title looked up off the event loop waits for, and its
+transcript's title lock; the lock every session's check takes turns on as
+it connects. (Until the Opus review of `a17e5f7..d76eedf` it was made inside
+them, and a share slow to answer held them for all its looks.) It makes
+its looks, then reads the file and writes it without the entries found
+gone: made between that read and that write, the looks would widen the
+window in which another hub's write is lost from microseconds to the whole
+pass. The pin file's read and write are made under the pin lock, so that a
+pin this hub makes or drops meanwhile is kept. A pruning is made at a
+writer's first ask and then once an hour has passed since the last made
+(`_PRUNE_EVERY_S`, per file, `_pruned_at`); one that could not read or
+write the file is not taken for made, and is made again at the next ask.
+It is never made on the event loop, and asserts so at every ask, made or
+not, so that a writer called there fails every time rather than once an
+hour -- and only once what that writer wrote is on its way, so a flush's
+scans are not lost to the assert. The flush is the lobby's scan's, on a
+worker thread; a rename and a check run off the loop too.
 
 ### Writing: renames are pinned, because we are not the only writer
 
@@ -6719,10 +6731,10 @@ Unlike the title index, the pin file is the **only** record of a user decision,
 so it is written through immediately rather than batched behind a dirty flag
 (through its lane, `file_replace.write_whole`: a refusal waited out off the
 event loop, even for a pin dropped while a title is resolved on it).
-A rename drops the pins of transcripts that are gone from the table it
-saves, by the title index's rule (`_to_prune`, above: looked at before the
-pin file is read, at most once an hour), off the event loop as renames
-are; a pin dropped while a title is resolved --
+After a rename, the pins of transcripts that are gone are dropped from the
+file, by the title index's rule (`_prune`, above: outside the rename's
+locks, at most once an hour), off the event loop as renames are; a pin
+dropped while a title is resolved --
 which may be on the event loop -- drops no other. Until 2026-12-21 a rename dropped every pin
 whose transcript was not there that moment (`os.path.exists`): one made
 while a drive was not mounted, or as a transcript was renamed over, lost
@@ -6920,8 +6932,9 @@ And as it is every hub's, a check sets its session's entry in the index as
 the file has it then (`_keep_integrity_entry`), never over a file it could
 not read; until the Opus review of `e2e3bbc..5c68577` it saved the index it
 had read when it began, over another hub's scans made meanwhile, or over
-every scan when that read had failed. It drops the entries of transcripts
-that are gone as it does (`_to_prune`, §8a). Until 2026-12-21 the index was
+every scan when that read had failed. After each check, the entries of
+transcripts that are gone are dropped from it (`_prune`, §8a), outside the
+lock the checks take turns on. Until 2026-12-21 the index was
 keyed by session id, which cannot say which account's transcript an entry
 was of, so no entry was ever dropped; a hub of older code still keys it so,
 and while it runs writes the entries of the sessions it checks afresh. A
@@ -6930,7 +6943,14 @@ key that is not an absolute path is therefore never looked for as a file
 only once its transcript was last written, as its fingerprint says, over 30
 days ago, or it has no fingerprint (`_older_hubs_done`, `_OLDER_HUBS_S`):
 an older hub keeps its cache while it may use it, and the keys go once none
-is left.
+is left. That rule is the integrity index's alone: in the title index and
+the pins, which hold no session ids, a key that is not an absolute path is
+kept (until the Opus review of `a17e5f7..d76eedf` it was dropped, a pin with
+it). An older hub's entry says nothing of when it was written, only when
+its transcript was, so the entry such a hub has just written for a
+transcript idle over 30 days -- `cleanupPeriodDays` raised -- goes at the
+next pruning, and costs that hub one more scan; this lasts only while hubs
+of older code run beside this one, until their restart.
 
 `analyze_session_chain()` reports `chain` / `stranded` / `rooted`, the
 `truncated_at` timestamp of the branch point, and the branch count. Two parsing
