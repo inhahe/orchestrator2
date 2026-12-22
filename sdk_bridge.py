@@ -8639,6 +8639,14 @@ class SDKBridge:
         # which tasks went with it — the bulk clear below is silent.
         await self._orphan_bg_tasks("/clear")
         await self.disconnect()
+        # A turn the old CLI had started by itself ends with it, as in
+        # reconnect: its result will never come.  One can have begun while
+        # the above awaited -- a task's notification, the init of a command's
+        # answer -- or have been streaming when /clear was asked for.  (Busy
+        # here is only ever such a turn: /clear runs on the worker, between
+        # turns of ours.)
+        if state.busy:
+            self._abandon_ghost_turn("its CLI went with /clear")
         if state.session_id:
             self._report_session_id(state.session_id)
         state.session_id = None

@@ -1668,6 +1668,35 @@ def test_an_answer_in_flight_as_clear_runs_is_not_drawn(monkeypatch):
     assert br._pending_cli_command is None
 
 
+def test_clear_closes_the_turn_an_answers_init_began(monkeypatch):
+    """The old CLI starts answering the command owed while /clear tells the
+    tabs which tasks went with it, and is gone before the answer itself:
+    the turn its init began goes with it, not into the new session."""
+    br, st, cli, _sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    br.request_cli_command("/rename Lane A")
+
+    async def answering_meanwhile(_why):
+        for m in (_result_msg(), _init_msg()):
+            await br._route(m)
+
+    async def nothing(*_a, **_k):
+        pass
+
+    monkeypatch.setattr(br, "_orphan_bg_tasks", answering_meanwhile)
+    monkeypatch.setattr(br, "disconnect", nothing)
+    monkeypatch.setattr(br, "connect", nothing)
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        await br._clear_context()
+
+    asyncio.run(go())
+
+    assert not st.busy
+
+
 def test_a_command_lost_again_is_not_sent_a_third_time():
     """A CLI that loses it every time -- one that hands /rename to the model,
     say, a paid turn each time -- is sent it again once, not on and on."""

@@ -540,6 +540,12 @@ APP_MUTATIONS = [
 ]
 
 RECONNECT_MUTATIONS = [
+    ("/clear leaves a ghost turn of the old CLI's open, and the new session "
+     "reads working with nothing running",
+     "        if state.busy:\n"
+     '            self._abandon_ghost_turn("its CLI went with /clear")\n',
+     ""),
+
     ("the orphaned tasks are dropped in silence again (the original bug)",
      '        await self._orphan_bg_tasks("the reconnect")\n',
      ""),

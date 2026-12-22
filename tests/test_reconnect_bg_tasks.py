@@ -551,6 +551,22 @@ def test_clear_names_what_it_discarded():
     assert state.background_tasks == {}
 
 
+def test_clear_closes_a_ghost_turn_its_cli_had_open():
+    """A turn the old CLI started by itself ends with it, as in a reconnect:
+    its result never comes, and left open the new session read "working"
+    with nothing running."""
+    br, state, sent, connects = _bridge()
+
+    async def go():
+        await br._begin_ghost_turn_if_needed()
+        await br._clear_context()
+
+    asyncio.run(go())
+
+    assert not state.busy
+    assert br._ghost_settled.is_set()
+
+
 def test_a_deferred_switch_does_not_survive_a_clear():
     """The connect at the bottom of _clear_context already applies it; leaving
     the flag set would reconnect a second time on the next wakeup."""

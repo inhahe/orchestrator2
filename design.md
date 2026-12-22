@@ -1309,7 +1309,11 @@ Three things the recovery said or did were wrong, and are fixed with it:
   `reconnect()` now closes a ghost turn whose CLI it is replacing
   (`_abandon_ghost_turn`: `_end_ghost_turn`'s state reset, without booking a
   turn that never finished). A turn of ours is left alone: `run_turn`'s own
-  `finally` unwinds it.
+  `finally` unwinds it. `/clear` (`_clear_context`) does the same once it has
+  disconnected the old CLI: a ghost turn can begin while it awaits -- a
+  task's notification, the `init` of a command's answer -- or be streaming
+  when it is asked for. Until 2026-12-22 one was left open, and the new
+  session read "working" with nothing running.
 - **"Re-send your last prompt to continue" was said after every recovery** —
   including when the CLI was about to finish the turn itself, and when the
   turn had been one it started, with no prompt of the user's behind it. Now,
