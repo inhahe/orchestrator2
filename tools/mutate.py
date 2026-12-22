@@ -4134,6 +4134,14 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "                if ran is None:\n",
      "                if False:\n"),
 
+    ("a resume goes to a CLI that says it is running a turn not yet shown",
+     "            if self._cli_busy() or st.connecting or self.client is None:\n",
+     "            if st.busy or st.connecting or self.client is None:\n"),
+
+    ("nor asked again after the read of the last prompt",
+     "                    or self._cli_busy() or st.connecting:\n",
+     "                    or st.busy or st.connecting:\n"),
+
     ("the model answering never makes a queued resume moot",
      "        if self._limit_resume_queued and not self._limit_resume_running:\n"
      "            self._limit_resume_moot = True",
@@ -9318,6 +9326,15 @@ CLITURN_MUTATIONS = [
      "                if _is_transport_death(exc):\n"
      "                    self._note_transport_death(_exc_reason(exc))\n"
      "                raise\n"),
+
+    ("a loop's wakeup goes to a CLI that says it is running a turn not yet "
+     "shown",
+     "        # the CLI's it has yet to show counts (_cli_busy): run_turn would hold\n"
+     "        # the nudge behind it and send it after, to a loop not stalled.\n"
+     "        if self._cli_busy():\n",
+     "        # the CLI's it has yet to show counts (_cli_busy): run_turn would hold\n"
+     "        # the nudge behind it and send it after, to a loop not stalled.\n"
+     "        if self.state.busy:\n"),
 
     ("a CLI that says nothing of its state is not named",
      "                if self._cli_state is None:\n"

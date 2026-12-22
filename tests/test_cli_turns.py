@@ -206,6 +206,28 @@ def test_a_loop_wakeup_due_then_waits():
     br._cancel_wakeup()
 
 
+def test_a_loop_wakeup_due_while_the_cli_says_running_waits():
+    """With nothing of the turn shown yet -- between one of its results and
+    its next init, say -- the CLI's word alone says the loop is not stalled."""
+    br, state, _sent = _bridge()
+    br._set_cli_state("running")
+
+    async def go():
+        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
+        return [e for e in _drained(br.event_queue) if e[0] == "message"]
+
+    assert asyncio.run(go()) == [], "the wakeup went to a CLI running a turn"
+    assert br._wakeup_defers == 1
+    br._cancel_wakeup()
+
+
+def _drained(queue):
+    out = []
+    while not queue.empty():
+        out.append(queue.get_nowait())
+    return out
+
+
 # --------------------------------------------------------------------------
 # Reconnects
 # --------------------------------------------------------------------------

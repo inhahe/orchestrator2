@@ -4749,8 +4749,10 @@ class SDKBridge:
         # scheduled a wakeup, the CLI compacted, the post-compact continuation
         # restarted the work by itself, and the wakeup then fired into that
         # live turn.  Defer instead of dropping — a turn that ends without the
-        # model re-arming would otherwise strand the loop for good.
-        if self.state.busy:
+        # model re-arming would otherwise strand the loop for good.  A turn of
+        # the CLI's it has yet to show counts (_cli_busy): run_turn would hold
+        # the nudge behind it and send it after, to a loop not stalled.
+        if self._cli_busy():
             # Bounded, not indefinite.  This used to re-arm unconditionally, so
             # a session that stayed busy re-armed itself every 60s forever --
             # a loop nothing could end, since the agent's own stop was being
@@ -5204,8 +5206,9 @@ class SDKBridge:
             st = self.state
             # A turn is running, or there is no CLI to send to.  A turn means
             # the session is working: if it is only a background task's turn
-            # running into the limit again, it ends and this tries again.
-            if st.busy or st.connecting or self.client is None:
+            # running into the limit again, it ends and this tries again.  One
+            # the CLI has yet to show counts (_cli_busy).
+            if self._cli_busy() or st.connecting or self.client is None:
                 self._limit_defers += 1
                 if self._limit_defers > limit_resume.MAX_DEFERS:
                     # Given up on this reset, as for resumes that keep
@@ -5233,7 +5236,7 @@ class SDKBridge:
             # The read took time; whatever happened meanwhile wins.
             stop = self._limit_armed_stop
             if self.stop_event.is_set() or stop is None \
-                    or st.busy or st.connecting:
+                    or self._cli_busy() or st.connecting:
                 continue
             text = limit_resume.build_resume_prompt(
                 kind=stop.get("kind"), hit_at=stop.get("hit_at"),

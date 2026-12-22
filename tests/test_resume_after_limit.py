@@ -769,6 +769,64 @@ def test_a_resume_waits_for_a_running_turn(tmp_path, monkeypatch):
     assert asyncio.run(go())[0] == "message"
 
 
+def test_a_resume_waits_while_the_cli_says_it_is_running(tmp_path, monkeypatch):
+    """A turn of the CLI's not yet shown is a turn too: the session may
+    carry on in it, and only the CLI's word says so."""
+    _due_now(monkeypatch)
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = object()
+    br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": None, "hit_at": None})
+    br._set_cli_state("running")
+
+    async def go():
+        await br._arm_limit_resume(br._stopped_by_limit())
+        timer = br._limit_task
+
+        async def put_off_or_sent():
+            while br._limit_defers < 1 and not timer.done():
+                await asyncio.sleep(0)
+        await asyncio.wait_for(put_off_or_sent(), HANG_S)
+        assert br.event_queue.empty(), "sent to a CLI running a turn"
+        br._set_cli_state("idle")
+        await asyncio.wait_for(timer, HANG_S)
+        return br.event_queue.get_nowait()
+
+    assert asyncio.run(go())[0] == "message"
+
+
+def test_nor_to_one_begun_while_it_read_the_last_prompt(tmp_path, monkeypatch):
+    """The read is a thread hop: the CLI may begin a turn meanwhile, and the
+    resume asks again after it."""
+    _due_now(monkeypatch)
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = object()
+    br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": None, "hit_at": None})
+
+    async def go():
+        loop = asyncio.get_running_loop()
+        reads = []
+
+        def read():
+            if not reads:
+                loop.call_soon_threadsafe(br._set_cli_state, "running")
+            reads.append(1)
+            return None
+        br._read_last_prompt = read
+        await br._arm_limit_resume(br._stopped_by_limit())
+        timer = br._limit_task
+
+        async def put_off_or_sent():
+            while br._limit_defers < 1 and not timer.done():
+                await asyncio.sleep(0)
+        await asyncio.wait_for(put_off_or_sent(), HANG_S)
+        assert br.event_queue.empty(), "sent to a CLI that began a turn"
+        br._set_cli_state("idle")
+        await asyncio.wait_for(timer, HANG_S)
+        return br.event_queue.get_nowait()
+
+    assert asyncio.run(go())[0] == "message"
+
+
 def _resumes_into_the_limit(br, reset, n):
     async def go():
         dues = []

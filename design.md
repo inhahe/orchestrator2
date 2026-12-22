@@ -2595,7 +2595,12 @@ So:
   context trim (skipped until after the next turn). All three ask `_cli_free`,
   which just after a turn of ours waits a moment first, because that turn's
   "idle" may be on its way; the recycle asks again (`_cli_busy`) after
-  announcing itself, before it reconnects.
+  announcing itself, before it reconnects. A loop's wakeup and the resume
+  after a usage limit put themselves off for it too (`_cli_busy`, the resume
+  again after its read of the last prompt): `run_turn` would hold either
+  behind the CLI's turn, but each is for a session that is not working, and
+  the wakeup's nudge would follow a turn that is the loop going on, the
+  resume one the session carried on in.
 - **Nor in the instant after a task ends.** The CLI's "running" comes 20 to
   80 ms after. A turn of ours waits out `_wait_out_cli_turn_start` first, as
   a queued prompt does, so a prompt typed in that instant is not folded into
@@ -4094,7 +4099,8 @@ goes out as an open notice, and is put back among them while the resume waits
 not announced twice), so a tab attaching during the wait is told; the status
 label reads `rate limited · resumes 9:01pm`, then `idle · resumes …` for the
 minute after the reset. When due, `_limit_resume_timer` waits a minute at a
-time (`MAX_DEFERS` 30, then drops it, and says so) while a turn runs, a
+time (`MAX_DEFERS` 30, then drops it, and says so) while a turn runs (one
+the CLI says it runs and has yet to show among them: `_cli_busy`), a
 connect is in flight or there is no CLI; reads the last prompt; checks again,
 since the read took time; and then does what a wakeup does: an
 `injected_prompt` broadcast and `("message", text)` on the event queue.
