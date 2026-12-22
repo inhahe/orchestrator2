@@ -154,6 +154,26 @@ hub's time"), so a window lapses only when the test says so.
 **Blocked on:** nothing; found while stressing the follow-up to the reviews
 of `fe35d28..35ee9f7`, outside what that follow-up was to change.
 
+## Two tests of the stderr drain fail starved of the GIL — OPEN (found 2026-12-22)
+
+In `tests/test_dead_cli_recovery.py`:
+`test_a_crash_report_still_in_the_pipe_is_not_cut_off` and
+`test_lines_arriving_during_the_drain_extend_it` fail in every run under
+`tools/stress.py --mode gil` (3 of 3 at `7f17b81`, and 3 of 3 at
+`16b3562`), and pass unstarved and under `cores`. Reproduce:
+`python tools/stress.py --mode gil --runs 3` with those two node ids. Each
+races `_drain_stderr`'s real quiet window (`STDERR_DRAIN_QUIET`, 0.3 s)
+against a writer task that sleeps before each line (0.05 s, and
+`STDERR_DRAIN_QUIET * 0.4`). Starved, the writer wakes late, the window
+lapses with no line read, and the drain returns, as a real lapse calls for:
+the code is right, the test cannot hold its timing. The fix, as for the
+five tests of the entry above: drive these from a clock the test moves --
+`sdk_bridge`'s `time.monotonic` and sleeps alone -- so the window lapses
+only when the test says so.
+
+**Blocked on:** nothing; found while stressing the follow-up to the Opus
+review of `60e71bf..7f17b81`, outside what that follow-up was to change.
+
 ## A turn of ours asks whether the CLI is free, then awaits before it sends — OPEN (found 2026-12-22)
 
 `run_turn` holds its prompt back while a turn runs in the CLI or may be

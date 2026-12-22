@@ -19,6 +19,83 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## What the Opus review of 60e71bf..7f17b81 changed — FIXED (2026-12-22)
+
+Opus, at `xhigh`, reviewed `60e71bf..7f17b81`, the round the entry below
+made: 9 findings, each checked against the code at `7f17b81`, and the
+answer's wording against 2.1.321's bundle. Fixed in `86747df..bc54564`.
+Design: design.md §6, "CLI-native commands are an exchange, not a turn",
+and "A ghost turn outlived its CLI".
+
+- **The exchange acted on the CLI's "idle" out of order** (two findings:
+  the order, and the copy of the between-turns handling of that idle it
+  took). It broke on the "idle" that follows its "running" and acted on it
+  only after the flush had handled what came after it: a task's end and
+  the `init` of the turn the CLI starts for it, queued behind the idle,
+  were handled first, and the idle then closed that turn and forgot the
+  task, so the turn rang no bg-done. The idle now goes with the stream and
+  the between-turns path acts on it in order; `went_idle` and the copy
+  are gone.
+- **`_withdraw_ghost_turn` did not give back what the answer's `init`
+  took**: a bg-done ring waiting out its grace, and the `turn_end` a
+  compaction left for the turn after it, with its timer. Both were lost.
+  The beginning keeps them now (`GhostStart`), and a turn taken back gives
+  them back, armed again.
+- **It took back whatever ghost turn was open**, so an answer amid a turn
+  that had shown something closed that turn unbooked, its result then read
+  as no turn's. Now only a turn its `init` began that has shown nothing
+  (`_ghost_unshown`) is taken back; any other is left to its result.
+- **Three ways to close a ghost turn, each resetting a hand-picked part of
+  the state**: they share `_close_ghost_turn` now.
+- **`_cli_answer_settles` matched by prefix**, so an answer naming "Lane A
+  (old)" or "Lane A. Beta" settled the command for "Lane A", never then
+  sent again if the CLI had lost it. It matches the name exactly now, or
+  followed by ". " and one of the CLI's warnings (`_CLI_RENAME_WARNINGS`).
+  Not taken up from the same finding: stripping the answer first -- the
+  CLI builds it with no space around it.
+- **`/clear` copied `reconnect()`'s close of the old CLI's ghost turn.** The
+  close is `disconnect()`'s now, which every path that lets go of the CLI
+  goes through: after the dispatcher is joined, as the reviewer had it, but
+  also after the CLI is stopped (`_stop_cli`). Before the kill, it cost the
+  subprocess whenever it failed: `test_bridge_shutdown.py`'s bridge, whose
+  state has no `busy`, left its CLI running.
+- **Four test docstrings told the code's history**: they say what holds.
+
+Dismissed: **words of the CLI's read before the exchange's wait ran out,
+whose result came after it, are judged by their wording** (since
+`a274edc`), so an answer worded otherwise would be drawn as the model's.
+That needs both a build that words its answer otherwise and a wait that
+runs out between the answer and its result, which the CLI sends back to
+back for a command it runs itself (0.1 s for the whole exchange,
+measured). Taking such words for the answer, as before `a274edc`, would
+swallow instead a turn's notice of an API error whose result is the late
+one -- the likelier case, as retrying a failing call is what stretches a
+turn past the wait. Without a result, `a274edc`'s rule -- the words are the
+answer only once an error-free result says so -- leaves only their
+wording, and an answer worded otherwise fails safe: drawn, and the command
+sent again once.
+
+Left as it is, for the user's decision: what a withdrawn turn's beginning
+shows (`known-issues.md`).
+
+Tests: 6 new and 3 new cases -- `tests/test_session_name.py` (the ring and
+the compaction's `turn_end` given back, an answer amid a turn that has
+shown something in two cases, the idle's order, three settle cases),
+`tests/test_dead_cli_recovery.py` (`disconnect()` closes the ghost turn)
+and `tests/test_bridge_shutdown.py` (a failing close still lets the CLI be
+killed). Each fails with its part of the fix reverted. The tests of the
+close through a reconnect and `/clear` run the real `disconnect()`;
+`test_bridge_shutdown.py`'s and `test_session_job.py`'s states say they are
+not busy (`16b3562`, found by the full suite). Mutation targets
+`sessionname` (11 new, 9 re-anchored), `reconnect`, `ghostqueue`,
+`cliqueue-bridge`, `deadcli-recovery`, `cliturn` and `bgagent`
+re-anchored; every target whose suite changed swept whole, 148 of 148
+caught, and `reconnect`, `account-trim` and `deadcli-*` again once the
+close moved after the kill, 38 of 38. The five touched test files passed
+3 of 3 runs under `tools/stress.py` `none`, `cores` and `gil`, but for two
+stderr-drain tests that fail every `gil` run at `7f17b81` too
+(`known-issues.md`). The full suite: 4205 passed, 3 skipped.
+
 ## The no-console test asked its own runner's console — FIXED (2026-12-22)
 
 `tests/test_launch_errors.py::test_no_console_is_not_the_tray_case` is to
