@@ -324,7 +324,7 @@ def test_a_cli_that_cannot_be_adopted_is_left_as_it_was():
 def make_bridge() -> SDKBridge:
     cfg = SimpleNamespace(cwd=".", permission_mode="default", config_dir=None)
     state = SimpleNamespace(auth_error=False, background_tasks={},
-                            completed_panel_bg={}, session_id=None)
+                            completed_panel_bg={}, session_id=None, busy=False)
 
     async def broadcaster(_msg):
         pass
