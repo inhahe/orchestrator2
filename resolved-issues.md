@@ -19,6 +19,78 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## A /rename that meets a turn of the model's can have its hand-off overtaken — FIXED (2026-12-22)
+
+`_run_pending_cli_command` (sdk_bridge.py), on meeting a non-synthetic
+message, clears `turn_active`, collects what is in the turn's queue
+(`handoff`) and only then hands it to `_handle_async_message` one by one.
+Messages the dispatcher routes during those awaits go straight to the
+between-turns path and can be handled before the rest of `handoff`, out of
+the order the CLI sent them. Rare (a `/rename` sent in the instant a turn of
+the model's starts). The proper fix is the one `_after_result` uses for a
+turn's result (design.md, "What comes after a turn's result"): put the
+handed-off messages in that list and flush it, so later messages queue
+behind them. Left open only because this batch's review budget ran out
+(the account was at 94% of its week).
+
+Reproduced (`test_the_rest_of_the_turn_waits_behind_what_was_handed_over`):
+with the drawing of the first message handed over held, the dispatcher read
+the turn's result, which ended the ghost turn at once. The second message
+handed over then opened a ghost turn of its own that nothing ended, and the
+session read "working" until the CLI's "idle" abandoned it. Fix (design.md
+§6, "CLI-native commands are an exchange, not a turn"): the entry's.
+`_hand_over_the_stream` leaves what the exchange had read of the turn, what
+is queued behind it and what came after a result among them in
+`_after_result`, in the CLI's order, in the same step as it lets go of the
+stream. The exchange's flush hands them on, and whatever the dispatcher
+routes meanwhile waits for it.
+
+Its first starved run (`tools/stress.py`, GIL) found the exchange's other
+endings stranded what was queued the same way. Starved, a wait could run
+out while the exchange handled an `init`, and Python's `wait_for` cancels a
+get that has no time left before it runs, so the turn's output already
+queued behind stayed there for the next claim to drop, never drawn. A dying
+dispatcher's `DISPATCHER_DEAD` queued just after the result stayed there too,
+and nothing reconnected: with the stream claimed, the death handler leaves
+recovery to the exchange. Now the exchange hands over what is still queued
+however it ends (`test_what_is_queued_as_the_wait_runs_out_is_handed_over_too`,
+`test_a_dead_cli_just_after_the_answer_is_recovered`).
+
+Reading the CLI's source for how it treats a command sent into a turn found
+two more ways the rename's outcome hung on the timing:
+
+- **Its answer was drawn as a reply, and booked as a turn.** The CLI drains
+  no slash command into a turn (`query.ts`) and runs what it holds straight
+  after it, before it says "idle" (`print.ts`, `drainCommandQueue`). So
+  "Session renamed to: X" came between turns, after the model's turn; its
+  `init` opened a ghost turn, it was drawn as the model's words, and the
+  turn was booked. Now the exchange counts the answer owed
+  (`_cli_answers_owed`): an `init` then opens no ghost turn, the CLI's own
+  answer to `/rename` is taken and not drawn (`_take_late_cli_answer`), and
+  a CLI that says "idle" still owing it -- a build that dropped it -- is sent
+  the command again (`_cli_idle_with_answers_owed`), unless a newer one is
+  pending or was sent since. An exchange whose wait ran out is owed its
+  answer too, and not sent again. A new CLI owes nothing.
+- **A turn's read of the title could undo the rename.** Each `init` reads
+  the title from the transcript, off the event loop; a read begun before a
+  `/rename` and ended after it put the old title back until the next turn's
+  read. `_reread_title` leaves a title that was set while it read (design.md
+  §8a, "A title is not the name other sessions address it by").
+
+Other paths that hand the CLI something between turns: a turn of ours
+(`run_turn`'s prompt) asks whether the CLI is free and then awaits before it
+sends, which is a turn's mechanism rather than the exchange's, so it is
+logged in known-issues.md ("A turn of ours asks whether the CLI is free,
+then awaits before it sends"). An interrupt is a control request, which the
+CLI's queue never holds; `/btw` runs a CLI of its own; and the reconnects
+between turns (`/model`, the recycle, the trim) ask `_cli_free` with no
+await before they reconnect, or ask again (`_cli_busy`) after one.
+
+Tests: `tests/test_session_name.py`, 17 new, 10 of them failing on the code
+before (the other 7 guard parts of the fix, which their mutants show);
+mutation target `sessionname` (20 new mutants, 3 re-anchored), and `cliturn`
+and `bgagent` re-anchored (2 each).
+
 ## The title and integrity indexes only ever grew, and a rename dropped the pins of every transcript not there that moment — FIXED (2026-12-21)
 
 The title index (`~/.orchestrator2_title_index.json`) kept an entry for

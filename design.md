@@ -3175,6 +3175,9 @@ exchange's), and by `_route` itself for a message that finds it waiting. One
 flush at a time (`_after_result_lock`): what arrives during one waits for it,
 so nothing overtakes what came before it. A message after the result is
 between turns already, and judged as one as it arrives (`_after_cli_idle`).
+A `/rename` exchange that meets a turn of the model's leaves what it had read
+of that turn there too, ahead of the rest (*CLI-native commands are an
+exchange, not a turn*).
 Tests: `tests/test_background_agent_stream.py` ("What comes after a turn of
 ours' result"); mutation target `bgagent`.
 
@@ -3265,14 +3268,61 @@ that does arrive through the async path (after a ghost turn) pokes the worker
 when a command is waiting, as `_end_ghost_turn` does. A connect in between is
 harmless: the new CLI already starts with the name.
 
-**A turn that got there first is handed over, not swallowed.** Anything that
-is not a SystemMessage, the `<synthetic>` reply or the result is the model: the
-exchange releases the stream and passes that message — and whatever is already
-queued behind it, collected synchronously before the dispatcher starts routing
-the rest to the ghost path itself — to `_handle_async_message`. A dead
-dispatcher during the exchange queues the transport-death reconnect itself,
-because with `turn_active` set the dispatcher left recovery to "the turn in
-progress". `/clear` drops a waiting command: it named the session being wiped.
+**A turn that got there first is handed over, not swallowed.** A turn can
+reach the CLI in the instant after the exchange found it idle: a background
+task's notification, a peer's message. Anything that is not a SystemMessage,
+the `<synthetic>` reply or the result is that turn, the model's. The exchange
+lets go of the stream (`_hand_over_the_stream`), and that message, what is
+queued behind it and what came after a result among them wait, in the order
+the CLI sent them, where what comes after a turn of ours' result waits
+(`_after_result`, *What comes after a turn's result*), set in the same step as
+the stream is let go. Whatever the dispatcher routes from then on is handled
+after them. Until 2026-12-22 they were handed to `_handle_async_message` one
+by one, and what the dispatcher routed during each await went straight to the
+ghost path: the turn's result could end its ghost turn before the rest of
+what had been handed over was drawn, and that rest opened a ghost turn
+nothing ended. However else the exchange ends -- its result, its wait run
+out, a failure -- what is still queued is handed over the same way. Until
+then it was left for the next claim to drop: a turn's output queued as the
+wait ran out (Python's `wait_for` cancels a get that has no time left before
+it runs, item or no item), or a dying dispatcher's `DISPATCHER_DEAD` queued
+just after the result, which then reconnected nothing.
+
+**The command is still answered, after that turn.** The CLI drains no slash
+command into a turn (its source's `query.ts` keeps them out of what a turn
+takes from its queue on the way), and runs what it holds straight after the
+turn, before it says "idle" (`print.ts`, `drainCommandQueue`; a prompt from
+the SDK is queued `next`, ahead of a task's notification, `later`). So its
+answer -- an `init`, "Session renamed to: X", a result -- comes between turns,
+where it used to be drawn as the model's reply, in a ghost turn of its own.
+Now the exchange counts the answer owed (`_cli_answers_owed`), and while one
+is:
+
+* an `init` between turns opens no ghost turn: what it opens may be the
+  answer, and a turn of the model's shows from its first output instead;
+* the CLI's own output answering `/rename` (`<synthetic>`, beginning with
+  `_CLI_RENAMED`) is the answer (`_take_late_cli_answer`): logged, not drawn.
+  The CLI's other words of its own, an API error's, and the model's are drawn
+  as ever;
+* should the CLI say "idle" still owing one, it lost it, and the command is
+  pending again (`_cli_idle_with_answers_owed`), unless a newer one is: only
+  the last one sent, and only if a turn was seen to get there first
+  (`_cli_command_resend`). Its own "idle" only: an inferred one may be a turn
+  slow to show, which it still holds the command behind.
+
+An exchange whose `CLI_COMMAND_TIMEOUT_S` runs out is owed its answer too (a
+turn that got there first may show nothing for that long: a long first
+thought), but it is not sent again, since a CLI that does not answer would be
+asked forever. A new CLI owes nothing (`connect`): the old one's queue went
+with it, and the new one starts with the name. A dead dispatcher during the
+exchange, or met while it hands the stream over, queues the transport-death
+reconnect itself, because with `turn_active` set the dispatcher left recovery
+to "the turn in progress". `/clear` drops a waiting command: it named the
+session being wiped.
+
+The exchange does not wait out the settle after a turn's or a task's end
+(`_wait_out_cli_turn_start`), as a prompt does: a turn that gets there first
+costs it nothing now.
 
 Tests: `tests/test_session_name.py`; mutation targets `sessionname`,
 `sessionname-cmd`, `sessionname-server`, `sessionname-disk`.

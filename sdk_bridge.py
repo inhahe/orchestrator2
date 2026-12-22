@@ -1232,6 +1232,14 @@ class SDKBridge:
         # waiting for the CLI to be idle.  Not a prompt and not a turn; see
         # _run_pending_cli_command.  One slot: the newest request wins.
         self._pending_cli_command: str | None = None
+        # How many answers the CLI owes to commands the exchange let go of
+        # the stream before: it holds a slash command behind the turn it is
+        # in, and answers it between turns (_take_late_cli_answer).  And,
+        # read only while it owes one, the command to send again should it go
+        # idle without answering: the last sent, if a turn was seen to get
+        # there first (each exchange sets it afresh as it sends).
+        self._cli_answers_owed = 0
+        self._cli_command_resend: str | None = None
         # The session id whose remembered name connect() last looked up, and
         # the (session id, name) last written -- so neither costs a database
         # round trip per reconnect or per tick.  See _remember_agent_name.
@@ -2123,8 +2131,10 @@ class SDKBridge:
         # still recognised as a death rather than a first one.
         self._transport_dead = False
         # A new process has said nothing about its state yet, and has no
-        # turn open.
+        # turn open.  Nor does it hold a command of ours: the one the last
+        # held went with it, and this one starts with the name.
         self._forget_cli_state()
+        self._cli_answers_owed = 0
 
         # Join the cross-account agent registry now that the session id is
         # known: a resumed session inherits its prior identity by that id,
@@ -4006,6 +4016,8 @@ class SDKBridge:
             # full block set (text + tool uses + thinking), otherwise
             # the UI shows narration referring to tool calls that were
             # silently dropped.
+            if self._take_late_cli_answer(msg):
+                return
 
             # Diagnostic: any AssistantMessage outside a turn is suspicious
             # (this is the "idle while streaming" symptom).  Log block
@@ -6107,9 +6119,13 @@ class SDKBridge:
             # says it is running, or has been taken for idle without saying so
             # (still in its run loop, waiting for its background tasks), this is
             # a turn of its own starting: working from now, not from its first
-            # output, seconds away.
+            # output, seconds away.  Not while it owes us the answer to a
+            # command it held behind a turn: what this opens may be that
+            # answer, which is no turn (a turn of the model's then shows from
+            # its first output).
             if (not during_turn and not self.turn_active.is_set()
-                    and (self._cli_state == "running" or self._cli_idle_inferred)):
+                    and (self._cli_state == "running" or self._cli_idle_inferred)
+                    and not self._cli_answers_owed):
                 await self._begin_ghost_turn_if_needed(
                     cause="the CLI started a turn of its own")
             first_init = not state.init_seen
@@ -6310,6 +6326,9 @@ class SDKBridge:
             # comes with it (and see init, above).
             if (not during_turn and not self.turn_active.is_set()
                     and session_state == "idle"):
+                # Its own word only: an idle inferred may be a turn that is
+                # slow to show, which the CLI still holds the command behind.
+                self._cli_idle_with_answers_owed()
                 await self._on_cli_idle()
             if session_state == "requires_action":
                 ring_bell(state, "requires-action")
@@ -7503,6 +7522,11 @@ class SDKBridge:
     #: renamed to: X")``).
     _CLI_SYNTHETIC_MODEL = "<synthetic>"
 
+    #: How the CLI's answer to ``/rename`` begins (measured, as above; its
+    #: source's ``commands/rename``).  The one thing that tells it from the
+    #: CLI's other output of its own, an API error's text among them.
+    _CLI_RENAMED = "Session renamed to:"
+
     def request_cli_command(self, text: str) -> None:
         """Have the CLI run one of its own slash commands once it is idle.
 
@@ -7538,6 +7562,12 @@ class SDKBridge:
         point -- the end of the turn, the end of the ghost turn -- and a
         reconnect in between is harmless: the new CLI already starts with the
         name (``CLAUDE_CODE_SESSION_NAME``), so running it then is a no-op.
+
+        A turn can still reach the CLI in the instant after it looked idle.
+        The CLI then holds the command behind that turn -- it drains no
+        slash command into one -- and answers it after.  So the exchange
+        lets go of the stream, and the command is owed an answer
+        (``_cli_answers_owed``), taken when it comes between turns.
         """
         text = self._pending_cli_command
         if not text:
@@ -7551,6 +7581,9 @@ class SDKBridge:
                 or self._cli_working()):
             return
         self._pending_cli_command = None
+        # Newer than any the CLI still owes an answer to: that one is not
+        # sent again.
+        self._cli_command_resend = None
         while not self.turn_msg_queue.empty():
             try:
                 self.turn_msg_queue.get_nowait()
@@ -7559,7 +7592,8 @@ class SDKBridge:
         self.turn_active.set()
         reply = ""
         dispatcher_died = False
-        handoff: list[Any] = []
+        # What the exchange read that is not its own: a turn's.
+        handed: list[Any] = []
         try:
             try:
                 await self.client.query(text)
@@ -7581,6 +7615,7 @@ class SDKBridge:
                 if msg is INTERRUPT_SENTINEL:
                     continue
                 if isinstance(msg, ResultMessage):
+                    log.info("CLI command %r -> %r", text, reply[:200])
                     break
                 if isinstance(msg, SystemMessage):
                     # init (which carries the session id of a session this
@@ -7596,44 +7631,94 @@ class SDKBridge:
                 # Anything else is the model, not the CLI: a turn that reached
                 # the CLI first -- a background task's notification waking it
                 # in the instant we looked idle.  It goes to the ghost-turn
-                # path, which renders it, rather than being swallowed here --
-                # along with whatever of it is already queued behind it.
-                # Collected synchronously, straight after releasing the
-                # stream: from that moment the dispatcher routes the rest of
-                # the turn to the ghost path itself.
+                # path, which renders it, rather than being swallowed here.
                 log.warning(
                     "CLI command %r met a model turn (%s); handing the stream "
                     "to the ghost-turn path", text, type(msg).__name__)
-                self.turn_active.clear()
-                handoff.append(msg)
-                while not self.turn_msg_queue.empty():
-                    try:
-                        handoff.append(self.turn_msg_queue.get_nowait())
-                    except asyncio.QueueEmpty:
-                        break
+                handed.append(msg)
+                # The CLI holds the command behind that turn, and answers it
+                # after.  Should it go idle without answering, it lost it.
+                self._cli_answers_owed += 1
+                self._cli_command_resend = text
                 break
         except asyncio.TimeoutError:
             log.warning("CLI command %r: no result within %.0fs",
                         text, self.CLI_COMMAND_TIMEOUT_S)
+            # A turn that got there first and shows nothing for that long (a
+            # long first thought) is followed by the answer.  Not asked again
+            # if none comes: a CLI that does not answer would be asked forever.
+            self._cli_answers_owed += 1
         except Exception:
             log.warning("CLI command %r failed", text, exc_info=True)
         finally:
-            self.turn_active.clear()
-        for m in handoff:
-            if m is DISPATCHER_DEAD:
+            # However it ended, what is still queued -- the rest of a turn
+            # that got there first, what came as a wait ran out -- goes with
+            # the stream, never left for the next claim to drop.
+            if self._hand_over_the_stream(handed):
                 dispatcher_died = True
-                break
-            if m is not INTERRUPT_SENTINEL:
-                await self._handle_async_message(m)
-        # What came after the command's result, while it held the stream.
+        # That, then what came after the command's result, while it held
+        # the stream.
         await self._flush_after_result()
         if dispatcher_died:
             # The dispatcher saw ``turn_active`` set and left recovery to the
             # turn in progress -- which was us.
             self.event_queue.put_nowait(("connect", _CONNECT_TRANSPORT_DEAD))
+
+    def _hand_over_the_stream(self, handed: list[Any]) -> bool:
+        """Let go of the stream a CLI command claimed, to the between-turns
+        path.  *handed*: what the exchange read that was not its own, a
+        turn's that reached the CLI before the command, if any.  It, what is
+        still queued behind it and what came after a result among them wait,
+        in that order, where what comes after a turn of ours' result waits
+        (``_after_result``), and the stream is let go with no await between:
+        whatever the dispatcher routes from then on is handled after them
+        (``_flush_after_result``).  Handed on one by one instead, they could
+        be overtaken by what it routed during each.  Returns whether the
+        dispatcher had died (its ``DISPATCHER_DEAD`` was queued), which ends
+        what is handed over."""
+        died = False
+        while not self.turn_msg_queue.empty():
+            msg = self.turn_msg_queue.get_nowait()
+            if msg is DISPATCHER_DEAD:
+                died = True
+                break
+            if msg is not INTERRUPT_SENTINEL:
+                handed.append(msg)
+        self._after_result = handed + (self._after_result or [])
+        self.turn_active.clear()
+        return died
+
+    def _take_late_cli_answer(self, msg: Any) -> bool:
+        """Whether *msg*, an assistant message between turns, is an answer
+        the CLI owes (``_cli_answers_owed``) to a command the exchange let go
+        of the stream before: its own output answering ``/rename``.  Taken
+        as the exchange would have -- logged, not drawn."""
+        if (not self._cli_answers_owed
+                or getattr(msg, "model", None) != self._CLI_SYNTHETIC_MODEL):
+            return False
+        said = "".join(getattr(b, "text", "") or "" for b in msg.content)
+        if not said.startswith(self._CLI_RENAMED):
+            return False
+        self._cli_answers_owed -= 1
+        log.info("a CLI command's answer, after a turn that got there first: %r",
+                 said[:200])
+        return True
+
+    def _cli_idle_with_answers_owed(self) -> None:
+        """The CLI says it is idle: it has run all it held, so an answer it
+        still owes will not come.  The command to send again then is pending
+        once more -- unless a newer one is."""
+        owed = self._cli_answers_owed
+        if not owed:
             return
-        if not handoff:
-            log.info("CLI command %r -> %r", text, reply[:200])
+        self._cli_answers_owed = 0
+        text = self._cli_command_resend
+        if text and self._pending_cli_command is None:
+            log.warning("the CLI went idle owing %d command answer(s): "
+                        "sending %r again", owed, text)
+            self._pending_cli_command = text
+        else:
+            log.warning("the CLI went idle owing %d command answer(s)", owed)
 
     # ------------------------------------------------------------------
     # worker_loop() — main turn driver

@@ -106,21 +106,29 @@ says ..."). It is open only because that date has not come.
 **Blocked on:** a date: 2026-12-25, after which no such record can be
 left.
 
-## A /rename that meets a turn of the model's can have its hand-off overtaken — OPEN (found 2026-12-15)
+## A turn of ours asks whether the CLI is free, then awaits before it sends — OPEN (found 2026-12-22)
 
-`_run_pending_cli_command` (sdk_bridge.py), on meeting a non-synthetic
-message, clears `turn_active`, collects what is in the turn's queue
-(`handoff`) and only then hands it to `_handle_async_message` one by one.
-Messages the dispatcher routes during those awaits go straight to the
-between-turns path and can be handled before the rest of `handoff`, out of
-the order the CLI sent them. Rare (a `/rename` sent in the instant a turn of
-the model's starts). The proper fix is the one `_after_result` uses for a
-turn's result (design.md, "What comes after a turn's result"): put the
-handed-off messages in that list and flush it, so later messages queue
-behind them. Left open only because this batch's review budget ran out
-(the account was at 94% of its week).
+`run_turn` holds its prompt back while a turn runs in the CLI or may be
+starting (`_wait_out_cli_turn_start`, then `_await_ghost_settled`, which
+waits for `_cli_quiet`). Then it awaits more before `client.query` sends the
+prompt, and asks nothing again: `_note_worked_in` (a thread hop, at a
+session's first turn), `_apply_compaction_before_turn` (a reconnect, when the
+compaction changed), `_flush_pending_compact_turn_end`, `_flush_after_result`
+(which hands messages to the between-turns path), and, once `turn_active` is
+set, the `turn_start` and status broadcasts. A background task that ends in
+those milliseconds starts a turn of the CLI's, and the prompt goes into it:
+folded into that turn, or run after it, with `run_turn` ending on that turn's
+result (design.md, "The CLI says when it is working"). Found looking for
+other paths with the exposure of the `/rename` exchange's (resolved-issues.md,
+"A /rename that meets a turn of the model's ..."). The exchange now gets
+through such a turn, but a turn of ours cannot hand it over that way: it
+reads the CLI's turn and its own from one queue. The fix: ask again, the
+settle and then `_cli_working()`, after the last of those awaits, with none
+between the asking and the send (the broadcasts after `client.query`, or
+before the asking), and go back to the waits if the CLI started working
+meanwhile.
 
-**Blocked on:** nothing; the review budget it waited for was that week's.
+**Blocked on:** nothing.
 
 ## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 

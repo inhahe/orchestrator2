@@ -3402,9 +3402,10 @@ SESSIONNAME_MUTATIONS = [
 
     ("the stream is never released, so the next ghost turn's output goes to a "
      "queue nobody reads",
-     "        finally:\n            self.turn_active.clear()\n"
-     "        for m in handoff:\n",
-     "        finally:\n            pass\n        for m in handoff:\n"),
+     "        self._after_result = handed + (self._after_result or [])\n"
+     "        self.turn_active.clear()\n        return died\n",
+     "        self._after_result = handed + (self._after_result or [])\n"
+     "        return died\n"),
 
     ("the CLI's own reply is taken for the model and rendered as a turn",
      '                        and getattr(msg, "model", None) == self._CLI_SYNTHETIC_MODEL):',
@@ -3416,16 +3417,120 @@ SESSIONNAME_MUTATIONS = [
      "                if isinstance(msg, AssistantMessage):"),
 
     ("only the first message of a colliding turn is rendered; what was queued "
-     "behind it is lost",
-     "                handoff.append(msg)\n"
-     "                while not self.turn_msg_queue.empty():\n",
-     "                handoff.append(msg)\n"
-     "                while False:\n"),
+     "behind it, or as the exchange's wait ran out, is left for the next "
+     "claim to drop",
+     "        died = False\n"
+     "        while not self.turn_msg_queue.empty():\n",
+     "        died = False\n"
+     "        while False:\n"),
 
     ("a CLI that dies during the exchange is never reconnected",
      '            self.event_queue.put_nowait(("connect", _CONNECT_TRANSPORT_DEAD))\n'
-     "            return\n        if not handoff:\n",
-     "            return\n        if not handoff:\n"),
+     "\n    def _hand_over_the_stream(",
+     "            pass\n"
+     "\n    def _hand_over_the_stream("),
+
+    ("a CLI that dies while the exchange hands over the stream is never "
+     "reconnected",
+     "            if msg is DISPATCHER_DEAD:\n                died = True\n"
+     "                break\n",
+     "            if msg is DISPATCHER_DEAD:\n                break\n"),
+
+    ("a CLI whose death the exchange finds queued as it lets go of the "
+     "stream is never reconnected",
+     "            if self._hand_over_the_stream(handed):\n"
+     "                dispatcher_died = True\n",
+     "            self._hand_over_the_stream(handed)\n"),
+
+    ("what came after a result among what is handed over goes before it",
+     "        self._after_result = handed + (self._after_result or [])\n",
+     "        self._after_result = (self._after_result or []) + handed\n"),
+
+    ("what came after a result among what is handed over is lost",
+     "        self._after_result = handed + (self._after_result or [])\n",
+     "        self._after_result = handed\n"),
+
+    ("what a turn that got there first sent is handed on one by one, beside "
+     "the dispatcher: the rest of the turn overtakes it -- the known issue of "
+     "2026-12-15",
+     "        self._after_result = handed + (self._after_result or [])\n"
+     "        self.turn_active.clear()\n        return died\n",
+     "        self.turn_active.clear()\n\n"
+     "        async def _one_by_one():\n"
+     "            for m in handed:\n"
+     "                await self._handle_async_message(m)\n"
+     "        self._side_tasks.add(asyncio.ensure_future(_one_by_one()))\n"
+     "        return died\n"),
+
+    ("the CLI's answer after a turn that got there first is drawn as the "
+     "model's, in a turn of its own",
+     "            if self._take_late_cli_answer(msg):\n                return\n",
+     ""),
+
+    ("an init while the CLI owes an answer opens a turn, which the answer "
+     "then is",
+     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)\n"
+     "                    and not self._cli_answers_owed):\n",
+     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n"),
+
+    ("a second answer owed is not counted, and is drawn",
+     "                self._cli_answers_owed += 1\n"
+     "                self._cli_command_resend = text\n",
+     "                self._cli_answers_owed = 1\n"
+     "                self._cli_command_resend = text\n"),
+
+    ("a command that met a turn is never sent again when the CLI drops it",
+     "                self._cli_answers_owed += 1\n"
+     "                self._cli_command_resend = text\n",
+     "                self._cli_answers_owed += 1\n"),
+
+    ("an answer later than the exchange's wait is drawn as a turn",
+     "            # if none comes: a CLI that does not answer would be asked forever.\n"
+     "            self._cli_answers_owed += 1\n",
+     "            # if none comes: a CLI that does not answer would be asked forever.\n"),
+
+    ("an answer later than the exchange's wait is asked for again and again",
+     "            # if none comes: a CLI that does not answer would be asked forever.\n"
+     "            self._cli_answers_owed += 1\n",
+     "            # if none comes: a CLI that does not answer would be asked forever.\n"
+     "            self._cli_answers_owed += 1\n"
+     "            self._cli_command_resend = text\n"),
+
+    ("a command older than one sent since is sent again after it",
+     "        # Newer than any the CLI still owes an answer to: that one is not\n"
+     "        # sent again.\n        self._cli_command_resend = None\n",
+     ""),
+
+    ("the CLI's other words of its own are taken for the answer",
+     "        if not said.startswith(self._CLI_RENAMED):\n            return False\n",
+     ""),
+
+    ("the model's words are taken for the answer",
+     "        if (not self._cli_answers_owed\n"
+     "                or getattr(msg, \"model\", None) != self._CLI_SYNTHETIC_MODEL):\n",
+     "        if not self._cli_answers_owed:\n"),
+
+    ("an answer taken is still owed, and the command is sent again",
+     "        self._cli_answers_owed -= 1\n"
+     "        log.info(\"a CLI command's answer",
+     "        log.info(\"a CLI command's answer"),
+
+    ("the CLI's going idle owing an answer is not acted on: the command is "
+     "never sent again",
+     "                self._cli_idle_with_answers_owed()\n",
+     ""),
+
+    ("a command the CLI dropped is sent again over a newer one",
+     "        if text and self._pending_cli_command is None:\n",
+     "        if text:\n"),
+
+    ("once the CLI is idle, its turns still show only from their first output",
+     "        self._cli_answers_owed = 0\n        text = self._cli_command_resend\n",
+     "        text = self._cli_command_resend\n"),
+
+    ("a new CLI is taken to owe the old one's answers",
+     "        self._forget_cli_state()\n        self._cli_answers_owed = 0\n",
+     "        self._forget_cli_state()\n"),
 
     ("a turn's read of the title undoes a /rename made while it read",
      "        if state.session_title == shown:\n            state.session_title = title\n",
@@ -8825,16 +8930,15 @@ CLITURN_MUTATIONS = [
      "                pass\n"),
 
     ("any init between turns begins a turn, the CLI idle or not",
-     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n"
-     "                await self._begin_ghost_turn_if_needed(\n",
-     "                    ):\n"
-     "                await self._begin_ghost_turn_if_needed(\n"),
+     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)\n"
+     "                    and not self._cli_answers_owed):\n",
+     "                    and not self._cli_answers_owed):\n"),
 
     ("the CLI going idle is not acted on: nothing waiting is woken",
      "                    and session_state == \"idle\"):\n"
-     "                await self._on_cli_idle()\n",
+     "                # Its own word only:",
      "                    and False):\n"
-     "                await self._on_cli_idle()\n"),
+     "                # Its own word only:"),
 
     ("a turn the CLI went idle on without a result stays open",
      "        if state.busy and not self.turn_active.is_set():\n"
@@ -10304,8 +10408,10 @@ BGAGENT_MUTATIONS = [
 
     ("an init after an inferred idle begins nothing: a prompt goes into the "
      "turn the CLI starts for the agent's end",
-     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)):\n",
-     "                    and self._cli_state == \"running\"):\n"),
+     "                    and (self._cli_state == \"running\" or self._cli_idle_inferred)\n"
+     "                    and not self._cli_answers_owed):\n",
+     "                    and self._cli_state == \"running\"\n"
+     "                    and not self._cli_answers_owed):\n"),
 
     ("the CLI's own word does not end the inference",
      "        if value != \"requires_action\":\n            self._cli_idle_inferred = inferred\n",
@@ -10533,9 +10639,8 @@ BGAGENT_MUTATIONS = [
      "            # It has: what waits goes first (or has, if a flush is under way).\n"),
 
     ("a CLI command leaves what came after its result waiting",
-     "        # What came after the command's result, while it held the stream.\n"
-     "        await self._flush_after_result()\n",
-     "        # What came after the command's result, while it held the stream.\n"),
+     "        await self._flush_after_result()\n        if dispatcher_died:\n",
+     "        if dispatcher_died:\n"),
 ]
 
 BGAGENT_STATE_MUTATIONS = [
