@@ -542,9 +542,9 @@ APP_MUTATIONS = [
 RECONNECT_MUTATIONS = [
     ("/clear leaves a ghost turn of the old CLI's open, and the new session "
      "reads working with nothing running",
-     "        if state.busy:\n"
-     '            self._abandon_ghost_turn("its CLI went with /clear")\n',
-     ""),
+     "            if self.state.busy and not self.turn_active.is_set():\n"
+     '                self._abandon_ghost_turn("its CLI was stopped")\n',
+     "            pass\n"),
 
     ("the orphaned tasks are dropped in silence again (the original bug)",
      '        await self._orphan_bg_tasks("the reconnect")\n',
@@ -7872,15 +7872,15 @@ DEADCLI_RECOVERY_MUTATIONS = [
      "    if False:"),
 
     ("a ghost turn outlives its CLI, reading working for good -- the report",
-     "        if self.state.busy and not self.turn_active.is_set():\n"
-     "            self._abandon_ghost_turn(\"its CLI is being replaced\")",
-     "        pass"),
+     "            if self.state.busy and not self.turn_active.is_set():\n"
+     "                self._abandon_ghost_turn(\"its CLI was stopped\")",
+     "            pass"),
 
     ("a turn of ours is closed under it",
-     "        if self.state.busy and not self.turn_active.is_set():\n"
-     "            self._abandon_ghost_turn(\"its CLI is being replaced\")",
-     "        if self.state.busy:\n"
-     "            self._abandon_ghost_turn(\"its CLI is being replaced\")"),
+     "            if self.state.busy and not self.turn_active.is_set():\n"
+     "                self._abandon_ghost_turn(\"its CLI was stopped\")",
+     "            if self.state.busy:\n"
+     "                self._abandon_ghost_turn(\"its CLI was stopped\")"),
 
     ("closing a ghost turn leaves it busy",
      "        state.busy = False\n"

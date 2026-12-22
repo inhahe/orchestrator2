@@ -2599,6 +2599,23 @@ class SDKBridge:
         self._warn_if_foreign_task("disconnect")
         if self._dispatcher_task and not self._dispatcher_task.done():
             await cancel_and_join(self._dispatcher_task, "dispatcher")
+        try:
+            await self._stop_cli()
+        finally:
+            # A turn the CLI started by itself ends with it: its result will
+            # never come, and nothing else closes one.  Here, with nothing
+            # more of the CLI's to route, so that one begun until the
+            # dispatcher was joined -- a task's notification, the init of a
+            # command's answer -- goes too; and once the CLI is stopped, which
+            # nothing may stand in the way of.  A turn of ours is left to
+            # run_turn's own finally.  If a new CLI picks the turn up again,
+            # that is a new ghost turn, and says so.
+            if self.state.busy and not self.turn_active.is_set():
+                self._abandon_ghost_turn("its CLI was stopped")
+
+    async def _stop_cli(self) -> None:
+        """Stop the CLI, and make sure it and what it started are dead: the
+        part of :meth:`disconnect` that its other steps must not cost."""
         if not self.client:
             # No CLI left to stop, but whatever it started may still run.
             self._end_session_job(None)
@@ -3661,13 +3678,6 @@ class SDKBridge:
                       or self.turn_active.is_set() or bool(self.state.busy))
         self._turn_cut_short = False
         self._last_reconnect_recovered = recovering
-        # A turn the old CLI had started by itself ends with it: its result
-        # will never come, and nothing else closes one.  Reported 2026-10-01:
-        # the CLI died during the turn it had picked back up, and the session
-        # read "working" ever after with nothing running.  If the new CLI
-        # picks the turn up again, that is a new ghost turn, and says so.
-        if self.state.busy and not self.turn_active.is_set():
-            self._abandon_ghost_turn("its CLI is being replaced")
         await self.disconnect()
         try:
             await self.connect(resume_id=sid, recovering=recovering)
@@ -8732,15 +8742,8 @@ class SDKBridge:
         # else.  That is what /clear means, but the user should still be told
         # which tasks went with it — the bulk clear below is silent.
         await self._orphan_bg_tasks("/clear")
+        # A ghost turn of the old CLI's goes with it.
         await self.disconnect()
-        # A turn the old CLI had started by itself ends with it, as in
-        # reconnect: its result will never come.  One can have begun while
-        # the above awaited -- a task's notification, the init of a command's
-        # answer -- or have been streaming when /clear was asked for.  (Busy
-        # here is only ever such a turn: /clear runs on the worker, between
-        # turns of ours.)
-        if state.busy:
-            self._abandon_ghost_turn("its CLI went with /clear")
         if state.session_id:
             self._report_session_id(state.session_id)
         state.session_id = None

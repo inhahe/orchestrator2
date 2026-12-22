@@ -42,7 +42,7 @@ def make_bridge() -> SDKBridge:
     """An SDKBridge with no SDK behind it — enough for the shutdown path."""
     cfg = SimpleNamespace(cwd=".", permission_mode="default", config_dir=None)
     state = SimpleNamespace(auth_error=False, background_tasks={},
-                            completed_panel_bg={}, session_id=None)
+                            completed_panel_bg={}, session_id=None, busy=False)
 
     async def broadcaster(_msg):
         pass
@@ -167,6 +167,24 @@ def test_disconnect_kills_the_cli_even_when_the_sdk_raises(victim):
         await br.disconnect()          # must not raise
         assert client.disconnect_called
         assert await died(victim.pid)
+    asyncio.run(go())
+
+
+def test_closing_the_clis_ghost_turn_never_costs_the_subprocess(victim):
+    """``disconnect()`` also closes a ghost turn of the CLI it stops; however
+    that goes, the CLI is stopped first."""
+    async def go():
+        br = make_bridge()
+        br.client = FakeClient(victim.pid)
+        br.state.busy = True               # a turn the CLI started by itself
+
+        def fails(_why):
+            raise RuntimeError("closing the ghost turn failed")
+
+        br._abandon_ghost_turn = fails
+        with pytest.raises(RuntimeError):
+            await br.disconnect()
+        assert await died(victim.pid), "the close stood in the way of the kill"
     asyncio.run(go())
 
 

@@ -553,9 +553,10 @@ def test_clear_names_what_it_discarded():
 
 def test_clear_closes_a_ghost_turn_its_cli_had_open():
     """A turn the old CLI started by itself ends with it, as in a reconnect:
-    its result never comes, and left open the new session read "working"
-    with nothing running."""
+    its result never comes, and left open, the new session would read
+    "working" with nothing running.  Closed as the old CLI is let go of."""
     br, state, sent, connects = _bridge()
+    del br.disconnect                      # the real one, of a fake CLI
 
     async def go():
         await br._begin_ghost_turn_if_needed()

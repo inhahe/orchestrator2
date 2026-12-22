@@ -575,6 +575,9 @@ class _CLI:
         for t in self.feeds:
             await t
 
+    async def disconnect(self):
+        pass
+
 
 def _live(script=_as_measured, burst=False):
     cfg = parse_args([])
@@ -1845,7 +1848,6 @@ def test_clear_closes_the_turn_an_answers_init_began(monkeypatch):
         pass
 
     monkeypatch.setattr(br, "_orphan_bg_tasks", answering_meanwhile)
-    monkeypatch.setattr(br, "disconnect", nothing)
     monkeypatch.setattr(br, "connect", nothing)
 
     async def go():

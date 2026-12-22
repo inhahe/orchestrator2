@@ -69,6 +69,9 @@ class DeadCLIClient:
     async def interrupt(self) -> None:  # pragma: no cover - unused
         pass
 
+    async def disconnect(self) -> None:
+        pass
+
 
 def _bridge(client=None, argv=()):
     cfg = parse_args(list(argv))
@@ -862,14 +865,11 @@ def test_so_can_a_btw_fork():
 
 
 def _recover(br, why="SDK dispatcher died mid-turn"):
-    """The real recovery, down to a reconnect whose CLI connects at once."""
-    async def no_disconnect():
-        pass
-
+    """The real recovery, down to a reconnect that lets go of the old CLI --
+    a fake, with no process to stop -- and whose new CLI connects at once."""
     async def fake_connect(resume_id=None, *, recovering=False):
         pass
 
-    br.disconnect = no_disconnect
     br.connect = fake_connect
     return asyncio.run(br._recover_dead_transport(why))
 
@@ -915,19 +915,29 @@ def test_a_ghost_turn_ends_with_its_cli():
     assert br._ghost_settled.is_set()
 
 
+def test_whatever_lets_go_of_the_cli_ends_its_ghost_turn():
+    """A reconnect, /clear and the bridge stopping all let go of the CLI
+    through disconnect(), which closes its ghost turn once nothing more of
+    the CLI's can be routed."""
+    br, state, _sent = _bridge()
+    state.busy = True                      # a turn the CLI started itself
+    br._ghost_settled.clear()
+
+    asyncio.run(br.disconnect())
+
+    assert state.busy is False
+    assert br._ghost_settled.is_set()
+
+
 def test_a_turn_of_ours_is_left_to_unwind_itself():
     """run_turn's own finally closes it; reaching under it would race that."""
     br, state, _sent = _bridge()
     br.turn_active.set()
     state.busy = True
 
-    async def no_disconnect():
-        pass
-
     async def fake_connect(resume_id=None, *, recovering=False):
         pass
 
-    br.disconnect = no_disconnect
     br.connect = fake_connect
     asyncio.run(br.reconnect())
 
