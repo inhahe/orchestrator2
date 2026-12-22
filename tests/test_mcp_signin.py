@@ -22,7 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import hubkit                                    # noqa: E402
 import server                                    # noqa: E402
-from hubkit import FakeWS                         # noqa: E402
+from hubkit import HANG_S, FakeWS                 # noqa: E402
 from sdk_bridge import SDKBridge                  # noqa: E402
 
 AUTH_URL = ("https://public-api.wordpress.com/oauth2-1/authorize?client_id=x"
@@ -126,7 +126,7 @@ def test_the_watcher_says_when_the_sign_in_lands(hub):
 
     async def go():
         await _send(FakeWS(), "/mcp auth wpcom-mcp")
-        await asyncio.wait_for(_watcher(hub), 2)
+        await asyncio.wait_for(_watcher(hub), HANG_S)
 
     asyncio.run(go())
     assert _texts(hub.said) == ["MCP server 'wpcom-mcp' is signed in and connected "
@@ -139,7 +139,7 @@ def test_a_sign_in_never_finished_is_said_to_have_timed_out(hub, monkeypatch):
 
     async def go():
         await _send(FakeWS(), "/mcp auth wpcom-mcp")
-        await asyncio.wait_for(_watcher(hub), 2)
+        await asyncio.wait_for(_watcher(hub), HANG_S)
 
     asyncio.run(go())
     [text] = _texts(hub.said)
@@ -152,7 +152,7 @@ def test_the_watcher_goes_quietly_when_the_session_reconnects(hub):
     async def go():
         await _send(FakeWS(), "/mcp auth wpcom-mcp")
         hub.bridge.client = object()
-        await asyncio.wait_for(_watcher(hub), 2)
+        await asyncio.wait_for(_watcher(hub), HANG_S)
 
     asyncio.run(go())
     assert hub.said == []
@@ -252,7 +252,7 @@ def test_a_server_failing_already_is_not_reported_failed_by_the_sign_in(hub, mon
 
     async def go():
         await _send(FakeWS(), "/mcp auth wpcom-mcp")
-        await asyncio.wait_for(_watcher(hub), 2)
+        await asyncio.wait_for(_watcher(hub), HANG_S)
 
     asyncio.run(go())
     [text] = _texts(hub.said)
@@ -264,7 +264,7 @@ def test_a_server_failing_already_is_reported_once_its_status_moves(hub):
 
     async def go():
         await _send(FakeWS(), "/mcp auth wpcom-mcp")
-        await asyncio.wait_for(_watcher(hub), 2)
+        await asyncio.wait_for(_watcher(hub), HANG_S)
 
     asyncio.run(go())
     assert _texts(hub.said) == ["MCP server 'wpcom-mcp' failed to connect after "
@@ -276,7 +276,7 @@ def test_a_reading_without_the_server_is_tried_again(hub):
 
     async def go():
         await _send(FakeWS(), "/mcp auth wpcom-mcp")
-        await asyncio.wait_for(_watcher(hub), 2)
+        await asyncio.wait_for(_watcher(hub), HANG_S)
 
     asyncio.run(go())
     assert "is signed in and connected" in _texts(hub.said)[0]

@@ -38,6 +38,7 @@ from claude_agent_sdk import AssistantMessage, TextBlock, ToolUseBlock  # noqa: 
 import sdk_bridge                                     # noqa: E402
 from cli_stream import cli, init, result as _result, send as _send  # noqa: E402
 from config import parse_args                         # noqa: E402
+from hubkit import HANG_S                             # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config              # noqa: E402
 
@@ -280,7 +281,7 @@ def _end_a_turn_with(br, connects, events):
             if connects:
                 break
         br.event_queue.put_nowait(("quit", ""))
-        await asyncio.wait_for(task, 2.0)
+        await asyncio.wait_for(task, HANG_S)
 
     asyncio.run(go())
 

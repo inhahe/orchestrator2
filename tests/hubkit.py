@@ -15,6 +15,12 @@ import contextlib
 import json
 import types
 
+#: How long a test waits for what takes milliseconds before calling it a
+#: hang: the bound of an ``asyncio.wait_for`` there only so that a hang fails
+#: rather than hangs the suite.  Starved of the GIL (tools/stress.py), the
+#: thread hops of a 10 ms worker call took past 2 s.
+HANG_S = 60
+
 
 class FakeWS:
     """A tab: what the hub sent it, decoded, in order."""

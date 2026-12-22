@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from claude_agent_sdk import ResultMessage    # noqa: E402
 from config import Config                     # noqa: E402
+from hubkit import HANG_S                     # noqa: E402
 from sdk_bridge import SDKBridge              # noqa: E402
 from state import State                       # noqa: E402
 
@@ -205,7 +206,7 @@ def test_interrupted_turn_still_sends_the_queued_prompt():
     # hang the suite rather than fail it.
     async def go():
         return await asyncio.wait_for(
-            br._between_turns("", interrupted=True), timeout=2)
+            br._between_turns("", interrupted=True), timeout=HANG_S)
 
     prompt = asyncio.run(go())
 
@@ -224,7 +225,7 @@ def test_interrupt_with_nothing_queued_does_not_invent_a_prompt():
         assert not task.done(), "returned a prompt out of an empty queue"
         br.stop_event.set()
         br.event_queue.put_nowait(("wakeup", "test"))
-        return await asyncio.wait_for(task, timeout=2)
+        return await asyncio.wait_for(task, timeout=HANG_S)
 
     assert asyncio.run(go()) is None
 
@@ -236,7 +237,7 @@ def test_interrupt_does_not_auto_continue():
 
     async def go():
         return await asyncio.wait_for(
-            br._between_turns("", interrupted=True), timeout=2)
+            br._between_turns("", interrupted=True), timeout=HANG_S)
 
     assert asyncio.run(go()) == "user text"
 
@@ -248,7 +249,7 @@ def test_normal_turn_end_drains_the_queue_too():
 
     async def go():
         return await asyncio.wait_for(
-            br._between_turns("some reply", interrupted=False), timeout=2)
+            br._between_turns("some reply", interrupted=False), timeout=HANG_S)
 
     prompt = asyncio.run(go())
 
@@ -286,7 +287,7 @@ def test_btw_while_idle_sends_the_btw_text_not_the_queue_head():
     async def go():
         br.event_queue.put_nowait(("btw", "quick side question"))
         task = asyncio.create_task(br._await_next_prompt())
-        return await asyncio.wait_for(task, timeout=2)
+        return await asyncio.wait_for(task, timeout=HANG_S)
 
     assert asyncio.run(go()) == "quick side question"
     assert list(br.state.queued_prompts) == ["previously queued"], \
@@ -317,7 +318,7 @@ def test_btw_typed_during_a_turn_jumps_the_queue():
     async def go():
         br.event_queue.put_nowait(("btw", "quick side question"))
         return await asyncio.wait_for(
-            br._between_turns("some reply", interrupted=False), timeout=2)
+            br._between_turns("some reply", interrupted=False), timeout=HANG_S)
 
     prompt = asyncio.run(go())
 
@@ -334,7 +335,7 @@ def test_btw_during_a_turn_does_not_displace_an_earlier_btw():
         br.event_queue.put_nowait(("btw", "first aside"))
         br.event_queue.put_nowait(("btw", "second aside"))
         return await asyncio.wait_for(
-            br._between_turns("reply", interrupted=False), timeout=2)
+            br._between_turns("reply", interrupted=False), timeout=HANG_S)
 
     prompt = asyncio.run(go())
 
@@ -379,7 +380,7 @@ def test_interrupt_while_parked_drains_the_queue():
         await asyncio.sleep(0)
         assert not br.turn_active.is_set(), "precondition: no live turn"
         await br.interrupt()
-        return await asyncio.wait_for(task, timeout=2)
+        return await asyncio.wait_for(task, timeout=HANG_S)
 
     assert asyncio.run(go()) == "never mind, do this instead"
     assert list(br.state.queued_prompts) == []
@@ -398,7 +399,7 @@ def test_interrupt_while_parked_with_an_empty_queue_stays_parked():
         assert not task.done(), "interrupt auto-resumed an idle session"
         br.stop_event.set()
         br.event_queue.put_nowait(("wakeup", "test"))
-        return await asyncio.wait_for(task, timeout=2)
+        return await asyncio.wait_for(task, timeout=HANG_S)
 
     assert asyncio.run(go()) is None
 
@@ -493,7 +494,7 @@ def test_a_starting_turn_waits_for_the_wind_down():
             "turn_active was set before the wind-down landed — the dispatcher "
             "would route the terminator into the new turn")
         await br._handle_async_message(_result_message("error_during_execution"))
-        await asyncio.wait_for(task, timeout=2)
+        await asyncio.wait_for(task, timeout=HANG_S)
 
     asyncio.run(go())
 
@@ -507,7 +508,7 @@ def test_the_wait_gives_up_rather_than_stalling_forever():
     async def go():
         await br.interrupt()
         await asyncio.wait_for(br._await_interrupt_settled(timeout=0.05),
-                               timeout=2)
+                               timeout=HANG_S)
 
     asyncio.run(go())
     assert br._interrupt_settled.is_set(), \
@@ -522,7 +523,7 @@ def test_wakeup_drain_republishes_the_queue():
         task = asyncio.create_task(br._await_next_prompt())
         await asyncio.sleep(0)
         br.event_queue.put_nowait(("wakeup", "queue-edit-done"))
-        return await asyncio.wait_for(task, timeout=2)
+        return await asyncio.wait_for(task, timeout=HANG_S)
 
     assert asyncio.run(go()) == "queued while ghosting"
     assert _latest_queue(sent) == ["and another"]
@@ -557,7 +558,7 @@ def test_reconnect_trigger_already_stopped_returns_true_without_blocking():
     br, _sent = _bridge()
     br.stop_event.set()
     assert asyncio.run(
-        asyncio.wait_for(br._wait_for_reconnect_trigger(), timeout=2)) is True
+        asyncio.wait_for(br._wait_for_reconnect_trigger(), timeout=HANG_S)) is True
 
 
 def test_reconnect_trigger_requeues_a_message_and_retries():
@@ -580,6 +581,6 @@ def test_reconnect_trigger_ignores_wakeups_then_acts_on_connect():
         await asyncio.sleep(0)
         assert not task.done(), "a wakeup wrongly ended the reconnect park"
         br.event_queue.put_nowait(("connect", ""))
-        return await asyncio.wait_for(task, timeout=2)
+        return await asyncio.wait_for(task, timeout=HANG_S)
 
     assert asyncio.run(go()) is False

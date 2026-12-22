@@ -53,6 +53,7 @@ from cli_stream import (                              # noqa: E402
     result as _cli_result, send as _send, updated as _updated,
 )
 from config import parse_args                         # noqa: E402
+from hubkit import HANG_S                             # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config, state_to_panels_dict  # noqa: E402
 
@@ -1013,7 +1014,7 @@ def test_a_cli_turn_given_up_on_does_not_hold_for_good(monkeypatch):
         waiter = asyncio.create_task(br._await_next_prompt())
         await asyncio.sleep(0.3)
         early = waiter.done()
-        return early, await asyncio.wait_for(waiter, 2)
+        return early, await asyncio.wait_for(waiter, HANG_S)
 
     early, prompt = asyncio.run(go())
     assert not early, "sent at once into the turn the CLI still had open"

@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import server                                            # noqa: E402
 from config import parse_args                            # noqa: E402
+from hubkit import HANG_S                                # noqa: E402
 from session_runtime import SessionRuntime               # noqa: E402
 from state import init_state_from_config                 # noqa: E402
 
@@ -143,7 +144,7 @@ def test_the_ticker_stops_once_the_tabs_are_told(monkeypatch):
 
     async def go():
         server._hub_going = True
-        await asyncio.wait_for(server._status_ticker(), timeout=2)
+        await asyncio.wait_for(server._status_ticker(), timeout=HANG_S)
 
     asyncio.run(go())
 

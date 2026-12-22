@@ -9101,6 +9101,11 @@ works without it, because it once silently did not.
 **Convention:** pytest-asyncio is *not* installed. Async tests define an inner
 `async def go(): …` and call `asyncio.run(go())`.
 
+**A bound that is there only so a hang fails is `hubkit.HANG_S`** (60 s), not
+a couple of seconds: starved of the GIL (`tools/stress.py`), the thread hops
+of a 10 ms worker call took past 2 s. A bound a test expects to run out stays
+short.
+
 **A test makes up the hub's time, never the time module's.**
 `tests/hubkit.py`'s `a_hub_clock(monkeypatch, at)` replaces `server.time`,
 for the test, by the time module but for a `monotonic` that reads a list

@@ -55,6 +55,7 @@ from claude_agent_sdk import (  # noqa: E402
 
 import sdk_bridge                                     # noqa: E402
 from config import parse_args                        # noqa: E402
+from hubkit import HANG_S                             # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config              # noqa: E402
 
@@ -202,7 +203,7 @@ def test_a_poke_during_a_ghost_turn_does_not_hold_up_the_worker(monkeypatch):
         br.event_queue.put_nowait(("wakeup", "bg-all-done"))
         br.event_queue.put_nowait(("quit", ""))
         started = time.monotonic()
-        got = await asyncio.wait_for(br._await_next_prompt(), 2.0)
+        got = await asyncio.wait_for(br._await_next_prompt(), HANG_S)
         return got, time.monotonic() - started
 
     got, took = asyncio.run(go())

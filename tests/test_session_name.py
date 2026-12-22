@@ -65,17 +65,12 @@ from claude_agent_sdk import (                          # noqa: E402
 
 import commands                                        # noqa: E402
 from config import DISPATCHER_DEAD, parse_args         # noqa: E402
-from hubkit import FakeWS, one_session_hub             # noqa: E402
+from hubkit import HANG_S, FakeWS, one_session_hub     # noqa: E402
 from sdk_bridge import SDKBridge                        # noqa: E402
 from state import State, init_state_from_config         # noqa: E402
 
 ENV = "CLAUDE_CODE_SESSION_NAME"
 SID = "5e55-0000-rename"
-
-#: How long a test waits for what takes milliseconds before calling it a
-#: hang.  Only that: starved of the GIL (tools/stress.py), the thread hops of
-#: a 10 ms exchange took past 2 s.
-HANG_S = 60
 
 
 def _bridge(argv=(), **state_over):

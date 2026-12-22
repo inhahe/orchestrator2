@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import sdk_bridge                              # noqa: E402
 from config import Config                      # noqa: E402
+from hubkit import HANG_S                      # noqa: E402
 from sdk_bridge import SDKBridge               # noqa: E402
 from state import State                        # noqa: E402
 
@@ -206,7 +207,7 @@ def test_a_parked_worker_wakes_and_returns_the_queued_prompt():
         parked = asyncio.create_task(br._await_next_prompt())
         await asyncio.sleep(0)                  # let it reach event_queue.get()
         br.state.queued_prompts.append("typed while parked")
-        return await asyncio.wait_for(parked, timeout=2.0)
+        return await asyncio.wait_for(parked, timeout=HANG_S)
 
     assert asyncio.run(go()) == "typed while parked"
 
@@ -262,7 +263,7 @@ def test_the_poke_yields_to_pending_events_but_is_not_dropped():
         br.state.queued_prompts.append("must still arrive")   # poke goes first
         br.event_queue.put_nowait(("no-such-kind", "ignored"))
         task = asyncio.create_task(br._await_next_prompt())
-        return await asyncio.wait_for(task, timeout=2.0)
+        return await asyncio.wait_for(task, timeout=HANG_S)
 
     assert asyncio.run(go()) == "must still arrive"
 
@@ -274,7 +275,7 @@ def test_a_queue_full_of_pokes_terminates():
     async def go():
         br.state.queued_prompts.extend(["a", "b", "c"])   # three pokes
         task = asyncio.create_task(br._await_next_prompt())
-        return await asyncio.wait_for(task, timeout=2.0)
+        return await asyncio.wait_for(task, timeout=HANG_S)
 
     assert asyncio.run(go()) == "a"
 
@@ -314,7 +315,7 @@ def test_a_prompt_typed_during_an_external_reconnect_still_sends(fake_sdk):
 
         await reconnecting
         try:
-            return await asyncio.wait_for(parked, timeout=2.0)
+            return await asyncio.wait_for(parked, timeout=HANG_S)
         finally:
             if br._dispatcher_task is not None:
                 br._dispatcher_task.cancel()
@@ -354,7 +355,7 @@ def test_the_prompt_is_echoed_exactly_once_on_the_way_out():
         parked = asyncio.create_task(br._await_next_prompt())
         await asyncio.sleep(0)
         br.state.queued_prompts.append("say it once")
-        return await asyncio.wait_for(parked, timeout=2.0)
+        return await asyncio.wait_for(parked, timeout=HANG_S)
 
     asyncio.run(go())
 
