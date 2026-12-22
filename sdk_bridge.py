@@ -1318,9 +1318,10 @@ class SDKBridge:
         # into that limit is an attempt, and the attempts are bounded
         # (_after_limit_turn).  Which turn is a resume, its prompt says.
         self._limit_sent_for: int | None = None
-        # A resume on the event queue, not yet taken for a turn; and whether
-        # the session carried on meanwhile, which makes it moot (dropped by
-        # _await_next_prompt).  And a resume's turn running.
+        # A resume on its way: queued, or in a turn that has yet to send it;
+        # and whether the session carried on meanwhile, which makes it moot
+        # (dropped by run_turn, after its waits).  And a resume's turn
+        # running, its prompt sent.
         self._limit_resume_queued = False
         self._limit_resume_moot = False
         self._limit_resume_running = False
@@ -6730,8 +6731,9 @@ class SDKBridge:
             if self._turn_may_send():
                 return
             log.info("run_turn: the CLI may have begun a turn of its own while "
-                     "this one made ready (ghost settled=%s, CLI quiet=%s, "
-                     "settle left=%.2fs) -- waiting for it",
+                     "this one made ready (interrupt settled=%s, ghost "
+                     "settled=%s, CLI quiet=%s, settle left=%.2fs) -- waiting "
+                     "for it", self._interrupt_settled.is_set(),
                      self._ghost_settled.is_set(), self._cli_quiet.is_set(),
                      max(self._settle_left(), 0.0))
 
