@@ -106,6 +106,31 @@ says ..."). It is open only because that date has not come.
 **Blocked on:** a date: 2026-12-25, after which no such record can be
 left.
 
+## Five tests of a ghost turn's quiet fail starved of the GIL — OPEN (found 2026-12-22)
+
+In `tests/test_background_agent_stream.py`:
+`test_a_cli_with_a_turn_open_is_not_taken_for_idle`,
+`test_ctrl_c_ends_a_ghost_turn_nothing_will_end`,
+`test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result`,
+`test_any_message_of_the_turn_shows_it_alive` and
+`test_a_second_ctrl_c_counts_the_quiet_from_itself` fail in nearly every run
+under `tools/stress.py --mode gil` (9 of 10 at `35ee9f7`, 2 runs; the same
+under the follow-up to its reviews), and pass unstarved. Reproduce:
+`python tools/stress.py --mode gil --runs 2` with those five node ids. Each
+measures the bridge's real clock against windows the module's fixture sets
+short (`INTERRUPT_QUIET_S` 0.3 s, `TURN_END_SETTLE_S` 0.2 s): it sends a
+message every `QUIET / 3` and expects the turn kept, or waits `QUIET * 0.6`
+and expects it still open. Starved, its own sleeps and sends run long, the
+window lapses between them, and the watch (`_close_ghost_turn_if_quiet`,
+`_cli_running_unseen`) does what a real lapse calls for: the code is right,
+the test cannot hold its timing. The fix: drive these from a clock the test
+moves, for `sdk_bridge`'s `time.monotonic` and its sleeps alone, as
+`hubkit.a_hub_clock` does for `server` (design.md §10, "A test makes up the
+hub's time"), so a window lapses only when the test says so.
+
+**Blocked on:** nothing; found while stressing the follow-up to the reviews
+of `fe35d28..35ee9f7`, outside what that follow-up was to change.
+
 ## A turn of ours asks whether the CLI is free, then awaits before it sends — OPEN (found 2026-12-22)
 
 `run_turn` holds its prompt back while a turn runs in the CLI or may be
