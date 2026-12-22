@@ -3601,6 +3601,20 @@ SESSIONNAME_MUTATIONS = [
      "        self._cli_answers_owed.popleft()\n",
      ""),
 
+    ("an answer owed that reaches a turn of ours is drawn as its reply, and "
+     "its result ends the turn",
+     "                elif self._take_late_cli_answer(msg):\n"
+     "                    answer_results_due += 1\n"
+     "                elif isinstance(msg, ResultMessage) and answer_results_due:\n"
+     "                    answer_results_due -= 1\n"
+     "                    self._reclaim_after_result()\n",
+     ""),
+
+    ("a turn of ours that read an owed answer's result never reads its own",
+     "                    answer_results_due -= 1\n"
+     "                    self._reclaim_after_result()\n",
+     "                    answer_results_due -= 1\n"),
+
     ("the CLI's going idle owing an answer is not acted on: the command is "
      "never sent again",
      '                self._cli_answers_lost("the CLI went idle")\n',

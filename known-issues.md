@@ -128,7 +128,9 @@ between the asking and the send (the broadcasts after `client.query`, or
 before the asking), and go back to the waits if the CLI started working
 meanwhile.
 
-**Blocked on:** nothing.
+**Blocked on:** nothing; it is the next task, after the follow-up to the
+reviews of `fe35d28..35ee9f7` (resolved-issues.md, "What the Opus and Fable
+reviews of fe35d28..35ee9f7 changed").
 
 ## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 

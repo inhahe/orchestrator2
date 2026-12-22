@@ -3177,7 +3177,10 @@ so nothing overtakes what came before it. A message after the result is
 between turns already, and judged as one as it arrives (`_after_cli_idle`).
 A `/rename` exchange that meets a turn of the model's leaves what it had read
 of that turn there too, ahead of the rest (*CLI-native commands are an
-exchange, not a turn*).
+exchange, not a turn*). And a result a turn of ours reads that is not its own
+-- the answer to a command the CLI ran before the turn's prompt -- gives back
+what was set aside after it (`_reclaim_after_result`): queued for the turn
+again, in order, with no await between.
 Tests: `tests/test_background_agent_stream.py` ("What comes after a turn of
 ours' result"); mutation target `bgagent`.
 
@@ -3339,7 +3342,11 @@ owed. While one is:
   that hands `/rename` to the model, a paid turn each time -- would be asked
   forever. Until 2026-12-22 every `init` opened no ghost turn while anything
   was owed, and the count could stay up: a turn of the model's then went
-  unshown until its first output, and could be taken for over before it.
+  unshown until its first output, and could be taken for over before it;
+* an answer that reaches a turn of ours is taken there too, and its result is
+  not that turn's (`_reclaim_after_result`, *What comes after a turn's
+  result*): an exchange that heard nothing for its whole wait (a CLI slow to
+  take its input), then a prompt, which the CLI runs after the command.
 
 A new CLI owes nothing (`connect`): the old one's queue went with it, and the
 new one starts with the name. A dead dispatcher during the exchange, or met

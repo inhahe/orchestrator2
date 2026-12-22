@@ -19,6 +19,95 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## What the Opus and Fable reviews of fe35d28..35ee9f7 changed — FIXED (2026-12-22)
+
+Opus and Fable, each at `xhigh`, reviewed the fix for a `/rename` that meets
+a turn of the model's (the two entries below): 13 findings and 9, merged
+here, each checked against the code and the CLI. Design: design.md §6,
+"CLI-native commands are an exchange, not a turn".
+
+- **The exchange took any `<synthetic>` message for its reply and any result
+  for its own** (both). A turn that got there first and ran into the usage
+  limit had its notice swallowed as the reply, its result taken for the
+  command's, and the real answer after it drawn as the model's and booked; so
+  did one with no output before its result. Now the reply is the CLI's first
+  words of its own carrying no `error` (`_cli_said`), and anything else
+  before it -- a notice that says its error, a result -- is that turn, handed
+  over, with the answer owed.
+- **The answers owed were counted by how the exchange ended, not by whether
+  it had read the answer** (both). An answer read and then a
+  `RateLimitEvent`, or its result later than the wait, was owed all the same,
+  and sent again. Now an answer is owed only if the command went out and its
+  answer was not read, however the exchange ended -- a failure after sending
+  too (Fable), whose answer was then drawn. The count and the resend slot are
+  one deque of the commands owed (Opus's suggestion), each the command if it
+  may be sent again. A `RateLimitEvent` in the exchange is news, not a turn.
+- **While anything was owed, no `init` between turns opened a ghost turn**
+  (Opus), and the count could stay up: every turn of the model's then went
+  unshown until its first output, and `_cli_running_unseen` could take it for
+  over and send a prompt into it. Now an `init` while owed is held back only
+  until its turn's first output (`_cli_turn_may_be_answer`): the answer is
+  taken; anything else is a turn of the model's, which the CLI runs only once
+  it has run what it holds, so the answers owed were lost
+  (`_cli_answers_lost`) -- once the turn the command waited behind is over
+  (`_cli_owed_turn_over`). Before, the held turn is that one, slow to begin:
+  the CLI runs its prompt hooks before a turn's `init`. A GIL-starved run
+  (`tools/stress.py`) found that, its 0.05 s wait running out before the
+  `init` came. The held turn counts as shown for the watch.
+- **`/clear` could be undone** (both): it dropped the waiting command but not
+  what was owed, so the old CLI's "idle" during its awaits put the command
+  back, to name the new session. It forgets both now, before awaiting.
+- **A command was sent again without bound** (Fable): a CLI that hands
+  `/rename` to the model, a paid turn each time, would be asked forever. Now
+  once (`_pending_cli_command_again`); a rename asked for afresh is a new one.
+- **A late answer was recognised only between turns** (Opus). Not by the
+  path described, where the prompt goes while the turn the command waits
+  behind still runs: that turn's result reaches `run_turn` first and ends it,
+  and the answer comes between turns, where it was already taken. It is
+  reachable another way: an exchange that hears nothing for its whole wait (a
+  CLI slow to take its input), then a prompt, which the CLI runs after the
+  command. Now `run_turn` takes the answer, skips its result, and gives back
+  what `_route` set aside after that result (`_reclaim_after_result`).
+- **The answer was known by English words** (Opus). No structural mark
+  exists between turns: the CLI's error notices are `<synthetic>` too and not
+  all carry `error` (its source's `query.ts` makes some without), and the
+  result's `terminal_reason`, absent for a local command, comes after the
+  words and not at all from older CLIs. Opus's suggested mark,
+  `num_turns == 0`, `duration_api_ms == 0`, is not one: a local command's
+  result reports the session's running totals, zero only on a fresh CLI. So
+  in the exchange, where order tells, the reply is known by where it comes,
+  whatever its words; between turns the words decide, failing safe -- an
+  answer worded otherwise is drawn, as before, and sent again once, where a
+  notice taken for an answer would be lost. The words read are 2.1.321's
+  (its bundle): "Session renamed to:", and "Session is named:" for a rename
+  a newer one overtook, which the prefix missed.
+- **`_reread_title` compared the title, not a count** (Opus), so a rename
+  and one back during a read put the read's stale value up. Renames are
+  counted (`State.session_title_gen`, by `commands._apply_writes`); the
+  comparison stays for `/clear`.
+- **Smaller:** the comments of `_after_result` and `_flush_after_result`
+  named only a turn's result (Opus); the text extraction is one helper,
+  `_cli_said` (Opus); `HANG_S` is `tests/hubkit.py`'s, and the 29 other 2 s
+  hang bounds in seven test files use it (Fable; the entry below had counted
+  nine); the OPEN entry for a turn of ours that awaits after asking says it
+  is the next task rather than only "nothing" (both: its text is accurate).
+
+Dismissed: **the late answer's own title record** (Opus), appended by the
+CLI after the hub's newer rename, is read as the newer: the rename pin lists
+the older title among its stale ones (§8b). Two tests that put a turn of its
+own between the turn that got there first and the answer, an order the CLI
+never sends, have their API error and the model's words in that turn
+instead.
+
+Tests: `tests/test_session_name.py`, 18 new, 17 of them failing with their
+part of the fix reverted, and a guard that passed before as well (the
+exchange's reply known whatever its words); mutation targets `sessionname`
+(38 of its 68 mutants new or changed) and `sessionname-cmd` (1 new), and
+`limitresume`, `cliturn` and `bgagent` re-anchored (1, 3 and 1). Every
+target whose suite changed was swept whole, all caught but one mutant that
+survived at `35ee9f7` too ("A test of the ghost turn's quiet watch never let
+the watch see the next turn").
+
 ## Two /rename tests failed starved of the GIL: a 2 s bound on what takes 10 ms — FIXED (2026-12-22)
 
 `tests/test_session_name.py::test_the_parked_worker_runs_it_and_keeps_waiting`
@@ -28,9 +117,12 @@ below as well as after it. Each bounds a worker call with
 `asyncio.wait_for(..., 2)`, there only so that a hang fails rather than
 hangs the suite. The call takes 10 ms, but its thread hops alone, starved,
 took past 2 s (16 s for the whole test). Nothing in the code waited on a
-timer there. Fix: the bound is `HANG_S`, 60 s. Nine other 2 s bounds of
-`asyncio.wait_for` are in four other test files; whether any is only a hang's
-bound, and fails starved, was not looked into.
+timer there. Fix: the bound is `HANG_S`, 60 s. The other 2 s bounds of
+`asyncio.wait_for` -- 29 in seven other test files, not the nine in four this
+entry first said (that count missed the `timeout=` form) -- are each only a
+hang's bound too, none expected to run out: the follow-up to the reviews of
+this batch (the entry above) made them `HANG_S` as well, which is now
+`tests/hubkit.py`'s.
 
 ## A /rename that meets a turn of the model's can have its hand-off overtaken — FIXED (2026-12-22)
 

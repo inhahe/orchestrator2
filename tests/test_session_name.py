@@ -1611,6 +1611,28 @@ def test_an_answer_after_the_exchange_failed_is_not_drawn(monkeypatch):
     assert not st.busy
 
 
+def test_an_answer_owed_that_comes_into_a_turn_of_ours_is_not_its_reply():
+    """The exchange heard nothing for its whole wait -- a CLI slow to take its
+    input -- and a prompt went after it.  The CLI runs the command first, so
+    its answer and result reach that turn ahead of the turn's own."""
+    br, _st, cli, sent = _live(lambda text: [])
+    br.CLI_COMMAND_TIMEOUT_S = 0.05
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        cli.script = lambda text: [
+            _init_msg(), _answer("/rename Lane A"), _result_msg(),
+            _init_msg(), _said("OK"), _result_msg(), _state_msg("idle")]
+        return await asyncio.wait_for(
+            br.run_turn("Reply with just the word OK."), HANG_S)
+
+    reply, _interrupted = asyncio.run(go())
+
+    assert "Session renamed" not in json.dumps(sent)
+    assert reply == "OK"
+
+
 def test_an_answer_that_kept_a_newer_name_is_the_answer_too():
     """2.1.321 answers a /rename that a newer one overtook with "Session is
     named: X (a newer rename landed first)": taken all the same."""

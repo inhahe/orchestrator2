@@ -3811,6 +3811,17 @@ class SDKBridge:
             finally:
                 self._after_result = None
 
+    def _reclaim_after_result(self) -> None:
+        """Give back to the turn of ours reading the stream what came after a
+        result it read that was not its own -- a command's answer's, which
+        the CLI ran before the turn's prompt: _route took that result for
+        the turn's end, and set what came after it aside for the
+        between-turns path.  Queued again, in order, with no await between:
+        what the dispatcher routes from then on is queued behind it."""
+        after, self._after_result = self._after_result or [], None
+        for m in after:
+            self.turn_msg_queue.put_nowait(m)
+
     def _from_background_agent(self, msg: Any) -> bool:
         """Whether *msg* is a background agent's: a subagent's message
         (``parent_tool_use_id`` names the tool use that started the agent)
@@ -6670,6 +6681,9 @@ class SDKBridge:
         self._cancel_wakeup()
 
         assistant_text = ""
+        # Results to come that are not this turn's: those of the answers the
+        # CLI owed, read here (_take_late_cli_answer).
+        answer_results_due = 0
         interrupted = False
         current_streaming_text = ""
         normal_completion = False
@@ -6828,6 +6842,16 @@ class SDKBridge:
                 # ---- SystemMessage ----
                 if isinstance(msg, SystemMessage):
                     await self._handle_system_message(msg, during_turn=True)
+
+                # ---- A command's answer the CLI owed, and its result ----
+                # An exchange heard nothing for its whole wait (a CLI slow to
+                # take its input), and this prompt went after it: the CLI runs
+                # the command first.
+                elif self._take_late_cli_answer(msg):
+                    answer_results_due += 1
+                elif isinstance(msg, ResultMessage) and answer_results_due:
+                    answer_results_due -= 1
+                    self._reclaim_after_result()
 
                 # ---- AssistantMessage ----
                 elif isinstance(msg, AssistantMessage):
