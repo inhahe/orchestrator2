@@ -9059,7 +9059,12 @@ of each test's own in pytest's temporary directory, the tables read afresh,
 `tests/test_suite_guard.py`): until the Fable review of `2c86ec6..a17e5f7`
 a test that renamed a session through the real lookup
 (`test_move_directory.py`) pinned a transcript of its temporary account in
-the user's own pin file.
+the user's own pin file. Nor does a thread a test leaves working -- the
+lifespan's warm scan of the disk sessions, which flushes the title index --
+once the test's own paths are put back: between tests and after the last
+they are the suite's own (`_no_index_of_the_users`, session-wide and never
+put back; until the Opus review of `a17e5f7..d76eedf` they were the
+user's).
 
 Run with the interpreter that has the SDK installed.  **Use the C: one**:
 D: is a spinning disk and C: is NVMe, so the same suite takes ~4 min there

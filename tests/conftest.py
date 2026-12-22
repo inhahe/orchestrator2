@@ -39,6 +39,9 @@ the title index, the rename pins and the integrity index
 that renames a session, lists one or checks one gets a folder of its own
 for them, read afresh: a pin written into the real file for a transcript in
 pytest's temporary directory would be kept there long after it is gone.
+Between tests and after the last, they are the suite's own
+(``_no_index_of_the_users``): a thread a test started may write them after
+it ends.
 
 **No test shows the user a window** -- a launch's error dialog, a message
 box, a browser tab (``_no_window_shown``) -- however the suite is run: a
@@ -316,6 +319,19 @@ def _no_hub_state_in_a_real_account(monkeypatch, tmp_path_factory):
 
 #: Numbers the folders of ``_indexes_of_its_own``, one per test.
 _index_folders = itertools.count()
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _no_index_of_the_users(tmp_path_factory):
+    """The suite's own indexes, for what runs between tests and after them:
+    a test's are put back as the test ends, and a thread it started may
+    still be working -- the lifespan's warm scan of the disk sessions,
+    which flushes the title index.  Never put back: the user's files are
+    never this process's."""
+    folder = tmp_path_factory.mktemp("indexes-of-the-suite")
+    session._TITLE_INDEX_PATH = folder / "title_index.json"
+    session._RENAME_PIN_PATH = folder / "renames.json"
+    session._INTEGRITY_INDEX_PATH = folder / "integrity_index.json"
 
 
 @pytest.fixture(autouse=True)

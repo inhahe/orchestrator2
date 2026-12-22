@@ -81,3 +81,15 @@ def test_no_test_reads_or_writes_the_users_indexes(tmp_path_factory):
         assert path.is_relative_to(suite_temp), path
     assert session._title_index is None and session._rename_pins is None
     assert session._title_index_dirty == set() and session._pruned_at == {}
+
+
+def test_no_thread_a_test_leaves_reaches_the_users_indexes(monkeypatch, tmp_path_factory):
+    """A test's own indexes are put back as it ends, and a thread it started
+    -- the lifespan's warm scan of the disk sessions, which flushes the
+    title index -- may still be working then: what it finds is the suite's
+    own, never the user's."""
+    monkeypatch.undo()                  # as at the test's end
+    suite_temp = tmp_path_factory.getbasetemp()
+    for path in (session._TITLE_INDEX_PATH, session._RENAME_PIN_PATH,
+                 session._INTEGRITY_INDEX_PATH):
+        assert path.is_relative_to(suite_temp), path
