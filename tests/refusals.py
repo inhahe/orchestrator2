@@ -1,12 +1,15 @@
 """Windows refusing a file another process holds open, made up, for the tests
 of what waits it out (file_replace.replace_retrying, file_replace.open_retrying,
 file_replace's lanes); and held for real, as a virus scanner or a hub of older
-code holds it."""
+code holds it.  And the ground a file stands on not there for now: a drive not
+mounted, a link to one."""
 
 from __future__ import annotations
 
 import contextlib
+import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -117,3 +120,30 @@ def held_for_a_moment(monkeypatch, path, share: int = 0, *, waits: int = 1):
     finally:
         if handles:
             _winapi.CloseHandle(handles.pop())
+
+
+def drive_not_mounted() -> Path:
+    """The root of a drive that is not there: a letter no drive has.  The
+    test is skipped elsewhere than on Windows, or with every letter taken."""
+    if sys.platform != "win32":
+        pytest.skip("a drive not mounted is a drive letter no drive has")
+    taken = {drive[0].upper() for drive in os.listdrives()}
+    free = next((letter for letter in "ZYXWVUTSRQPONMLKJIH" if letter not in taken), None)
+    if free is None:
+        pytest.skip("every drive letter is taken")
+    return Path(f"{free}:/")
+
+
+def link_to_a_drive_not_mounted(link: Path) -> Path:
+    """Make *link* a link to a folder that is not there, as one to a folder
+    on a drive not mounted is: a junction on Windows, which any user may
+    make, a symlink elsewhere.  Returns *link*."""
+    target = link.parent / f"{link.name}-target"
+    target.mkdir(parents=True)
+    if sys.platform == "win32":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        os.symlink(target, link, target_is_directory=True)
+    target.rmdir()
+    return link

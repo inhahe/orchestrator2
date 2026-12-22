@@ -327,6 +327,7 @@ def _indexes_of_its_own(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(session, "_title_index", None)
     monkeypatch.setattr(session, "_title_index_dirty", set())
     monkeypatch.setattr(session, "_rename_pins", None)
+    monkeypatch.setattr(session, "_pruned_at", {})
 
 
 @pytest.fixture

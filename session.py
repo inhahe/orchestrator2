@@ -7,6 +7,7 @@ window trim, and markdown export.
 
 from __future__ import annotations
 
+import functools
 import html
 import json
 import logging
@@ -24,7 +25,7 @@ from typing import Any, Callable
 
 import result_images
 from file_replace import (drain, on_event_loop, open_shared, read_json, remove,
-                          rename_may_be_under_way, write_whole)
+                          temporary_files, write_whole, writes_of)
 from account import account_dir, default_dir, same_account
 from state import humanize_size, own_settings, settings_merged_for
 from tool_manager import (
@@ -982,55 +983,154 @@ def recorded_cwd(jsonl: Path) -> str | None:
 # project folder it empties as well.  Each drops the entries of transcripts
 # that are gone as it writes its file, or the file would only ever grow.  A
 # transcript may be missing only for now, though -- on a drive not mounted, a
-# network share offline, an account's folder moved away, or for the moment a
-# rename over it takes -- so an entry is dropped only when what is missing is
-# the transcript itself, not the ground it stands on.
+# network share offline, behind a link to either, or for the moment a rename
+# over it takes -- so an entry is dropped only when what is missing is the
+# transcript, and the ground it stands on is there.
+
+#: Seconds between two prunings of one index by this hub (``_to_prune``):
+#: each looks at the transcript of every entry, and transcripts go seldom --
+#: the CLI's clean-up of old ones runs as a CLI starts.
+_PRUNE_EVERY_S = 3600.0
+#: When this hub last pruned each index (time.monotonic()), by its path.
+_pruned_at: dict[Path, float] = {}
+#: Seconds after it was written that a write's temporary file beside a
+#: missing transcript is taken for a write that died -- a repair killed, a
+#: copy cut off -- not one whose rename is yet to come: the repair tool
+#: renames its rewrite unstamped (file_replace.replace_unless_open) after a
+#: verification of minutes.
+_DIED_WRITE_S = 24 * 3600.0
+#: Seconds after its transcript was last written that an entry under a key
+#: that is no transcript's path is kept: a hub of older code keys the
+#: integrity index by session id, and while it runs writes the entries of
+#: the sessions it checks afresh, fingerprint and all.
+_OLDER_HUBS_S = 30 * 24 * 3600.0
 
 
 def _there(path: Path) -> bool | None:
     """Whether *path* is there -- never, for a name no file can have (a NUL
     in it: ValueError) -- or None when that cannot be told: refused, a
-    device not ready."""
+    device not ready, a link (a junction, a symlink) whose target is not
+    there, as a drive not mounted leaves one."""
     try:
         os.stat(path)
+        return True
+    except (FileNotFoundError, ValueError):
+        pass
+    except OSError:
+        return None
+    try:
+        os.lstat(path)
     except (FileNotFoundError, ValueError):
         return False
     except OSError:
-        return None
-    return True
+        pass
+    return None
 
 
-def _transcript_gone(path: str) -> bool:
-    """Whether the transcript *path* -- a key of the title index, the rename
-    pins or the integrity index -- is gone, so far as can be told: missing
-    from its project folder while that folder is there and no rename over it
-    may be under way (file_replace.rename_may_be_under_way), or missing with
-    that folder from the folder above, which is there.  Not while neither
-    folder is there -- a drive not mounted, a share offline, an account's
-    folder moved away -- nor while any of them cannot be looked at: the
+def _ground(folder: Path, there: Callable[[Path], bool | None]) -> Path | None:
+    """The nearest of *folder* and the folders above it that is there, as
+    *there* (``_there``) says -- None when one on the way cannot be looked
+    at, or none is, up to the root of its drive or share: not mounted,
+    offline."""
+    for each in (folder, *folder.parents):
+        found = there(each)
+        if found is None:
+            return None
+        if found:
+            return each
+    return None
+
+
+def _a_write_beside(path: Path, names: list[str] | None) -> bool:
+    """Whether a rename over the missing transcript *path* may be under way,
+    or yet to come: a write's temporary file of it is among *names*, the
+    temporary files listed in its folder (file_replace.temporary_files;
+    None, a folder that could not be listed, cannot tell), written within
+    ``_DIED_WRITE_S`` -- or one whose time cannot be asked, gone since
+    among them: renamed into place, or discarded."""
+    if names is None:
+        return True
+    now = time.time()
+    for tmp in writes_of(path, names):
+        try:
+            if now - os.stat(tmp).st_mtime < _DIED_WRITE_S:
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _older_hubs_done(entry: Any) -> bool:
+    """Whether *entry*, under a key that is no transcript's path -- a session
+    id, as hubs of older code key the integrity index -- is done with: its
+    transcript last written (its fingerprint's mtime) more than
+    ``_OLDER_HUBS_S`` ago, or no fingerprint to tell."""
+    fingerprint = entry.get("fingerprint") if isinstance(entry, dict) else None
+    if not (isinstance(fingerprint, list) and len(fingerprint) == 2
+            and isinstance(fingerprint[1], int)):
+        return True
+    return time.time() - fingerprint[1] / 1e9 > _OLDER_HUBS_S
+
+
+def _gone_transcripts(table: dict[str, Any]) -> set[str]:
+    """The keys of *table* -- an index's: transcripts' paths -- whose
+    transcripts are gone, so far as can be told: missing from their project
+    folder while it is there, with no rename over them that may be under way
+    or yet to come (``_a_write_beside``); or missing with that folder while a
+    folder above it is there (``_ground``): the CLI's clean-up removes a
+    project folder it empties, a user an account's folder.  Never while no
+    folder up to the root of the drive or share is there -- not mounted,
+    offline -- nor while one on the way cannot be looked at (``_there``): the
     transcript may come back, and its entry then spares a scan, or keeps a
-    rename."""
-    p = Path(path)
-    if _there(p):
-        return False                    # as most are, at one look each
-    folder = _there(p.parent)
-    if folder is None:
-        return False
-    if folder:
-        if rename_may_be_under_way(p):
-            return False
-    elif _there(p.parent.parent) is not True:
-        return False
-    # Missing at a second look too: a rename over it may have ended since the
-    # first, and one that cannot be looked at is kept.
-    return _there(p) is False
+    rename.  A key that is no path is not looked at as one
+    (``_older_hubs_done``).
+
+    Each folder is looked at, and listed, once.  A folder is listed after
+    the first look at each transcript missing from it and before the second,
+    so that a rename over one under way at its first look is seen beside it,
+    or has ended by its second.  It looks at every entry: never on the event
+    loop."""
+    assert not on_event_loop(), "an index's transcripts are looked at off the event loop"
+    there = functools.cache(_there)
+    missing: dict[Path, list[str]] = {}
+    gone = set()
+    for key, entry in table.items():
+        if not os.path.isabs(key):
+            if _older_hubs_done(entry):
+                gone.add(key)
+            continue
+        p = Path(key)
+        if _ground(p.parent, there) is not None and _there(p) is False:
+            missing.setdefault(p.parent, []).append(key)
+    for folder, keys in missing.items():
+        names: list[str] | None = []    # none in a folder that is not there
+        if there(folder):
+            try:
+                names = temporary_files(folder)
+            except OSError:
+                names = None
+        gone.update(k for k in keys
+                    if not _a_write_beside(Path(k), names) and _there(Path(k)) is False)
+    return gone
 
 
-def _kept_transcripts(table: dict[str, Any]) -> dict[str, Any]:
-    """*table*, keyed by transcript path, without the entries of transcripts
-    that are gone (``_transcript_gone``).  It looks at each one, so never on
-    the event loop."""
-    return {k: v for k, v in table.items() if not _transcript_gone(k)}
+def _to_prune(index: Path, read: Callable[[], dict[str, Any] | None]) -> set[str]:
+    """The keys to drop from the index file *index* as it is written: of its
+    entries as *read* reads them -- None, or OSError raised, when it cannot
+    be read -- those that are gone (``_gone_transcripts``); at this hub's
+    first write of it, and then at most every ``_PRUNE_EVERY_S``, none at
+    the writes between.  For the writer to ask before it reads the file it
+    writes over, not between: another hub's write between that read and its
+    own is lost, and the looks may take seconds."""
+    last = _pruned_at.get(index)
+    if last is not None and time.monotonic() - last < _PRUNE_EVERY_S:
+        return set()
+    table = read()
+    if table is None:
+        return set()
+    gone = _gone_transcripts(table)
+    _pruned_at[index] = time.monotonic()
+    return gone
 
 
 # ---------------------------------------------------------------------------
@@ -1090,9 +1190,9 @@ def flush_title_index() -> None:
     not read it -- or read it before another hub scanned on -- must not save
     over what it does not know, nor put back an entry it only loaded, older
     than the one another hub has written since.  The entries of transcripts
-    that are gone, any hub's, are dropped from it (``_kept_transcripts``).
-    A file that cannot be read now is not written: the flush is tried again
-    next time."""
+    that are gone, any hub's, are dropped from it (``_to_prune``).  A file
+    that cannot be read now is not written: the flush is tried again next
+    time."""
     global _title_index_dirty
     with _title_index_lock:
         if not _title_index_dirty or _title_index is None:
@@ -1100,9 +1200,10 @@ def flush_title_index() -> None:
         scanned = {k: _title_index[k] for k in _title_index_dirty if k in _title_index}
         _title_index_dirty = set()
     try:
-        write_whole(_TITLE_INDEX_PATH,
-                    json.dumps(_kept_transcripts(
-                        {**_read_title_index(), **scanned})).encode("utf-8"))
+        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)
+        table = {**_read_title_index(), **scanned}
+        write_whole(_TITLE_INDEX_PATH, json.dumps(
+            {k: v for k, v in table.items() if k not in gone}).encode("utf-8"))
     except OSError:
         # Couldn't persist — keep the in-memory index; retry on next flush.
         with _title_index_lock:
@@ -1253,10 +1354,11 @@ def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
     Made on the table as its file has it now, not as this hub first read it:
     another hub of this user's may have pinned a rename since.  Not made if
     the file cannot be read (``_read_rename_pins``).  The pins of
-    transcripts that are gone are dropped from it (``_kept_transcripts``).
+    transcripts that are gone are dropped from it (``_to_prune``).
     """
     global _rename_pins
     key = str(jsonl)
+    gone = _to_prune(_RENAME_PIN_PATH, _read_rename_pins)
     with _rename_pin_lock:
         pins = _read_rename_pins()
         if pins is None:
@@ -1272,7 +1374,7 @@ def _pin_rename(jsonl: Path, title: str, prev: str | None) -> None:
             stale.add(prev)
         stale.discard(title)
         pins[key] = {"title": title, "stale": sorted(stale), "at": time.time()}
-        pins = _kept_transcripts(pins)
+        pins = {k: v for k, v in pins.items() if k not in gone}
         _save_rename_pins(pins)
         _rename_pins = pins
 
@@ -2250,15 +2352,16 @@ def _keep_integrity_entry(path: Path, entry: dict[str, Any]) -> None:
     """Make *entry* the transcript *path*'s in the integrity index as its
     file has it now -- every hub of the user's keeps its sessions' there --
     through its lane (file_replace.write_whole), dropping the entries of
-    transcripts that are gone (``_kept_transcripts``): of a key that names
-    no transcript too, a session id, as hubs of older code keyed it.  An
-    index that cannot be read is not saved over: it would lose every other
-    session's scan.  A failure is logged there, and costs only a rescan."""
+    transcripts that are gone (``_to_prune``) -- and those of hubs of older
+    code, which key it by session id, once done with.  An index that cannot
+    be read is not saved over: it would lose every other session's scan.  A
+    failure is logged there, and costs only a rescan."""
     try:
+        gone = _to_prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)
         index = _read_integrity_index()
         index[str(path)] = entry
-        index = _kept_transcripts(index)
-        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(index).encode("utf-8"))
+        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(
+            {k: v for k, v in index.items() if k not in gone}).encode("utf-8"))
     except (OSError, TypeError, ValueError):
         pass
 

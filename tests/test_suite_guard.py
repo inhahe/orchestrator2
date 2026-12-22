@@ -80,4 +80,4 @@ def test_no_test_reads_or_writes_the_users_indexes(tmp_path_factory):
                  session._INTEGRITY_INDEX_PATH):
         assert path.is_relative_to(suite_temp), path
     assert session._title_index is None and session._rename_pins is None
-    assert session._title_index_dirty == set()
+    assert session._title_index_dirty == set() and session._pruned_at == {}

@@ -28,7 +28,10 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -631,13 +634,17 @@ def test_a_check_keeps_the_scans_another_hub_made_meanwhile(monkeypatch, tmp_pat
     assert kept[theirs] == {"scanned": 7, "holes": []} and str(p) in kept
 
 
-def test_an_index_that_cannot_be_read_is_not_saved_over(monkeypatch, tmp_path):
-    """Taken for empty, every other session's scan was saved over with this
-    one's, and each read whole again at its next check (Opus review)."""
+@pytest.mark.parametrize("pruned", [False, True])
+def test_an_index_that_cannot_be_read_is_not_saved_over(monkeypatch, tmp_path, pruned):
+    """Taken for empty, every other session's scan would be saved over with
+    this one's, and each read whole again at its next check -- at a write
+    that looks at the transcripts, or one between (*pruned*: lately)."""
     import file_replace
     from refusals import refuse_open
     sid, p = _damaged(tmp_path)
     _isolate(monkeypatch, tmp_path, p)
+    if pruned:
+        session_mod._pruned_at[session_mod._INTEGRITY_INDEX_PATH] = time.monotonic()
     index, theirs = tmp_path / "_integrity.json", _theirs(tmp_path)
     index.write_text(json.dumps({theirs: {"scanned": 7, "holes": []}}), encoding="utf-8")
     refuse_open(monkeypatch, 10 ** 6, suffix="_integrity.json")
@@ -647,20 +654,65 @@ def test_an_index_that_cannot_be_read_is_not_saved_over(monkeypatch, tmp_path):
 
 
 def test_a_check_drops_the_scans_of_transcripts_that_are_gone(monkeypatch, tmp_path):
-    """The index is every hub's, and kept a scan of every session ever
-    checked: a check drops those of transcripts that are gone, and of keys
-    that name none -- session ids, as hubs of older code keyed it -- and
-    keeps those of transcripts missing only for now (session._transcript_gone;
-    the ways one may be are tests/test_session_titles.py's)."""
+    """The index is every hub's: a check drops the scans of transcripts that
+    are gone, and keeps those of transcripts missing only for now
+    (session._gone_transcripts; the ways one may be are
+    tests/test_session_titles.py's)."""
+    from refusals import drive_not_mounted
     sid, p = _damaged(tmp_path)
     _isolate(monkeypatch, tmp_path, p)
     index, theirs = tmp_path / "_integrity.json", _theirs(tmp_path)
     deleted = Path(theirs).with_name("deleted.jsonl")
-    away = tmp_path / "E-not-mounted" / ".claude" / "projects" / "slug" / "away.jsonl"
+    away = drive_not_mounted() / "Users" / "someone" / ".claude" / "projects" / "s" / "a.jsonl"
     scan = {"scanned": 7, "holes": []}
-    index.write_text(json.dumps({theirs: scan, str(deleted): scan, str(away): scan,
-                                 "99999999-8888-7777-6666-555555555555": scan}),
+    index.write_text(json.dumps({theirs: scan, str(deleted): scan, str(away): scan}),
                      encoding="utf-8")
     assert check_session_integrity(sid) is not None
     kept = json.loads(index.read_bytes())
     assert kept.pop(str(p))["holes"] and kept == {theirs: scan, str(away): scan}
+
+
+def test_a_check_keeps_an_older_hubs_scans_while_it_may_use_them(monkeypatch, tmp_path):
+    """A hub of older code keys its scans by session id, and writes those of
+    the sessions it checks afresh: kept, never looked for as files in this
+    hub's working directory, until their transcripts were last written
+    over session._OLDER_HUBS_S ago."""
+    sid, p = _damaged(tmp_path)
+    _isolate(monkeypatch, tmp_path, p)
+    monkeypatch.chdir(tmp_path)
+    index, now_ns = tmp_path / "_integrity.json", time.time_ns()
+    long_ago = now_ns - int(session_mod._OLDER_HUBS_S * 1e9) - 10 ** 9
+    in_use = {"scanned": 7, "holes": [], "fingerprint": [7, now_ns]}
+    index.write_text(json.dumps({
+        "11111111-1111-1111-1111-111111111111": in_use,
+        "22222222-2222-2222-2222-222222222222": {**in_use, "fingerprint": [7, long_ago]},
+        "33333333-3333-3333-3333-333333333333": {"scanned": 7, "holes": []}}),
+        encoding="utf-8")
+    assert check_session_integrity(sid) is not None
+    kept = json.loads(index.read_bytes())
+    assert kept.pop(str(p))["holes"] and kept == {
+        "11111111-1111-1111-1111-111111111111": in_use}
+
+
+def test_a_check_keeps_the_scans_another_hub_makes_as_it_looks(monkeypatch, tmp_path):
+    """The looks at every entry's transcript may take seconds, and are made
+    before the index the check writes over is read: another hub's scan
+    written meanwhile is kept."""
+    sid, p = _damaged(tmp_path)
+    _isolate(monkeypatch, tmp_path, p)
+    index, theirs = tmp_path / "_integrity.json", _theirs(tmp_path)
+    deleted = str(Path(theirs).with_name("deleted.jsonl"))
+    scan = {"scanned": 7, "holes": []}
+    index.write_text(json.dumps({deleted: scan}), encoding="utf-8")
+    real = session_mod._gone_transcripts
+
+    def looks_as_another_hub_checks(table):
+        found = real(table)
+        index.write_text(json.dumps({**json.loads(index.read_bytes()), theirs: scan}),
+                         encoding="utf-8")
+        return found
+
+    monkeypatch.setattr(session_mod, "_gone_transcripts", looks_as_another_hub_checks)
+    assert check_session_integrity(sid) is not None
+    kept = json.loads(index.read_bytes())
+    assert kept.pop(str(p))["holes"] and kept == {theirs: scan}

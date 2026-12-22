@@ -328,51 +328,49 @@ def replace_unless_open(src: str | os.PathLike, dst: str | os.PathLike) -> None:
     _retrying(_replace, src, dst)
 
 
-def _replace_under_way(path: str | os.PathLike, *, however_old: bool = False) -> bool:
-    """Whether a write's temporary file sits beside the file *path*, written
-    within ``_FRESH_TMP_S`` seconds of now -- either side of it: a clock set
-    back puts an old one's time ahead -- a rename over *path* under way.
-    Named as ``temp_beside`` names it, or as hubs of older code name theirs:
-    ``<name>.tmp``, and ``<stem>.tmp`` for the title, rename-pin and
-    integrity indexes.  Its time is asked of the file itself, not taken
-    from the folder's listing: the listing holds a copy of each file's
+def temporary_files(folder: str | os.PathLike) -> list[str]:
+    """The names of the files in *folder* that may be writes' temporary
+    files, ``*.tmp`` (``writes_of`` tells whose).  Raises OSError if
+    *folder* cannot be listed."""
+    with os.scandir(folder) as entries:
+        return [e.name for e in entries if os.path.normcase(e.name).endswith(".tmp")]
+
+
+def writes_of(path: str | os.PathLike, names: list[str]) -> list[Path]:
+    """Of *names* -- files in the folder of the file *path*, as
+    ``temporary_files`` lists them -- those of writes of *path*, as paths:
+    named as ``temp_beside`` names them, ``<name>.*.tmp`` (the repair
+    tool's ``.repair.tmp`` and ``.relink.tmp`` among them), or as hubs of
+    older code name theirs, ``<stem>.tmp`` for the title, rename-pin and
+    integrity indexes."""
+    p = Path(path)
+    name = os.path.normcase(p.name) + "."
+    older = os.path.normcase(p.with_suffix(".tmp").name)
+    return [p.parent / n for n in names
+            if os.path.normcase(n) == older or os.path.normcase(n).startswith(name)]
+
+
+def _replace_under_way(path: str | os.PathLike) -> bool:
+    """Whether a write's temporary file sits beside the file *path*
+    (``writes_of``), written within ``_FRESH_TMP_S`` seconds of now --
+    either side of it: a clock set back puts an old one's time ahead -- a
+    rename over *path* under way.  Its time is asked of the file itself, not
+    taken from the folder's listing: the listing holds a copy of each file's
     times, which the file system may keep behind -- NTFS does, for a write
     through a handle still open -- and the writer's stamp (``_rename``) is
-    made through a handle still open.  *however_old*: such a file written
-    at any time counts, and so does a folder that cannot be listed
-    (``rename_may_be_under_way``)."""
+    made through a handle still open.  A folder that cannot be listed holds
+    none: the file is read as not there."""
     p = Path(path)
-    name = os.path.normcase(p.name)
-    older = os.path.normcase(p.with_suffix(".tmp").name)
-    now = time.time()
     try:
-        with os.scandir(p.parent) as entries:
-            for entry in entries:
-                other = os.path.normcase(entry.name)
-                if other != older and not (other.endswith(".tmp")
-                                           and other.startswith(name + ".")):
-                    continue
-                if however_old:
-                    return True
-                with contextlib.suppress(OSError):
-                    if abs(now - os.stat(entry.path).st_mtime) < _FRESH_TMP_S:
-                        return True
+        beside = writes_of(p, temporary_files(p.parent))
     except OSError:
-        return however_old
+        return False
+    now = time.time()
+    for tmp in beside:
+        with contextlib.suppress(OSError):
+            if abs(now - os.stat(tmp).st_mtime) < _FRESH_TMP_S:
+                return True
     return False
-
-
-def rename_may_be_under_way(path: str | os.PathLike) -> bool:
-    """Whether the file *path*, found missing, may be missing only for the
-    moment a rename over it takes: a write's temporary file sits beside it,
-    however long ago it was written -- the repair tool renames its rewrite
-    with ``os.replace``, which does not stamp it as the rename begins
-    (``replace_unless_open``), after a verification that can outlast
-    ``_FRESH_TMP_S`` -- or its folder cannot be listed to tell.  For a
-    caller about to take *path* for gone for good: a file such a write left
-    beside it when it died before its rename keeps *path* from being taken
-    so, until that file is removed."""
-    return _replace_under_way(path, however_old=True)
 
 
 def _open_whole(file: str | os.PathLike, mode: str, **kwargs: Any) -> IO[Any]:

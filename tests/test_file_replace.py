@@ -994,38 +994,28 @@ def test_a_file_that_is_not_there_is_none_at_once(tmp_path, monkeypatch, beside)
     assert slept == []
 
 
-@pytest.mark.parametrize("beside", ["a write under way", "a write long done",
-                                    "the repair tool's rewrite", "an older hub's index"])
-def test_a_missing_file_with_a_write_beside_it_may_be_being_renamed_over(tmp_path, beside):
-    """For a caller about to take a missing file for gone for good
-    (session._transcript_gone): a write's temporary file beside it counts
-    however old it is.  The repair tool renames its rewrite with
-    os.replace, which does not stamp it as the rename begins, after a
+@pytest.mark.parametrize("beside", ["a write", "the repair tool's rewrite",
+                                    "an older hub's index"])
+def test_the_writes_of_a_file_are_told_by_their_names(tmp_path, beside):
+    """For a caller that judges by their age itself (session._a_write_beside):
+    the repair tool renames its rewrite with os.replace, unstamped, after a
     verification that may outlast _FRESH_TMP_S."""
     kept = tmp_path / "kept.json"
-    tmp = {"a write under way": file_replace.temp_beside(kept),
-           "a write long done": file_replace.temp_beside(kept),
+    tmp = {"a write": file_replace.temp_beside(kept),
            "the repair tool's rewrite": tmp_path / "kept.json.repair.tmp",
            "an older hub's index": tmp_path / "kept.tmp"}[beside]
     tmp.write_text("{}", encoding="utf-8")
-    if beside != "a write under way":
-        long_ago = time.time() - 100 * file_replace._FRESH_TMP_S
-        os.utime(tmp, (long_ago, long_ago))
-    assert file_replace.rename_may_be_under_way(kept)
+    file_replace.temp_beside(tmp_path / "kept.jsonl").write_text("{}", encoding="utf-8")
+    (tmp_path / "kept.json.bak").write_text("{}", encoding="utf-8")
+    names = file_replace.temporary_files(tmp_path)
+    assert len(names) == 2 and file_replace.writes_of(kept, names) == [tmp]
 
 
-@pytest.mark.parametrize("beside", ["nothing", "another file's write"])
-def test_a_missing_file_with_no_write_beside_it_is_not_being_renamed_over(tmp_path, beside):
-    kept = tmp_path / "kept.json"
-    if beside != "nothing":
-        file_replace.temp_beside(tmp_path / "other.json").write_text("{}", encoding="utf-8")
-    assert not file_replace.rename_may_be_under_way(kept)
-
-
-def test_a_folder_that_cannot_be_listed_may_hold_a_rename_under_way(tmp_path, monkeypatch):
-    """Taken so by a caller about to take a file missing there for gone for
-    good, which cannot tell; never by a reader, which takes the file for one
-    that is not there, as before (_replace_under_way)."""
+def test_a_folder_that_cannot_be_listed_holds_no_rename_under_way_for_a_reader(
+        tmp_path, monkeypatch):
+    """A reader takes the file for one that is not there (_replace_under_way);
+    a caller about to take it for gone for good is told the folder cannot be
+    listed (temporary_files), and cannot tell."""
     kept, real = tmp_path / "kept.json", os.scandir
 
     def scandir(path="."):
@@ -1034,7 +1024,8 @@ def test_a_folder_that_cannot_be_listed_may_hold_a_rename_under_way(tmp_path, mo
         return real(path)
 
     monkeypatch.setattr(os, "scandir", scandir)
-    assert file_replace.rename_may_be_under_way(kept)
+    with pytest.raises(PermissionError):
+        file_replace.temporary_files(tmp_path)
     assert not file_replace._replace_under_way(kept)
 
 
@@ -1074,14 +1065,14 @@ def test_the_rename_pins_read_on_the_loop_as_another_hub_renames_over_them(tmp_p
 
 
 @WINDOWS_ONLY
-@pytest.mark.parametrize("keeper", ["the title index", "rename pins", "the integrity index"])
-def test_the_shared_indexes_written_on_the_loop_wait_a_refusal_out_off_it(tmp_path,
-                                                                         monkeypatch, keeper):
+def test_the_rename_pins_written_on_the_loop_wait_a_refusal_out_off_it(tmp_path, monkeypatch):
     """A pin dropped as the session list resolves a title on the event loop
-    (session._apply_rename_pin), say: written there, tried once, a refusal
-    lost the drop, and the stale pin came back at the next start.  Through
-    the file's lane now, which waits the refusal out on its own thread."""
-    save, saved = _KEEPERS[keeper](tmp_path, monkeypatch)
+    (session._apply_rename_pin): tried once there, a refusal would lose the
+    drop, and the stale pin come back at the next start.  Through the file's
+    lane, which waits the refusal out on its own thread.  (The title and
+    integrity indexes are written off the loop only: each write may look at
+    every entry's transcript, session._gone_transcripts.)"""
+    save, saved = _rename_pins(tmp_path, monkeypatch)
     refused, _slept = refuse_replace(monkeypatch, 2, lambda: held_open_error(32))
 
     async def on_the_loop():
@@ -1089,7 +1080,7 @@ def test_the_shared_indexes_written_on_the_loop_wait_a_refusal_out_off_it(tmp_pa
 
     asyncio.run(on_the_loop())
     assert file_replace.drain(10)
-    assert len(refused) == 2 and saved(), keeper
+    assert len(refused) == 2 and saved()
 
 
 # ---------------------------------------------------------------------------

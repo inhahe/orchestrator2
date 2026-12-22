@@ -14926,12 +14926,8 @@ FILE_REPLACE_MUTATIONS = [
      "        except BeingReplaced:\n            pass\n",
      ""),
     ("a temporary file a write that died long ago left is taken for a rename under way",
-     "                    if abs(now - os.stat(entry.path).st_mtime) < _FRESH_TMP_S:\n",
-     "                    if True:\n"),
-    ("a temporary file's age is taken from its folder's listing, which the file system "
-     "may keep behind the file's own times",
-     "                    if abs(now - os.stat(entry.path).st_mtime) < _FRESH_TMP_S:\n",
-     "                    if abs(now - entry.stat().st_mtime) < _FRESH_TMP_S:\n"),
+     "            if abs(now - os.stat(tmp).st_mtime) < _FRESH_TMP_S:\n",
+     "            if True:\n"),
     ("a rename's temporary file is not stamped as written as it begins: a writer "
      "late to its rename is taken, mid-rename, for one that died",
      "            if not _set_time(handle, None, None, ctypes.byref(now)):\n",
@@ -14959,39 +14955,32 @@ FILE_REPLACE_MUTATIONS = [
      "                log.log(logging.WARNING,\n"),
     ("a temporary file written before the clock was set back is taken for a rename "
      "under way until the clock catches up",
-     "                    if abs(now - os.stat(entry.path).st_mtime) < _FRESH_TMP_S:\n",
-     "                    if now - os.stat(entry.path).st_mtime < _FRESH_TMP_S:\n"),
-    ("another file's temporary file is taken for this one's rename",
-     '                if other != older and not (other.endswith(".tmp")\n'
-     '                                           and other.startswith(name + ".")):\n',
-     '                if other != older and not other.endswith(".tmp"):\n'),
-    ("an older hub's temporary file for an index is not taken for a rename under way",
-     '                if other != older and not (other.endswith(".tmp")\n',
-     '                if not (other.endswith(".tmp")\n'),
+     "            if abs(now - os.stat(tmp).st_mtime) < _FRESH_TMP_S:\n",
+     "            if now - os.stat(tmp).st_mtime < _FRESH_TMP_S:\n"),
+    # Whose write a temporary file is (writes_of, temporary_files): for
+    # readers here, and session._a_write_beside.
+    ("another file's temporary file is taken for this one's write",
+     "            if os.path.normcase(n) == older or os.path.normcase(n).startswith(name)]\n",
+     "            if True]\n"),
+    ("an older hub's temporary file for an index is not taken for its write",
+     "            if os.path.normcase(n) == older or os.path.normcase(n).startswith(name)]\n",
+     "            if os.path.normcase(n).startswith(name)]\n"),
+    ("the temporary file of a file whose name begins with this one's is taken for "
+     "this one's write",
+     '    name = os.path.normcase(p.name) + "."\n',
+     "    name = os.path.normcase(p.name)\n"),
+    ("a file of any kind beside a file is taken for a write of it",
+     '        return [e.name for e in entries if os.path.normcase(e.name).endswith(".tmp")]\n',
+     "        return [e.name for e in entries]\n"),
     ("a rename that ended before the look beside it is taken for no file",
      "    # beside it: once more, which raises FileNotFoundError if there is none.\n"
      "    return open_shared(file, mode, **kwargs)\n",
      "    # beside it: once more, which raises FileNotFoundError if there is none.\n"
      '    raise FileNotFoundError(errno.ENOENT, "missing", os.fsdecode(file))\n'),
-    # A file missing that a caller would take for gone for good
-    # (rename_may_be_under_way: session._transcript_gone).
-    ("a write's temporary file written long ago is not taken for a rename that may be "
-     "under way: the repair tool's rewrite, put in place unstamped, taken for gone",
-     "                if however_old:\n                    return True\n",
-     ""),
-    ("a missing file is asked of fresh temporary files only, as a reader asks",
-     "    return _replace_under_way(path, however_old=True)\n",
-     "    return _replace_under_way(path)\n"),
-    ("a missing file with nothing beside it is taken for one being renamed over",
-     "    return _replace_under_way(path, however_old=True)\n",
-     "    return True\n"),
-    ("a folder that cannot be listed is taken for one with no rename under way",
-     "    except OSError:\n        return however_old\n",
-     "    except OSError:\n        return False\n"),
     ("a reader takes a file missing from a folder it cannot list for one being "
      "renamed over",
-     "    except OSError:\n        return however_old\n",
-     "    except OSError:\n        return True\n"),
+     "    except OSError:\n        return False\n    now = time.time()\n",
+     "    except OSError:\n        return True\n    now = time.time()\n"),
     # Lanes.
     ("what this hub asked of a lane and is not yet made is not what it reads",
      "    staged = _lanes.staged(file)\n",
@@ -15077,14 +15066,14 @@ FILE_REPLACE_SESSION_MUTATIONS = [
      "            (lambda p, d: p.write_bytes(d))(path, json.dumps({\"cwd\": cwd, "
      "\"session_id\": session_id,\n"),
     ("the title index is written there and then, its refusal not waited out",
-     "        write_whole(_TITLE_INDEX_PATH,\n",
-     "        (lambda p, d: p.write_bytes(d))(_TITLE_INDEX_PATH,\n"),
+     "        write_whole(_TITLE_INDEX_PATH, json.dumps(\n",
+     "        (lambda p, d: p.write_bytes(d))(_TITLE_INDEX_PATH, json.dumps(\n"),
     ("the rename pins are written there and then, their refusal not waited out",
      '        write_whole(_RENAME_PIN_PATH, json.dumps(pins, indent=1).encode("utf-8"))\n',
      '        _RENAME_PIN_PATH.write_bytes(json.dumps(pins, indent=1).encode("utf-8"))\n'),
     ("the integrity index is written there and then, its refusal not waited out",
-     '        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(index).encode("utf-8"))\n',
-     '        _INTEGRITY_INDEX_PATH.write_bytes(json.dumps(index).encode("utf-8"))\n'),
+     "        write_whole(_INTEGRITY_INDEX_PATH, json.dumps(\n",
+     "        (lambda p, d: p.write_bytes(d))(_INTEGRITY_INDEX_PATH, json.dumps(\n"),
     ("the queue's and background tasks' read is not tried again",
      "        data = read_json(path)\n    except OSError:\n        return []\n",
      '        data = json.loads(path.read_text(encoding="utf-8"))\n'
@@ -15234,37 +15223,48 @@ PINS_MUTATIONS = [
      "        kept = _read_rename_pins()\n",
      "        kept = _load_rename_pins()\n"),
     ("a rename keeps the pins of transcripts that are gone: the file only ever grows",
-     "        pins = _kept_transcripts(pins)\n",
+     "        pins = {k: v for k, v in pins.items() if k not in gone}\n",
      ""),
     ("a rename drops every pin whose transcript is not there that moment: a drive "
      "not mounted, a rename over it under way",
-     "        pins = _kept_transcripts(pins)\n",
+     "        pins = {k: v for k, v in pins.items() if k not in gone}\n",
      "        pins = {k: v for k, v in pins.items() if os.path.exists(k)}\n"),
+    ("a rename looks at the pins' transcripts after reading the file it saves over: "
+     "another hub's pin made meanwhile is lost",
+     "    gone = _to_prune(_RENAME_PIN_PATH, _read_rename_pins)\n"
+     "    with _rename_pin_lock:\n        pins = _read_rename_pins()\n",
+     "    with _rename_pin_lock:\n        pins = _read_rename_pins()\n"
+     "        gone = _to_prune(_RENAME_PIN_PATH, _read_rename_pins)\n"),
 ]
 
 # The title and integrity indexes are every hub's of the user's: one that
 # cannot be read is not saved over, a write keeps what the file holds, and
 # drops the entries of transcripts that are gone -- not of those missing only
-# for now (session._transcript_gone).  tests/test_session_titles.py,
-# tests/test_session_integrity.py.
+# for now (session._gone_transcripts), looked at before the file the write
+# merges with is read, and at most every so often (session._to_prune).
+# tests/test_session_titles.py, tests/test_session_integrity.py.
 INDEXES_MUTATIONS = [
     ("a title index flush saves this hub's table over every hub's",
-     "                        {**_read_title_index(), **scanned})).encode(\"utf-8\"))\n",
-     "                        scanned)).encode(\"utf-8\"))\n"),
+     "        table = {**_read_title_index(), **scanned}\n",
+     "        table = scanned\n"),
     ("a title index flush keeps the entries of transcripts that are gone: the file "
      "only ever grows",
-     "                    json.dumps(_kept_transcripts(\n",
-     "                    json.dumps((\n"),
+     "        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)\n",
+     "        gone = set()\n"),
     ("a title index flush drops only this hub's own scans of transcripts that are gone",
-     "                    json.dumps(_kept_transcripts(\n"
-     "                        {**_read_title_index(), **scanned})).encode(\"utf-8\"))\n",
-     "                    json.dumps({**_read_title_index(),\n"
-     "                                **_kept_transcripts(scanned)}).encode(\"utf-8\"))\n"),
+     "        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)\n",
+     "        gone = _to_prune(_TITLE_INDEX_PATH, lambda: scanned)\n"),
+    ("a title index flush looks at the transcripts after reading the file it writes "
+     "over: another hub's titles flushed meanwhile are lost",
+     "        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)\n"
+     "        table = {**_read_title_index(), **scanned}\n",
+     "        table = {**_read_title_index(), **scanned}\n"
+     "        gone = _to_prune(_TITLE_INDEX_PATH, _read_title_index)\n"),
     ("a title index flush drops what this hub has not loaded: another hub's titles "
      "flushed since",
-     "                        {**_read_title_index(), **scanned})).encode(\"utf-8\"))\n",
-     "                        {k: v for k, v in {**_read_title_index(), **scanned}.items()\n"
-     "                         if k in _title_index})).encode(\"utf-8\"))\n"),
+     "        table = {**_read_title_index(), **scanned}\n",
+     "        table = {k: v for k, v in {**_read_title_index(), **scanned}.items()\n"
+     "                 if k in _title_index}\n"),
     ("a title index flush puts back the entries this hub only loaded, older than "
      "another hub's",
      "        scanned = {k: _title_index[k] for k in _title_index_dirty if k in _title_index}\n",
@@ -15290,8 +15290,14 @@ INDEXES_MUTATIONS = [
      "            entry = _read_integrity_index().get(str(path))\n"
      "        except ZeroDivisionError:\n"),
     ("a check keeps the scans of transcripts that are gone: the file only ever grows",
-     "        index = _kept_transcripts(index)\n",
-     ""),
+     "        gone = _to_prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)\n",
+     "        gone = set()\n"),
+    ("a check looks at the transcripts after reading the index it writes over: "
+     "another hub's scans written meanwhile are lost",
+     "        gone = _to_prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)\n"
+     "        index = _read_integrity_index()\n",
+     "        index = _read_integrity_index()\n"
+     "        gone = _to_prune(_INTEGRITY_INDEX_PATH, _read_integrity_index)\n"),
     ("a session's scan is kept under its session id, a key no check prunes as "
      "a transcript's, nor finds",
      "        index[str(path)] = entry\n",
@@ -15299,41 +15305,94 @@ INDEXES_MUTATIONS = [
     ("a check looks its session's scan up by session id, and walks it again each time",
      "            entry = _read_integrity_index().get(str(path))\n",
      "            entry = _read_integrity_index().get(path.stem)\n"),
-    # Which transcripts are gone (_transcript_gone), for all three files.
+    # How often the transcripts are looked at (_to_prune).
+    ("the transcripts are looked at at every write: a stat each, every few seconds "
+     "while a lobby is open",
+     "    if last is not None and time.monotonic() - last < _PRUNE_EVERY_S:\n",
+     "    if False:\n"),
+    ("the transcripts are looked at at a hub's first write only",
+     "    if last is not None and time.monotonic() - last < _PRUNE_EVERY_S:\n",
+     "    if last is not None:\n"),
+    ("a write that could not read its file is taken for one that looked at its "
+     "transcripts",
+     "    table = read()\n    if table is None:\n        return set()\n"
+     "    gone = _gone_transcripts(table)\n    _pruned_at[index] = time.monotonic()\n",
+     "    _pruned_at[index] = time.monotonic()\n    table = read()\n"
+     "    if table is None:\n        return set()\n    gone = _gone_transcripts(table)\n"),
+    # Which transcripts are gone (_gone_transcripts), for all three files.
     ("a transcript that cannot be looked at is taken for one not there",
-     "    except OSError:\n        return None\n    return True\n",
-     "    except OSError:\n        return False\n    return True\n"),
+     "        return True\n    except (FileNotFoundError, ValueError):\n        pass\n"
+     "    except OSError:\n        return None\n",
+     "        return True\n    except (FileNotFoundError, ValueError):\n        pass\n"
+     "    except OSError:\n        return False\n"),
     ("a key that names no file a file can have fails the write",
-     "    except (FileNotFoundError, ValueError):\n        return False\n",
-     "    except FileNotFoundError:\n        return False\n"),
-    ("every transcript's folder is listed at every write, the transcript there or not",
-     "    if _there(p):\n        return False                    # as most are",
-     "    if False:\n        return False                    # as most are"),
-    ("a transcript that cannot be looked at at the second look is taken for gone",
-     "    return _there(p) is False\n\n\ndef _kept_transcripts(",
-     "    return not _there(p)\n\n\ndef _kept_transcripts("),
-    ("a project folder that cannot be looked at is taken for one not there",
-     "    if folder is None:\n        return False\n",
-     ""),
-    ("a transcript missing while a rename over it may be under way is taken for gone",
-     "        if rename_may_be_under_way(p):\n",
-     "        if False:\n"),
-    ("a transcript missing from its project folder, which is there, is never dropped",
-     "        if rename_may_be_under_way(p):\n",
-     "        if True:\n"),
-    ("a transcript on a drive not mounted is taken for one deleted with its project "
-     "folder",
-     "    elif _there(p.parent.parent) is not True:\n",
-     "    elif False:\n"),
-    ("a folder above a project folder that cannot be looked at is taken for one there",
-     "    elif _there(p.parent.parent) is not True:\n",
-     "    elif _there(p.parent.parent) is False:\n"),
+     "        return True\n    except (FileNotFoundError, ValueError):\n        pass\n",
+     "        return True\n    except FileNotFoundError:\n        pass\n"),
+    ("a key that names no file a file can have fails the write, at the look at the "
+     "link it might be",
+     "        os.lstat(path)\n    except (FileNotFoundError, ValueError):\n",
+     "        os.lstat(path)\n    except FileNotFoundError:\n"),
+    ("a link whose target is not there -- to a drive not mounted -- is taken for a "
+     "folder deleted",
+     "    return None\n\n\ndef _ground(",
+     "    return False\n\n\ndef _ground("),
+    ("a folder on the way that cannot be looked at is taken for one not there",
+     "        if found is None:\n            return None\n        if found:\n",
+     "        if found:\n"),
+    ("a transcript on a drive not mounted is taken for one deleted with its account",
+     "            return each\n    return None\n",
+     "            return each\n    return folder\n"),
     ("a transcript deleted with its project folder is never dropped",
-     "    elif _there(p.parent.parent) is not True:\n",
-     "    elif True:\n"),
+     "    for each in (folder, *folder.parents):\n",
+     "    for each in (folder,):\n"),
+    ("a transcript deleted with its account's folder is never dropped",
+     "    for each in (folder, *folder.parents):\n",
+     "    for each in (folder, folder.parent):\n"),
+    ("a project folder that cannot be listed is taken for one with no rename under way",
+     "    if names is None:\n        return True\n",
+     "    if names is None:\n        names = []\n"),
+    ("a transcript missing while a rename over it is under way is taken for gone",
+     "            if now - os.stat(tmp).st_mtime < _DIED_WRITE_S:\n",
+     "            if False:\n"),
+    ("a write that died beside a transcript deleted since keeps its entries for good",
+     "            if now - os.stat(tmp).st_mtime < _DIED_WRITE_S:\n",
+     "            if True:\n"),
+    ("the repair tool's rewrite, put in place after minutes of verifying, is taken "
+     "for a write that died",
+     "            if now - os.stat(tmp).st_mtime < _DIED_WRITE_S:\n",
+     "            if now - os.stat(tmp).st_mtime < 10:\n"),
+    ("an older hub's scans are dropped while it may still use them",
+     "    return time.time() - fingerprint[1] / 1e9 > _OLDER_HUBS_S\n",
+     "    return True\n"),
+    ("an older hub's scans are kept for good",
+     "    return time.time() - fingerprint[1] / 1e9 > _OLDER_HUBS_S\n",
+     "    return False\n"),
+    ("an older hub's scan with no fingerprint to tell is kept for good",
+     "        return True\n    return time.time() - fingerprint[1]",
+     "        return False\n    return time.time() - fingerprint[1]"),
+    ("a key that is no path is looked for as a file in the hub's working directory",
+     "        if not os.path.isabs(key):\n",
+     "        if False:\n"),
+    ("the transcripts are looked at on the event loop, stalling everything it serves",
+     "    assert not on_event_loop(), \"an index's transcripts are looked at off the "
+     "event loop\"\n",
+     ""),
+    ("each folder is looked at once for every transcript in it",
+     "    there = functools.cache(_there)\n",
+     "    there = _there\n"),
+    ("a transcript on ground that cannot be looked at is looked at itself",
+     "        if _ground(p.parent, there) is not None and _there(p) is False:\n",
+     "        if _there(p) is False and _ground(p.parent, there) is not None:\n"),
+    ("a folder is listed once for each transcript missing from it",
+     "    for folder, keys in missing.items():\n",
+     "    for folder, keys in [(f, [k]) for f, ks in missing.items() for k in ks]:\n"),
+    ("a transcript deleted with its project folder is taken for one in a folder that "
+     "cannot be listed",
+     "        if there(folder):\n",
+     "        if True:\n"),
     ("a rename over a transcript that ended between the looks is taken for gone",
-     "    return _there(p) is False\n\n\ndef _kept_transcripts(",
-     "    return True\n\n\ndef _kept_transcripts("),
+     "                    if not _a_write_beside(Path(k), names) and _there(Path(k)) is False)\n",
+     "                    if not _a_write_beside(Path(k), names))\n"),
 ]
 
 FILE_REPLACE_PICKER_MUTATIONS = [
