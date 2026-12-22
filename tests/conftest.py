@@ -33,6 +33,13 @@ usage limit would be reopened by it.  Nor does the status ticker's peer mirror
 copy the machine's live sessions into one.  A test that names an account of
 its own (a ``tmp_path``) still gets that one.
 
+**No test reads or writes the user's indexes** (``_indexes_of_its_own``):
+the title index, the rename pins and the integrity index
+(``~/.orchestrator2_*.json``), which every hub of the user's shares.  A test
+that renames a session, lists one or checks one gets a folder of its own
+for them, read afresh: a pin written into the real file for a transcript in
+pytest's temporary directory would be kept there long after it is gone.
+
 **No test shows the user a window** -- a launch's error dialog, a message
 box, a browser tab (``_no_window_shown``) -- however the suite is run: a
 mutation sweep's mutant sends launches down paths no test meant, and the
@@ -46,6 +53,7 @@ taken for removed by the next.
 
 from __future__ import annotations
 
+import itertools
 import os
 import sys
 from pathlib import Path
@@ -304,6 +312,21 @@ def _no_hub_state_in_a_real_account(monkeypatch, tmp_path_factory):
                             if not _is_real_account(Path(d), suite_temp)])
 
     monkeypatch.setattr(agent_comms, "mirror_peer_registries", mirror)
+
+
+#: Numbers the folders of ``_indexes_of_its_own``, one per test.
+_index_folders = itertools.count()
+
+
+@pytest.fixture(autouse=True)
+def _indexes_of_its_own(monkeypatch, tmp_path_factory):
+    folder = tmp_path_factory.getbasetemp() / "indexes" / str(next(_index_folders))
+    monkeypatch.setattr(session, "_TITLE_INDEX_PATH", folder / "title_index.json")
+    monkeypatch.setattr(session, "_RENAME_PIN_PATH", folder / "renames.json")
+    monkeypatch.setattr(session, "_INTEGRITY_INDEX_PATH", folder / "integrity_index.json")
+    monkeypatch.setattr(session, "_title_index", None)
+    monkeypatch.setattr(session, "_title_index_dirty", set())
+    monkeypatch.setattr(session, "_rename_pins", None)
 
 
 @pytest.fixture

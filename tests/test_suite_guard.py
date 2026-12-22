@@ -68,3 +68,16 @@ def test_a_tests_own_account_is_still_its_own(tmp_path, monkeypatch):
     limit_resume.save("D:/somewhere", SID, due_at=1.0, resets_at=1.0)
     assert list((tmp_path / "orchestrator2" / "limit-resumes").iterdir())
     assert session._orch2_state_dir() == tmp_path / "orchestrator2"
+
+
+def test_no_test_reads_or_writes_the_users_indexes(tmp_path_factory):
+    """The title index, the rename pins and the integrity index are every
+    hub's of the user's: a test's are its own, in pytest's temporary
+    directory, read afresh -- a pin written into the real file for a
+    transcript a test made would be kept there long after it is gone."""
+    suite_temp = tmp_path_factory.getbasetemp()
+    for path in (session._TITLE_INDEX_PATH, session._RENAME_PIN_PATH,
+                 session._INTEGRITY_INDEX_PATH):
+        assert path.is_relative_to(suite_temp), path
+    assert session._title_index is None and session._rename_pins is None
+    assert session._title_index_dirty == set()

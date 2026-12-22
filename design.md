@@ -9022,7 +9022,13 @@ is made before the next test starts, and a removal that failed for good is
 not taken for made by the next. Nor does a test bind the default port, the
 developer's own hub's, on IPv4 or `[::1]` (`_no_bind_of_the_default_port`,
 §4 "A launch binds its port before it looks"): a test of a launch on that
-port stands in a bind of its own.
+port stands in a bind of its own. Nor does a test read or write the user's
+title index, rename pins or integrity index (`_indexes_of_its_own`: a folder
+of each test's own in pytest's temporary directory, the tables read afresh,
+`tests/test_suite_guard.py`): until the Fable review of `2c86ec6..a17e5f7`
+a test that renamed a session through the real lookup
+(`test_move_directory.py`) pinned a transcript of its temporary account in
+the user's own pin file.
 
 Run with the interpreter that has the SDK installed.  **Use the C: one**:
 D: is a spinning disk and C: is NVMe, so the same suite takes ~4 min there
