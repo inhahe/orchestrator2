@@ -19,6 +19,19 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## A test of the ghost turn's quiet watch never let the watch see the next turn — FIXED (2026-12-22)
+
+`tests/test_background_agent_stream.py::test_the_watch_is_for_the_turn_it_was_started_on`
+is to prove that `_close_ghost_turn_if_quiet`, started by an interrupt of
+one ghost turn, leaves the next one alone. Mutant `bgagent` 43, which drops
+the watch's `not self._ghost_interrupted`, survived it at `35ee9f7` as well
+as since: found sweeping `bgagent` whole after the follow-up below changed
+that suite. The test's `send` sleeps 5 ms after each message, so the watch
+first looked after the interrupted turn's result, found no ghost turn open
+and ended, before the next turn began: with the check or without it, there
+was nothing left to watch. Now the watch has looked and sleeps when the
+result and the next turn come, and wakes to the next turn open.
+
 ## What the Opus and Fable reviews of fe35d28..35ee9f7 changed — FIXED (2026-12-22)
 
 Opus and Fable, each at `xhigh`, reviewed the fix for a `/rename` that meets

@@ -618,13 +618,18 @@ def test_a_turn_interrupted_while_another_is_closed_is_watched_too():
 
 def test_the_watch_is_for_the_turn_it_was_started_on():
     """The interrupted turn ended on its result, and the CLI started another
-    turn of its own, which shows here from its output."""
+    turn of its own, which shows here from its output -- while the watch
+    slept.  Woken, it finds a ghost turn open, not the one it watched."""
     br, state, _sent = _bridge("running")
 
     async def go():
         await _send(br, _said("working"))
         await br.interrupt()
-        await _send(br, _result("error_during_execution"), _said("another turn"))
+        # The watch has looked, and sleeps out the quiet.  Looking between
+        # the result and the next turn, it would find none open, and end.
+        await asyncio.sleep(QUIET / 3)
+        await _send(br, _result("error_during_execution"), _said("another turn"),
+                    gap=0)
         await asyncio.sleep(QUIET * 2)
         return state.busy
 
