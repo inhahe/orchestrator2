@@ -3411,19 +3411,30 @@ SESSIONNAME_MUTATIONS = [
 
     ("the CLI's own idle in the exchange is not acted on: the stream is"
      " held for the whole wait, and the command never sent again",
-     "                    elif word == \"idle\" and ran:\n",
-     "                    elif False:\n"),
+     "                    if word == \"idle\" and ran:\n",
+     "                    if False:\n"),
 
     ("an idle in the exchange before the CLI took the command up is"
      " taken for its loss, and the command sent again",
-     "                    elif word == \"idle\" and ran:\n",
-     "                    elif word == \"idle\":\n"),
+     "                    if word == \"idle\" and ran:\n",
+     "                    if word == \"idle\":\n"),
 
-    ("the command the CLI went idle on in the exchange is not sent"
-     " again",
-     "            # judged.\n"
-     "            self._cli_answers_lost(\"the CLI went idle\")\n",
-     "            # judged.\n"),
+    ("the CLI's idle that ends the exchange is dropped: the command it lost"
+     " is not sent again",
+     "                        handed.append(msg)\n"
+     "                        break\n"
+     "                    # init (which carries",
+     "                        break\n"
+     "                    # init (which carries"),
+
+    ("the CLI's idle that ends the exchange is acted on after what came after"
+     " it: the turn a task's end starts is closed by it, unrung",
+     "                        handed.append(msg)\n"
+     "                        break\n"
+     "                    # init (which carries",
+     "                        self.turn_msg_queue.put_nowait(msg)\n"
+     "                        break\n"
+     "                    # init (which carries"),
 
     ("the stream is not claimed, so the CLI's reply renders as a ghost turn",
      "        self.turn_active.set()\n        dispatcher_died = False\n",
@@ -10884,8 +10895,10 @@ BGAGENT_MUTATIONS = [
      "            # It has: what waits goes first (or has, if a flush is under way).\n"),
 
     ("a CLI command leaves what came after its result waiting",
-     "        await self._flush_after_result()\n        if went_idle:\n",
-     "        if went_idle:\n"),
+     "        await self._flush_after_result()\n        if dispatcher_died:\n"
+     "            # The dispatcher saw ``turn_active`` set",
+     "        if dispatcher_died:\n"
+     "            # The dispatcher saw ``turn_active`` set"),
 ]
 
 BGAGENT_STATE_MUTATIONS = [

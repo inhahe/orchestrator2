@@ -3392,8 +3392,12 @@ for that long: a long first thought), or it failed once the command was out
   since a CLI that does not answer -- a build that hands `/rename` to the
   model, a paid turn each time -- would be asked forever. The exchange
   heeds that "idle" too: one after the "running" the CLI said for the
-  command ends the exchange at once, the command lost, as between turns
-  (with `_on_cli_idle`, which that "idle" would otherwise not reach). An
+  command ends the exchange at once, and goes with the stream, first of
+  what is handed over after the words it read, for the between-turns path
+  to act on -- the command lost, `_on_cli_idle` -- in the order the CLI sent
+  it: what came after it, a task's end and the turn the CLI starts for it,
+  is handled after it. Until 2026-12-22 the exchange acted on it itself,
+  after all that, and so closed that turn unrung. An
   "idle" before any "running" is not that: a CLI taken for idle while still
   in its run loop says it once its tasks end, and only then takes the
   command up. Until 2026-12-22 the exchange held the stream for its whole

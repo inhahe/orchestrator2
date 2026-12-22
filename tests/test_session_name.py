@@ -2143,6 +2143,36 @@ def test_a_cli_that_goes_idle_without_answering_ends_the_exchange():
     assert not br.turn_active.is_set()
 
 
+def test_the_idle_that_ends_the_exchange_is_acted_on_where_it_came():
+    """What the CLI sent after the "idle" that ended the exchange -- a task's
+    end, and the turn it starts for it, queued behind the "idle" by the time
+    it is read -- comes after it: that turn is not closed by it, and rings
+    bg-done once it is over, the task it dealt with counted."""
+    from tool_manager import register_bg_task
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _state_msg("idle"),
+        _task_ended("b1"), _state_msg("running"), _init_msg()], burst=True)
+    register_bg_task(st, "b1", "local_bash", "build", tool_use_id="tu-b1")
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await asyncio.wait_for(br._run_pending_cli_command(), HANG_S)
+        await cli.settle()
+        began = st.busy
+        task_turn_end = ResultMessage(
+            subtype="success", duration_ms=1, duration_api_ms=1,
+            is_error=False, num_turns=1, session_id=SID,
+            origin={"kind": "task-notification"})
+        for m in (_said("The build finished."), task_turn_end,
+                  _state_msg("idle")):
+            await br._route(m)
+        return began
+
+    assert asyncio.run(go()), "the task's turn was closed by the idle before it"
+    assert _drawn_texts(sent) == ["The build finished."]
+    assert _bells(sent) == ["bg-done"]
+
+
 def test_an_idle_before_the_cli_takes_the_command_up_is_not_its_loss():
     """Taken for idle while still in its run loop, the CLI says "idle" once
     its tasks end, and only then takes the command up and answers it."""

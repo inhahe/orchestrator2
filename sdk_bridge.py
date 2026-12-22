@@ -7717,12 +7717,12 @@ class SDKBridge:
         # What the exchange read and has not taken for its own, in the order
         # it came: the CLI's words of its own since the command -- its answer
         # by where they come, once its result says so -- then, if what came
-        # next says they were a turn's, that too.
+        # next says they were a turn's, that too; or the "idle" that says the
+        # command was lost.
         handed: list[Any] = []
         sent = answered = timed_out = False
-        # The CLI has said "running" since the command went out, and then its
-        # own "idle".
-        ran = went_idle = False
+        # The CLI has said "running" since the command went out.
+        ran = False
         try:
             try:
                 await self.client.query(text)
@@ -7745,22 +7745,24 @@ class SDKBridge:
                 if msg is INTERRUPT_SENTINEL:
                     continue
                 if isinstance(msg, SystemMessage):
+                    word = self._cli_word(msg)
+                    if word == "idle" and ran:
+                        # It took the command up and has run all it holds,
+                        # with nothing read as the answer: lost.  Waiting on
+                        # would only hold the stream.  The "idle" goes with
+                        # it, for the between-turns path to act on in the
+                        # order the CLI sent it.  (An "idle" before any
+                        # "running" is not that: a CLI taken for idle while
+                        # still in its run loop says it once its tasks end,
+                        # and only then takes the command up.)
+                        handed.append(msg)
+                        break
                     # init (which carries the session id of a session this
                     # command just created), a background task's news: handled
                     # exactly as during a turn.
                     await self._handle_system_message(msg, during_turn=True)
-                    word = self._cli_word(msg)
                     if word == "running":
                         ran = True
-                    elif word == "idle" and ran:
-                        # It took the command up and has run all it holds,
-                        # with nothing read as the answer: lost.  Waiting on
-                        # would only hold the stream.  (An "idle" before any
-                        # "running" is not that: a CLI taken for idle while
-                        # still in its run loop says it once its tasks end,
-                        # and only then takes the command up.)
-                        went_idle = True
-                        break
                     continue
                 if self._cli_said(msg) is not None:
                     # Its answer, by where it comes: the CLI's first words of
@@ -7815,20 +7817,15 @@ class SDKBridge:
                 self._cli_command_owed = text
             # However it ended, what it read and did not take for its own --
             # words of the CLI's whose result came later than the wait, judged
-            # between turns by their words -- and what is still queued -- the
-            # rest of a turn that got there first, what came as a wait ran
-            # out -- go with the stream, never left for the next claim to
-            # drop.
+            # between turns by their words; the CLI's "idle" that ended it --
+            # and what is still queued -- the rest of a turn that got there
+            # first, what came as a wait ran out -- go with the stream, never
+            # left for the next claim to drop.
             if self._hand_over_the_stream(handed):
                 dispatcher_died = True
         # That, then what came after the command's result, while it held
         # the stream.
         await self._flush_after_result()
-        if went_idle:
-            # As between turns, once what it said before its idle has been
-            # judged.
-            self._cli_answers_lost("the CLI went idle")
-            await self._on_cli_idle()
         if dispatcher_died:
             # The dispatcher saw ``turn_active`` set and left recovery to the
             # turn in progress -- which was us.
@@ -7838,7 +7835,8 @@ class SDKBridge:
         """Let go of the stream a CLI command claimed, to the between-turns
         path.  *handed*: what the exchange read and did not take for its own
         -- a turn's that reached the CLI before the command, words of the
-        CLI's whose result came later than the wait -- if any.  It, what is
+        CLI's whose result came later than the wait, the CLI's "idle" that
+        ended the exchange -- if any.  It, what is
         still queued behind it and what came after a result among them wait,
         in that order, where what comes after a turn of ours' result waits
         (``_after_result``), and the stream is let go with no await between:
