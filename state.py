@@ -659,6 +659,10 @@ class State:
     # Session identity
     session_id: str | None = None
     session_title: str | None = None
+    # How many times a command has set ``session_title`` (commands._apply_
+    # writes): a read of the title from disk begun before one is older than
+    # what it set, even when a later one set it back (SDKBridge._reread_title).
+    session_title_gen: int = 0
     pending_rename: str | None = None   # title to apply once session_id arrives
     init_seen: bool = False
     expected_resume_sid: str | None = None

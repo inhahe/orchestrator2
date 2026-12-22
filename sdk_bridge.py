@@ -5930,14 +5930,16 @@ class SDKBridge:
         """Take session *sid*'s title from its transcript as the one shown.
         Read off the event loop: the first read of a transcript scans it,
         seconds on a large one, and on the loop it would freeze the status
-        ticker through a whole turn.  Not taken if a ``/rename`` -- off the
-        loop too -- set the title while it read: that is newer than what the
-        read found."""
+        ticker through a whole turn.  Not taken if the title was set while it
+        read: by a ``/rename`` -- off the loop too, and newer than what the
+        read found -- which is counted (``State.session_title_gen``), so that
+        a rename and one back are seen too; or by anything else, a
+        ``/clear``."""
         state = self.state
-        shown = state.session_title
+        shown, gen = state.session_title, state.session_title_gen
         title = await asyncio.to_thread(
             read_session_title, sid, getattr(self.config, "config_dir", None))
-        if state.session_title == shown:
+        if state.session_title_gen == gen and state.session_title == shown:
             state.session_title = title
 
     # ------------------------------------------------------------------

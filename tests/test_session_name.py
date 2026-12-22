@@ -1271,6 +1271,38 @@ def test_a_rename_while_a_turn_starts_is_not_undone_by_its_title_read(monkeypatc
     assert st.session_title == "Lane A"
 
 
+def test_a_rename_and_one_back_while_a_turn_starts_are_not_undone(monkeypatch):
+    """Two renames while the read runs, the second back to the title shown:
+    the read found the first, and is older than both."""
+    import threading
+    import sdk_bridge
+    reading, go_on = threading.Event(), threading.Event()
+
+    def slow_read(sid, cfg=None):
+        reading.set()
+        go_on.wait(30)
+        return "Lane A"
+
+    monkeypatch.setattr(sdk_bridge, "read_session_title", slow_read)
+    monkeypatch.setattr(commands, "write_session_title", lambda *a, **k: None)
+    br, st, _cli, _sent = _live()
+    st.session_id = SID
+    st.session_title = "Old title"
+
+    async def go():
+        init = asyncio.create_task(
+            br._handle_system_message(_init_msg(), during_turn=False))
+        assert await asyncio.to_thread(reading.wait, 30)
+        await commands.run_immediate_command("rename", "Lane A", st, br.config)
+        await commands.run_immediate_command("rename", "Old title", st, br.config)
+        go_on.set()
+        await init
+
+    asyncio.run(go())
+
+    assert st.session_title == "Old title"
+
+
 def test_a_cli_that_never_answers_releases_the_stream():
     br, _st, cli, _sent = _live(lambda text: [])
     br.CLI_COMMAND_TIMEOUT_S = 0.05

@@ -316,7 +316,8 @@ def _apply_writes(result: CommandResult | None,
     """Make *result*'s ``state_writes``; returns *result*.
 
     Each must name an attribute *state* already has: a misspelt one would
-    otherwise add a new attribute and leave the real one as it was.
+    otherwise add a new attribute and leave the real one as it was.  A
+    title set is counted (``State.session_title_gen``).
     """
     if result is not None:
         for name, value in result.state_writes.items():
@@ -324,6 +325,8 @@ def _apply_writes(result: CommandResult | None,
                 raise AttributeError(f"state_writes names {name!r}, "
                                      "which State does not have")
             setattr(state, name, value)
+        if "session_title" in result.state_writes:
+            state.session_title_gen += 1
     return result
 
 

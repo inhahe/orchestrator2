@@ -3533,8 +3533,13 @@ SESSIONNAME_MUTATIONS = [
      "        self._forget_cli_state()\n"),
 
     ("a turn's read of the title undoes a /rename made while it read",
-     "        if state.session_title == shown:\n            state.session_title = title\n",
+     "        if state.session_title_gen == gen and state.session_title == shown:\n"
+     "            state.session_title = title\n",
      "        state.session_title = title\n"),
+
+    ("a rename and one back while a turn's read runs are undone by it",
+     "        if state.session_title_gen == gen and state.session_title == shown:\n",
+     "        if state.session_title == shown:\n"),
 
     ("an idle, parked worker never runs the rename",
      "            await self._run_pending_cli_command()\n"
@@ -3563,6 +3568,12 @@ SESSIONNAME_MUTATIONS = [
 ]
 
 SESSIONNAME_CMD_MUTATIONS = [
+    ("a title a command set is not counted: a rename and one back while a "
+     "turn's read runs are undone by it",
+     '        if "session_title" in result.state_writes:\n'
+     "            state.session_title_gen += 1\n",
+     ""),
+
     ("/rename sets only the title; the live CLI is never told",
      "        forward_to_sdk=True,\n"
      '        forward_payload=f"/rename {new_title}",\n'

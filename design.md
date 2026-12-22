@@ -6877,8 +6877,14 @@ follow:
 the transcript again at each turn's `init`, and at a turn's result when none
 is known (`_reread_title`, off the event loop). A `/rename`, off the loop too,
 that sets it while such a read runs is newer than what the read finds, and
-the read leaves it be. Until 2026-12-22 a read begun before the rename and
-ended after it put the old title back until the next turn's read.
+the read leaves it be. Renames are counted (`State.session_title_gen`, by
+`commands._apply_writes`), so a rename and one back to the title shown are
+seen too, which comparing the title was not; a title otherwise changed
+meanwhile (`/clear`) is left be as well. Until 2026-12-22 a read begun before
+the rename and ended after it put the old title back until the next turn's
+read. A late answer to an older `/rename` has the CLI append that older
+title after the hub's newer one; the rename pin reads it as the newer
+(§8b, *renames are pinned*: the older is among the pin's stale titles).
 
 **An explicit name outranks the title**, so a session launched with
 `--agent-name Lane-D` answers to `Lane-D` in both registries whatever its tab
