@@ -5948,9 +5948,7 @@ class SDKBridge:
         cannot wedge the session forever; that case logs loudly rather than
         failing silently.
         """
-        def settled() -> bool:
-            return self._ghost_settled.is_set() and self._cli_quiet.is_set()
-
+        settled = self._ghost_settled_and_cli_quiet
         if settled():
             return
         log.info("run_turn: waiting for the CLI's own turn to finish before starting")
@@ -5973,6 +5971,22 @@ class SDKBridge:
             self._ghost_settled.set()
             if not self._cli_quiet.is_set():
                 self._forget_cli_state()
+
+    def _ghost_settled_and_cli_quiet(self) -> bool:
+        """What :meth:`_await_ghost_settled` waits for: no ghost turn
+        streaming, and the CLI not working by its own account."""
+        return self._ghost_settled.is_set() and self._cli_quiet.is_set()
+
+    def _turn_may_send(self) -> bool:
+        """Whether a turn of ours may send its prompt now: none of what its
+        waits wait out holds it -- an interrupt winding down
+        (_await_interrupt_settled), the instant after a turn's or a task's
+        end (_wait_out_cli_turn_start), a turn the CLI runs or says it is
+        running (_await_ghost_settled).  Exactly what they wait for, so that
+        after them it is False only for what came since, which they wait out
+        again."""
+        return (self._interrupt_settled.is_set() and self._settle_left() <= 0
+                and self._ghost_settled_and_cli_quiet())
 
     async def flush_pending_turn_end(self) -> None:
         """Close out a deferred turn_end *before* echoing the next prompt.
@@ -6691,28 +6705,58 @@ class SDKBridge:
             self.turn_msg_queue.qsize(), state.busy, _prompt_preview,
         )
 
-        # An interrupt we issued against a ghost turn may still be winding
-        # down; its terminating ResultMessage belongs to *that* stream, not to
-        # this turn.  Let it land first (and be absorbed by the between-turns
-        # handler) before we claim the message queue.
-        await self._await_interrupt_settled()
+        # The prompt goes only to a CLI with no turn of its own under way or
+        # starting, asked once more after the last await before the send and
+        # nothing awaited from that asking to the send: each await between
+        # is a moment a background task can end in, and the CLI then starts a
+        # turn of its own that the prompt is folded into.  So whatever got in
+        # meanwhile is waited out from the top.
+        while True:
+            # An interrupt we issued against a ghost turn may still be winding
+            # down; its terminating ResultMessage belongs to *that* stream, not
+            # to this turn.  Let it land first (and be absorbed by the
+            # between-turns handler) before we claim the message queue.
+            await self._await_interrupt_settled()
 
-        # Nor in the instant a turn or a background task has ended: the CLI
-        # may be starting a turn of its own, which it says 20-80 ms later.
-        await self._wait_out_cli_turn_start()
+            # Nor in the instant a turn or a background task has ended: the
+            # CLI may be starting a turn of its own, which it says 20-80 ms
+            # later.
+            await self._wait_out_cli_turn_start()
 
-        # Likewise a ghost turn, which owns the stream without holding
-        # ``turn_active``.  The park point already declines to pop a prompt
-        # while one is streaming; this covers every other way into run_turn.
-        await self._await_ghost_settled()
+            # Likewise a ghost turn, which owns the stream without holding
+            # ``turn_active``.  The park point already declines to pop a
+            # prompt while one is streaming; this covers every other way into
+            # run_turn.
+            await self._await_ghost_settled()
 
-        # A turn in the original of a /move makes it a session of its own
-        # again: the session list stops pointing at the copy.
-        await self._note_worked_in()
+            # A turn in the original of a /move makes it a session of its own
+            # again: the session list stops pointing at the copy.
+            await self._note_worked_in()
 
-        # The session's compaction, if its CLI does not have it yet.  Here and
-        # nowhere else: see _apply_compaction_before_turn.
-        await self._apply_compaction_before_turn()
+            # The session's compaction, if its CLI does not have it yet.  Here
+            # and nowhere else: see _apply_compaction_before_turn.
+            await self._apply_compaction_before_turn()
+
+            # If the previous turn ended on a compaction and its turn_end is
+            # still pending (no ghost-turn continuation arrived), emit it now
+            # — before this new turn's content — so the completed turn is
+            # marked.
+            if state.pending_compact_turn_end is not None:
+                await self._flush_pending_compact_turn_end()
+
+            # What came after the last turn's result goes where it belongs
+            # before this turn claims the stream: claimed first, the stream
+            # would add this turn's messages to it.  It may be a task's end,
+            # which the asking below then sees.
+            await self._flush_after_result()
+
+            if self._turn_may_send():
+                break
+            log.info("run_turn: the CLI may have begun a turn of its own while "
+                     "this one made ready (ghost settled=%s, CLI quiet=%s, "
+                     "settle left=%.2fs) -- waiting for it",
+                     self._ghost_settled.is_set(), self._cli_quiet.is_set(),
+                     max(self._settle_left(), 0.0))
 
         # Drain stale messages from the queue.
         drained = 0
@@ -6722,17 +6766,6 @@ class SDKBridge:
                 drained += 1
             except asyncio.QueueEmpty:
                 break
-
-        # If the previous turn ended on a compaction and its turn_end is
-        # still pending (no ghost-turn continuation arrived), emit it now —
-        # before this new turn's content — so the completed turn is marked.
-        if state.pending_compact_turn_end is not None:
-            await self._flush_pending_compact_turn_end()
-
-        # What came after the last turn's result goes where it belongs before
-        # this turn claims the stream (the last await before it does): claimed
-        # first, the stream would add this turn's messages to it.
-        await self._flush_after_result()
 
         # A turn is starting, so any wakeup the model scheduled earlier has been
         # superseded — cancel it.  If the model still wants the loop to continue
@@ -6800,7 +6833,7 @@ class SDKBridge:
 
         # --- Everything that marks the session "working" goes inside the try ---
         #
-        # These eight lines used to sit *above* it, and the one at the bottom —
+        # These lines used to sit *above* it, and the send among them —
         # ``client.query()`` — is the one that raises.  A CLI that died between
         # turns (drive full; ``exit code 2147483651`` = STATUS_BREAKPOINT) makes
         # the SDK's ``write()`` throw ``CLIConnectionError`` synchronously, two
@@ -6845,23 +6878,28 @@ class SDKBridge:
                 state.turns, drained, self.turn_active.is_set(), _prompt_preview,
             )
 
-            await self.broadcast({"type": "turn_start", "prompt": prompt_text})
-            # Flip the toolbar to "working" immediately instead of waiting up to
-            # ~2s for the next status-ticker cycle (state.busy is already True).
-            await self._broadcast_status()
-
-            # Send the prompt.  A write to a CLI that has already exited raises
-            # CLIConnectionError synchronously from the SDK's transport, which
-            # is the write-side twin of the dispatcher's read-side detection —
-            # and the one the user hits, because it is what a typed prompt runs
-            # into once the process is gone.  Flag it here so worker_loop can
-            # tell "the CLI is dead" apart from "this turn went wrong".
+            # Send the prompt, with nothing awaited since the CLI was found
+            # free for it (_turn_may_send).  A write to a CLI that has already
+            # exited raises CLIConnectionError synchronously from the SDK's
+            # transport, which is the write-side twin of the dispatcher's
+            # read-side detection — and the one the user hits, because it is
+            # what a typed prompt runs into once the process is gone.  Flag it
+            # here so worker_loop can tell "the CLI is dead" apart from "this
+            # turn went wrong".
             try:
                 await self.client.query(self._with_session_note(prompt_text))
             except Exception as exc:
                 if _is_transport_death(exc):
                     self._note_transport_death(_exc_reason(exc))
                 raise
+
+            # After the prompt is out, not before: each is an await, in which
+            # the CLI could begin a turn of its own that took the prompt.
+            await self.broadcast({"type": "turn_start", "prompt": prompt_text})
+            # Flip the toolbar to "working" now instead of waiting up to ~2s
+            # for the next status-ticker cycle (state.busy is already True).
+            await self._broadcast_status()
+
             # After the prompt is out, not before: it is read from the
             # transcript, which must not hold up the prompt, and what it
             # finds was written on resume, before this prompt.
@@ -7565,14 +7603,20 @@ class SDKBridge:
         twice, a few milliseconds apart, and only the second begins its turn.
         False if the bridge is stopping."""
         while True:
-            since = max((t for t in (self._turn_ended_at, self._task_ended_at)
-                         if t is not None), default=None)
-            wait = 0.0 if since is None else since + TURN_END_SETTLE_S - time.monotonic()
+            wait = self._settle_left()
             if wait <= 0:
                 return True
             await asyncio.sleep(wait)
             if self.stop_event.is_set():
                 return False
+
+    def _settle_left(self) -> float:
+        """Seconds until ``TURN_END_SETTLE_S`` has passed since a turn or a
+        background task last ended; 0 or less once it has, or if neither has
+        ended."""
+        since = max((t for t in (self._turn_ended_at, self._task_ended_at)
+                     if t is not None), default=None)
+        return 0.0 if since is None else since + TURN_END_SETTLE_S - time.monotonic()
 
     async def _pop_queued_prompt(self) -> str | None:
         """Take the head of the pending-prompt queue and hand it to the UI.

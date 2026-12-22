@@ -38,6 +38,7 @@ from cli_stream import (                              # noqa: E402
     result as _result, send as _send, updated as _updated,
 )
 from config import parse_args                         # noqa: E402
+from hubkit import HANG_S                             # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config              # noqa: E402
 from tool_manager import register_bg_task             # noqa: E402
@@ -675,6 +676,129 @@ def test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end():
     tasks_turn_ended = asyncio.run(go())
 
     assert queried and queried[0] >= tasks_turn_ended, "sent into the task's turn"
+
+
+# --------------------------------------------------------------------------
+# ... or while it makes ready to send
+# --------------------------------------------------------------------------
+
+def _client_noting(br, what, noted):
+    """A CLI that answers every prompt with a result, noting *what*() --
+    the bridge's view of the CLI -- as the prompt reaches it."""
+    class Client:
+        async def query(self, prompt):
+            noted.append(what())
+            br.turn_msg_queue.put_nowait(_result())
+
+        async def interrupt(self):  # pragma: no cover
+            pass
+    return Client()
+
+
+async def _a_peers_turn_begins(br, _task_id):
+    """The CLI begins a turn of its own for a peer's message: no task ends,
+    so no settle holds anything; only the CLI's word and its init say so."""
+    await _send(br, _cli("running"), _init())
+
+
+@pytest.mark.parametrize("begins, origin", [
+    (_task_ends, TASK),
+    (_a_peers_turn_begins, {"kind": "peer"}),
+], ids=["a task's end", "a peer's message"])
+def test_a_turn_the_cli_begins_while_ours_makes_ready_is_waited_for(begins, origin):
+    """The CLI is free when the turn asks, and then the turn awaits more
+    before it sends: here the thread hop that drops a /move's record.  The
+    CLI begins a turn of its own meanwhile; the prompt waits for that turn's
+    end instead of being folded into it."""
+    br, state, _sent = _bridge("b1")
+    sent_into: list[bool] = []
+    br.client = _client_noting(br, br._cli_working, sent_into)
+
+    async def go():
+        began = asyncio.Event()
+
+        async def made_ready():
+            if not began.is_set():
+                await begins(br, "b1")
+                began.set()
+        br._note_worked_in = made_ready
+        turn = asyncio.create_task(br.run_turn("typed meanwhile"))
+        await began.wait()
+        during = list(sent_into)
+        await _send(br, _output(), _result(origin), _cli("idle"))
+        await asyncio.wait_for(turn, HANG_S)
+        return during
+
+    during = asyncio.run(go())
+
+    assert during == [], "the prompt went into the turn the CLI began"
+    assert sent_into == [False]
+
+
+def test_an_interrupt_still_winding_down_as_ours_makes_ready_is_waited_out():
+    """An interrupt whose terminating result has yet to come when the turn
+    is ready to send: that result belongs to the stream interrupted, and
+    the prompt waits for it rather than have its turn end on it."""
+    br, state, _sent = _bridge()
+    queried: list[bool] = []
+    br.client = _client_noting(br, br._interrupt_settled.is_set, queried)
+
+    async def go():
+        winding_down = asyncio.Event()
+
+        async def made_ready():
+            if not winding_down.is_set():
+                br._interrupt_settled.clear()
+                winding_down.set()
+        br._note_worked_in = made_ready
+        turn = asyncio.create_task(br.run_turn("typed meanwhile"))
+        await winding_down.wait()
+        during = list(queried)
+        await _send(br, _result(subtype="error_during_execution"))
+        await asyncio.wait_for(turn, HANG_S)
+        return during
+
+    during = asyncio.run(go())
+
+    assert during == [], "the prompt went before the interrupt's result"
+    assert queried == [True]
+
+
+def test_a_tasks_end_handed_on_as_ours_makes_ready_is_waited_out():
+    """What came after the last turn's result is handed to the between-turns
+    path by the last await before the send.  A task's end among it starts a
+    turn of the CLI's, which it says only 20-80 ms later: the settle after
+    it is waited out before the prompt goes."""
+    br, state, _sent = _bridge("b1")
+    settle_left: list[float] = []
+    br.client = _client_noting(br, br._settle_left, settle_left)
+    br._after_result = [_updated("b1"), _notified("b1")]
+
+    asyncio.run(asyncio.wait_for(br.run_turn("typed meanwhile"), HANG_S))
+
+    assert "b1" not in state.background_tasks
+    assert len(settle_left) == 1 and settle_left[0] <= 0, \
+        "sent in the instant after the task's end"
+
+
+def test_nor_while_it_is_shown_starting():
+    """The turn's start and the status that says it is working are sent to
+    the tabs after the prompt: each is an await, and between the asking and
+    the send a turn the CLI began in one would take the prompt."""
+    br, state, sent = _bridge("b1")
+    sent_into: list[bool] = []
+    br.client = _client_noting(br, br._cli_working, sent_into)
+
+    async def bcast(msg: dict) -> None:
+        sent.append(msg)
+        if msg.get("type") in ("turn_start", "status_update") and not sent_into:
+            await _task_ends(br, "b1")
+    br.broadcast = bcast
+
+    asyncio.run(asyncio.wait_for(br.run_turn("typed meanwhile"), HANG_S))
+
+    assert sent_into == [False], "the prompt went into the turn the CLI began"
+    assert {"turn_start", "status_update"} <= {m.get("type") for m in sent}
 
 
 # --------------------------------------------------------------------------

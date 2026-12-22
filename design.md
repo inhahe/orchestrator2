@@ -1410,8 +1410,10 @@ let go of the same way, one refused turn later. Tests:
 
 **`run_turn`'s `try` opens *before* the session is marked working.** Everything
 that claims the session — `state.busy = True`, `state.turn_started_at`,
-`turn_active.set()`, the `turn_start` broadcast — and the `client.query()` that
-follows must all sit inside the `try`, because the `finally` is the only thing
+`turn_active.set()`, the `client.query()` that sends the prompt, and the
+`turn_start` broadcast after it (after, so that nothing is awaited between the
+CLI found free and the send: "A turn the CLI runs by itself ...") — must all
+sit inside the `try`, because the `finally` is the only thing
 that guarantees they are undone. The rule is not academic: those statements used
 to sit one line *above* the `try`, and `client.query()` on a dead CLI raises
 `CLIConnectionError` **synchronously on the caller's stack**
@@ -2598,6 +2600,24 @@ So:
   80 ms after. A turn of ours waits out `_wait_out_cli_turn_start` first, as
   a queued prompt does, so a prompt typed in that instant is not folded into
   the task's turn.
+- **A turn of ours asks again with nothing awaited before it sends.** After
+  its waits (an interrupt's wind-down, the settle, a turn of the CLI's) it
+  awaits more before the send: the thread hop that drops a `/move`'s record
+  (`_note_worked_in`), a restart for a changed compaction, the flushes of a
+  pending turn end and of what came after the last result
+  (`_flush_after_result`, which may hand on a task's end). A background task
+  can end in any of them and the CLI begin a turn for it, or a peer's message
+  begin one, and the prompt went into that turn (found 2026-12-22, looking
+  for paths with the `/rename` exchange's exposure). So `run_turn` loops: the
+  waits, those awaits, then `_turn_may_send` -- exactly what the waits wait
+  for, so it can only fail for what came since, and they wait that out from
+  the top -- and from that asking to `client.query()` it awaits nothing:
+  `turn_active` is set in between, and the `turn_start` and status
+  broadcasts come after the send. What is left is what no asking can reach:
+  the CLI reading its own queue in the milliseconds between our write and
+  its reading it (`_announce_if_not_our_turn`), and a CLI that does not say
+  it is working (below), for which the asking again covers the settle and a
+  turn that has shown itself, not one that has yet to.
 - **A turn of the CLI's is open from its `init` to its result** (`_track_stream`,
   `_cli_turn_open`), kept by the dispatcher in stream order, and every hold
   above asks it too (`_cli_working`: "running", or a turn open; `_cli_quiet`

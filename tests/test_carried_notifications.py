@@ -177,7 +177,8 @@ def test_a_transcript_that_cannot_be_found_never_stops_the_prompt(tmp_path, monk
 
 def test_the_prompt_goes_out_before_the_transcript_is_read(tmp_path, monkeypatch):
     """Review: the read sat between showing the prompt and sending it, a
-    visible stall on a large transcript after every reconnect."""
+    visible stall on a large transcript after every reconnect.  The turn is
+    shown started once its prompt is out, before what the CLI carried."""
     br, sent = _bridge(tmp_path, monkeypatch, [_reply(), _carried()])
 
     class _Marking(_Client):
@@ -189,4 +190,4 @@ def test_the_prompt_goes_out_before_the_transcript_is_read(tmp_path, monkeypatch
     br._carried_unseen = True
     asyncio.run(br.run_turn("continue"))
     kinds = [m["type"] for m in sent if m["type"] in ("turn_start", "_query", "injected_prompt")]
-    assert kinds == ["turn_start", "_query", "injected_prompt"]
+    assert kinds == ["_query", "turn_start", "injected_prompt"]

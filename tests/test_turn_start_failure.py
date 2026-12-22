@@ -143,12 +143,12 @@ def test_the_failure_still_propagates_to_the_worker():
 
 
 def test_the_user_is_told_the_turn_ended():
-    """A turn that started on screen has to visibly finish.
+    """A prompt the CLI never took has to visibly end its turn.
 
-    ``turn_start`` is broadcast before ``query()``, so the transcript already
-    shows a turn in progress. The ``finally``'s synthetic ``turn_end`` plus
-    warning is what closes it; without reaching the guard the turn just hung
-    there open.
+    The prompt is already in the transcript, echoed when it was sent, though
+    ``turn_start`` goes only once ``query()`` has sent it.  The ``finally``'s
+    synthetic ``turn_end`` plus warning is what says the turn is over;
+    without reaching the guard the session just read "working".
     """
     br, state, sent = _bridge()
 
@@ -159,9 +159,8 @@ def test_the_user_is_told_the_turn_ended():
     asyncio.run(go())
 
     kinds = _kinds(sent)
-    assert "turn_start" in kinds
     assert "turn_end" in kinds
-    assert kinds.index("turn_start") < kinds.index("turn_end")
+    assert "turn_start" not in kinds, "a turn shown started that never was"
     warnings = [m for m in sent if m.get("subtype") == "warning"]
     assert any("without a result message" in m["data"]["message"] for m in warnings)
 

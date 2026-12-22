@@ -2453,8 +2453,8 @@ GHOSTQUEUE_MUTATIONS = [
 
     ("run_turn stops waiting for a streaming ghost turn, so any other path in "
      "still eats its result",
-     "        await self._await_ghost_settled()\n",
-     ""),
+     "            # run_turn.\n            await self._await_ghost_settled()\n",
+     "            # run_turn.\n"),
 
     ("the wait gives up after the usual few seconds, which is shorter than "
      "every ghost turn that matters (the reported one ran 1159 s)",
@@ -4561,9 +4561,9 @@ RESUME_STATUS_MUTATIONS = [
 CLIQUEUE_BRIDGE_MUTATIONS = [
     ("a queued prompt goes out the instant a turn ends -- the report",
      "        while True:\n"
-     "            since = max((t for t in (self._turn_ended_at, self._task_ended_at)",
+     "            wait = self._settle_left()\n",
      "        return True\n        while True:\n"
-     "            since = max((t for t in (self._turn_ended_at, self._task_ended_at)"),
+     "            wait = self._settle_left()\n"),
 
     ("it waits, but goes into the turn the CLI started anyway",
      "        if self._held_by_a_turn():\n            return None\n"
@@ -8733,7 +8733,7 @@ COMPACTION_BRIDGE_MUTATIONS = [
      "        return compaction_env(*(cli or (0, False))) != self._compaction_env()\n"),
 
     ("a turn does not give the CLI a changed threshold",
-     "        await self._apply_compaction_before_turn()\n",
+     "            await self._apply_compaction_before_turn()\n",
      ""),
 
     ("a change restarts the CLI under a running background task",
@@ -9220,8 +9220,8 @@ CLITURN_MUTATIONS = [
      "        if not (self.state.busy or self.turn_active.is_set()):\n"),
 
     ("a turn of ours starts while the CLI says it is running",
-     "            return self._ghost_settled.is_set() and self._cli_quiet.is_set()\n",
-     "            return self._ghost_settled.is_set()\n"),
+     "        return self._ghost_settled.is_set() and self._cli_quiet.is_set()\n",
+     "        return self._ghost_settled.is_set()\n"),
 
     ("the dispatcher does not note the CLI's word, so what a turn of ours "
      "hears is never noted -- its 'idle' lands in the turn's queue, read no "
@@ -9250,8 +9250,53 @@ CLITURN_MUTATIONS = [
      "        if False:\n            # A turn of the CLI's began while that was said.\n"),
 
     ("a turn of ours goes in, in the instant after a task's end",
-     "        await self._wait_out_cli_turn_start()\n",
-     ""),
+     "            # later.\n            await self._wait_out_cli_turn_start()\n",
+     "            # later.\n"),
+
+    ("a turn of ours does not ask again after its last await before the "
+     "send, so a turn the CLI began meanwhile takes its prompt",
+     "            if self._turn_may_send():\n                break\n",
+     "            if True:\n                break\n"),
+
+    ("asked again, the instant after a task's end does not hold it",
+     "        return (self._interrupt_settled.is_set() and self._settle_left() <= 0\n"
+     "                and self._ghost_settled_and_cli_quiet())\n",
+     "        return (self._interrupt_settled.is_set()\n"
+     "                and self._ghost_settled_and_cli_quiet())\n"),
+
+    ("asked again, a turn the CLI began does not hold it",
+     "        return (self._interrupt_settled.is_set() and self._settle_left() <= 0\n"
+     "                and self._ghost_settled_and_cli_quiet())\n",
+     "        return (self._interrupt_settled.is_set() and self._settle_left() <= 0)\n"),
+
+    ("asked again, an interrupt winding down does not hold it",
+     "        return (self._interrupt_settled.is_set() and self._settle_left() <= 0\n"
+     "                and self._ghost_settled_and_cli_quiet())\n",
+     "        return (self._settle_left() <= 0\n"
+     "                and self._ghost_settled_and_cli_quiet())\n"),
+
+    ("the turn is shown starting between the asking and the send",
+     "            try:\n"
+     "                await self.client.query(self._with_session_note(prompt_text))\n"
+     "            except Exception as exc:\n"
+     "                if _is_transport_death(exc):\n"
+     "                    self._note_transport_death(_exc_reason(exc))\n"
+     "                raise\n"
+     "\n"
+     "            # After the prompt is out, not before: each is an await, in which\n"
+     "            # the CLI could begin a turn of its own that took the prompt.\n"
+     "            await self.broadcast({\"type\": \"turn_start\", \"prompt\": prompt_text})\n"
+     "            # Flip the toolbar to \"working\" now instead of waiting up to ~2s\n"
+     "            # for the next status-ticker cycle (state.busy is already True).\n"
+     "            await self._broadcast_status()\n",
+     "            await self.broadcast({\"type\": \"turn_start\", \"prompt\": prompt_text})\n"
+     "            await self._broadcast_status()\n"
+     "            try:\n"
+     "                await self.client.query(self._with_session_note(prompt_text))\n"
+     "            except Exception as exc:\n"
+     "                if _is_transport_death(exc):\n"
+     "                    self._note_transport_death(_exc_reason(exc))\n"
+     "                raise\n"),
 
     ("a CLI that says nothing of its state is not named",
      "                if self._cli_state is None:\n"
@@ -9440,7 +9485,7 @@ MOVEWHOLE_TRASH_MUTATIONS = [
 # A turn run in a moved original makes it a session of its own again.
 MOVEWHOLE_BRIDGE_MUTATIONS = [
     ("a turn in the original leaves it marked as moved",
-     "        await self._note_worked_in()\n",
+     "            await self._note_worked_in()\n",
      ""),
 ]
 
@@ -10897,9 +10942,9 @@ BGAGENT_MUTATIONS = [
 
     ("what waits is not handed on before the next turn claims the stream, "
      "and goes after it has begun",
-     "        # first, the stream would add this turn's messages to it.\n"
-     "        await self._flush_after_result()\n",
-     "        # first, the stream would add this turn's messages to it.\n"),
+     "            # which the asking below then sees.\n"
+     "            await self._flush_after_result()\n",
+     "            # which the asking below then sees.\n"),
 
     ("a message that finds what waits does not hand it on, and overtakes it",
      "            # It has: what waits goes first (or has, if a flush is under way).\n"
