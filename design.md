@@ -4098,10 +4098,15 @@ time (`MAX_DEFERS` 30, then drops it, and says so) while a turn runs, a
 connect is in flight or there is no CLI; reads the last prompt; checks again,
 since the read took time; and then does what a wakeup does: an
 `injected_prompt` broadcast and `("message", text)` on the event queue.
-If the model answers while it waits there (a background task's turn), it is
-moot, and `_await_next_prompt` drops it and says so rather than ask a working
-session to pick its work back up; and `/resume-after-limit on` arms nothing
-while a resume is queued or running. A
+It is on its way (`_limit_resume_queued`) until `run_turn` is about to send
+it, after its waits (`_make_ready_to_send`), which can wait out a turn the
+CLI runs by itself. If the model answers while it is on its way -- a
+background task's turn, while it was queued or while its turn waited -- it
+is moot, and `run_turn` drops it (returns None, which sends the worker back
+to waiting) and says so rather than ask a working session to pick its work
+back up; a turn that fails before the send takes it off its way too. And
+`/resume-after-limit on` arms nothing while a resume is on its way or
+running. A
 resume that runs straight back into the *same* reset is an attempt -- which turn is a resume, its prompt says, so a background
 task's turn ending first is not taken for it; the next
 waits 2, 4, 8, 16 minutes, and after `MAX_ATTEMPTS` (5) the session stops

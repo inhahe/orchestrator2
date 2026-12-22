@@ -265,12 +265,14 @@ def test_a_timed_out_wait_does_not_wedge_every_later_turn():
 def test_run_turn_calls_the_guard_before_claiming_the_queue():
     """Order is the whole point: the wait has to happen before ``turn_active``
     is set, so the ghost turn's result still reaches the between-turns handler
-    that closes it properly."""
+    that closes it properly.  It is among the waits run_turn makes ready
+    with, before anything else."""
     src = inspect.getsource(SDKBridge.run_turn)
-    guard = src.index("_await_ghost_settled")
+    ready = src.index("_make_ready_to_send")
     drain = src.index("Drain stale messages")
 
-    assert guard < drain
+    assert ready < drain
+    assert "_await_ghost_settled()" in inspect.getsource(SDKBridge._make_ready_to_send)
 
 
 # --------------------------------------------------------------------------

@@ -4109,9 +4109,30 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)",
      "        is_resume = False"),
 
-    ("a resume that became moot on the queue is sent anyway",
-     "                    if self._limit_resume_moot:",
-     "                    if False:"),
+    ("a resume that became moot on its way is sent anyway",
+     "            if self._limit_resume_moot:\n",
+     "            if False:\n"),
+
+    ("a resume is taken for running from the start of its turn, so the "
+     "model answering while the turn waits never makes it moot",
+     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n",
+     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n"
+     "        self._limit_resume_running = is_resume\n"),
+
+    ("a resume sent stays on its way",
+     "        if is_resume and self._limit_resume_queued:\n"
+     "            self._limit_resume_queued = False\n",
+     "        if is_resume and self._limit_resume_queued:\n"),
+
+    ("a resume whose turn failed before the send stays on its way",
+     "                # It does not go: no longer on its way.\n"
+     "                self._limit_resume_queued = False\n",
+     "                # It does not go: no longer on its way.\n"
+     "                pass\n"),
+
+    ("the worker takes a resume it did not send for a turn that ran",
+     "                if ran is None:\n",
+     "                if False:\n"),
 
     ("the model answering never makes a queued resume moot",
      "        if self._limit_resume_queued and not self._limit_resume_running:\n"
@@ -9255,8 +9276,8 @@ CLITURN_MUTATIONS = [
 
     ("a turn of ours does not ask again after its last await before the "
      "send, so a turn the CLI began meanwhile takes its prompt",
-     "            if self._turn_may_send():\n                break\n",
-     "            if True:\n                break\n"),
+     "            if self._turn_may_send():\n                return\n",
+     "            if True:\n                return\n"),
 
     ("asked again, the instant after a task's end does not hold it",
      "        return (self._interrupt_settled.is_set() and self._settle_left() <= 0\n"

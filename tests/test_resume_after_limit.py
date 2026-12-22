@@ -45,6 +45,7 @@ import wakeup_store  # noqa: E402
 from refusals import WINDOWS_ONLY, held_for_a_moment  # noqa: E402
 from commands import classify  # noqa: E402
 from config import SLASH_COMMANDS, Config, parse_args  # noqa: E402
+from hubkit import HANG_S  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
 from session import _classify_user_text  # noqa: E402
 from state import give_setting, init_state_from_config, state_to_status_dict  # noqa: E402
@@ -1774,36 +1775,114 @@ def test_only_the_resumes_own_turn_counts_as_its_outcome(tmp_path, monkeypatch):
     asyncio.run(go())
 
 
+class _Noting(_Client):
+    """A :class:`_Client` that keeps the prompts sent to it."""
+
+    def __init__(self, *a, **k):
+        super().__init__(*a, **k)
+        self.prompts: list[str] = []
+
+    async def query(self, prompt):
+        self.prompts.append(prompt)
+        await super().query(prompt)
+
+
+def _a_resume():
+    return limit_resume.build_resume_prompt(kind=None, hit_at=None,
+                                            resets_at=None, prompt=None)
+
+
 def test_a_resume_that_became_moot_is_not_sent(tmp_path, monkeypatch):
     """Review: a ghost turn answered while the resume waited on the queue,
     and the resume still went out, into a session already working."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
-    resume = limit_resume.build_resume_prompt(kind=None, hit_at=None,
-                                              resets_at=None, prompt=None)
+    br.client = _Noting(br, RESET, reply="Carrying on.")
 
     async def go():
         br._limit_resume_queued = True
-        br.event_queue.put_nowait(("message", resume))
         br._note_limit_over()                 # the model answered meanwhile
-        br.event_queue.put_nowait(("message", "the user's own"))
-        return await br._await_next_prompt()
+        return await br.run_turn(_a_resume())
 
-    assert asyncio.run(go()) == "the user's own"
+    assert asyncio.run(go()) is None, "a turn ran"
+    assert br.client.prompts == []
+    assert "was not sent" in _texts(sent)
+    assert br._limit_resume_queued is False
+
+
+def test_nor_one_made_moot_while_its_turn_waits(tmp_path, monkeypatch):
+    """Its turn waits out a turn the CLI runs by itself (here a background
+    task's, streaming when the resume reached it), and the model answers in
+    that turn: the session carried on, so the resume does not go after it."""
+    br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = _Noting(br, RESET, reply="Carrying on.")
+    answer = AssistantMessage(content=[TextBlock(text="The build passed.")],
+                              model="claude-opus-5-5")
+
+    async def go():
+        br._limit_resume_queued = True
+        await br._begin_ghost_turn_if_needed()
+        turn = asyncio.create_task(br.run_turn(_a_resume()))
+        await asyncio.sleep(0)               # it waits for the task's turn
+        await br._route(answer)
+        await br._route(_result(error=False))
+        return await asyncio.wait_for(turn, HANG_S)
+
+    assert asyncio.run(go()) is None, "the resume went after the session carried on"
+    assert br.client.prompts == []
     assert "was not sent" in _texts(sent)
 
 
 def test_a_resume_still_wanted_goes_out(tmp_path, monkeypatch):
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
-    resume = limit_resume.build_resume_prompt(kind=None, hit_at=None,
-                                              resets_at=None, prompt=None)
+    br.client = _Noting(br, RESET, reply="Carrying on.")
+    resume = _a_resume()
 
     async def go():
         br._limit_resume_queued = True
-        br.event_queue.put_nowait(("message", resume))
-        return await br._await_next_prompt()
+        return await br.run_turn(resume)
 
-    assert asyncio.run(go()) == resume
+    assert asyncio.run(go()) is not None
+    assert br.client.prompts == [resume]
     assert br._limit_resume_queued is False
+
+
+def test_a_resume_that_cannot_wait_is_no_longer_on_its_way(tmp_path, monkeypatch):
+    """Its turn fails before the send: nothing will send it, so a resume can
+    be armed again (/resume-after-limit on)."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = _Noting(br, RESET, reply="Carrying on.")
+
+    async def broken():
+        raise OSError("the restart failed")
+    br._apply_compaction_before_turn = broken
+
+    async def go():
+        br._limit_resume_queued = True
+        with pytest.raises(OSError):
+            await br.run_turn(_a_resume())
+
+    asyncio.run(go())
+    assert br.client.prompts == []
+    assert br._limit_resume_queued is False
+
+
+def test_the_worker_waits_on_after_a_resume_it_did_not_send(tmp_path, monkeypatch):
+    """No turn ran, so nothing comes after one: the next prompt is the
+    next turn."""
+    br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = _Noting(br, RESET, reply="Done.")
+
+    async def go():
+        br._limit_resume_queued = True
+        br._note_limit_over()                 # the session carried on
+        br.event_queue.put_nowait(("message", _a_resume()))
+        br.event_queue.put_nowait(("message", "the user's own"))
+        br.event_queue.put_nowait(("quit", ""))
+        await asyncio.wait_for(br.worker_loop(skip_connect=True), HANG_S)
+
+    asyncio.run(go())
+    assert br.client.prompts == ["the user's own"]
+    assert "was not sent" in _texts(sent)
 
 
 def test_on_while_the_resume_runs_arms_nothing_more(tmp_path, monkeypatch):

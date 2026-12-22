@@ -6674,43 +6674,17 @@ class SDKBridge:
             log.warning("move: could not drop the moved record of %s", sid[:8],
                         exc_info=True)
 
-    async def run_turn(self, prompt_text: str) -> tuple[str, bool]:
-        """Send a prompt and process the full turn.
+    async def _make_ready_to_send(self) -> None:
+        """Wait until a turn of ours may send its prompt, doing on the way
+        what must come before it claims the stream; on return nothing is
+        awaited before the send.
 
-        Returns ``(assistant_text, was_interrupted)``.
-        """
-        state = self.state
-
-        # Whatever streams from here on was asked for.
-        self._unprompted_resume_pending = False
-        # A resume after a usage limit is known by its prompt.
-        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)
-        self._limit_resume_running = is_resume
-        # And what the session had to say when it was opened is now history:
-        # a tab attaching from here on is not told it again.
-        state.open_notices = []
-
-        # Diagnostic: log at the *very* top (before queue drain) so we
-        # can prove this function actually started, distinct from the
-        # later "enter" log that follows turn_active.set().  If a turn
-        # ever appears to silently disappear, these two logs let us
-        # localise where in run_turn the impossible state occurred.
-        _prompt_preview = prompt_text.replace("\n", " ")[:80]
-        _bridge_id = id(self) & 0xFFFF
-        _ta_id = id(self.turn_active) & 0xFFFF
-        log.info(
-            "run_turn start: bridge=%04x ta=%04x ta.is_set=%s "
-            "queue_size=%d state.busy=%s prompt=%r",
-            _bridge_id, _ta_id, self.turn_active.is_set(),
-            self.turn_msg_queue.qsize(), state.busy, _prompt_preview,
-        )
-
-        # The prompt goes only to a CLI with no turn of its own under way or
-        # starting, asked once more after the last await before the send and
-        # nothing awaited from that asking to the send: each await between
-        # is a moment a background task can end in, and the CLI then starts a
-        # turn of its own that the prompt is folded into.  So whatever got in
-        # meanwhile is waited out from the top.
+        The prompt goes only to a CLI with no turn of its own under way or
+        starting, asked once more after the last await here: each await is a
+        moment a background task can end in, or a peer's message come, and
+        the CLI then begins a turn of its own that a prompt sent into it is
+        folded into.  So whatever got in meanwhile is waited out from the
+        top (_turn_may_send)."""
         while True:
             # An interrupt we issued against a ghost turn may still be winding
             # down; its terminating ResultMessage belongs to *that* stream, not
@@ -6741,7 +6715,7 @@ class SDKBridge:
             # still pending (no ghost-turn continuation arrived), emit it now
             # — before this new turn's content — so the completed turn is
             # marked.
-            if state.pending_compact_turn_end is not None:
+            if self.state.pending_compact_turn_end is not None:
                 await self._flush_pending_compact_turn_end()
 
             # What came after the last turn's result goes where it belongs
@@ -6751,12 +6725,68 @@ class SDKBridge:
             await self._flush_after_result()
 
             if self._turn_may_send():
-                break
+                return
             log.info("run_turn: the CLI may have begun a turn of its own while "
                      "this one made ready (ghost settled=%s, CLI quiet=%s, "
                      "settle left=%.2fs) -- waiting for it",
                      self._ghost_settled.is_set(), self._cli_quiet.is_set(),
                      max(self._settle_left(), 0.0))
+
+    async def run_turn(self, prompt_text: str) -> tuple[str, bool] | None:
+        """Send a prompt and process the full turn.
+
+        Returns ``(assistant_text, was_interrupted)``, or None when the
+        prompt was not sent: a resume after a usage limit that the session
+        made moot by carrying on while it was on its way.
+        """
+        state = self.state
+
+        # Whatever streams from here on was asked for.
+        self._unprompted_resume_pending = False
+        # A resume after a usage limit is known by its prompt.
+        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)
+        # And what the session had to say when it was opened is now history:
+        # a tab attaching from here on is not told it again.
+        state.open_notices = []
+
+        # Diagnostic: log at the *very* top (before queue drain) so we
+        # can prove this function actually started, distinct from the
+        # later "enter" log that follows turn_active.set().  If a turn
+        # ever appears to silently disappear, these two logs let us
+        # localise where in run_turn the impossible state occurred.
+        _prompt_preview = prompt_text.replace("\n", " ")[:80]
+        _bridge_id = id(self) & 0xFFFF
+        _ta_id = id(self.turn_active) & 0xFFFF
+        log.info(
+            "run_turn start: bridge=%04x ta=%04x ta.is_set=%s "
+            "queue_size=%d state.busy=%s prompt=%r",
+            _bridge_id, _ta_id, self.turn_active.is_set(),
+            self.turn_msg_queue.qsize(), state.busy, _prompt_preview,
+        )
+
+        try:
+            await self._make_ready_to_send()
+        except BaseException:
+            if is_resume:
+                # It does not go: no longer on its way.
+                self._limit_resume_queued = False
+            raise
+
+        # A resume after a usage limit is on its way until here, and goes only
+        # if the session has not carried on meanwhile -- the model answered
+        # in a turn the CLI ran by itself (_note_limit_over) -- while it was
+        # queued or in the waits just above, which can wait for such a turn.
+        if is_resume and self._limit_resume_queued:
+            self._limit_resume_queued = False
+            if self._limit_resume_moot:
+                self._limit_resume_moot = False
+                log.info("limit resume: the session carried on before the "
+                         "resume went out — not sent")
+                await self._post_open_notice("info", (
+                    "The resume after the usage limit was not sent: the "
+                    "session carried on before it went out."))
+                return None
+        self._limit_resume_running = is_resume
 
         # Drain stale messages from the queue.
         drained = 0
@@ -8297,7 +8327,7 @@ class SDKBridge:
             interrupted = False
 
             try:
-                assistant_text, interrupted = await self.run_turn(next_prompt)
+                ran = await self.run_turn(next_prompt)
             except asyncio.CancelledError:
                 # Cancellation must propagate (shutdown / reload), but
                 # log it loudly first.  Without this the worker dies
@@ -8309,6 +8339,13 @@ class SDKBridge:
             except Exception as exc:
                 await self._handle_turn_failure(exc)
                 # Fall through to await next input.
+            else:
+                if ran is None:
+                    # Not sent, so no turn ran here to come after: back to
+                    # waiting, as for a prompt never taken.
+                    next_prompt = await self._await_next_prompt()
+                    continue
+                assistant_text, interrupted = ran
 
             # --- Between-turn processing ---
             next_prompt = await self._between_turns(
@@ -8632,20 +8669,8 @@ class SDKBridge:
             kind, payload = await self.event_queue.get()
 
             if kind == "message":
-                if payload.startswith(limit_resume.PROMPT_PREFIX) \
-                        and self._limit_resume_queued:
-                    self._limit_resume_queued = False
-                    if self._limit_resume_moot:
-                        # The session carried on while it waited here (a
-                        # background task's turn, answered): it would ask a
-                        # working session to pick work back up.
-                        self._limit_resume_moot = False
-                        log.info("limit resume: the session carried on "
-                                 "before the resume went out — not sent")
-                        await self._post_open_notice("info", (
-                            "The resume after the usage limit was not sent: "
-                            "the session carried on before it went out."))
-                        continue
+                # (A resume after a usage limit the session has made moot
+                # meanwhile is dropped by run_turn, as it would be sent.)
                 self.state.needs_user_attention = None
                 return payload
             if kind == "cli-command":
