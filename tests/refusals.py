@@ -134,16 +134,33 @@ def drive_not_mounted() -> Path:
     return Path(f"{free}:/")
 
 
-def link_to_a_drive_not_mounted(link: Path) -> Path:
-    """Make *link* a link to a folder that is not there, as one to a folder
-    on a drive not mounted is: a junction on Windows, which any user may
-    make, a symlink elsewhere.  Returns *link*."""
-    target = link.parent / f"{link.name}-target"
-    target.mkdir(parents=True)
+def _link(target: Path, link: Path) -> None:
+    """Make *link* a link to the folder *target*, which is there: a junction
+    on Windows, which any user may make, a symlink elsewhere."""
     if sys.platform == "win32":
         import _winapi
         _winapi.CreateJunction(str(target), str(link))
     else:
         os.symlink(target, link, target_is_directory=True)
+
+
+def link_to_a_drive_not_mounted(link: Path) -> Path:
+    """Make *link* a link to a folder that is not there, nor the folder
+    that held it, as one to a folder on a drive not mounted is.  Returns
+    *link*."""
+    target = link.parent / f"{link.name}-drive" / "target"
+    target.mkdir(parents=True)
+    _link(target, link)
+    target.rmdir()
+    target.parent.rmdir()
+    return link
+
+
+def link_to_a_folder_deleted(link: Path) -> Path:
+    """Make *link* a link to a folder deleted from the folder that held it,
+    which is there.  Returns *link*."""
+    target = link.parent / f"{link.name}-target"
+    target.mkdir(parents=True)
+    _link(target, link)
     target.rmdir()
     return link

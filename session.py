@@ -982,11 +982,12 @@ def recorded_cwd(jsonl: Path) -> str | None:
 # per transcript path, and transcripts get deleted: by the user, or by the
 # CLI's clean-up of those older than ``cleanupPeriodDays``, which removes a
 # project folder it empties as well.  Each drops the entries of transcripts
-# that are gone as it writes its file, or the file would only ever grow.  A
-# transcript may be missing only for now, though -- on a drive not mounted, a
-# network share offline, behind a link to either, or for the moment a rename
-# over it takes -- so an entry is dropped only when what is missing is the
-# transcript, and the ground it stands on is there.
+# that are gone after it writes its file, or the file would only ever grow.
+# A transcript may be missing only for now, though -- on a drive not mounted,
+# a network share offline, behind a link to either, in an account's folder
+# moved away for a while, or for the moment a rename over it takes -- so an
+# entry is dropped only when what is missing is the transcript, and the
+# ground it stands on, within its account, is there.
 
 #: Seconds between two prunings of one index by this hub (``_prune``): each
 #: looks at the transcript of every entry, and transcripts go seldom -- the
@@ -1010,9 +1011,12 @@ _OLDER_HUBS_S = 30 * 24 * 3600.0
 
 def _there(path: Path) -> bool | None:
     """Whether *path* is there -- never, for a name no file can have (a NUL
-    in it: ValueError) -- or None when that cannot be told: refused, a
-    device not ready, a link (a junction, a symlink) whose target is not
-    there, as a drive not mounted leaves one."""
+    in it: ValueError), nor for a link (a junction, a symlink) to a folder
+    missing from the folder that held it, which is there: deleted -- or None
+    when that cannot be told: refused, a device not ready, a link to a
+    folder missing with the folder that held it, as on a drive not mounted,
+    or held by the root of a drive or share, which is there whatever volume
+    is mounted."""
     try:
         os.stat(path)
         return True
@@ -1021,26 +1025,29 @@ def _there(path: Path) -> bool | None:
     except OSError:
         return None
     try:
-        os.lstat(path)
+        target = os.readlink(path)
     except (FileNotFoundError, ValueError):
         return False
-    except OSError:
-        pass
-    return None
+    except OSError:                     # there by now, and no link
+        return None
+    held_in = (Path(path).parent / target).parent
+    return False if held_in != held_in.parent and _there(held_in) else None
 
 
-def _ground(folder: Path, there: Callable[[Path], bool | None]) -> Path | None:
-    """The nearest of *folder* and the folders above it that is there, as
-    *there* (``_there``) says -- None when one on the way cannot be looked
-    at, or none is, up to the root of its drive or share: not mounted,
-    offline."""
-    for each in (folder, *folder.parents):
+def _ground(folder: Path, there: Callable[[Path], bool | None]) -> bool:
+    """Whether the ground the transcripts of project folder *folder* stand
+    on is there, as *there* (``_there``) says: the nearest of that folder,
+    its account's ``projects`` and the account's folder that is not missing
+    is there -- not one that cannot be looked at.  Not when all three are
+    missing: an account's folder may be gone only for a while -- moved away,
+    on a drive not mounted, or on one whose letter names another volume for
+    now -- which cannot be told from one deleted, and a pin is the only
+    record of a rename."""
+    for each in (folder, *folder.parents[:2]):
         found = there(each)
-        if found is None:
-            return None
-        if found:
-            return each
-    return None
+        if found is not False:
+            return bool(found)
+    return False
 
 
 def _a_write_beside(path: Path, names: list[str] | None) -> bool:
@@ -1079,15 +1086,16 @@ def _gone_transcripts(table: dict[str, Any],
     """The keys of *table* -- an index's: transcripts' paths -- whose
     transcripts are gone, so far as can be told: missing from their project
     folder while it is there, with no rename over them that may be under way
-    or yet to come (``_a_write_beside``); or missing with that folder while a
-    folder above it is there (``_ground``): the CLI's clean-up removes a
-    project folder it empties, a user an account's folder.  Never while no
-    folder up to the root of the drive or share is there -- not mounted,
-    offline -- nor while one on the way cannot be looked at (``_there``): the
-    transcript may come back, and its entry then spares a scan, or keeps a
-    rename.  A key that is no absolute path is not looked for as a file: it
-    is kept -- or, given *done*, dropped once *done* says its entry is done
-    with (``_older_hubs_done``, for the integrity index's session ids).
+    or yet to come (``_a_write_beside``); or missing with that folder while
+    the account's ``projects``, or failing that the account's folder, is
+    there (``_ground``): the CLI's clean-up removes a project folder it
+    empties.  Never while the account's folder is missing too -- moved away,
+    on a drive not mounted -- nor while one on the way cannot be looked at
+    (``_there``): the transcript may come back, and its entry then spares a
+    scan, or keeps a rename.  A key that is no absolute path is not looked
+    for as a file: it is kept -- or, given *done*, dropped once *done* says
+    its entry is done with (``_older_hubs_done``, for the integrity index's
+    session ids).
 
     Each folder is looked at, and listed, once.  A folder is listed after
     the first look at each transcript missing from it and before the second,
@@ -1102,7 +1110,7 @@ def _gone_transcripts(table: dict[str, Any],
                 gone.add(key)
             continue
         p = Path(key)
-        if _ground(p.parent, there) is not None and _there(p) is False:
+        if _ground(p.parent, there) and _there(p) is False:
             missing.setdefault(p.parent, []).append(key)
     for folder, keys in missing.items():
         names: list[str] | None = []    # none in a folder that is not there

@@ -6632,25 +6632,35 @@ saved this hub's few titles over every hub's, a full rescan for each.
 **After a flush, the entries of transcripts that are gone are dropped**
 from the file, whichever hub's they are (`_prune`, `_gone_transcripts`);
 the rename pins and the integrity index drop theirs by the same rule after
-each rename and each check (below, §8b). Transcripts get deleted -- by the user, or by the
-CLI's clean-up of those older than `cleanupPeriodDays` (30 days by default),
-which removes a project folder it empties as well -- and until 2026-12-21
-the file only ever grew. But a transcript may be missing only for now, so
-what is missing must be the transcript, and the ground it stands on there.
-It is gone when it is missing from its project folder while that folder is
-there and no rename over it may be under way or yet to come, or missing with
-its project folder while a folder above it, up to the root of its drive, is
-there (`_ground`, the nearest such: the account's `projects`, when the CLI's
-clean-up removed the project folder; the folder an account's folder was in,
-when that was deleted -- a temporary account a test made, say). It
-is not while no folder up to the root of its drive or share is there (a
-drive not mounted, a network share offline), nor while one on the way
-cannot be looked at (`_there`: only `FileNotFoundError` is missing -- and a
-name no file can have, a NUL in it -- while a refusal, a device not ready,
-or a link -- a junction, a symlink -- whose target is not there, as one to a
-drive not mounted is, cannot tell; `os.stat` follows a link, so a link
-found missing is looked at once more with `os.lstat`). An account's folder
-moved away is taken for deleted: its entries' keys name the old place. A
+each rename and each check (below, §8b). Transcripts get deleted -- by the
+user, or by the CLI's clean-up of those older than `cleanupPeriodDays` (30
+days by default), which removes a project folder it empties as well -- and
+until 2026-12-21 the file only ever grew. But a transcript may be missing
+only for now, so what is missing must be the transcript, and the ground it
+stands on there. It is gone when it is missing from its project folder
+while that folder is there and no rename over it may be under way or yet
+to come; or missing with its project folder while the account's `projects`
+is there, as the CLI's clean-up leaves it, or with `projects` too while the
+account's folder is there (`_ground`: the nearest of the three that is not
+missing). It is not while the account's folder is missing too: moved away
+for a while, on a drive not mounted or a share offline, or on a drive whose
+letter names another volume for now -- whose root is there whatever volume
+is mounted -- none of which can be told from an account deleted, and a pin
+is the only record of a rename. An account deleted for good keeps its
+entries, as many as it held then and no more. (Between the Fable review of
+`2c86ec6..a17e5f7` and the Opus review of `a17e5f7..d76eedf` any folder up
+to the drive's root counted, and such an account's pins were dropped; the
+reason given, a test's temporary account, the suite now keeps off the
+user's files, §10.) Nor is it gone while one of those folders cannot be
+looked at (`_there`: only `FileNotFoundError` is missing -- and a name no
+file can have, a NUL in it -- while a refusal or a device not ready cannot
+tell). A link -- a junction, a symlink -- whose target is not there is
+judged by where it led (`os.stat` follows it, `os.readlink` reads it): as a
+folder deleted when the folder that held its target is there, as one that
+cannot be told when that is missing too, as on a drive not mounted, or is
+the root of a drive or share. (Until the Opus review of `a17e5f7..d76eedf`
+every link whose target was not there could not be told, and a link to a
+folder deleted kept its entries for good.) A
 rename over a transcript leaves it missing for up to 30 ms with the write's
 temporary file beside it (§3 `file_replace.py`), and the repair tool's
 rewrite goes in unstamped (`replace_unless_open`) after a verification that
@@ -6671,8 +6681,8 @@ for the title and integrity indexes, and for a pin, the rename it kept.
 **Pruning is cheap, rare, and outside the window a write can lose another
 hub's in** (the Opus and Fable reviews of `2c86ec6..a17e5f7`). A pass looks
 at each folder once (`functools.cache` over `_there`), at a folder's
-transcripts only if it is there or a folder above it is -- none on a drive
-not mounted, whose every look may take seconds on a share offline -- and
+transcripts only if their ground is there -- none on a drive not mounted,
+whose every look may take seconds on a share offline -- and
 lists a folder transcripts are missing from once
 (`file_replace.temporary_files`), after the first look at each and before
 the second, so that a rename under way at a transcript's first look is seen

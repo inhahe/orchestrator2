@@ -34,7 +34,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import file_replace  # noqa: E402
 import session as session_mod  # noqa: E402
-from refusals import drive_not_mounted, link_to_a_drive_not_mounted, refuse_open  # noqa: E402
+from refusals import (  # noqa: E402
+    drive_not_mounted, link_to_a_drive_not_mounted, link_to_a_folder_deleted, refuse_open,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -286,10 +288,18 @@ def _deleted_with_its_folder(tmp_path: Path) -> str:
     return str(jsonl)
 
 
-def _deleted_with_its_account(tmp_path: Path) -> str:
-    """An account's folder deleted, or a temporary one a test made removed:
-    the folder above it is there."""
-    return str(tmp_path / "account-deleted" / "projects" / "slug" / "old.jsonl")
+def _deleted_with_its_accounts_projects(tmp_path: Path) -> str:
+    """The account's folder is there, its ``projects`` not."""
+    account = tmp_path / "account-emptied"
+    account.mkdir()
+    return str(account / "projects" / "slug" / "old.jsonl")
+
+
+def _in_a_project_folder_linked_to_a_folder_deleted(tmp_path: Path) -> str:
+    """Its project folder, moved off the system drive, a link to a folder
+    deleted since from one that is there."""
+    projects = _make_account(tmp_path, "account-other") / "projects"
+    return str(link_to_a_folder_deleted(projects / "linked-deleted") / "old.jsonl")
 
 
 def _beside_a_write_that_died(tmp_path: Path) -> str:
@@ -305,7 +315,9 @@ def _beside_a_write_that_died(tmp_path: Path) -> str:
 
 _GONE = {"deleted from its project folder": _gone,
          "deleted with its project folder": _deleted_with_its_folder,
-         "deleted with its account's folder": _deleted_with_its_account,
+         "deleted with its account's projects": _deleted_with_its_accounts_projects,
+         "in a project folder linked to a folder deleted":
+             _in_a_project_folder_linked_to_a_folder_deleted,
          "beside a write that died": _beside_a_write_that_died,
          "a name no file can have": lambda tmp_path: str(
              _make_account(tmp_path, "account-other") / "projects" / "no\0file.jsonl")}
@@ -349,6 +361,35 @@ def _in_a_project_folder_linked_to_a_drive_not_mounted(tmp_path: Path, monkeypat
 def _in_an_account_linked_to_a_drive_not_mounted(tmp_path: Path, monkeypatch) -> str:
     account = link_to_a_drive_not_mounted(tmp_path / "account-moved")
     return str(account / "projects" / "slug" / "away.jsonl")
+
+
+def _in_a_project_folder_linked_under_a_drives_root(tmp_path: Path, monkeypatch) -> str:
+    """Its project folder a link to a folder straight under a drive's root,
+    missing: that drive's letter may name another volume for now, whose
+    root is there all the same."""
+    projects = _make_account(tmp_path, "account-other") / "projects"
+    link = link_to_a_folder_deleted(projects / "linked-to-a-root")
+    under_a_root, real = Path(tmp_path.anchor) / "orch2-not-this-volume", os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if os.path.normcase(os.fspath(path)) == os.path.normcase(str(link)):
+            return str(under_a_root)
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "readlink", readlink)
+    return str(link / "away.jsonl")
+
+
+def _in_an_account_moved_away(tmp_path: Path, monkeypatch) -> str:
+    """Its account's folder moved away for a while, the folder that held it
+    there: which cannot be told from one deleted."""
+    return str(tmp_path / "account-moved-away" / "projects" / "slug" / "away.jsonl")
+
+
+def _on_a_drive_whose_letter_names_another_volume(tmp_path: Path, monkeypatch) -> str:
+    """A drive's root is there whatever volume is mounted on it."""
+    return str(Path(tmp_path.anchor) / "orch2-not-this-volume" / ".claude" / "projects"
+               / "slug" / "away.jsonl")
 
 
 def _being_renamed_over(tmp_path: Path, monkeypatch) -> str:
@@ -411,7 +452,10 @@ def _in_a_folder_that_cannot_be_listed(tmp_path: Path, monkeypatch) -> str:
 
 
 def _under_a_folder_that_cannot_be_looked_at(tmp_path: Path, monkeypatch) -> str:
+    """Its account's ``projects`` cannot be looked at; the account's folder
+    is there."""
     jsonl = tmp_path / "share" / "projects" / "slug" / "away.jsonl"
+    jsonl.parents[2].mkdir()
     _refuse_stat(monkeypatch, jsonl.parent.parent)
     return str(jsonl)
 
@@ -421,6 +465,11 @@ _MISSING_FOR_NOW = {"on a drive not mounted": _on_a_drive_not_mounted,
                         _in_a_project_folder_linked_to_a_drive_not_mounted,
                     "in an account linked to a drive not mounted":
                         _in_an_account_linked_to_a_drive_not_mounted,
+                    "in a project folder linked under a drive's root":
+                        _in_a_project_folder_linked_under_a_drives_root,
+                    "in an account moved away": _in_an_account_moved_away,
+                    "on a drive whose letter names another volume":
+                        _on_a_drive_whose_letter_names_another_volume,
                     "being renamed over": _being_renamed_over,
                     "being repaired": _being_repaired,
                     "renamed over as it is looked at": _renamed_over_as_it_is_looked_at,
@@ -468,9 +517,9 @@ def test_a_flush_lists_each_folder_transcripts_are_missing_from_once(tmp_path: P
 
 def test_a_flush_looks_at_no_transcript_on_a_drive_not_mounted(tmp_path: Path,
                                                                monkeypatch) -> None:
-    """A share offline may take seconds to answer each look: each folder on
-    the way to its root is looked at once a flush, and no transcript on it
-    at all."""
+    """A share offline may take seconds to answer each look: each folder of
+    its account's on the way up is looked at once a flush, and no transcript
+    on it at all."""
     folder = drive_not_mounted() / "Users" / "someone" / ".claude" / "projects" / "slug"
     away = {str(folder / f"away{n}.jsonl"): _entry("Away") for n in range(3)}
     looked, real = [], session_mod._there
@@ -479,7 +528,7 @@ def test_a_flush_looks_at_no_transcript_on_a_drive_not_mounted(tmp_path: Path,
     others = _others(tmp_path)
     assert _flushed(tmp_path, {**others, **away}) == {**others, **away}
     on_it = [path for path in looked if path.drive == folder.drive]
-    assert sorted(on_it) == sorted(set(on_it)) == sorted([folder, *folder.parents])
+    assert sorted(on_it) == sorted(set(on_it)) == sorted([folder, *folder.parents[:2]])
 
 
 def test_a_flush_looks_at_the_transcripts_at_most_every_so_often(tmp_path: Path) -> None:
