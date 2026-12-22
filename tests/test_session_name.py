@@ -72,6 +72,11 @@ from state import State, init_state_from_config         # noqa: E402
 ENV = "CLAUDE_CODE_SESSION_NAME"
 SID = "5e55-0000-rename"
 
+#: How long a test waits for what takes milliseconds before calling it a
+#: hang.  Only that: starved of the GIL (tools/stress.py), the thread hops of
+#: a 10 ms exchange took past 2 s.
+HANG_S = 60
+
 
 def _bridge(argv=(), **state_over):
     cfg = parse_args(list(argv))
@@ -1303,7 +1308,7 @@ def test_the_parked_worker_runs_it_and_keeps_waiting():
     async def go():
         br.request_cli_command("/rename Lane A")
         br.event_queue.put_nowait(("message", "hello"))
-        prompt = await asyncio.wait_for(br._await_next_prompt(), 2)
+        prompt = await asyncio.wait_for(br._await_next_prompt(), HANG_S)
         await cli.settle()
         return prompt
 
@@ -1318,7 +1323,7 @@ def test_a_rename_typed_during_a_turn_runs_when_it_ends():
     br.request_cli_command("/rename Lane A")
 
     async def go():
-        prompt = await asyncio.wait_for(br._between_turns("", False), 2)
+        prompt = await asyncio.wait_for(br._between_turns("", False), HANG_S)
         await cli.settle()
         return prompt
 

@@ -19,6 +19,19 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## Two /rename tests failed starved of the GIL: a 2 s bound on what takes 10 ms — FIXED (2026-12-22)
+
+`tests/test_session_name.py::test_the_parked_worker_runs_it_and_keeps_waiting`
+and `::test_a_rename_typed_during_a_turn_runs_when_it_ends` failed in every
+GIL-starved run (`tools/stress.py --mode gil`), on the code before the entry
+below as well as after it. Each bounds a worker call with
+`asyncio.wait_for(..., 2)`, there only so that a hang fails rather than
+hangs the suite. The call takes 10 ms, but its thread hops alone, starved,
+took past 2 s (16 s for the whole test). Nothing in the code waited on a
+timer there. Fix: the bound is `HANG_S`, 60 s. Nine other 2 s bounds of
+`asyncio.wait_for` are in four other test files; whether any is only a hang's
+bound, and fails starved, was not looked into.
+
 ## A /rename that meets a turn of the model's can have its hand-off overtaken — FIXED (2026-12-22)
 
 `_run_pending_cli_command` (sdk_bridge.py), on meeting a non-synthetic
