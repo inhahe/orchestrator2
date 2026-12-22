@@ -19,6 +19,18 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## The no-console test asked its own runner's console — FIXED (2026-12-22)
+
+`tests/test_launch_errors.py::test_no_console_is_not_the_tray_case` is to
+prove that `server._console_is_hidden()` is False for a process with no
+console at all, so a piped run never gets a modal dialog. It asked the
+pytest process itself, so a suite run from a process whose console exists
+but is hidden -- the tray case -- failed it: found when the full suite ran
+after a background job of an agent's had been stopped, and reproduced by
+starting pytest with `Start-Process -WindowStyle Hidden`. The test now asks
+a child started with no console (`DETACHED_PROCESS`), which is the case it
+names, whatever console its runner has.
+
 ## What the Opus review of 4168339..90a523d changed — FIXED (2026-12-22)
 
 Opus, at `xhigh`, reviewed `90a523d`, which narrowed which `init` is held

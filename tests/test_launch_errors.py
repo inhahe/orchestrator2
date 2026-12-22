@@ -125,8 +125,23 @@ def test_no_console_is_not_the_tray_case():
     console, but there is no human at a launcher there, and a modal dialog
     hangs until someone clicks it.  That is not hypothetical: the first version
     of this fix used the looser test and wedged a piped run.
+
+    Asked of a process started with no console, not of the test's own: a
+    suite run from a process whose console is there but hidden -- an agent's
+    background shell -- is the tray case itself, and found True.
     """
-    assert server._console_is_hidden() is False
+    if sys.platform != "win32":
+        assert server._console_is_hidden() is False
+        return
+    import os
+    env = dict(os.environ, ORCH2_NO_DIALOG="1")
+    p = subprocess.run(
+        [sys.executable, "-c",
+         "import sys, server; sys.stdout.write(repr(server._console_is_hidden()))"],
+        capture_output=True, text=True, timeout=180, cwd=str(ROOT), env=env,
+        creationflags=subprocess.DETACHED_PROCESS)
+    assert p.returncode == 0, p.stderr
+    assert p.stdout.strip().splitlines()[-1] == "False"
 
 
 def test_no_test_shows_the_user_a_window(monkeypatch):
