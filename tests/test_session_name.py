@@ -776,8 +776,7 @@ def test_a_rename_asked_for_while_the_last_turn_is_handed_on_is_the_one_sent(
         monkeypatch):
     """Before it claims the stream, the exchange hands on what came after the
     last turn's result, which awaits: a rename asked for meanwhile is the
-    newest, and the one sent.  Read before that and emptied after, the slot
-    lost it, and sent the older one."""
+    newest, the one sent, and nothing is left waiting."""
     br, _st, cli, _sent = _live()
     br.request_cli_command("/rename Lane A")
     br._after_result = [_rate_limit_news()]
@@ -1723,8 +1722,7 @@ def test_a_turn_begun_while_an_answer_is_owed_is_closed_as_any_ghost_turn(
         monkeypatch):
     """One that shows nothing -- an API stall, a result that never comes --
     can be interrupted, and is closed once nothing more of it comes, as any
-    ghost turn is.  Held back as a possible answer, it was neither shown nor
-    ever taken for over."""
+    ghost turn is, whatever is owed."""
     import sdk_bridge
     monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
     monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
@@ -1747,8 +1745,7 @@ def test_a_turn_closed_without_its_result_leaves_the_cli_to_be_taken_for_idle(
         monkeypatch):
     """The exchange's wait ran out; the slow turn's init and first output
     come after, and the user interrupts it, closed with no result.  The CLI,
-    still saying it is running, is taken for idle as ever -- a mark left by
-    the held-back turn kept it from that."""
+    still saying it is running, is taken for idle as ever."""
     import sdk_bridge
     monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_UNSEEN_S", 0.2)
     monkeypatch.setattr(sdk_bridge, "CLI_RUNNING_POLL_S", 0.02)
@@ -2056,8 +2053,8 @@ def test_an_answer_settles_the_command_it_names(said, settled):
 def test_a_command_answered_is_not_sent_again_for_an_older_one_lost():
     """Lane A met a turn, and the CLI lost it; Lane B, sent once the CLI was
     taken for idle, met a turn too, and was answered.  The answer names
-    Lane B: Lane B is not sent again when the CLI goes idle -- the answers
-    matched by their order took Lane B's for Lane A's."""
+    Lane B, so it settles Lane B, whichever command's answer it could be by
+    its place: Lane B is not sent again when the CLI goes idle."""
     br, _st, cli, sent = _live(lambda text: [
         _state_msg("running"), _init_msg(), _said("The build finished.")])
     br.request_cli_command("/rename Lane A")
