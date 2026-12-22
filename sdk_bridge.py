@@ -689,6 +689,18 @@ class CliCommand(NamedTuple):
     resent: bool = False
 
 
+class GhostStart(NamedTuple):
+    """What a ghost turn's beginning took from the turn before it
+    (``SDKBridge._begin_ghost_turn_if_needed``), to be given back should the
+    turn prove to be none (``SDKBridge._withdraw_ghost_turn``)."""
+
+    #: The ``turn_end`` a turn that ended on a compaction left for the turn
+    #: after it to claim (``State.pending_compact_turn_end``), if one was.
+    compact_turn_end: dict | None
+    #: Whether a ``bg-done`` ring was waiting out its grace.
+    bell: bool
+
+
 def _is_transport_death(exc: BaseException) -> bool:
     """Does *exc* mean the CLI subprocess is gone, rather than a bad turn?
 
@@ -1104,6 +1116,12 @@ class SDKBridge:
         # See _await_ghost_settled().
         self._ghost_settled = asyncio.Event()
         self._ghost_settled.set()
+        # What the open ghost turn's beginning took, while it is one its init
+        # began that has shown nothing: if its first output is a command's
+        # answer, it is no turn, and gives that back (_withdraw_ghost_turn).
+        # None once it shows something, or if its output began it.  Read
+        # only while it is open: each ghost turn's beginning sets it afresh.
+        self._ghost_unshown: GhostStart | None = None
         # When the last turn -- ours or a ghost -- ended (monotonic).  A queued
         # prompt waits TURN_END_SETTLE_S past it; see _pop_queued_prompt().
         self._turn_ended_at: float | None = None
@@ -3657,6 +3675,20 @@ class SDKBridge:
             # Read while the options are made (_make_options), on every try.
             self._rerun_refused_turn = False
 
+    def _close_ghost_turn(self) -> float:
+        """Leave no ghost turn open: what every way of closing one does --
+        its end (_end_ghost_turn), its abandonment (_abandon_ghost_turn), its
+        withdrawal (_withdraw_ghost_turn) -- before what each adds.  Returns
+        how long it ran, in seconds."""
+        state = self.state
+        elapsed = time.monotonic() - (state.turn_started_at or time.monotonic())
+        state.busy = False
+        state.turn_started_at = None
+        state.active_tools.clear()
+        self._ghost_settled.set()
+        self._turn_ended_at = time.monotonic()
+        return elapsed
+
     def _abandon_ghost_turn(self, why: str) -> float:
         """Close a ghost turn without its result, *why* being the reason, in
         words, for the log.  Returns how long it ran, in seconds.
@@ -3665,37 +3697,45 @@ class SDKBridge:
         that never finished.  The caller says so to the tabs: a reconnect with
         its own ``status_update``, the task-turn backstop with one of its own.
         """
-        state = self.state
-        elapsed = time.monotonic() - (state.turn_started_at or time.monotonic())
+        elapsed = self._close_ghost_turn()
         log.warning("ghost turn abandoned: %s (elapsed=%.1fs)", why, elapsed)
-        state.busy = False
-        state.turn_started_at = None
-        state.active_tools.clear()
-        self._ghost_settled.set()
         # Its stream has stopped, as a result would have said: a turn waiting
         # on an interrupt of it need not sit out the timeout.
         self._interrupt_settled.set()
-        self._turn_ended_at = time.monotonic()
         self._turn_for_task = False
         return elapsed
 
     async def _withdraw_ghost_turn(self) -> None:
-        """Take back the ghost turn open, whose first output is the answer to
-        a command of ours (_take_late_cli_answer): the CLI answering it, which
-        is no turn.  Its init began it -- the CLI runs a command it held only
-        between its turns, so the turn before has had its result, which
-        ended that one's ghost turn.  Not booked, and no turn_end: the tabs
-        are told only that the session is not working.  What the turn
-        before left stands -- the bg-done it rings at idle
-        (``_turn_for_task``) -- and the answer's result, which comes next,
-        is the end of the CLI's work, as any result is (_handle_async_message)."""
+        """Take back the ghost turn open, its first output being the answer
+        to a command of ours (_take_late_cli_answer): the CLI answering it,
+        which is no turn.  Not booked, and no turn_end: the tabs are told only
+        that the session is not working.  What its beginning took is given
+        back -- a ``bg-done`` ring waiting out its grace, the ``turn_end`` a
+        compaction left for the turn after it -- and what the turn before
+        left stands: the bg-done it rings at idle (``_turn_for_task``).  The
+        answer's result, which comes next, is the end of the CLI's work, as
+        any result is (_handle_async_message).
+
+        Only a turn its init began that has shown nothing (``_ghost_unshown``)
+        is taken back: the CLI runs a command it held only between its turns,
+        so the turn open then is the one the answer's init began.  Any other
+        is left open, and said so in the log: its result ends it."""
         state = self.state
+        if not state.busy:
+            return
+        took = self._ghost_unshown
+        if took is None:
+            log.warning("a CLI command's answer came in a ghost turn that has "
+                        "shown output, or that no init began: left open")
+            return
+        elapsed = self._close_ghost_turn()
         log.info("ghost turn withdrawn: it was the answer to a command of "
-                 "ours (elapsed=%.1fs)",
-                 time.monotonic() - (state.turn_started_at or time.monotonic()))
-        state.busy = False
-        state.turn_started_at = None
-        self._ghost_settled.set()
+                 "ours (elapsed=%.1fs)", elapsed)
+        if took.compact_turn_end is not None:
+            state.pending_compact_turn_end = took.compact_turn_end
+            self._schedule_compact_turn_end_flush()
+        if took.bell:
+            self._arm_bg_done_bell()
         await self._broadcast_status()
 
     def _watch_interrupted_ghost_turn(self) -> None:
@@ -4061,8 +4101,7 @@ class SDKBridge:
             # the UI shows narration referring to tool calls that were
             # silently dropped.
             if self._take_late_cli_answer(msg):
-                if state.busy:
-                    await self._withdraw_ghost_turn()
+                await self._withdraw_ghost_turn()
                 return
 
             # Diagnostic: any AssistantMessage outside a turn is suspicious
@@ -5353,8 +5392,9 @@ class SDKBridge:
         self._bg_done_bell_task = asyncio.create_task(
             self._ring_bg_done_after_grace(), name="bg-done-bell")
 
-    def _cancel_bg_done_bell(self) -> None:
+    def _cancel_bg_done_bell(self) -> bool:
         """Withdraw a pending ``bg-done`` ring because the session is working.
+        Returns whether one was pending.
 
         Called wherever ``state.busy`` flips True — a real turn or a ghost one.
         Both mean the same thing for the bell: whatever the task produced, the
@@ -5362,8 +5402,10 @@ class SDKBridge:
         """
         task = self._bg_done_bell_task
         self._bg_done_bell_task = None
-        if task is not None and not task.done():
-            task.cancel()
+        if task is None or task.done():
+            return False
+        task.cancel()
+        return True
 
     async def _ring_bg_done_after_grace(self) -> None:
         """Wait out the grace, then ring if the session never resumed."""
@@ -5393,13 +5435,14 @@ class SDKBridge:
     # ------------------------------------------------------------------
 
     async def _begin_ghost_turn_if_needed(
-            self, cause: str = "SDK streaming without active run_turn") -> bool:
+            self, cause: str = "SDK streaming without active run_turn", *,
+            at_init: bool = False) -> bool:
         """Mark a ghost turn active and push a status_update once.
 
-        Called on every async assistant/user message, and when the CLI says
-        it has started a turn, before there is one; *cause* says which, in the
-        log.  Idempotent: only flips state once, until ``_end_ghost_turn``
-        clears it.
+        Called on every async assistant/user message, which the caller then
+        shows, and when the CLI says it has started a turn (*at_init*), before
+        there is one; *cause* says which, in the log.  Idempotent: only flips
+        state once, until ``_end_ghost_turn`` clears it.
 
         Returns False when the caller should *not* render the message, because
         a real ``run_turn`` already owns the stream and will render it itself.
@@ -5414,17 +5457,23 @@ class SDKBridge:
         if self.turn_active.is_set():
             return False
         if state.busy:
+            if not at_init:
+                # It shows something: a turn, whatever its init began.
+                self._ghost_unshown = None
             return True
         # This ghost turn IS the post-compact continuation that the deferred
         # turn_end was waiting for — it will book the turn and emit its own
-        # turn_end, so drop the pending one to avoid a duplicate marker.
-        self._claim_pending_compact_turn_end()
-        # This stream is very often the model picking up a background task that
-        # just finished — the exact case a pending bg-done ring must not survive.
-        self._cancel_bg_done_bell()
+        # turn_end, so drop the pending one to avoid a duplicate marker.  And
+        # this stream is very often the model picking up a background task
+        # that just finished — the exact case a pending bg-done ring must not
+        # survive.  Both kept for a turn begun at its init, which may prove
+        # to be none (_withdraw_ghost_turn).
+        took = GhostStart(self._claim_pending_compact_turn_end(),
+                          self._cancel_bg_done_bell())
         state.busy = True
         state.turn_started_at = time.monotonic()
         self._ghost_settled.clear()
+        self._ghost_unshown = took if at_init else None
         # A new ghost turn is not one the user interrupted earlier: that one's
         # result may never have arrived (the CLI died first).
         self._ghost_interrupted = False
@@ -5518,17 +5567,12 @@ class SDKBridge:
         """Close out a ghost turn cleanly when its ResultMessage lands."""
         state = self.state
         was_compact = state.compact_during_last_turn
-        duration = time.monotonic() - (state.turn_started_at or time.monotonic())
         if interrupted or self._ghost_interrupted:
             # Stopped, not dealt with: nothing for bg-done to announce.
             self._turn_for_task = False
 
         # Mirror run_turn's finally cleanup.
-        state.busy = False
-        state.turn_started_at = None
-        state.active_tools.clear()
-        self._ghost_settled.set()
-        self._turn_ended_at = time.monotonic()
+        duration = self._close_ghost_turn()
         # The prompt a parked worker declined to pop while this was
         # streaming is sendable now.  Nothing extra is needed here: the
         # queue-edit-done poke further down already exists for exactly
@@ -5784,11 +5828,14 @@ class SDKBridge:
             return
         await self._flush_pending_compact_turn_end()
 
-    def _claim_pending_compact_turn_end(self) -> None:
+    def _claim_pending_compact_turn_end(self) -> dict | None:
         """A ghost turn (or other path) will own the turn_end — drop the
-        deferred one and cancel its timer so it isn't emitted twice."""
-        self.state.pending_compact_turn_end = None
+        deferred one and cancel its timer so it isn't emitted twice.  Returns
+        the one dropped, if one was pending."""
+        pend, self.state.pending_compact_turn_end = (
+            self.state.pending_compact_turn_end, None)
         self._cancel_compact_turn_end_timer()
+        return pend
 
     async def _flush_pending_compact_turn_end(self) -> None:
         """Emit the deferred turn_end for a compact-closed turn that had no
@@ -6174,7 +6221,7 @@ class SDKBridge:
             if (not during_turn and not self.turn_active.is_set()
                     and (self._cli_state == "running" or self._cli_idle_inferred)):
                 await self._begin_ghost_turn_if_needed(
-                    cause="the CLI started a turn of its own")
+                    cause="the CLI started a turn of its own", at_init=True)
             first_init = not state.init_seen
             state.init_seen = True
             # The init SystemMessage has no ``session_id`` attribute — it

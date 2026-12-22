@@ -2442,9 +2442,9 @@ GHOSTQUEUE_MUTATIONS = [
     ("the ghost turn never reports itself finished, so every later turn waits "
      "out the full timeout",
      "        state.active_tools.clear()\n        self._ghost_settled.set()\n"
-     "        self._turn_ended_at = time.monotonic()\n        # The prompt a parked worker",
+     "        self._turn_ended_at = time.monotonic()\n        return elapsed\n",
      "        state.active_tools.clear()\n"
-     "        self._turn_ended_at = time.monotonic()\n        # The prompt a parked worker"),
+     "        self._turn_ended_at = time.monotonic()\n        return elapsed\n"),
 
     ("a streaming ghost turn is not recorded, so run_turn's guard never fires",
      "        state.turn_started_at = time.monotonic()\n"
@@ -3542,48 +3542,93 @@ SESSIONNAME_MUTATIONS = [
     ("the CLI's answer after a turn that got there first is drawn as the "
      "model's, in a turn of its own",
      "            if self._take_late_cli_answer(msg):\n"
-     "                if state.busy:\n"
-     "                    await self._withdraw_ghost_turn()\n"
+     "                await self._withdraw_ghost_turn()\n"
      "                return\n",
      ""),
 
     ("the turn the answer's init began is not taken back: it stays open "
      "until the answer's result, which books it",
      "            if self._take_late_cli_answer(msg):\n"
-     "                if state.busy:\n"
-     "                    await self._withdraw_ghost_turn()\n"
+     "                await self._withdraw_ghost_turn()\n"
      "                return\n",
      "            if self._take_late_cli_answer(msg):\n"
      "                return\n"),
 
     ("the turn taken back still shows working until the answer's result",
-     "        self._ghost_settled.set()\n"
-     "        await self._broadcast_status()\n\n"
-     "    def _watch_interrupted_ghost_turn(self) -> None:",
-     "        self._ghost_settled.set()\n\n"
-     "    def _watch_interrupted_ghost_turn(self) -> None:"),
-
-    ("the turn taken back keeps a prompt waiting for its end, which never "
-     "comes",
-     "        state.turn_started_at = None\n"
-     "        self._ghost_settled.set()\n"
+     "            self._arm_bg_done_bell()\n"
      "        await self._broadcast_status()\n",
-     "        state.turn_started_at = None\n"
-     "        await self._broadcast_status()\n"),
+     "            self._arm_bg_done_bell()\n"),
+
+    ("the turn taken back is not closed: it shows working, and a prompt "
+     "waits for its end, which never comes",
+     "        elapsed = self._close_ghost_turn()\n"
+     "        log.info(\"ghost turn withdrawn",
+     "        elapsed = 0.0\n"
+     "        log.info(\"ghost turn withdrawn"),
+
+    ("the turn taken back does not give back the bg-done ring its init "
+     "withdrew",
+     "        if took.bell:\n"
+     "            self._arm_bg_done_bell()\n",
+     ""),
+
+    ("a bg-done ring withdrawn is not said to have been pending, so a turn "
+     "taken back has none to give back",
+     "        task.cancel()\n"
+     "        return True\n",
+     "        task.cancel()\n"
+     "        return False\n"),
+
+    ("the turn taken back does not give back the turn_end a compaction left",
+     "        if took.compact_turn_end is not None:\n"
+     "            state.pending_compact_turn_end = took.compact_turn_end\n"
+     "            self._schedule_compact_turn_end_flush()\n",
+     ""),
+
+    ("the turn_end a turn taken back gives back waits for a prompt: its "
+     "timer is not armed again",
+     "            state.pending_compact_turn_end = took.compact_turn_end\n"
+     "            self._schedule_compact_turn_end_flush()\n",
+     "            state.pending_compact_turn_end = took.compact_turn_end\n"),
+
+    ("the turn_end a ghost turn claims is not returned, so a turn taken back "
+     "has none to give back",
+     "        self._cancel_compact_turn_end_timer()\n"
+     "        return pend\n",
+     "        self._cancel_compact_turn_end_timer()\n"
+     "        return None\n"),
+
+    ("an answer amid a turn that has shown something takes the turn back, "
+     "unbooked, its result then read as no turn's",
+     "        took = self._ghost_unshown\n"
+     "        if took is None:\n",
+     "        took = self._ghost_unshown or GhostStart(None, False)\n"
+     "        if False:\n"),
+
+    ("a turn its init began is taken for unshown after it shows something",
+     "            if not at_init:\n"
+     "                # It shows something: a turn, whatever its init began.\n"
+     "                self._ghost_unshown = None\n",
+     ""),
+
+    ("a turn its output began is taken for unshown, and an answer amid it "
+     "takes it back",
+     "        self._ghost_unshown = took if at_init else None\n",
+     "        self._ghost_unshown = took\n"),
 
     ("an init while the CLI owes an answer opens no turn: a turn of the "
      "model's looks idle until it shows",
      "                await self._begin_ghost_turn_if_needed(\n"
-     "                    cause=\"the CLI started a turn of its own\")\n",
+     "                    cause=\"the CLI started a turn of its own\", at_init=True)\n",
      "                if self._cli_command_owed is None:\n"
      "                    await self._begin_ghost_turn_if_needed(\n"
-     "                        cause=\"the CLI started a turn of its own\")\n"),
+     "                        cause=\"the CLI started a turn of its own\", at_init=True)\n"),
 
     ("a turn of the model's while an answer is owed is taken for the "
      "answer's loss: the command is sent again and the answer after drawn",
-     "        if state.busy:\n            return True\n"
+     "            return True\n"
      "        # This ghost turn IS",
-     "        if state.busy:\n            return True\n"
+     "            return True\n"
      "        if self._cli_command_owed is not None:\n"
      "            self._cli_answers_lost(\"a turn of the model's\")\n"
      "        # This ghost turn IS"),
@@ -4504,8 +4549,8 @@ CLIQUEUE_BRIDGE_MUTATIONS = [
 
     ("a ghost turn's end does not start the settle",
      "        self._ghost_settled.set()\n        self._turn_ended_at = time.monotonic()\n"
-     "        # The prompt a parked worker",
-     "        self._ghost_settled.set()\n        # The prompt a parked worker"),
+     "        return elapsed\n",
+     "        self._ghost_settled.set()\n        return elapsed\n"),
 
     ("our own turn's end does not start the settle",
      "            state.turn_started_at = None\n            self._turn_ended_at = time.monotonic()\n",
@@ -7814,14 +7859,21 @@ DEADCLI_RECOVERY_MUTATIONS = [
      "        if self.state.busy:\n"
      "            self._abandon_ghost_turn(\"its CLI is being replaced\")"),
 
-    ("abandoning a ghost turn leaves it busy",
-     "(elapsed=%.1fs)\", why, elapsed)\n        state.busy = False\n",
-     "(elapsed=%.1fs)\", why, elapsed)\n"),
+    ("closing a ghost turn leaves it busy",
+     "        state.busy = False\n"
+     "        state.turn_started_at = None\n"
+     "        state.active_tools.clear()\n"
+     "        self._ghost_settled.set()\n",
+     "        state.turn_started_at = None\n"
+     "        state.active_tools.clear()\n"
+     "        self._ghost_settled.set()\n"),
 
-    ("abandoning a ghost turn leaves a prompt waiting on its end",
-     "        self._ghost_settled.set()\n"
-     "        # Its stream has stopped, as a result would have said: a turn waiting\n",
-     "        # Its stream has stopped, as a result would have said: a turn waiting\n"),
+    ("abandoning a ghost turn does not close it: it reads working, and a "
+     "prompt waits on its end",
+     "        elapsed = self._close_ghost_turn()\n"
+     "        log.warning(\"ghost turn abandoned",
+     "        elapsed = 0.0\n"
+     "        log.warning(\"ghost turn abandoned"),
 
     ("a death mid-turn is answered with re-send your last prompt -- the report",
      "        if self._last_reconnect_recovered:\n            text = (",
@@ -9118,7 +9170,7 @@ CLITURN_MUTATIONS = [
     ("a turn the CLI starts is not begun at its init, so it looks idle until "
      "it shows -- the report",
      "                await self._begin_ghost_turn_if_needed(\n"
-     "                    cause=\"the CLI started a turn of its own\")\n",
+     "                    cause=\"the CLI started a turn of its own\", at_init=True)\n",
      "                pass\n"),
 
     ("any init between turns begins a turn, the CLI idle or not",

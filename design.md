@@ -1458,8 +1458,10 @@ were followed by a `ghost turn begin` in the same session 2.3–5.0 s later.
 `BG_DONE_BELL_GRACE` (10 s) timer and rings only if the session is *still* in
 `in_bg_wait()` when it fires. `_cancel_bg_done_bell()` withdraws the ring
 wherever `busy` flips True — `run_turn` and `_begin_ghost_turn_if_needed` — so a
-resumption that both starts *and* ends inside the grace still silences it. One
-pending timer at a time, so a burst of completions is one bell.
+resumption that both starts *and* ends inside the grace still silences it (a
+ghost turn that proves to be a `/rename`'s answer, which is no turn, arms it
+again: `_withdraw_ghost_turn`). One pending timer at a time, so a burst of
+completions is one bell.
 
 **Since 2026-10-23 bg-done rings when the CLI is done with the task.** The
 grace proved too short: 5% of those turns streamed their first output more than
@@ -3342,10 +3344,16 @@ for that long: a long first thought), or it failed once the command was out
   turn: when its first output is the answer, the ghost turn is taken back
   (`_withdraw_ghost_turn`) -- not booked, no `turn_end`, the tabs told only
   that the session is not working -- and the answer's result ends the CLI's
-  work as any result does. What the turn before it left stands: the bg-done
-  it rings at idle (`_turn_for_task`). The CLI answers a command only
-  between its turns, so the ghost turn open then is the one the answer's
-  `init` began;
+  work as any result does. What its beginning took is given back
+  (`GhostStart`): a `bg-done` ring waiting out its grace, and the `turn_end`
+  a compaction left for the turn after it, its timer armed again. What the
+  turn before it left stands: the bg-done it rings at idle
+  (`_turn_for_task`). The CLI answers a command only between its turns, so
+  the ghost turn open then is the one the answer's `init` began, and only
+  such a turn, which has shown nothing yet (`_ghost_unshown`), is taken
+  back: an answer amid a turn that has shown something leaves the turn to
+  its result, and says so in the log. Until 2026-12-22 any ghost turn open
+  was taken back, and what its beginning took was lost;
 * the CLI's own words answering `/rename` (`_cli_said`, beginning "Session
   renamed to:", `_CLI_RENAMED`, or "Session is named:" when a newer rename
   landed first, `_CLI_KEPT_NEWER`: 2.1.321's two) are an answer wherever

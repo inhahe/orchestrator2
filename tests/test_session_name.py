@@ -1595,6 +1595,95 @@ def test_a_prompt_after_the_answer_is_not_held_by_the_turn_taken_back():
     assert reply == "OK"
 
 
+def _task_ended(task_id):
+    """A background task's ``task_updated``: it completed."""
+    return SystemMessage(subtype="task_updated",
+                         data={"task_id": task_id,
+                               "patch": {"status": "completed"}})
+
+
+def _bells(sent):
+    return [m["event"] for m in sent if m["type"] == "bell"]
+
+
+def test_a_turn_taken_back_gives_back_the_bg_done_ring_its_init_withdrew(
+        monkeypatch):
+    """A task the session waited on ended, and its bg-done ring waits out
+    its grace.  The init that opens the answer withdraws the ring, as any
+    turn's beginning does; but the answer is no turn, and the model has not
+    taken the task up: the turn taken back gives the ring back."""
+    import sdk_bridge
+    from tool_manager import register_bg_task
+    # Long enough that the ring armed cannot go off before the init.
+    monkeypatch.setattr(sdk_bridge, "BG_DONE_BELL_GRACE", HANG_S)
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _said("The build finished.")])
+    register_bg_task(st, "b1", "local_bash", "build", tool_use_id="tu-b1")
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_result_msg(), _task_ended("b1"), _init_msg()):
+            await br._route(m)
+        monkeypatch.setattr(sdk_bridge, "BG_DONE_BELL_GRACE", 0.05)
+        for m in (_answer("/rename Lane A"), _result_msg(), _state_msg("idle")):
+            await br._route(m)
+        return await _until(lambda: "bg-done" in _bells(sent))
+
+    assert asyncio.run(go()), "the bg-done ring was not given back"
+
+
+def test_a_turn_taken_back_gives_back_the_turn_end_a_compaction_left():
+    """A turn of ours that ended on a compaction leaves its turn_end for the
+    turn after it, the compaction's continuation, to claim.  The init that
+    opens the answer claims it, as any turn's beginning does; but the answer
+    is no turn: the turn taken back gives it back, and the turn the
+    compaction ended is still marked -- here by the next prompt.  The turn
+    the command met showed nothing, and so claimed nothing."""
+    br, st, cli, sent = _live(lambda text: [
+        _state_msg("running"), _init_msg(), _result_msg()])
+    st.pending_compact_turn_end = {"subtype": "success"}
+    turns = st.turns
+    br.request_cli_command("/rename Lane A")
+
+    async def go():
+        await br._run_pending_cli_command()
+        await cli.settle()
+        for m in (_init_msg(), _answer("/rename Lane A"), _result_msg(),
+                  _state_msg("idle")):
+            await br._route(m)
+        timer = br._compact_turn_end_task
+        armed = timer is not None and not timer.done()
+        await br.flush_pending_turn_end()
+        return armed
+
+    assert asyncio.run(go()), "nothing will mark it if no prompt comes"
+    assert [m["type"] for m in sent].count("turn_end") == 1
+    assert st.turns == turns + 1
+
+
+@pytest.mark.parametrize("after, drawn", [
+    # a turn its init began, which has shown something
+    ([_result_msg(), _init_msg(), _said("A task finished.")],
+     ["The build finished.", "A task finished."]),
+    # the turn the command met, which its output began
+    ([], ["The build finished."]),
+])
+def test_an_answer_amid_a_turn_that_has_shown_something_leaves_it_open(
+        after, drawn):
+    """The CLI answers a command it held only between its turns.  Should the
+    answer come amid a turn's output all the same, that turn is the model's,
+    not the answer: it is not taken back, and its result ends it."""
+    _br, st, sent = _owing(after + [
+        _answer("/rename Lane A"), _result_msg(), _state_msg("idle")])
+
+    assert _drawn_texts(sent) == drawn
+    assert "Session renamed" not in json.dumps(sent)
+    assert [m["type"] for m in sent].count("turn_end") == len(drawn)
+    assert not st.busy
+
+
 def test_a_turn_begun_while_an_answer_is_owed_is_not_taken_for_over(monkeypatch):
     """A ghost turn from its init, it is waited for as one: not taken for
     over before it shows, with a prompt then sent into it."""
