@@ -36,13 +36,15 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sdk_bridge import SDKBridge  # noqa: E402
+from state import PersistentDeque  # noqa: E402
 
 
 def make_bridge() -> SDKBridge:
     """An SDKBridge with no SDK behind it — enough for the shutdown path."""
     cfg = SimpleNamespace(cwd=".", permission_mode="default", config_dir=None)
     state = SimpleNamespace(auth_error=False, background_tasks={},
-                            completed_panel_bg={}, session_id=None, busy=False)
+                            completed_panel_bg={}, session_id=None, busy=False,
+                            queued_prompts=PersistentDeque())
 
     async def broadcaster(_msg):
         pass
