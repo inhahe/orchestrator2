@@ -184,9 +184,19 @@ beyond any load, so the fault may be the command's rather than the test's:
 something `/model` waits on outside its fetch's budget that is slow only
 where those runs were.
 
-**Blocked on:** nothing. Running the file from the share, as another
-machine runs this tree, is the first step. History: resolved-issues.md,
-"Three tests fail on a slow or long run".
+Looked into on 2026-12-23: the file passed 3 runs of 3 from the loopback
+admin share (`\\localhost\D$\...`, 1.06 s for the hanging-API test, its
+designed budget), and both tests 3 of 3 under `tools/stress.py --mode gil`.
+Read through, the command waits outside the fetch's budget on nothing
+unbounded: the refresh is `asyncio.wait_for`'d, the render
+(`_cmd_model_show`) reads only the cache. Both tests now time the
+command's stages (the refresh, the render) on the real clock and put them in
+their failure message, with the cache's age at the second call for the
+coalescing one.
+
+**Blocked on:** a report: the next failure, whose message now says which
+stage took the time. History: resolved-issues.md, "Three tests fail on a
+slow or long run".
 
 ## Hidden tabs reconnect once a minute — OPEN (found 2026-10-02)
 

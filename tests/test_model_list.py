@@ -316,6 +316,35 @@ def _slash_model(ws):
     return server._handle_ws_message(ws, {"type": "message", "text": "/model"})
 
 
+def _timed_stages(monkeypatch):
+    """Where a /model's time goes, for a failure to say: each call of its
+    refresh and of the command that renders the list, as [name, began,
+    ended], on the real clock -- the rest is the message's way to them."""
+    stages: list[list] = []
+
+    def timed(name, fn):
+        async def run(*a, **k):
+            stage = [name, time.monotonic(), None]
+            stages.append(stage)
+            try:
+                return await fn(*a, **k)
+            finally:
+                stage[2] = time.monotonic()
+        return run
+
+    monkeypatch.setattr(server, "_refresh_models_for_show",
+                        timed("refresh", server._refresh_models_for_show))
+    monkeypatch.setattr(server, "run_immediate_command",
+                        timed("render", server.run_immediate_command))
+    return stages
+
+
+def _said(stages, since):
+    """*stages* as seconds from *since*, for an assertion's message."""
+    return ", ".join(f"{n} {b - since:.2f}-{'?' if e is None else f'{e - since:.2f}'}s"
+                     for n, b, e in stages)
+
+
 def test_the_list_is_fetched_with_the_primary_sessions_own_key(hub, monkeypatch):
     # The launch took it out of the environment, where the fetch would look:
     # a hub whose only credential is that key could not list the models.
@@ -439,21 +468,23 @@ def test_a_hanging_api_does_not_hang_the_command(hub, monkeypatch):
 
     monkeypatch.setattr(server, "fetch_available_models", fake_fetch)
     monkeypatch.setattr(server, "MODEL_SHOW_FETCH_BUDGET", 0.05)
+    stages = _timed_stages(monkeypatch)
     ws = FakeWS()
 
     async def go():
         started = time.monotonic()
         try:
             await _slash_model(ws)
-            return time.monotonic() - started
+            return started, time.monotonic() - started
         finally:
             # Also when it raises: the run would otherwise wait out the
             # fake's ten seconds joining the thread.
             gate.set()
 
-    elapsed = asyncio.run(go())
+    started, elapsed = asyncio.run(go())
 
-    assert elapsed < 2.0, f"/model blocked for {elapsed:.1f}s on a hung API"
+    assert elapsed < 2.0, (f"/model blocked for {elapsed:.1f}s on a hung API "
+                           f"({_said(stages, started)})")
     assert _picker(ws) is not None, "no list was rendered at all"
 
 
@@ -470,14 +501,22 @@ def test_a_second_show_moments_later_does_not_refetch(hub, monkeypatch):
         return config._model_cache
 
     monkeypatch.setattr(server, "fetch_available_models", fake_fetch)
+    stages = _timed_stages(monkeypatch)
+    ages = []
 
     async def go():
+        started = time.monotonic()
         await _slash_model(FakeWS())
+        ages.append(config.model_cache_age())    # what the second finds
         await _slash_model(FakeWS())
+        return started
 
-    asyncio.run(go())
+    started = asyncio.run(go())
 
-    assert len(calls) == 1, calls
+    assert len(calls) == 1, (
+        f"fetched {len(calls)} times; the cache was {ages[0]:.2f}s old as the "
+        f"second began, against a {server.MODEL_SHOW_COALESCE_S}s window "
+        f"({_said(stages, started)})")
 
 
 def test_the_coalescing_window_cannot_hide_a_release():
