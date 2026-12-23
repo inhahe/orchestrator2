@@ -2349,6 +2349,27 @@ def test_a_hub_going_down_leaves_a_wakeup_on_its_way_wanted(tmp_path, monkeypatc
     assert wakeup.unwanted is None
 
 
+@pytest.mark.parametrize("index", [0, 1])
+def test_one_sent_from_the_queue_during_a_turn_waits_first_as_the_users(
+        tmp_path, monkeypatch, index):
+    """During a turn the arrow puts it first in line, where it waits as the
+    user's prompt: not dropped as the hub's when it comes up, though the hub
+    had cancelled it."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "bridge", br)
+    monkeypatch.setattr(server, "_default_runtime", None)
+    resume = _a_resume()
+    resume.unwanted = "cancelled"           # an interrupt took the session over
+    st.queued_prompts.extend([resume, "the user's own"][::1 if index == 0 else -1])
+    st.busy = True
+
+    said = asyncio.run(server.api_queue_send({"index": index}))
+    assert said["ok"], said
+    assert list(st.queued_prompts) == [resume, "the user's own"]
+    assert type(st.queued_prompts[0]) is str
+
+
 def test_a_merged_queue_that_begins_with_a_resume_is_the_users(tmp_path, monkeypatch):
     """The Opus review of 5fb81d4..c30f0c5: a resume was known by how its
     text began, so the queue panel's merge with a resume first made one: its

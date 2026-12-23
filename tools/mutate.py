@@ -4401,6 +4401,17 @@ LIMITRESUME_SERVER_MUTATIONS = [
      "    await _enqueue_prompt(rt, str(prompt))\n",
      "    await _enqueue_prompt(rt, prompt)\n"),
 
+    ("a prompt the hub queued, sent from the queue panel during a turn, "
+     "waits first as the hub's, to be dropped",
+     "        st.queued_prompts.appendleft(str(prompt))\n",
+     "        st.queued_prompts.appendleft(prompt)\n"),
+
+    ("nor when it is first in line already",
+     "            if isinstance(prompt, HubPrompt):\n"
+     "                st.queued_prompts[0] = str(prompt)\n",
+     "            if False:\n"
+     "                st.queued_prompts[0] = str(prompt)\n"),
+
     ("the hub's start reads the records on the event loop, which waits out "
      "no refusal: a record held for a moment is never scheduled",
      "        records = await asyncio.to_thread(lambda: list(limit_resume.iter_records()))\n",

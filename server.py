@@ -118,6 +118,7 @@ from config import (
 from state import (
     OWN_KEY_SOURCE,
     OWN_SETTINGS,
+    HubPrompt,
     State,
     agent_unseen,
     addressable_name,
@@ -7153,19 +7154,23 @@ async def api_queue_send(body: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(idx, int) or idx < 0 or idx >= len(st.queued_prompts):
         return {"ok": False, "error": f"invalid index: {idx}"}
     prompt = st.queued_prompts[idx]
+    # Sent by the user now, so theirs, even if the hub queued it: a
+    # HubPrompt's text alone, which nothing the hub decides drops.
     if st.busy:
         if idx == 0:
-            # Already first in line — nothing to do.
+            # Already first in line.
+            if isinstance(prompt, HubPrompt):
+                st.queued_prompts[0] = str(prompt)
+                await _broadcast_queue_update(rt)
             return {"ok": True, "already_next": True}
         # Move to front so it's the next prompt after the current turn.
         del st.queued_prompts[idx]
-        st.queued_prompts.appendleft(prompt)
+        st.queued_prompts.appendleft(str(prompt))
         await _broadcast_queue_update(rt)
         return {"ok": True, "moved_to_front": True}
     del st.queued_prompts[idx]
     # REST call — the browser does no optimistic echo for the send arrow, so
-    # the backend owes the transcript this one.  Sent by the user now, so
-    # theirs, even if the hub queued it (a HubPrompt's text alone).
+    # the backend owes the transcript this one.
     await _enqueue_prompt(rt, str(prompt))
     await _broadcast_queue_update(rt)
     return {"ok": True, "sent": _truncate(prompt, 80)}
