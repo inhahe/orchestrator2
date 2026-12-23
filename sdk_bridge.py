@@ -3603,11 +3603,9 @@ class SDKBridge:
     def _reconnect_blocked(self) -> bool:
         """Whether a deferred reconnect must wait still: background tasks run,
         which it would kill, or a turn does -- ours holds ``turn_active``, one
-        the CLI started (a ghost turn) ``state.busy`` or, before it shows,
-        only the CLI's own account (_cli_working) -- or a connect."""
+        the CLI runs (_cli_busy) -- or a connect."""
         return bool(self._active_bg_tasks() or self.turn_active.is_set()
-                    or self.state.busy or self._cli_working()
-                    or self.state.connecting)
+                    or self._cli_busy() or self.state.connecting)
 
     async def _flush_deferred_reconnect(self) -> bool:
         """Apply a reconnect :meth:`_reconnect_or_defer` postponed, if it is now safe.
@@ -6868,26 +6866,13 @@ class SDKBridge:
 
         # --- Everything that marks the session "working" goes inside the try ---
         #
-        # These lines used to sit *above* it, and the send among them —
-        # ``client.query()`` — is the one that raises.  A CLI that died between
-        # turns (drive full; ``exit code 2147483651`` = STATUS_BREAKPOINT) makes
-        # the SDK's ``write()`` throw ``CLIConnectionError`` synchronously, two
-        # milliseconds after ``run_turn enter``::
-        #
-        #     03:09:52,548  run_turn enter: turns=234 ...
-        #     03:09:52,550  run_turn failed: Cannot write to terminated process
-        #
-        # — with no ``run_turn finally`` line between them, because the guard
-        # started one statement later.  ``state.busy`` stayed True and
-        # ``turn_started_at`` kept running: the session read "working" for the
-        # next 16 hours.  ``turn_active`` stayed set too, which is worse than
-        # cosmetic — the dispatcher keeps routing SDK output to
-        # ``turn_msg_queue``, which now has no reader.
-        #
-        # The ``finally`` below was already written to be total ("ensures
-        # state.busy can never get stuck True"); it just wasn't reached.  Any
-        # failure between here and the first ``await`` on the message queue is
-        # now cleaned up like any other.
+        # ``state.busy``, ``turn_started_at``, ``turn_active`` and the send are
+        # undone only by the ``finally`` below, and the send --
+        # ``client.query()`` -- raises at once on a CLI that died between
+        # turns.  Set outside the ``try``, a failure leaves the session reading
+        # "working" for good, and the dispatcher routing to a queue nobody
+        # reads (design.md, "run_turn's try opens before the session is marked
+        # working").
         try:
             self.interrupt_event.clear()
             self._cancel_bg_done_bell()
@@ -7623,8 +7608,7 @@ class SDKBridge:
         sets only ``state.busy``, or one not yet shown, which the CLI says it
         is running or whose init has come (_cli_working).  Says so in the log
         when it is."""
-        if not (self.state.busy or self.turn_active.is_set()
-                or self._cli_working()):
+        if not (self._cli_busy() or self.turn_active.is_set()):
             return False
         log.info("queued prompt held: a turn is under way (%d queued)",
                  len(self.state.queued_prompts))

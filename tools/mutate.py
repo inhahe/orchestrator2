@@ -2417,17 +2417,14 @@ LOSTBG_SESSION_MUTATIONS = [
 GHOSTQUEUE_MUTATIONS = [
     ("a prompt is popped while a ghost turn streams -- the reported bug: "
      "echoed as You:, then the turn dies on the ghost turn's result",
-     "        if not (self.state.busy or self.turn_active.is_set()\n"
-     "                or self._cli_working()):\n"
+     "        if not (self._cli_busy() or self.turn_active.is_set()):\n"
      "            return False\n",
      "        return False\n"),
 
     ("the guard asks turn_active, which a ghost turn never sets -- the exact "
      "confusion that caused the bug",
-     "        if not (self.state.busy or self.turn_active.is_set()\n"
-     "                or self._cli_working()):\n",
-     "        if not (self.turn_active.is_set()\n"
-     "                or self._cli_working()):\n"),
+     "        if not (self._cli_busy() or self.turn_active.is_set()):\n",
+     "        if not (self.turn_active.is_set() or self._cli_working()):\n"),
 
     ("a poke during a ghost turn holds the worker for the settle, away from "
      "a quit or a /model",
@@ -9244,8 +9241,7 @@ CLITURN_MUTATIONS = [
      "            self._abandon_ghost_turn(\"the CLI went idle without its result\")\n"),
 
     ("a queued prompt goes to a CLI that says it is running",
-     "        if not (self.state.busy or self.turn_active.is_set()\n"
-     "                or self._cli_working()):\n",
+     "        if not (self._cli_busy() or self.turn_active.is_set()):\n",
      "        if not (self.state.busy or self.turn_active.is_set()):\n"),
 
     ("a turn of ours starts while the CLI says it is running",
@@ -9369,8 +9365,8 @@ CLITURN_MUTATIONS = [
      "                pass\n"),
 
     ("a deferred reconnect runs under a turn the CLI said it is running",
-     "                    or self.state.busy or self._cli_working()\n",
-     "                    or self.state.busy\n"),
+     "                    or self._cli_busy() or self.state.connecting)\n",
+     "                    or self.state.busy or self.state.connecting)\n"),
 
     ("a deferred reconnect does not ask again after its announcement",
      "        # again with nothing awaited before the reconnect.  Its end pokes.\n"
