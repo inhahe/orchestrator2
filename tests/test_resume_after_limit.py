@@ -2656,3 +2656,37 @@ def test_what_the_hub_queued_for_a_conversation_a_clear_ended_is_not_sent(
     ran, armed = asyncio.run(go())
     assert ran is None and br.client.prompts == [], "sent into the new conversation"
     assert not armed, "a later interrupt armed the cleared wakeup again"
+
+
+@pytest.mark.parametrize("when", ["as it comes up", "in its turn's waits"])
+def test_an_unwanted_resume_is_dropped_before_anything_is_done_for_it(
+        tmp_path, monkeypatch, when):
+    """The Opus review of 5fb81d4..c30f0c5: it was judged only after its
+    turn's waits, which do things for the turn -- drop a /move's record of
+    the session, restart the CLI for a changed compaction -- all for a
+    prompt then dropped.  One unwanted as it comes up is dropped before
+    them; one made so in the waits restarts nothing."""
+    br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = _Noting(br, RESET, reply="Carrying on.")
+    done = []
+
+    async def worked_in():
+        done.append("worked in")
+        if when == "in its turn's waits":
+            br._note_limit_over()              # a turn of the CLI's answered
+    br._note_worked_in = worked_in
+
+    async def restart():
+        done.append("restarted")
+        return False
+    br._apply_compaction_before_turn = restart
+
+    async def go():
+        st.queued_prompts.append(_a_resume())
+        if when == "as it comes up":
+            br._note_limit_over()
+        return await br.run_turn(await _taken(br))
+
+    assert asyncio.run(go()) is None
+    assert br.client.prompts == [] and "was not sent" in _texts(sent)
+    assert done == ([] if when == "as it comes up" else ["worked in"])

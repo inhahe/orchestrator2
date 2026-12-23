@@ -4158,6 +4158,15 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        finally:\n            self._prompt_taken = None\n",
      "        finally:\n            pass\n"),
 
+    ("a prompt already unwanted as it comes up has its turn's waits done "
+     "for it",
+     "            why = self._unwanted(prompt_text)\n            if why is None:\n",
+     "            why = None\n            if why is None:\n"),
+
+    ("the CLI is restarted for a compaction for a prompt that is not to go",
+     "            if may_restart and self._unwanted(prompt_text) is None:\n",
+     "            if may_restart:\n"),
+
     ("what the hub sends by itself is never shown",
      "            if isinstance(prompt_text, HubPrompt):\n"
      "                await self._broadcast_injected_prompt(prompt_text, during_turn=False)\n",

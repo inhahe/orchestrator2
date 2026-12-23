@@ -1996,8 +1996,10 @@ takes it off its way without telling anything, as the queue's own pokes
 need no writer to remember them. Its turn's waits (`_make_ready_to_send`)
 can wait out a turn the CLI runs by itself, in which the model may go on
 with the loop and schedule the next wakeup, or carry the session on past a
-resume. So `run_turn` judges it (`_unwanted`) after the waits, with nothing
-awaited between that and the send. A wakeup is "superseded" when a
+resume. So `run_turn` judges it (`_unwanted`) as it comes up, before
+anything is done for it, and again after the waits, with nothing awaited
+between that and the send; and `_make_ready_to_send` restarts nothing for a
+compaction for one that is not to go. A wakeup is "superseded" when a
 wakeup has been armed since, or the loop was stopped since (`/loop off`,
 `ScheduleWakeup(stop=true)`). An interrupt while one is on its way puts it
 off a deferral (it is armed again for `WAKEUP_MIN_DELAY`, which supersedes

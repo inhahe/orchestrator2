@@ -6738,11 +6738,12 @@ class SDKBridge:
             log.warning("move: could not drop the moved record of %s", sid[:8],
                         exc_info=True)
 
-    async def _make_ready_to_send(self) -> bool:
-        """Wait until a turn of ours may send its prompt, doing on the way
+    async def _make_ready_to_send(self, prompt_text: str) -> bool:
+        """Wait until a turn of ours may send *prompt_text*, doing on the way
         what must come before it claims the stream; on return nothing is
         awaited before the send.  False, at once, if the bridge is stopping:
-        then nothing is to be sent.
+        then nothing is to be sent.  Not a restart for a prompt that is no
+        longer to go (_unwanted), which run_turn then drops.
 
         The prompt goes only to a CLI with no turn of its own under way or
         starting, asked once more after the last await here: each await is a
@@ -6805,9 +6806,9 @@ class SDKBridge:
 
             # The session's compaction, if its CLI does not have it yet: a
             # restart, so only of the CLI just found free, and asked again
-            # after it.  Here and nowhere else: see
-            # _apply_compaction_before_turn.
-            if may_restart:
+            # after it -- and only for a prompt that is to go.  Here and
+            # nowhere else: see _apply_compaction_before_turn.
+            if may_restart and self._unwanted(prompt_text) is None:
                 may_restart = False
                 if await self._apply_compaction_before_turn():
                     continue
@@ -6865,8 +6866,8 @@ class SDKBridge:
 
         Returns ``(assistant_text, was_interrupted)``, or None when the
         prompt was not sent: the bridge is stopping, or it is a prompt the
-        hub sent by itself that is no longer wanted by the time it would go
-        (_unwanted).
+        hub sent by itself that is no longer wanted (_unwanted), as it comes
+        up or by the time it would go.
         """
         state = self.state
 
@@ -6893,12 +6894,14 @@ class SDKBridge:
         # has said so already, from the moment it took it.
         self._prompt_taken = prompt_text
         try:
-            if not await self._make_ready_to_send():
-                return None     # the bridge is stopping
-            # What the hub sent by itself goes only if still wanted, judged
-            # here, after the waits, which can wait out a turn the CLI runs
-            # by itself.
+            # What the hub sent by itself goes only if still wanted: judged as
+            # it comes up, before anything is done for it, and again after
+            # the waits, which can wait out a turn the CLI runs by itself.
             why = self._unwanted(prompt_text)
+            if why is None:
+                if not await self._make_ready_to_send(prompt_text):
+                    return None     # the bridge is stopping
+                why = self._unwanted(prompt_text)
         finally:
             self._prompt_taken = None
         if why is not None:
