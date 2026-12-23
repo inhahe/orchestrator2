@@ -2790,10 +2790,9 @@ async def _resurrect_scheduled_wakeups() -> None:
 
     A ``PAUSED`` record -- one that went stale while the hub was down -- is
     deliberately left on disk and *not* run: charging ahead on a plan from
-    eight hours ago is the outcome this whole path is written to avoid.  It was
-    meant to be surfaced when the session is next opened, but nothing does that
-    yet -- the only trace is the log line (known-issues.md, "A loop too late to
-    run is never mentioned").
+    eight hours ago is the outcome this whole path is written to avoid.  The
+    session says so when it is next opened (``SDKBridge._wakeup_on_open``),
+    and ``/loop on`` starts the loop again from there.
     """
     try:
         # In a worker thread, where a record Windows refuses for a moment is
@@ -2820,7 +2819,8 @@ async def _resurrect_scheduled_wakeups() -> None:
             wakeup_store.clear_wakeup(rec.get("cwd", ""), sid)
             continue
         if plan.action == wakeup_store.PAUSED:
-            # Left on disk on purpose, and not run.  (Nothing announces it yet.)
+            # Left on disk on purpose, and not run: the session says so as it
+            # is next opened (SDKBridge._wakeup_on_open).
             log.warning("wakeup restore: %s is %s", (sid or "?")[:8], plan.reason)
             continue
         live_rt = live.get(sid) if sid else None
@@ -8093,6 +8093,10 @@ async def _handle_loop(ws: WebSocket, bridge, payload: str) -> None:
         if not st["enabled"]:
             return "Wakeup loop: disabled for this session (--no-wakeup)."
         if not st["armed"]:
+            if st.get("paused"):
+                return ("Wakeup loop: paused -- it was too late to run when "
+                        "this session was opened. /loop on starts it again, "
+                        "with the prompt it had.")
             return ("Wakeup loop: not armed"
                     + (" (stopped)." if st["stopped"] else "."))
         left = st["seconds_left"] or 0.0

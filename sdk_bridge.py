@@ -152,7 +152,8 @@ from state import (
     state_to_status_dict,
     take_cost,
 )
-from wakeup_store import clear_wakeup, rekey_wakeup, save_wakeup
+from wakeup_store import (
+    PAUSED, clear_wakeup, load_wakeup, plan_restore, rekey_wakeup, save_wakeup)
 import limit_resume
 from btw import (
     build_btw_options,
@@ -1305,6 +1306,10 @@ class SDKBridge:
         # is on its way and wanted, so a hub that exits meanwhile re-arms the
         # loop; None while no record is kept for one (_records_follow_their_way).
         self._wakeup_kept_under: str | None = None
+        # The prompt of a loop found paused as the session opened -- too late
+        # to run, its record gone with the saying (_wakeup_on_open) -- which
+        # /loop on starts again with, until a wakeup is armed.
+        self._paused_loop_prompt: str | None = None
         # --resume-after-limit; see _arm_limit_resume.  What has the session
         # stopped is the State's rejection (_stopped_by_limit); this is a limit
         # read from the transcript on open whose reset was too long past to
@@ -3158,6 +3163,36 @@ class SDKBridge:
             except Exception:
                 # Never the connect's undoing: the session works either way.
                 log.exception("limit resume: the check on open failed")
+            try:
+                await self._wakeup_on_open(resume_sid)
+            except Exception:
+                log.exception("wakeup: the check on open failed")
+
+    async def _wakeup_on_open(self, sid: str) -> None:
+        """Say so when *sid*, opening, had a loop the hub found too late to
+        run and left paused: a wakeup later than its own cadence is a stale
+        plan, not run unattended (wakeup_store.plan_restore), and the hub's
+        start only logs it.  Said once: the record goes with the saying, and
+        ``/loop on`` starts the loop again with the prompt it had
+        (_paused_loop_prompt).  A record still due is the restore's, and
+        left be; one a wakeup armed here wrote is never paused."""
+        # In a worker thread, which waits out a moment's refusal
+        # (record_store._read), as _limit_on_open's read does.
+        rec = await asyncio.to_thread(load_wakeup, self.config.cwd, sid)
+        if rec is None:
+            return
+        plan = plan_restore(rec)
+        if plan.action != PAUSED:
+            return
+        clear_wakeup(self.config.cwd, sid)
+        self._paused_loop_prompt = rec["prompt"]
+        log.info("wakeup: %s opened with its loop paused (%s) — said so",
+                 sid[:8], plan.reason)
+        due = limit_resume.when(rec["due_at"]) or "a while ago"
+        await self._post_open_notice("warning", (
+            f"This session's scheduled loop is paused: its next wakeup was "
+            f"due at {due}, {plan.reason}. Nothing was sent. /loop on starts "
+            f"it again, with the prompt it had."))
 
     async def _report_lost_bg_tasks(self, resume_sid: str | None) -> int:
         """Tell the user that the session being opened lost its background work.
@@ -4579,6 +4614,7 @@ class SDKBridge:
             log.info("wakeup loop stopped by ScheduleWakeup(stop=true)%s",
                      "" if had else " (none was armed)")
             self._loop_stopped = True
+            self._paused_loop_prompt = None
             return
 
         raw_delay = inp.get("delaySeconds", WAKEUP_DEFAULT_DELAY)
@@ -4649,6 +4685,8 @@ class SDKBridge:
             "defers": self._wakeup_defers,
             "max_defers": WAKEUP_MAX_DEFERS,
             "stopped": self._loop_stopped,
+            # Found too late to run as the session opened (_wakeup_on_open).
+            "paused": self._paused_loop_prompt is not None,
             "enabled": bool(getattr(self.config, "wakeup_enabled", True)),
         }
 
@@ -4663,14 +4701,18 @@ class SDKBridge:
         self._cancel_wakeup()
         self._wakeup_defers = 0
         self._loop_stopped = True
+        self._paused_loop_prompt = None
         log.info("wakeup loop stopped by /loop off%s",
                  "" if was else " (none was armed)")
         return was
 
     def start_loop(self, delay: float, prompt: str | None = None) -> float:
-        """Arm a wakeup in *delay* seconds, clamped like the tool's own."""
+        """Arm a wakeup in *delay* seconds, clamped like the tool's own,
+        carrying *prompt*: by default the one of a loop found paused as the
+        session opened (_wakeup_on_open), else the autonomous loop's."""
         delay = max(WAKEUP_MIN_DELAY, min(WAKEUP_MAX_DELAY, float(delay)))
-        self._arm_wakeup(delay, prompt or WAKEUP_RESOLVED_PROMPT)
+        self._arm_wakeup(delay, prompt or self._paused_loop_prompt
+                         or WAKEUP_RESOLVED_PROMPT)
         return delay
 
     def _arm_wakeup(self, delay: float, prompt: str,
@@ -4684,6 +4726,7 @@ class SDKBridge:
         if not _keep_defers:
             self._wakeup_defers = 0
             self._loop_stopped = False
+            self._paused_loop_prompt = None     # the loop goes on, as armed
         self._cancel_wakeup()
         self._wakeup_fire_at = time.monotonic() + delay
         # Mirrored into State as a wall-clock deadline for the status bar; the

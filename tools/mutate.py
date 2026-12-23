@@ -1562,6 +1562,45 @@ MOVESERVER_MUTATIONS = [
 ]
 
 LOOP_MUTATIONS = [
+    ("a session opened with its loop paused says nothing of it",
+     "            try:\n"
+     "                await self._wakeup_on_open(resume_sid)\n",
+     "            try:\n"
+     "                pass\n"),
+
+    ("a loop still due is said to be paused, and its record erased",
+     "        if plan.action != PAUSED:\n            return\n",
+     ""),
+
+    ("a paused loop's record stays, and is said again at every open",
+     "        clear_wakeup(self.config.cwd, sid)\n"
+     "        self._paused_loop_prompt = rec[\"prompt\"]\n",
+     "        self._paused_loop_prompt = rec[\"prompt\"]\n"),
+
+    ("/loop on starts a paused loop with the autonomous loop's prompt, not "
+     "its own",
+     "        self._arm_wakeup(delay, prompt or self._paused_loop_prompt\n"
+     "                         or WAKEUP_RESOLVED_PROMPT)\n",
+     "        self._arm_wakeup(delay, prompt or WAKEUP_RESOLVED_PROMPT)\n"),
+
+    ("/loop off leaves a paused loop's prompt for the next /loop on",
+     "        self._loop_stopped = True\n"
+     "        self._paused_loop_prompt = None\n"
+     "        log.info(\"wakeup loop stopped by /loop off%s\",",
+     "        self._loop_stopped = True\n"
+     "        log.info(\"wakeup loop stopped by /loop off%s\","),
+
+    ("nor does the model's own stop",
+     "            self._loop_stopped = True\n"
+     "            self._paused_loop_prompt = None\n"
+     "            return\n",
+     "            self._loop_stopped = True\n"
+     "            return\n"),
+
+    ("a loop armed again still reads as paused",
+     "            self._paused_loop_prompt = None     # the loop goes on, as armed\n",
+     ""),
+
     ("the status bar can no longer see an armed wakeup",
      "        self.state.wakeup_at = time.time() + delay",
      "        self.state.wakeup_at = None"),
@@ -1634,7 +1673,9 @@ LOOP_MUTATIONS = [
 
     ("/loop off is not remembered, so the UI cannot tell stopped from never-armed",
      "        self._loop_stopped = True\n"
+     "        self._paused_loop_prompt = None\n"
      '        log.info("wakeup loop stopped by /loop off%s",',
+     "        self._paused_loop_prompt = None\n"
      '        log.info("wakeup loop stopped by /loop off%s",'),
 
     ("start_loop does not clamp, so a 1-second loop is accepted",
@@ -1647,6 +1688,10 @@ LOOP_MUTATIONS = [
 ]
 
 LOOP_SERVER_MUTATIONS = [
+    ("/loop does not say the loop is paused",
+     "            if st.get(\"paused\"):\n",
+     "            if False:\n"),
+
     ("/loop off is only reported to the tab that typed it",
      "        was = bridge.stop_loop()\n"
      "        await bridge.broadcast({",

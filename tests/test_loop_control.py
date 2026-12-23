@@ -627,3 +627,95 @@ def test_loop_off_is_broadcast_not_whispered(bridge):
     finally:
         server.send_to, br.broadcast = orig_send, orig_bcast
     assert "broadcast" in seen
+
+
+# ---------------------------------------------------------------------------
+# A loop found too late to run, as its session opens
+# ---------------------------------------------------------------------------
+
+SID = "11111111-2222-3333-4444-555555555555"
+
+
+def _a_record(br, *, late_s, prompt="Check the build again.", cadence_s=1200.0):
+    """A loop's record as the hub leaves it: due *late_s* seconds ago (a
+    negative one: still to come), on a *cadence_s* cadence."""
+    import wakeup_store
+    now = time.time()
+    wakeup_store.save_wakeup(br.config.cwd, SID, due_at=now - late_s,
+                             prompt=prompt, armed_at=now - late_s - cadence_s)
+
+
+def _recorded(br):
+    import wakeup_store
+    return wakeup_store.load_wakeup(br.config.cwd, SID)
+
+
+async def _open_then_status(br):
+    """What a connect that opened the session says, then /loop's status."""
+    await br._announce_on_open(SID, None)
+    return br.loop_status()
+
+
+def test_a_session_opened_with_its_loop_paused_says_so_once(bridge):
+    """The hub left it paused, too late to run (eight hours on a 20-minute
+    cadence), and its start only logged it: the session says so, and the
+    record goes with the saying, so it is not said at every open."""
+    br, st, sent = bridge
+    st.session_id = SID
+    _a_record(br, late_s=8 * 3600)
+    status = asyncio.run(_open_then_status(br))
+    said = [m["data"]["message"] for m in sent if m.get("type") == "system_msg"]
+    assert any("loop is paused" in m and "Nothing was sent" in m
+               and "/loop on" in m for m in said), said
+    assert st.open_notices, "not kept for a tab that attaches later"
+    assert _recorded(br) is None, "kept, it is said again at every open"
+    assert status["paused"] and not status["armed"]
+    assert "paused" in _run_loop_cmd(br, "")
+
+
+def test_loop_on_starts_a_paused_loop_again_with_its_prompt(bridge):
+    br, st, _ = bridge
+    st.session_id = SID
+
+    async def go():
+        await br._wakeup_on_open(SID)
+        br.start_loop(600)
+        return br.loop_status()
+
+    _a_record(br, late_s=8 * 3600, prompt="Check the build again.")
+    status = asyncio.run(go())
+    assert status["armed"] and not status["paused"]
+    assert _recorded(br)["prompt"] == "Check the build again."
+
+
+@pytest.mark.parametrize("ended_by", ["/loop off", "ScheduleWakeup(stop=true)"])
+def test_a_paused_loop_stopped_meanwhile_starts_as_a_fresh_one(bridge, monkeypatch,
+                                                               ended_by):
+    br, st, _ = bridge
+    st.session_id = SID
+    import sdk_bridge
+    monkeypatch.setattr(sdk_bridge, "WAKEUP_RESOLVED_PROMPT", "the autonomous loop")
+
+    async def go():
+        await br._wakeup_on_open(SID)
+        if ended_by == "/loop off":
+            br.stop_loop()
+        else:
+            br._maybe_arm_wakeup("ScheduleWakeup", {"stop": True})
+        paused = br.loop_status()["paused"]
+        br.start_loop(600)
+        return paused
+
+    _a_record(br, late_s=8 * 3600)
+    assert asyncio.run(go()) is False
+    assert _recorded(br)["prompt"] == "the autonomous loop"
+
+
+@pytest.mark.parametrize("late_s", [-600, 60], ids=["still to come", "within its budget"])
+def test_a_loop_still_to_run_is_the_restores_and_left_be(bridge, late_s):
+    br, st, sent = bridge
+    st.session_id = SID
+    _a_record(br, late_s=late_s)
+    status = asyncio.run(_open_then_status(br))
+    assert not st.open_notices and not status["paused"]
+    assert _recorded(br) is not None
