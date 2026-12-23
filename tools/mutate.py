@@ -640,6 +640,10 @@ RECONNECT_MUTATIONS = [
 ]
 
 QUEUE_MUTATIONS = [
+    ("a prompt the hub judged unwanted is saved, and comes back as the user's",
+     "                           if not (isinstance(x, HubPrompt) and x.unwanted)])",
+     "                           ])"),
+
     ("the queue is keyed by cwd alone again (the original bug)",
      '    slot = _sanitize_cwd(session_id) if session_id else "new"\n'
      '    return (_orch2_state_dir(config_dir) / "queues"\n'
@@ -1571,13 +1575,9 @@ LOOP_MUTATIONS = [
      "        self._wakeup_fire_at = None\n"
      "        self.state.wakeup_at = None\n"
      "        self.state.wakeup_defers = 0\n"
-     "        if forget:\n"
-     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
-     "        if t is None or t.done():",
+     "        if forget:\n",
      "        self._wakeup_fire_at = None\n"
-     "        if forget:\n"
-     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
-     "        if t is None or t.done():"),
+     "        if forget:\n"),
 
     ("a fired wakeup leaves its countdown running",
      '        self.state.wakeup_at = None\n'
@@ -4125,8 +4125,37 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 
     ("what was said of a prompt on its way is not heeded, so a resume moot, "
      "cancelled or cleared is sent anyway",
-     "        return prompt.unwanted\n",
+     "        return prompt.unwanted if isinstance(prompt, HubPrompt) else None\n",
      "        return None\n"),
+
+    ("judging a prompt on its way leaves the queue file as it was, so one "
+     "no longer wanted comes back after a restart as the user's",
+     "        if prompts:\n"
+     "            self.state.queued_prompts.persist()\n",
+     ""),
+
+    ("a hub going down supersedes the wakeup on its way, which the queue "
+     "file then drops",
+     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
+     "            # A wakeup on its way is superseded as the pending one is: by a\n"
+     "            # turn of ours starting, the loop armed again, stopped or ended.\n"
+     "            self._judge(",
+     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
+     "        if True:\n"
+     "            self._judge("),
+
+    ("a session's stop leaves the wakeup on its way wanted, to be sent "
+     "when the session is opened again",
+     "            self._judge([p for p in self._on_their_way(HubPrompt.WAKEUP)\n"
+     "                         if p.unwanted is None], \"superseded\")\n",
+     ""),
+
+    ("an interrupt puts off or cancels again what was judged unwanted "
+     "already",
+     "            if p.unwanted is not None:\n"
+     "                continue\n"
+     "            if p.origin == HubPrompt.LIMIT_RESUME:\n",
+     "            if p.origin == HubPrompt.LIMIT_RESUME:\n"),
 
     ("whether a resume is on its way is not read from the queue, so one "
      "there is not known, nor one taken out of it",
@@ -4138,11 +4167,21 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "                if isinstance(p, HubPrompt) and p.unwanted != \"cleared\"\n",
      "                if isinstance(p, HubPrompt)\n"),
 
-    ("what the hub queued for a conversation a /clear ended goes into the "
-     "new one",
-     "        for p in self._on_their_way():\n"
-     "            p.unwanted = \"cleared\"\n",
-     ""),
+    ("what the hub queued for a conversation a /clear ended stays queued",
+     "            if isinstance(queued[i], HubPrompt):\n"
+     "                del queued[i]\n",
+     "            if isinstance(queued[i], HubPrompt):\n"
+     "                pass\n"),
+
+    ("what the hub queued for a conversation a /clear ended is removed by "
+     "its text, so a prompt of the user's in the same words goes instead",
+     "                del queued[i]\n",
+     "                queued.remove(queued[i])\n"),
+
+    ("a prompt a turn of ours took for a conversation a /clear ended goes "
+     "into the new one",
+     "            self._prompt_taken.unwanted = \"cleared\"\n",
+     "            pass\n"),
 
     ("a prompt a turn of ours takes is not on its way, so the model "
      "answering while the turn waits never makes it moot",
@@ -4208,15 +4247,14 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "stop is None \\\n"),
 
     ("the model answering never makes a resume on its way moot",
-     "        for p in self._on_their_way(HubPrompt.LIMIT_RESUME):\n"
-     "            p.unwanted = \"moot\"\n",
+     "        self._judge(self._on_their_way(HubPrompt.LIMIT_RESUME), \"moot\")\n",
      ""),
 
     ("the model answering makes moot only a resume still wanted, so on "
      "revives a cancelled one the session carried on past",
-     "            p.unwanted = \"moot\"\n",
-     "            if p.unwanted is None:\n"
-     "                p.unwanted = \"moot\"\n"),
+     "        self._judge(self._on_their_way(HubPrompt.LIMIT_RESUME), \"moot\")\n",
+     "        self._judge([p for p in self._on_their_way(HubPrompt.LIMIT_RESUME)\n"
+     "                     if p.unwanted is None], \"moot\")\n"),
 
     ("/resume-after-limit on while the resume runs arms a second one",
      "        if self._limit_task is None and not on_way and not self._limit_resume_running:\n",
@@ -4241,20 +4279,17 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "                \"carried on before it went out.\"))\n"),
 
     ("/resume-after-limit off leaves a resume on its way to go",
-     "            for p in wanted:\n"
-     "                p.unwanted = \"cancelled\"\n",
+     "            self._judge(wanted, \"cancelled\")\n",
      ""),
 
     ("/resume-after-limit on does not send one cancelled on its way",
-     "            for p in cancelled:\n"
-     "                p.unwanted = None\n",
-     "            for p in cancelled:\n"
-     "                pass\n"),
+     "            self._judge(cancelled, None)\n",
+     "            pass\n"),
 
     ("an interrupt leaves a resume on its way, to go straight after it",
-     "                    p.unwanted = \"cancelled\"\n"
-     "                    resume_cancelled = True\n",
-     "                    resume_cancelled = True\n"),
+     "                self._judge([p], \"cancelled\")\n"
+     "                resume_cancelled = True\n",
+     "                resume_cancelled = True\n"),
 
     ("an interrupt is not counted, so a turn it stopped that then failed "
      "arms a resume",
@@ -9607,25 +9642,27 @@ CLITURN_MUTATIONS = [
      "            self._arm_wakeup(WAKEUP_MIN_DELAY, prompt, _keep_defers=True)\n"
      "            return\n"),
 
-    ("a wakeup on its way goes after the model scheduled the next",
-     "                and (self._wakeup_task is not None or self._loop_stopped):\n",
-     "                and self._loop_stopped:\n"),
-
-    ("a wakeup on its way goes after the loop was stopped",
-     "                and (self._wakeup_task is not None or self._loop_stopped):\n",
-     "                and self._wakeup_task is not None:\n"),
+    ("a wakeup on its way goes after the loop was armed again, stopped or "
+     "ended, or a turn of ours started",
+     "            self._judge([p for p in self._on_their_way(HubPrompt.WAKEUP)\n"
+     "                         if p.unwanted is None], \"superseded\")\n",
+     ""),
 
     ("a wakeup that fired is queued as the user's prompt, not the hub's",
      "self.state.queued_prompts.append(HubPrompt(prompt, HubPrompt.WAKEUP))",
      "self.state.queued_prompts.append(prompt)"),
 
     ("an interrupt leaves a wakeup on its way to go straight after it",
-     "            elif self._wakeup_task is None and not self._loop_stopped:\n",
-     "            elif False:\n"),
+     "            else:\n"
+     "                log.info(\"interrupt: the loop's wakeup on its way is put off %.0fs\",\n",
+     "            elif False:\n"
+     "                log.info(\"interrupt: the loop's wakeup on its way is put off %.0fs\",\n"),
 
     ("an interrupt puts off the wakeup of a loop stopped meanwhile",
-     "            elif self._wakeup_task is None and not self._loop_stopped:\n",
-     "            elif self._wakeup_task is None:\n"),
+     "            if p.unwanted is not None:\n"
+     "                continue\n"
+     "            if p.origin == HubPrompt.LIMIT_RESUME:\n",
+     "            if p.origin == HubPrompt.LIMIT_RESUME:\n"),
 
     ("a prompt let go of stays on its way, and a later interrupt puts it off",
      "        finally:\n            self._prompt_taken = None\n",

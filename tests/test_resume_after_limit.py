@@ -49,7 +49,8 @@ from commands import classify  # noqa: E402
 from config import SLASH_COMMANDS, Config, parse_args  # noqa: E402
 from hubkit import HANG_S  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
-from session import _classify_user_text  # noqa: E402
+from session import (  # noqa: E402
+    _classify_user_text, load_persisted_queue, save_persisted_queue)
 from state import (  # noqa: E402
     HubPrompt, give_setting, init_state_from_config, state_to_status_dict,
 )
@@ -2180,20 +2181,24 @@ def test_on_again_sends_the_cancelled_one_after_all(tmp_path, monkeypatch):
     assert br.client.prompts == [_a_resume()]
 
 
+@pytest.mark.parametrize("interrupted", ["before", "after"])
 def test_on_does_not_send_one_the_session_carried_on_past_after_it_was_cancelled(
-        tmp_path, monkeypatch):
-    """The Opus review of 5fb81d4..c30f0c5: an interrupt cancelled the
-    resume on its way, saying "/resume-after-limit on sends it after all";
-    the model then answered in the turn it waited behind, which made moot
-    only a resume still wanted.  On revived it, and it went into a session
-    that had carried on."""
+        tmp_path, monkeypatch, interrupted):
+    """A resume an interrupt cancelled on its way, saying
+    "/resume-after-limit on sends it after all", is made moot as well when
+    the model then answers in the turn it waited behind; and one made moot
+    first stays so through an interrupt after.  On does not revive it into
+    a session that has carried on."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br.client = _Noting(br, RESET, reply="Carrying on.")
 
     async def go():
         st.queued_prompts.append(_a_resume())
-        await br.interrupt()
+        if interrupted == "before":
+            await br.interrupt()
         br._note_limit_over()                 # the turn it waited behind answered
+        if interrupted == "after":
+            await br.interrupt()
         said = await br.set_resume_after_limit(True)
         assert "not needed any more" in said, said
         return await br.run_turn(await _taken(br))
@@ -2283,6 +2288,65 @@ def test_a_hub_prompt_the_user_sends_from_the_queue_is_theirs(tmp_path, monkeypa
     forwarded = asyncio.run(go())
     assert enqueued == [_a_resume()] and forwarded == _a_resume()
     assert [type(p) for p in (*enqueued, forwarded)] == [str, str]
+
+
+@pytest.mark.parametrize("judged_by", [
+    "/resume-after-limit off", "the session carried on", "an interrupt",
+    "/loop off", "the loop armed again", "the session closed"])
+def test_what_is_judged_unwanted_on_its_way_leaves_the_queue_file(
+        tmp_path, monkeypatch, judged_by):
+    """Saved, it would come back after a restart as plain text, and go as
+    the user's prompt.  /resume-after-limit on, reviving a cancelled resume,
+    saves it again."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    account = str(tmp_path / "account")
+    st.queued_prompts.on_change = lambda: save_persisted_queue(
+        str(tmp_path), list(st.queued_prompts), SID, account)
+    resume = judged_by in ("/resume-after-limit off", "the session carried on",
+                           "an interrupt")
+    prompt = _a_resume() if resume else HubPrompt("Resume work now.", HubPrompt.WAKEUP)
+
+    def saved():
+        return load_persisted_queue(str(tmp_path), SID, config_dir=account)
+
+    async def go():
+        st.queued_prompts.extend(["mine", prompt])
+        before = saved()
+        if judged_by == "/resume-after-limit off":
+            await br.set_resume_after_limit(False)
+        elif judged_by == "the session carried on":
+            br._note_limit_over()
+        elif judged_by == "an interrupt":
+            await br.interrupt()
+        elif judged_by == "/loop off":
+            br.stop_loop()
+        elif judged_by == "the loop armed again":
+            br._arm_wakeup(600, "Resume work now.")
+        else:
+            br._cancel_wakeup()                 # as a session's stop does
+        after = saved()
+        revived = None
+        if judged_by == "/resume-after-limit off":
+            await br.set_resume_after_limit(True)
+            revived = saved()
+        _stop_timers(br)
+        return before, after, revived
+
+    before, after, revived = asyncio.run(go())
+    assert before == ["mine", str(prompt)]
+    assert after == ["mine"], "saved after it was judged unwanted"
+    if revived is not None:
+        assert revived == ["mine", str(prompt)], "not saved again once wanted again"
+
+
+def test_a_hub_going_down_leaves_a_wakeup_on_its_way_wanted(tmp_path, monkeypatch):
+    """Which ends neither the wakeup nor its loop, only the process: the
+    queue file keeps it."""
+    br, st, _ = _bridge(tmp_path, monkeypatch)
+    wakeup = HubPrompt("Resume work now.", HubPrompt.WAKEUP)
+    st.queued_prompts.append(wakeup)
+    br._cancel_wakeup(forget=False)
+    assert wakeup.unwanted is None
 
 
 def test_a_merged_queue_that_begins_with_a_resume_is_the_users(tmp_path, monkeypatch):
@@ -2629,12 +2693,14 @@ def test_a_resumes_turn_into_the_same_limit_is_counted(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("origin", [HubPrompt.LIMIT_RESUME, HubPrompt.WAKEUP])
+@pytest.mark.parametrize("where", ["queued", "taken"])
 def test_what_the_hub_queued_for_a_conversation_a_clear_ended_is_not_sent(
-        tmp_path, monkeypatch, origin):
-    """The Opus review of 5fb81d4..c30f0c5, and known-issues.md: a resume on
-    its way went into the conversation a /clear started, repeating the wiped
-    one's last prompt; so did a loop's wakeup, which a later interrupt could
-    also arm again."""
+        tmp_path, monkeypatch, origin, where):
+    """What the hub sent by itself for a conversation a /clear ends is not
+    sent into the next -- a resume would repeat the wiped one's last prompt
+    -- nor armed again by a later interrupt.  One still queued leaves the
+    queue, though not the user's prompt in the same words; one a turn of
+    ours has taken is dropped as it would go."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br.client = _Noting(br, RESET, reply="Hello.")
 
@@ -2644,18 +2710,23 @@ def test_what_the_hub_queued_for_a_conversation_a_clear_ended_is_not_sent(
     br.disconnect = nothing
     prompt = (_a_resume() if origin == HubPrompt.LIMIT_RESUME
               else HubPrompt("Resume work now.", HubPrompt.WAKEUP))
+    users = str(prompt)
 
     async def go():
         st.queued_prompts.append(prompt)
+        taken = await _taken(br) if where == "taken" else None
+        st.queued_prompts.appendleft(users)     # ahead of it, in its words
         await br._clear_context()
         await br.interrupt()
         armed = br._wakeup_task is not None
         br._cancel_wakeup()
-        return await br.run_turn(await _taken(br)), armed
+        return (await br.run_turn(taken) if taken is not None else None), armed
 
     ran, armed = asyncio.run(go())
     assert ran is None and br.client.prompts == [], "sent into the new conversation"
     assert not armed, "a later interrupt armed the cleared wakeup again"
+    assert list(st.queued_prompts) == [users] \
+        and not isinstance(st.queued_prompts[0], HubPrompt)
 
 
 @pytest.mark.parametrize("when", ["as it comes up", "in its turn's waits"])

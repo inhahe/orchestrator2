@@ -35,6 +35,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import session as sess_mod                                   # noqa: E402
+from state import HubPrompt                                  # noqa: E402
 from session import (                                        # noqa: E402
     load_persisted_queue,
     queue_file_for_cwd,
@@ -73,6 +74,16 @@ def test_an_empty_queue_removes_the_file_rather_than_leaving_an_empty_one():
 def test_order_is_preserved():
     save_persisted_queue(CWD, ["first", "second", "third"], SID_A)
     assert load_persisted_queue(CWD, SID_A) == ["first", "second", "third"]
+
+
+def test_what_the_hub_judged_unwanted_is_not_saved():
+    """It would come back as plain text, and go as the user's prompt.  What
+    the hub queued by itself and still wants is saved, as its text."""
+    wanted = HubPrompt("Resume work now.", HubPrompt.WAKEUP)
+    unwanted = HubPrompt("Continue where you left off.", HubPrompt.LIMIT_RESUME)
+    unwanted.unwanted = "cancelled"
+    save_persisted_queue(CWD, ["mine", unwanted, wanted], SID_A)
+    assert load_persisted_queue(CWD, SID_A) == ["mine", "Resume work now."]
 
 
 # ---------------------------------------------------------------------------

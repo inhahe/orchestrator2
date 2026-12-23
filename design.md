@@ -1977,9 +1977,14 @@ with the queue behind it (one prompt beginning with the resume's prefix),
 one the queue panel's edit rewrote -- each a plain `str` -- are the user's
 (the queue's dedup in `_between_turns` compares a typed prompt with the
 user's own only). So is one the user sends from the queue (its arrow,
-`/queue send`: the text alone), and one the queue file gives back after a
-restart (it keeps text; what a `HubPrompt` could be dropped for is this
-hub's to judge, not the next one's). What is shown of it in the chat is
+`/queue send`: the text alone, put first in line during a turn), and one
+the queue file gives back after a restart (it keeps text; what a
+`HubPrompt` could be dropped for is this hub's to judge, not the next
+one's). So the file keeps only what is still to go
+(`session.save_persisted_queue` skips a `HubPrompt` with `unwanted` set),
+and saying a prompt on its way is unwanted, or wanted again, writes it
+again (`_judge`, through `PersistentDeque.persist`, as no item was added
+or removed). What is shown of it in the chat is
 shown as it is sent (`run_turn`, an `injected_prompt` after the send, not a
 `user_message` at the pop), so one dropped on its way was never shown and
 needs no word; while it waits it is in the queue panel. Nor does taking one
@@ -1996,19 +2001,25 @@ takes it off its way without telling anything, as the queue's own pokes
 need no writer to remember them. Its turn's waits (`_make_ready_to_send`)
 can wait out a turn the CLI runs by itself, in which the model may go on
 with the loop and schedule the next wakeup, or carry the session on past a
-resume. So `run_turn` judges it (`_unwanted`) as it comes up, before
-anything is done for it, and again after the waits, with nothing awaited
-between that and the send; and `_make_ready_to_send` restarts nothing for a
-compaction for one that is not to go. A wakeup is "superseded" when a
-wakeup has been armed since, or the loop was stopped since (`/loop off`,
-`ScheduleWakeup(stop=true)`). An interrupt while one is on its way puts it
-off a deferral (it is armed again for `WAKEUP_MIN_DELAY`, which supersedes
-it) rather than have it go straight after the interrupt -- unless the loop
-was stopped meanwhile: an interrupt takes the session over, though not the
-loop, which `/loop off` ends. A `/clear`, or a CLI that starts another
-session, marks what is on its way "cleared" (`_new_conversation`): it is
-not sent into a conversation it was not made for -- a resume would repeat
-the wiped one's last prompt -- and is on its way to nothing.
+resume. So `run_turn` reads what was said of it (`_unwanted`) as it comes
+up, before anything is done for it, and again after the waits, with
+nothing awaited between that and the send; and `_make_ready_to_send`
+restarts nothing for a compaction for one that is not to go. A wakeup on
+its way is "superseded" wherever the pending one is cancelled
+(`_cancel_wakeup`): a turn of ours starting -- if the model still wants
+the loop it schedules the next in that turn, so one queued behind the
+user's prompt does not go after it -- the loop armed again, or stopped
+(`/loop off`, `ScheduleWakeup(stop=true)`), or the session closed; not the
+hub going down (`forget=False`), which ends neither the wakeup nor its
+loop. An interrupt while one is on its way puts it off a deferral (it is
+armed again for `WAKEUP_MIN_DELAY`, which supersedes it) rather than have
+it go straight after the interrupt -- unless something superseded it
+already: an interrupt takes the session over, though not the loop, which
+`/loop off` ends. A `/clear`, or a CLI that starts another session, takes
+what is on its way out of the queue (by place: the user's prompt in the
+same words stays) and marks one a turn of ours has taken "cleared"
+(`_new_conversation`): neither is sent into a conversation it was not made
+for -- a resume would repeat the wiped one's last prompt.
 
 `tests/test_compacting_status.py` pins both halves (13 tests, each verified
 against a mutant: the ranking removed, the change-guard removed, the stale-clear
@@ -4187,7 +4198,10 @@ What is said of it meanwhile goes with it (`HubPrompt.unwanted`):
 | nothing | -- | sent by `run_turn`; its turn running (`_limit_resume_running`) until its end |
 | `"moot"` | the model answered meanwhile (`_note_limit_over`): the session carried on -- also after `"cancelled"` | dropped by `run_turn`, which says so rather than ask a working session to pick its work back up, and arms a resume for a limit that has the session stopped again since |
 | `"cancelled"` | `/resume-after-limit off`, or an interrupt, took the session over (both say so) | dropped by `run_turn`; `/resume-after-limit on` meanwhile takes it back, unless the session has made it moot since |
-| `"cleared"` | a `/clear` ended the conversation it was for | dropped; no longer on its way |
+| `"cleared"` | a `/clear` ended the conversation it was for, after a turn of ours took it (one still queued is removed) | dropped; no longer on its way |
+
+Each is a change the queue file is written again for (`_judge`): it keeps
+only what is still to go.
 
 Taken out of the queue -- the panel's delete, edit or merge, `/queue drop`,
 `/queue clear` -- it is no longer on its way, with nothing to tell: it is

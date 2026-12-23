@@ -594,6 +594,17 @@ class PersistentDeque(deque):
             self._listeners = []
         self._listeners.append(cb)
 
+    def persist(self) -> None:
+        """Mirror the queue to disk again, for a change in what one of its
+        items says (``HubPrompt.unwanted``) rather than in the queue: no
+        listener is told, as nothing was added."""
+        cb = self.on_change
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
+
     def _fire(self) -> None:
         cb = self.on_change
         if cb is not None:
@@ -667,10 +678,15 @@ class HubPrompt(str):
     * ``"cancelled"`` -- a resume that ``/resume-after-limit off`` or an
       interrupt took the session over from, which ``/resume-after-limit on``
       revives;
-    * ``"cleared"`` -- either kind, made for a conversation that has since
-      ended (a ``/clear``).
+    * ``"superseded"`` -- a wakeup whose loop was armed again, stopped, or
+      ended, or that a turn of ours started after (``_cancel_wakeup``);
+    * ``"cleared"`` -- either kind, taken by a turn of ours for a
+      conversation that ended before it went (a ``/clear``); one still
+      queued then is removed instead.
 
-    ``run_turn`` judges it again as it would be sent (``SDKBridge._unwanted``).
+    ``run_turn`` reads it as the prompt comes up and again as it would be
+    sent, and drops the prompt if it is set.  The queue file keeps only what
+    is to go (``session.save_persisted_queue``).
     """
 
     WAKEUP = "wakeup"

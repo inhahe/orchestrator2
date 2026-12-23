@@ -307,6 +307,29 @@ def test_a_wakeup_on_its_way_goes_only_if_the_loop_still_needs_it(meanwhile):
         assert armed == (meanwhile == "rescheduled"), "the wakeup scheduled meanwhile went"
 
 
+def test_a_turn_of_ours_supersedes_a_wakeup_queued_behind_its_prompt():
+    """As it does the wakeup still pending: if the model still wants the
+    loop, it schedules the next in that turn.  Here it does not ("that's
+    enough, stop"), and nothing nudges the loop after."""
+    br, state, _sent = _bridge()
+    sent_into: list[bool] = []
+    br.client = _client_noting(br, br._cli_working, sent_into)
+
+    async def go():
+        state.queued_prompts.append("that's enough, stop")
+        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
+        users = await asyncio.wait_for(
+            br.run_turn(await br._pop_queued_prompt()), HANG_S)
+        wakeup = await asyncio.wait_for(
+            br.run_turn(await br._pop_queued_prompt()), HANG_S)
+        return users, wakeup
+
+    users, wakeup = asyncio.run(go())
+    br._cancel_wakeup()
+    assert users is not None and wakeup is None
+    assert sent_into == [False], "the wakeup went after the turn that superseded it"
+
+
 def test_an_interrupt_puts_off_a_wakeup_on_its_way():
     """Not straight after the interrupt, which takes the session over: the
     loop's nudge waits a deferral, as for a turn still running."""
