@@ -22,12 +22,14 @@ action, from an 18-day-old file still waiting to do it again (see
 
 * **session-scoped, and the recorded id must match** -- a record is only ever
   restored into the exact session that wrote it;
-* **a freshness cap** -- a record older than :data:`WAKEUP_MAX_AGE_S` is junk,
-  not a schedule;
+* **a freshness cap** -- a record older than :data:`WAKEUP_MAX_AGE_S` is not
+  a schedule: it is paused, never run;
 * **a lateness budget** -- a wakeup may fire late by at most *its own interval*
   (capped), because a loop that ticks every 20 minutes has no business firing
-  eight hours late on a plan that has gone stale.  Past that it is reported as
-  paused rather than run;
+  eight hours late on a plan that has gone stale.  Past that it is paused
+  rather than run: marked so on disk (:func:`mark_paused`), and said in its
+  session as it is next opened, until ``/loop on`` or ``/loop off``; a paused
+  record left a month (:data:`PAUSED_MAX_AGE_S`) goes;
 * **a resurrection cap** -- a boot must not spawn an unbounded number of CLIs
   on a machine whose commit limit has been exhausted before.
 
@@ -45,8 +47,12 @@ from typing import Any, Iterator, NamedTuple
 from account import account_dir
 from record_store import RecordStore
 
-#: A record older than this is not a schedule, it is litter.
+#: A record older than this is not a schedule: it is paused, never run.
 WAKEUP_MAX_AGE_S = 24 * 3600
+
+#: A paused record older than this -- a loop nobody came back to for a
+#: month -- is litter, and goes.  Measured from when it was paused.
+PAUSED_MAX_AGE_S = 30 * 24 * 3600
 
 #: Bounds on the derived lateness budget.  The floor keeps a very fast loop
 #: from being declared stale by a few seconds of restart; the ceiling stops a
@@ -60,8 +66,8 @@ MAX_RESURRECT = 4
 
 ARM = "arm"          # still in the future: re-arm for the remaining time
 FIRE = "fire"        # overdue but within its lateness budget: run it shortly
-PAUSED = "paused"    # overdue beyond budget: surface it, do not run it
-DISCARD = "discard"  # not a usable record at all
+PAUSED = "paused"    # too late, too old, or over the cap: never run, marked
+DISCARD = "discard"  # not a usable record at all, or paused a month ago
 
 
 class Plan(NamedTuple):
@@ -90,8 +96,10 @@ _store = RecordStore(lambda: _state_dir(), _valid)
 
 def save_wakeup(cwd: str, session_id: str | None, *, due_at: float,
                 prompt: str, armed_at: float | None = None,
-                config_dir: str | None = None) -> None:
-    """Record a scheduled wakeup.  Failures never break arming."""
+                config_dir: str | None = None,
+                paused: str | None = None) -> None:
+    """Record a scheduled wakeup.  Failures never break arming.  *paused*:
+    why the loop is paused rather than due (:func:`mark_paused`)."""
     if not session_id or not prompt or not isinstance(due_at, (int, float)):
         return
     _store.save(cwd, session_id, {
@@ -99,7 +107,17 @@ def save_wakeup(cwd: str, session_id: str | None, *, due_at: float,
         "due_at": float(due_at),
         "armed_at": float(armed_at if armed_at is not None else time.time()),
         "prompt": prompt,
+        **({"paused": paused} if paused else {}),
     })
+
+
+def mark_paused(rec: dict, why: str) -> None:
+    """Mark *rec*'s loop paused, for *why*: it is never run, and its session
+    says so as it is next opened, until ``/loop on`` starts it again (the
+    record replaced) or ``/loop off`` lets it go (erased).  The one place
+    that judges a restored record stale is the hub's start, which marks it;
+    the session only reads the mark."""
+    _store.update(rec, paused=why)
 
 
 def load_wakeup(cwd: str, session_id: str | None) -> dict | None:
@@ -166,8 +184,14 @@ def plan_restore(rec: Any, *, now: float | None = None,
     now = time.time() if now is None else now
     if not _valid(rec):
         return Plan(DISCARD, 0.0, "not a usable record")
-    if max_age_s > 0 and (now - float(rec["saved_at"])) > max_age_s:
-        return Plan(DISCARD, 0.0, "older than the freshness cap")
+    age = now - float(rec["saved_at"])
+    if rec.get("paused"):
+        if age > PAUSED_MAX_AGE_S:
+            return Plan(DISCARD, 0.0, "paused over a month ago")
+        return Plan(PAUSED, 0.0, str(rec["paused"]))
+    if max_age_s > 0 and age > max_age_s:
+        return Plan(PAUSED, 0.0, f"scheduled {int(age // 3600)} hours ago, over "
+                                 f"the {int(max_age_s // 3600)}-hour cap on a plan")
 
     due = float(rec["due_at"])
     if due > now:
@@ -179,6 +203,6 @@ def plan_restore(rec: Any, *, now: float | None = None,
         return Plan(FIRE, 0.0, f"{int(late)}s late, within its {int(budget)}s budget")
     return Plan(
         PAUSED, 0.0,
-        f"{int(late // 60)} minutes late — past its {int(budget // 60)} minute "
-        f"budget, so it is paused rather than run",
+        f"{int(late // 60)} minutes late, past its {int(budget // 60)}-minute "
+        f"budget",
     )

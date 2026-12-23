@@ -154,12 +154,22 @@ def test_the_budget_survives_a_nonsense_interval():
 # What is refused
 # --------------------------------------------------------------------------
 
-def test_a_stale_record_is_discarded():
-    """A record older than the freshness cap is litter, not a schedule — the
-    18-day-old queue file that re-ran a prompt is why this gate exists."""
+def test_a_stale_record_is_paused_not_run():
+    """A record older than the freshness cap is no schedule -- the 18-day-old
+    queue file that re-ran a prompt is why this gate exists -- but its loop
+    is the session's, and the session is told, so it is paused, not lost."""
     plan = plan_restore(_rec(saved_at=NOW - 48 * 3600.0), now=NOW)
 
-    assert plan.action == DISCARD
+    assert plan.action == PAUSED and "48 hours ago" in plan.reason
+
+
+def test_a_record_marked_paused_stays_paused_until_a_month_on():
+    """The mark is the hub start's judgement, read again at the next start
+    as it is, however due the wakeup would be; left a month, it goes."""
+    marked = _rec(paused="too late", due_at=NOW + 600.0, saved_at=NOW)
+    assert plan_restore(marked, now=NOW) == (PAUSED, 0.0, "too late")
+    month = 31 * 24 * 3600.0
+    assert plan_restore(dict(marked, saved_at=NOW - month), now=NOW).action == DISCARD
 
 
 @pytest.mark.parametrize("bad", [
@@ -484,9 +494,9 @@ def test_a_paused_record_is_left_on_disk_and_not_run(monkeypatch):
     assert list(iter_pending_wakeups()), "the schedule was thrown away"
 
 
-def test_a_discarded_record_is_removed(monkeypatch):
-    """The other half: junk past the freshness cap is deleted, so it cannot sit
-    there for eighteen days waiting to run a turn."""
+def test_a_stale_record_is_marked_paused_and_not_run(monkeypatch):
+    """The other half: past the freshness cap, nothing is reopened or run --
+    the record is marked paused, for the session to say so as it opens."""
     import asyncio
     import server
 
@@ -495,6 +505,29 @@ def test_a_discarded_record_is_removed(monkeypatch):
     path = wakeup_file_for(CWD, SID)
     rec = json.loads(path.read_text(encoding="utf-8"))
     rec["saved_at"] = time.time() - 72 * 3600
+    path.write_text(json.dumps(rec), encoding="utf-8")
+    monkeypatch.setattr(server, "runtimes", {})
+
+    async def no_reopen(**_k):
+        raise AssertionError("a stale loop's session was reopened")
+    monkeypatch.setattr(server, "_create_runtime", no_reopen)
+
+    asyncio.run(server._resurrect_scheduled_wakeups())
+
+    [kept] = list(iter_pending_wakeups())
+    assert "72 hours ago" in kept["paused"]
+
+
+def test_a_paused_record_left_a_month_is_removed(monkeypatch):
+    """Not litter for ever: a loop nobody came back to goes."""
+    import asyncio
+    import server
+
+    save_wakeup(CWD, SID, due_at=time.time() - 600, prompt="p",
+                armed_at=time.time() - 1800, paused="too late")
+    path = wakeup_file_for(CWD, SID)
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["saved_at"] = time.time() - 31 * 24 * 3600
     path.write_text(json.dumps(rec), encoding="utf-8")
     monkeypatch.setattr(server, "runtimes", {})
 
@@ -572,3 +605,91 @@ def test_an_overdue_wakeup_waits_for_the_hub_to_settle():
     import server
 
     assert server.WAKEUP_RESTORE_SETTLE_S >= 5.0
+
+
+# ---------------------------------------------------------------------------
+# What the hub's start leaves paused is never lost, nor run
+# ---------------------------------------------------------------------------
+
+def test_a_loop_over_the_reopen_cap_is_paused_not_dropped(monkeypatch):
+    """The start reopens so many sessions for their loops and no more; the
+    rest were left as they were, which nothing then armed or mentioned."""
+    import asyncio
+    import server
+
+    save_wakeup(CWD, SID, due_at=time.time() + 300, prompt="Resume work now",
+                armed_at=time.time())
+    monkeypatch.setattr(server, "runtimes", {})
+    monkeypatch.setattr(wakeup_store, "MAX_RESURRECT", 0)
+
+    async def no_reopen(**_k):
+        raise AssertionError("a session was reopened past the cap")
+    monkeypatch.setattr(server, "_create_runtime", no_reopen)
+
+    asyncio.run(server._resurrect_scheduled_wakeups())
+
+    [kept] = list(iter_pending_wakeups())
+    assert "its most" in kept["paused"]
+
+
+def test_an_open_session_is_told_its_loop_is_paused(monkeypatch):
+    """Its open looked before the hub's start marked the record: the hub
+    tells it then."""
+    import asyncio
+    from types import SimpleNamespace
+    import server
+
+    now = time.time()
+    save_wakeup(CWD, SID, due_at=now - 8 * 3600, prompt="p",
+                armed_at=now - 8 * 3600 - 1200)
+    told = []
+
+    class Bridge:
+        async def announce_paused_loop(self, rec):
+            told.append(rec["paused"])
+
+    rt = SimpleNamespace(state=SimpleNamespace(session_id=SID, wakeup_at=None),
+                         bridge=Bridge(), rid="r1")
+    monkeypatch.setattr(server, "runtimes", {"r1": rt})
+
+    async def go():
+        await server._resurrect_scheduled_wakeups()
+        await asyncio.sleep(0)                       # the notice's task
+    asyncio.run(go())
+
+    assert told and "late" in told[0]
+    [kept] = list(iter_pending_wakeups())
+    assert kept["paused"] == told[0]
+
+
+def test_a_move_carries_a_paused_loop_as_paused():
+    """Not armed in the copy -- it was paused for a reason -- but not lost
+    either: its record goes with the copy, which says so."""
+    import asyncio
+    from types import SimpleNamespace
+    import server
+
+    told = []
+
+    class Bridge:
+        async def announce_paused_loop(self, rec):
+            told.append(rec)
+
+        def _arm_wakeup(self, *_a, **_k):
+            raise AssertionError("a paused loop was armed in the copy")
+
+    rt = SimpleNamespace(state=SimpleNamespace(session_id="new-sid"),
+                         config=SimpleNamespace(cwd=CWD, config_dir=None),
+                         bridge=Bridge(), rid="r2")
+    now = time.time()
+    rec = {"cwd": CWD, "session_id": SID, "due_at": now - 3600, "prompt": "p",
+           "armed_at": now - 4800, "paused": "too late"}
+
+    async def go():
+        moved = server._rearm_carried_wakeup(rt, rec)
+        await asyncio.sleep(0)
+        return moved
+
+    assert asyncio.run(go()) is False
+    assert wakeup_store.load_wakeup(CWD, "new-sid")["paused"] == "too late"
+    assert told and told[0]["session_id"] == "new-sid"

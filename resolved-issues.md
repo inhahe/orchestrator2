@@ -48,15 +48,26 @@ simply gone, with nothing in the session to say so; the only trace is a log
 line. Now that a restart actually keeps records, this is the path a slow
 restart takes.
 
-**Fixed** (2026-12-23): the session says so when it is next opened
-(`SDKBridge._wakeup_on_open`, called from `_announce_on_open` beside the
-limit's check): an open notice, warning, kept for a tab that attaches later,
-with when the wakeup was due and how late, that nothing was sent, and that
-`/loop on` starts it again with the prompt it had. The record goes with the
-saying, so it is said once; the bridge keeps the prompt until a wakeup is
-armed, `/loop off` or the model's `ScheduleWakeup(stop=true)`, and `/loop`
-shows the loop as paused meanwhile. A record still due is the restore's, and
-left be. Tests: tests/test_loop_control.py, the last section.
+**Fixed** (2026-12-23): the hub's start marks the record paused, saying why
+(`wakeup_store.mark_paused`) -- for a wakeup too late, a record over a day
+old (which it used to delete, with a log line), and a loop past the cap on
+reopens (left as it was, armed by nothing) -- and never runs it. The
+session says so as it is opened, by reading the mark
+(`SDKBridge._wakeup_on_open`, from `_announce_on_open`, not again at a
+reconnect; an open session the start marks a record for is told directly):
+an open notice, kept for a tab that attaches later, with when the wakeup was
+due and why it was paused, that nothing was sent, and that `/loop on`
+starts it again with its prompt and `/loop off` forgets it. Not while the
+bridge runs a loop of its own, nor with `--no-wakeup`, where `/loop on` now
+refuses to arm. The record stays until one of those, so an idle teardown, a
+restart or a `/move` (which carries it as paused) keeps it, and it is said
+at each open; `/loop` shows it paused; a `/clear` lets it go; a month after
+it was paused, it goes. A first version (1d7af55) erased the record as it
+said so and judged staleness again in the bridge; the Opus review of
+`f947bdc..c97e8b0` showed the notice could go unseen and the loop be lost
+again, and the two judgements disagree -- calling the bridge's own fired
+wakeup paused, mid-connect. Tests: tests/test_loop_control.py's last
+section, tests/test_wakeup_store.py's last.
 
 ## The hub exiting while a resume is on its way leaves the session stopped, and a wakeup on its way loses the loop — FIXED (found 2026-12-22, fixed 2026-12-23)
 

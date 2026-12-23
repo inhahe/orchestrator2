@@ -2818,12 +2818,12 @@ async def _resurrect_scheduled_wakeups() -> None:
                      (sid or "?")[:8], plan.reason)
             wakeup_store.clear_wakeup(rec.get("cwd", ""), sid)
             continue
-        if plan.action == wakeup_store.PAUSED:
-            # Left on disk on purpose, and not run: the session says so as it
-            # is next opened (SDKBridge._wakeup_on_open).
-            log.warning("wakeup restore: %s is %s", (sid or "?")[:8], plan.reason)
-            continue
         live_rt = live.get(sid) if sid else None
+        if plan.action == wakeup_store.PAUSED:
+            log.warning("wakeup restore: %s is paused (%s)", (sid or "?")[:8],
+                        plan.reason)
+            _pause_restored_loop(rec, plan.reason, live_rt)
+            continue
         if live_rt is not None:
             # Already open -- in practice the primary, which the launch itself
             # resumed.  Never a second runtime (two bridges on one
@@ -2832,11 +2832,11 @@ async def _resurrect_scheduled_wakeups() -> None:
             await _rearm_live_wakeup(live_rt, rec)
             continue
         if revived >= wakeup_store.MAX_RESURRECT:
-            log.warning(
-                "wakeup restore: %s and any after it are left paused — already "
-                "resurrected %d sessions this start, which is the cap",
-                (sid or "?")[:8], revived)
-            break
+            why = (f"not reopened: this hub's start had reopened "
+                   f"{revived} sessions for their loops, its most")
+            log.warning("wakeup restore: %s is paused (%s)", (sid or "?")[:8], why)
+            _pause_restored_loop(rec, why)
+            continue
         try:
             rt = await _create_runtime(
                 cwd=rec["cwd"], resume=sid,
@@ -2877,7 +2877,12 @@ async def _rearm_live_wakeup(rt: SessionRuntime, rec: dict) -> None:
         log.info("wakeup restore: %s already has a loop armed — keeping it", sid)
         return
     plan = wakeup_store.plan_restore(rec)
-    if plan.action not in (wakeup_store.ARM, wakeup_store.FIRE):
+    if plan.action == wakeup_store.PAUSED:
+        # Late by now, the wait for its bridge included.
+        log.warning("wakeup restore: %s is paused (%s)", sid, plan.reason)
+        _pause_restored_loop(rec, plan.reason, rt)
+        return
+    if plan.action != wakeup_store.ARM and plan.action != wakeup_store.FIRE:
         log.warning("wakeup restore: %s is %s", sid, plan.reason)
         return
     delay = max(0.0, plan.delay) if plan.action == wakeup_store.ARM \
@@ -2885,6 +2890,20 @@ async def _rearm_live_wakeup(rt: SessionRuntime, rec: dict) -> None:
     log.warning("wakeup restore: %s is already open as %s — re-armed its loop "
                 "for %.0fs (%s)", sid, getattr(rt, "rid", "?"), delay, plan.reason)
     _rearm_restored_wakeup(rt, rec, delay, plan, reopened=False)
+
+
+def _pause_restored_loop(rec: dict, why: str,
+                         live_rt: SessionRuntime | None = None) -> None:
+    """Leave *rec*'s loop paused, for *why*: marked so on disk, unless it is
+    already (wakeup_store.mark_paused), and never run.  Its session says so
+    as it is next opened (SDKBridge._wakeup_on_open), or now if it is open
+    already (*live_rt*), whose open has looked."""
+    if not rec.get("paused"):
+        wakeup_store.mark_paused(rec, why)
+    br = getattr(live_rt, "bridge", None)
+    if br is not None:
+        asyncio.create_task(br.announce_paused_loop({**rec, "paused": why}),
+                            name=f"wakeup-paused-notice-{live_rt.rid}")
 
 
 def _rearm_restored_wakeup(rt: SessionRuntime, rec: dict, delay: float,
@@ -8094,9 +8113,9 @@ async def _handle_loop(ws: WebSocket, bridge, payload: str) -> None:
             return "Wakeup loop: disabled for this session (--no-wakeup)."
         if not st["armed"]:
             if st.get("paused"):
-                return ("Wakeup loop: paused -- it was too late to run when "
-                        "this session was opened. /loop on starts it again, "
-                        "with the prompt it had.")
+                return (f"Wakeup loop: paused ({st['paused']}), so not run. "
+                        f"/loop on starts it again, with the prompt it had; "
+                        f"/loop off forgets it.")
             return ("Wakeup loop: not armed"
                     + (" (stopped)." if st["stopped"] else "."))
         left = st["seconds_left"] or 0.0
@@ -8121,6 +8140,14 @@ async def _handle_loop(ws: WebSocket, bridge, payload: str) -> None:
                 "injected." if was else
                 "No wakeup loop was armed; it is now explicitly off.")},
         })
+        return
+
+    if not bridge.loop_status()["enabled"]:
+        # What the status says, and what the model's own scheduling heeds.
+        await send_to(ws, {"type": "system_msg", "subtype": "error",
+                           "data": {"message": (
+                               "Wakeup loop: disabled for this session "
+                               "(--no-wakeup), so nothing was armed.")}})
         return
 
     if arg in ("on", "start"):
@@ -9001,6 +9028,18 @@ def _rearm_carried_wakeup(rt: SessionRuntime, rec: dict | None) -> bool:
     """
     br = getattr(rt, "bridge", None)
     if not rec or br is None:
+        return False
+    if rec.get("paused"):
+        # Carried as it was: paused, said in the copy, which /loop on starts
+        # again there.
+        sid = getattr(getattr(rt, "state", None), "session_id", None)
+        wakeup_store.save_wakeup(
+            rt.config.cwd, sid, due_at=rec["due_at"], prompt=rec["prompt"],
+            armed_at=rec.get("armed_at"),
+            config_dir=getattr(rt.config, "config_dir", None),
+            paused=rec["paused"])
+        asyncio.create_task(br.announce_paused_loop({**rec, "session_id": sid}),
+                            name=f"wakeup-paused-notice-{rt.rid}")
         return False
     delay = max(WAKEUP_RESTORE_SETTLE_S,
                 float(rec.get("due_at", 0)) - time.time())

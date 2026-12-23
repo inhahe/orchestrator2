@@ -1002,12 +1002,22 @@ settling delay before an overdue wakeup fires, and an announcement in the
 session saying nobody typed anything. The **lateness budget** is the load-bearing rule: a wakeup may fire
 late by at most its own cadence (bounded 1 min–1 h), and past that it is left
 *paused* on disk rather than run, because an eight-hour-late loop is acting on
-a plan that has gone stale. The session says so when it is next opened
-(`SDKBridge._wakeup_on_open`, from `_announce_on_open`: an open notice, kept
-for a tab that attaches later), and the record goes with the saying, so it is
-said once; the bridge keeps the loop's prompt (`_paused_loop_prompt`), which
-`/loop on` starts it again with, `/loop` shows as paused, and an armed
-wakeup, `/loop off` or `ScheduleWakeup(stop=true)` forgets.
+a plan that has gone stale. So is a record older than a day, and one past the
+cap on reopens. The hub's start is the one place that judges a record stale:
+it marks it (`wakeup_store.mark_paused`, a `paused` field saying why), and
+the mark stays the judgement at every later start -- a marked record is never
+run -- until it is a month old, when it goes. The session says so as it is
+opened, not at a reconnect (`SDKBridge._wakeup_on_open`, from
+`_announce_on_open`: an open notice, kept for a tab that attaches later), by
+reading the mark alone; an open session the start marks a record for is told
+directly (`server._pause_restored_loop` → `announce_paused_loop`). It is not
+said while the bridge runs a loop of its own, armed or on its way, nor with
+`--no-wakeup`. The record stays on disk, so an idle teardown, a restart or a
+`/move` (which carries it as paused) keeps it, and it is said at each open,
+until `/loop on` starts the loop again with its prompt (the arm's record
+replaces it) or `/loop off` or `ScheduleWakeup(stop=true)` erases it; `/loop`
+shows it as paused meanwhile, and a `/clear` lets it go with the
+conversation.
 
 *A stale tab is told what actually happened.* Teardowns record their reason
 (bounded at 32 entries) and the lobby banner reads it, because the old wording

@@ -1584,37 +1584,52 @@ LOOP_MUTATIONS = [
      "            try:\n"
      "                pass\n"),
 
-    ("a loop still due is said to be paused, and its record erased",
-     "        if plan.action != PAUSED:\n            return\n",
+    ("a reconnect, or the hub, says the paused loop again",
+     "        if self._paused_loop is not None \\\n"
+     "                and self._paused_loop.get(\"due_at\") == rec.get(\"due_at\"):\n"
+     "            return\n",
      ""),
 
-    ("a paused loop's record stays, and is said again at every open",
-     "        clear_wakeup(self.config.cwd, sid)\n"
-     "        self._paused_loop_prompt = rec[\"prompt\"]\n",
-     "        self._paused_loop_prompt = rec[\"prompt\"]\n"),
+    ("an unmarked record is called paused",
+     "        if not rec.get(\"paused\") or not getattr(self.config, \"wakeup_enabled\", True):\n",
+     "        if not getattr(self.config, \"wakeup_enabled\", True):\n"),
+
+    ("a loop of the bridge's own, on its way, is called paused",
+     "        if self._wakeup_fire_at is not None or self._wakeup_kept_under is not None:\n"
+     "            return\n"
+     "        if self._paused_loop is not None \\\n",
+     "        if self._paused_loop is not None \\\n"),
+
+    ("a session without wakeups is told to start its paused loop",
+     "        if not rec.get(\"paused\") or not getattr(self.config, \"wakeup_enabled\", True):\n",
+     "        if not rec.get(\"paused\"):\n"),
 
     ("/loop on starts a paused loop with the autonomous loop's prompt, not "
      "its own",
-     "        self._arm_wakeup(delay, prompt or self._paused_loop_prompt\n"
-     "                         or WAKEUP_RESOLVED_PROMPT)\n",
+     "        self._arm_wakeup(delay, prompt or paused or WAKEUP_RESOLVED_PROMPT)\n",
      "        self._arm_wakeup(delay, prompt or WAKEUP_RESOLVED_PROMPT)\n"),
 
-    ("/loop off leaves a paused loop's prompt for the next /loop on",
+    ("/loop off leaves a paused loop for the next /loop on",
      "        self._loop_stopped = True\n"
-     "        self._paused_loop_prompt = None\n"
+     "        self._paused_loop = None\n"
      "        log.info(\"wakeup loop stopped by /loop off%s\",",
      "        self._loop_stopped = True\n"
      "        log.info(\"wakeup loop stopped by /loop off%s\","),
 
     ("nor does the model's own stop",
      "            self._loop_stopped = True\n"
-     "            self._paused_loop_prompt = None\n"
+     "            self._paused_loop = None\n"
      "            return\n",
      "            self._loop_stopped = True\n"
      "            return\n"),
 
     ("a loop armed again still reads as paused",
-     "            self._paused_loop_prompt = None     # the loop goes on, as armed\n",
+     "            self._paused_loop = None     # the loop goes on, as armed\n",
+     ""),
+
+    ("a /clear leaves the wiped conversation's paused loop for the new one",
+     "        # Nor is a loop the last one had paused this one's to start again.\n"
+     "        self._paused_loop = None\n",
      ""),
 
     ("the status bar can no longer see an armed wakeup",
@@ -1689,9 +1704,9 @@ LOOP_MUTATIONS = [
 
     ("/loop off is not remembered, so the UI cannot tell stopped from never-armed",
      "        self._loop_stopped = True\n"
-     "        self._paused_loop_prompt = None\n"
+     "        self._paused_loop = None\n"
      '        log.info("wakeup loop stopped by /loop off%s",',
-     "        self._paused_loop_prompt = None\n"
+     "        self._paused_loop = None\n"
      '        log.info("wakeup loop stopped by /loop off%s",'),
 
     ("start_loop does not clamp, so a 1-second loop is accepted",
@@ -1704,6 +1719,10 @@ LOOP_MUTATIONS = [
 ]
 
 LOOP_SERVER_MUTATIONS = [
+    ("/loop on arms a loop in a session with wakeups off",
+     "    if not bridge.loop_status()[\"enabled\"]:\n",
+     "    if False:\n"),
+
     ("/loop does not say the loop is paused",
      "            if st.get(\"paused\"):\n",
      "            if False:\n"),
@@ -3057,9 +3076,16 @@ WAKESTORE_MUTATIONS = [
      "    if False:"),
 
     ("the freshness cap is gone, so an 18-day-old record can still run a turn",
-     '    if max_age_s > 0 and (now - float(rec["saved_at"])) > max_age_s:\n'
-     '        return Plan(DISCARD, 0.0, "older than the freshness cap")\n',
-     ""),
+     '    if max_age_s > 0 and age > max_age_s:\n',
+     '    if False:\n'),
+
+    ("a paused record is run, or judged again, rather than kept paused",
+     '    if rec.get("paused"):\n',
+     '    if False:\n'),
+
+    ("a paused record is kept for ever",
+     '        if age > PAUSED_MAX_AGE_S:\n',
+     '        if False:\n'),
 
     ("a record with no prompt or no session is treated as restorable",
      "    if not _valid(rec):\n"
@@ -3103,6 +3129,30 @@ WAKESTORE_MUTATIONS = [
 ]
 
 WAKEREVIVE_MUTATIONS = [
+    ("a paused record is left unmarked, so its session never says so",
+     "    if not rec.get(\"paused\"):\n"
+     "        wakeup_store.mark_paused(rec, why)\n",
+     ""),
+
+    ("an open session is not told its loop is paused",
+     "    br = getattr(live_rt, \"bridge\", None)\n"
+     "    if br is not None:\n"
+     "        asyncio.create_task(br.announce_paused_loop(",
+     "    br = None\n"
+     "    if br is not None:\n"
+     "        asyncio.create_task(br.announce_paused_loop("),
+
+    ("a loop over the reopen cap is left as it was, armed by nothing and "
+     "said by nobody",
+     "            _pause_restored_loop(rec, why)\n            continue\n",
+     "            continue\n"),
+
+    ("a move arms a paused loop in the copy",
+     "    if rec.get(\"paused\"):\n"
+     "        # Carried as it was: paused, said in the copy, which /loop on starts\n",
+     "    if False:\n"
+     "        # Carried as it was: paused, said in the copy, which /loop on starts\n"),
+
     ("a stale record is thrown away instead of being left for the session to "
      "surface when opened",
      "        if plan.action == wakeup_store.PAUSED:",
