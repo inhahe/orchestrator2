@@ -639,6 +639,38 @@ RECONNECT_MUTATIONS = [
      ""),
 ]
 
+# A launch of a session another process holds is sent to it, not parked.
+# tests/test_launch_elsewhere.py.
+LAUNCHELSEWHERE_MUTATIONS = [
+    ("a session held elsewhere is opened here, to park refused",
+     "    if existing is None and holder is not None:\n",
+     "    if False:\n"),
+
+    ("the launch takes the answer for a session the hub could not open",
+     "        raise LaunchElsewhere(data[\"elsewhere\"])\n",
+     "        return None\n"),
+
+    ("a launch sent elsewhere goes nowhere",
+     "    except LaunchElsewhere as exc:\n"
+     "        _go_to_holder(exc.holder, cfg.open_browser)\n",
+     "    except LaunchElsewhere as exc:\n"
+     "        return True\n"),
+
+    ("the holder's hub is not opened in the browser",
+     "        _open_in_browser(url)\n"
+     "    else:\n"
+     "        print(\"(Not opened in a tab; --open does that.)\")\n"
+     "    sys.exit(0)\n",
+     "        pass\n"
+     "    else:\n"
+     "        print(\"(Not opened in a tab; --open does that.)\")\n"
+     "    sys.exit(0)\n"),
+
+    ("a holder that is no hub is sent to as if it were one",
+     "    if not port:\n        _stop_launch(\n",
+     "    if False:\n        _stop_launch(\n"),
+]
+
 # What a rolling context trim carries into its new transcript besides the
 # kept turns.  tests/test_trim_session.py.
 TRIM_MUTATIONS = [
@@ -6234,8 +6266,8 @@ AGENTNAME_SERVER_MUTATIONS = [
 
     ('a refused launch falls back to a server of its own',
      '    except LaunchRefused as exc:\n        _stop_launch(str(exc), dialog=cfg.open_browser)\n'
-     '    except JoinUnanswered:\n',
-     '    except LaunchRefused as exc:\n        rid = None\n    except JoinUnanswered:\n'),
+     '    except LaunchElsewhere as exc:\n',
+     '    except LaunchRefused as exc:\n        rid = None\n    except LaunchElsewhere as exc:\n'),
 
     ('a launch starting its own hub renames the session anyway',
      '            if _refusal:\n                _stop_launch(_refusal, dialog=config.open_browser)\n',
@@ -7123,7 +7155,11 @@ LAUNCHRESUME_SERVER_MUTATIONS = [
      "    if True:\n        _open_in_browser(f\"{url}&t={int(time.time())}\")\n"),
 
     ("nothing says why no tab opened",
+     "        _open_in_browser(f\"{url}&t={int(time.time())}\")\n"
+     "    else:\n"
      "        print(\"(Not opened in a tab; --open does that.)\")\n",
+     "        _open_in_browser(f\"{url}&t={int(time.time())}\")\n"
+     "    else:\n"
      "        pass\n"),
 
     ("a detached child is not given the account",
@@ -18998,6 +19034,8 @@ TARGETS = {
                   RECONNECT_MUTATIONS, "pytest"),
     "trim": ("session.py", "tests/test_trim_session.py",
              TRIM_MUTATIONS, "pytest"),
+    "launchelsewhere": ("server.py", "tests/test_launch_elsewhere.py",
+                        LAUNCHELSEWHERE_MUTATIONS, "pytest"),
     "queue": ("session.py", "tests/test_queue_persistence.py",
               QUEUE_MUTATIONS, "pytest"),
     "queue-server": ("server.py", "tests/test_queue_persistence.py",

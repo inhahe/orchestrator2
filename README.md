@@ -102,7 +102,10 @@ looks busy here. When the owning hub can't be asked (it didn't answer, or the
 session is held by a bare `claude --resume` in a terminal, which has no API),
 the dot becomes a **hollow ring** meaning *unknown* rather than claiming the
 session is idle; hover it for which of the two it is. A session held by a
-`claude` in a terminal is listed the same way.
+`claude` in a terminal is listed the same way. Launching such a session from a
+terminal sends you to the window that has it, printing its address and, with
+`--open`, opening it; one held by a `claude` in a terminal says which process,
+and the launch stops.
 
 On a desktop browser each session gets its **own tab** — picking one focuses
 that tab, or opens a new one. On **mobile** (where a page can't raise another

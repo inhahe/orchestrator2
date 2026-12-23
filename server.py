@@ -604,6 +604,18 @@ class LaunchRefused(Exception):
     """
 
 
+class LaunchElsewhere(Exception):
+    """The hub would not open the launch's session: another process holds it
+    -- another hub, a stray ``claude --resume`` -- where opening it here
+    would only park, refused by the CLI (_session_launch).  *holder*: what
+    the hub said of it, as the lobby's ``session_elsewhere`` does; the launch
+    sends the user there (_go_to_holder)."""
+
+    def __init__(self, holder: dict) -> None:
+        super().__init__(holder)
+        self.holder = holder
+
+
 class JoinUnanswered(Exception):
     """A launch's request that its hub open the session got no answer from a
     hub (_launch_into_hub): the connection failed, dropped, or timed out
@@ -6693,7 +6705,22 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
     # twice.
     disk = (await asyncio.to_thread(_disk_names, target_sid, config_dir)
             if agent_name and target_sid and not resume else None)
+    # Whether another process holds it, likewise before the search: opened
+    # here, its CLI would refuse it and the runtime park "already open
+    # elsewhere" -- the launch is sent to the holder instead, as the lobby's
+    # open is (_held_elsewhere).
+    holder = await _held_by_another(target_sid) if target_sid else None
     existing = _live_runtime_for(target_sid)
+    if existing is None and holder is not None:
+        log.warning("hub launch (%s): %s is held by pid %s (port %s) — the "
+                    "launch is sent there", asked, target_sid, holder.holder_pid,
+                    holder.port)
+        return {"ok": False, "error": "the session is open in another process",
+                "elsewhere": {"session_id": target_sid,
+                              "holder_pid": holder.holder_pid,
+                              "started": holder.started, "port": holder.port,
+                              "cwd": cwd or config.cwd,
+                              "account": config_dir or ""}}
     # Before anything else is applied, so that a refused launch changes
     # nothing -- not even the key below.
     if disk is not None:
@@ -10787,6 +10814,33 @@ def _announce_joined(port: int, rid: str, open_browser: bool, hub: dict) -> None
         print("(Not opened in a tab; --open does that.)")
 
 
+def _go_to_holder(holder: dict, open_browser: bool) -> NoReturn:
+    """Send a launch whose session another process holds (LaunchElsewhere)
+    to it, as the lobby's open does (``session_elsewhere``): the hub that
+    holds it, at its address for opening that session, printed and opened
+    if asked to -- the launch is done; or, held by what is no hub (a stray
+    ``claude --resume``), say which process, and stop."""
+    from urllib.parse import quote
+    since = f", running since {holder['started']}" if holder.get("started") else ""
+    port = holder.get("port")
+    if not port:
+        _stop_launch(
+            f"This launch's session is already open in another process (pid "
+            f"{holder.get('holder_pid', '?')}{since}), which is no orchestrator2 "
+            f"hub this launch can send you to. Close it, then launch again.",
+            dialog=open_browser)
+    url = (f"http://127.0.0.1:{port}/?open={quote(str(holder.get('session_id') or ''))}"
+           + (f"&cwd={quote(holder['cwd'])}" if holder.get("cwd") else "")
+           + (f"&account={quote(holder['account'])}" if holder.get("account") else ""))
+    print(f"This launch's session is already open in the orchestrator2 hub on "
+          f"port {port}{since}, where it is: {url}")
+    if open_browser:
+        _open_in_browser(url)
+    else:
+        print("(Not opened in a tab; --open does that.)")
+    sys.exit(0)
+
+
 def _launch_into_hub(
     port: int, *, cwd: str, resume: str | None, no_continue: bool,
     model: str | None = None, effort: str | None = None,
@@ -10900,6 +10954,9 @@ def _launch_into_hub(
         raise JoinUnanswered(str(exc)) from exc
     if isinstance(data, dict) and not data.get("ok") and data.get("refused"):
         raise LaunchRefused(str(data.get("error") or "The hub refused the launch."))
+    if isinstance(data, dict) and not data.get("ok") \
+            and isinstance(data.get("elsewhere"), dict):
+        raise LaunchElsewhere(data["elsewhere"])
     if not isinstance(data, dict) or not data.get("ok"):
         log.warning("hub session launch rejected: %s", data)
         # The caller only prints a generic "couldn't open the session", which
@@ -11099,6 +11156,8 @@ def _join_hub(cfg: Config, join_account: str, hub: dict) -> bool:
         rid = _launch_into_hub(cfg.port, **_hub_launch_kwargs(cfg, join_account))
     except LaunchRefused as exc:
         _stop_launch(str(exc), dialog=cfg.open_browser)
+    except LaunchElsewhere as exc:
+        _go_to_holder(exc.holder, cfg.open_browser)
     except JoinUnanswered:
         return False
     if rid:

@@ -6288,9 +6288,14 @@ not built by that hub's own page gets, as it only shows a running session).
 When the holder isn't a
 focusable hub (a `claude --resume` in a terminal, an orphan), `port` is `None`
 and the UI explains rather than offering a dead link. `--allow-duplicate-session`
-bypasses the check. Note this guards the **lobby** `open` path; a duplicate
-reached via `POST /api/session/launch` (a second launcher) still parks with the
-connect-blocked message rather than redirecting — a possible follow-up.
+bypasses the check. A launch from a terminal (`POST /api/session/launch`) is
+checked the same way (`_session_launch`, before its search for a runtime
+here, as no await may come between that and the open): a session another
+process holds, and this hub has not open, answers `elsewhere` with the same
+payload rather than opening a runtime to park; the launch
+(`LaunchElsewhere`, `_go_to_holder`) prints and, with `--open`, opens the
+holder hub's `/?open=<sid>`, and exits 0, or, held by what is no hub, says
+which process and stops (exit 2).
 
 ### `/move` — a session's destination is an account *and* a directory
 
