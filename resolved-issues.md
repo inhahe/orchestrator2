@@ -34,7 +34,10 @@ into the trimmed transcript, after the kept turns, where a rename is
 appended and the CLI looks for it: the name the hub reads
 (`read_human_title`'s, the file's custom title with the rename pin over it),
 not the file's last record, which can be a stale name the CLI stamped again
-or an empty one (the Opus review of `f947bdc..c97e8b0`). Found with it: the
+or an empty one (the Opus review of `f947bdc..c97e8b0`), read from the
+records the trim has read rather than the file again, and its pin looked up
+under the project directory as it is on disk (the review of
+`c97e8b0..4268249`). Found with it: the
 trim carried the session's *first* `permission-mode` record, so a session
 switched to plan mode, say, went back to its first mode after a trim; it
 carries the last now. Tests: tests/test_trim_session.py (new), mutate target

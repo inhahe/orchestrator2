@@ -112,3 +112,22 @@ def test_an_empty_last_name_does_not_cover_the_real_one(tmp_path):
     _stamped(tmp_path, "")
     _new, _path, lines = _trimmed(tmp_path)
     assert lines[-1]["customTitle"] == "OS A"
+
+
+def test_the_pin_is_found_under_the_directory_as_it_is_on_disk(tmp_path):
+    """The trim is given the project directory as made from the cwd; the
+    pin is kept under it as find_session_dir finds it, which can be spelt
+    in another case (Windows opens either)."""
+    project = tmp_path / "d--some-project"
+    project.mkdir()
+    _session(project)
+    session._pin_rename(project / f"{SID}.jsonl", "Renamed", "OS A")
+    _stamped(project, "OS A")
+    other_case = tmp_path / "D--SOME-PROJECT"
+    if not (other_case / f"{SID}.jsonl").exists():
+        import pytest
+        pytest.skip("a case-sensitive file system")
+    new = session.trim_session(SID, other_case, target_tokens=2500)
+    lines = [json.loads(ln) for ln in
+             (project / f"{new}.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert lines[-1]["customTitle"] == "Renamed"

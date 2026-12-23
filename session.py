@@ -3727,6 +3727,23 @@ def _rough_tokens(record: dict[str, Any]) -> int:
     return 0
 
 
+def _pin_key(jsonl: Path) -> str:
+    """The key transcript *jsonl*'s rename pin is kept under: its path as
+    ``find_session_dir`` gives it, with the project directory's name as it
+    is on disk -- which a path made from the cwd (``project_dir_for_cwd``)
+    can spell in another case, and Windows opens either way."""
+    project = jsonl.parent
+    try:
+        names = [entry.name for entry in project.parent.iterdir()]
+    except OSError:
+        return str(jsonl)
+    if project.name not in names:        # spelt otherwise than on disk
+        for name in names:
+            if name.lower() == project.name.lower():
+                return str(project.parent / name / jsonl.name)
+    return str(jsonl)
+
+
 def trim_session(
     src_session_id: str,
     project_dir: Path,
@@ -3809,14 +3826,19 @@ def trim_session(
     # the CLI starts from it; and its chosen name after them, where a rename
     # is appended and the CLI looks for it -- without it, the trimmed session
     # comes up under an auto name, which other sessions address it by.  The
-    # name is the one the hub reads (read_human_title): the file's custom
-    # title with the rename pin over it, as the file's last can be a stale
-    # one the CLI stamped again, or an empty one.
+    # name is the one the hub reads (read_human_title): the file's last custom
+    # title that says one, with the rename pin over it, as the last can be a
+    # stale one the CLI stamped again.  From the records read above, not the
+    # file again: it can run to hundreds of MB.
     mode = next((dict(m, sessionId=new_session_id) for m in reversed(records)
                  if m.get("type") == "permission-mode"), None)
     if mode is not None:
         output_lines.append(json.dumps(mode, separators=(",", ":")))
-    name = _apply_rename_pin(str(src_path), _resolve_title_raw(src_path)[0])
+    raw = next((m["customTitle"].strip() for m in reversed(records)
+                if m.get("type") == "custom-title"
+                and isinstance(m.get("customTitle"), str) and m["customTitle"].strip()),
+               None)
+    name = _apply_rename_pin(_pin_key(src_path), raw)
     title = None if not name else json.dumps(
         {"type": "custom-title", "customTitle": name, "sessionId": new_session_id},
         separators=(",", ":"))

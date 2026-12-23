@@ -513,9 +513,10 @@ def test_a_second_show_moments_later_does_not_refetch(hub, monkeypatch):
 
     started = asyncio.run(go())
 
+    age = "never filled" if ages[0] is None else f"{ages[0]:.2f}s old"
     assert len(calls) == 1, (
-        f"fetched {len(calls)} times; the cache was {ages[0]:.2f}s old as the "
-        f"second began, against a {server.MODEL_SHOW_COALESCE_S}s window "
+        f"fetched {len(calls)} times; the cache was {age} as the second "
+        f"began, against a {server.MODEL_SHOW_COALESCE_S}s window "
         f"({_said(stages, started)})")
 
 

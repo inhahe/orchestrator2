@@ -656,9 +656,16 @@ TRIM_MUTATIONS = [
      "    mode = next((dict(m, sessionId=new_session_id) for m in records\n"),
 
     ("a trim carries the file's last name, not the one the hub reads",
-     "    name = _apply_rename_pin(str(src_path), _resolve_title_raw(src_path)[0])\n",
-     "    name = next((m.get(\"customTitle\") for m in reversed(records)\n"
-     "                 if m.get(\"type\") == \"custom-title\"), None)\n"),
+     "    name = _apply_rename_pin(_pin_key(src_path), raw)\n",
+     "    name = raw\n"),
+
+    ("nor finds the pin under the directory as it is on disk",
+     "    name = _apply_rename_pin(_pin_key(src_path), raw)\n",
+     "    name = _apply_rename_pin(str(src_path), raw)\n"),
+
+    ("an empty last name covers the real one",
+     "                and isinstance(m.get(\"customTitle\"), str) and m[\"customTitle\"].strip()),\n",
+     "                and isinstance(m.get(\"customTitle\"), str)),\n"),
 ]
 
 QUEUE_MUTATIONS = [
