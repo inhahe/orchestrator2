@@ -96,6 +96,15 @@ def one_session_hub(bridge=None):
         server._ws_runtime.update(saved[5])
 
 
+def settle_left_at_the_queueing(br):
+    """What was left of the moment after a turn's or a task's end
+    (``SDKBridge._settle_left``) each time anything was queued on bridge *br*,
+    as a list that grows: 0 or less once that moment had passed."""
+    left = []
+    br.state.queued_prompts.add_listener(lambda: left.append(br._settle_left()))
+    return left
+
+
 def a_hub_time(monkeypatch, *, of=None, **made_up):
     """The time module of server, or of the hub's module *of*
     (``file_replace``), made up in part for the test: its ``time`` is

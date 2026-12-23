@@ -47,7 +47,7 @@ import wakeup_store  # noqa: E402
 from refusals import WINDOWS_ONLY, held_for_a_moment  # noqa: E402
 from commands import classify  # noqa: E402
 from config import SLASH_COMMANDS, Config, parse_args  # noqa: E402
-from hubkit import HANG_S  # noqa: E402
+from hubkit import HANG_S, settle_left_at_the_queueing  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
 from session import (  # noqa: E402
     _classify_user_text, load_persisted_queue, save_persisted_queue)
@@ -849,29 +849,20 @@ def test_nor_to_one_begun_while_it_read_the_last_prompt(tmp_path, monkeypatch):
     assert len(asyncio.run(go())) == 1
 
 
-def _settle_left_at_the_queueing(br):
-    """What was left, each time anything is queued, of the moment after a
-    turn's or a task's end (_settle_left): 0 or less once it had passed."""
-    left = []
-    br.state.queued_prompts.add_listener(lambda: left.append(br._settle_left()))
-    return left
-
-
 def test_in_the_instant_after_a_tasks_end_it_waits_that_out_then_goes(
         tmp_path, monkeypatch):
-    """Review: what it put itself off for left out the moment between a
-    task's end and the CLI's "running" for the turn it begins for it.  Then
-    (the Opus review of 5fb81d4..c30f0c5): it put itself off a whole minute
-    for that moment, a deferral counted towards giving up.  It waits the
-    moment out, and asks then: nothing began, so it goes, put off by
-    nothing -- and reads the last prompt once, not again and again through
-    the moment."""
+    """What it puts itself off for includes the moment between a task's end
+    and the CLI's "running" for the turn it begins for it.  It waits that
+    moment out and asks then, rather than put itself off a whole minute, a
+    deferral that counts towards giving up: nothing began, so it goes --
+    and reads the last prompt once, not again and again through the
+    moment."""
     _due_now(monkeypatch)
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", 0.3)
     br.client = object()
     br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": None, "hit_at": None})
-    left = _settle_left_at_the_queueing(br)
+    left = settle_left_at_the_queueing(br)
     reads = []
 
     def read():
@@ -897,7 +888,7 @@ def test_nor_after_a_task_ended_while_it_read_the_last_prompt(tmp_path, monkeypa
     monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", 0.3)
     br.client = object()
     br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": None, "hit_at": None})
-    left = _settle_left_at_the_queueing(br)
+    left = settle_left_at_the_queueing(br)
 
     async def go():
         loop = asyncio.get_running_loop()
@@ -2000,10 +1991,9 @@ def test_nor_one_made_moot_while_its_turn_waits(tmp_path, monkeypatch):
 
 
 def test_a_resume_still_wanted_goes_out(tmp_path, monkeypatch):
-    """And is shown as it goes, as an injected prompt (the Opus review of
-    5fb81d4..c30f0c5: what the hub sends by itself was shown as its timer
-    queued it, so one dropped on its way stood in the chat with no turn
-    after it and nothing said)."""
+    """And is shown as it goes, as an injected prompt -- not as its timer
+    queues it, or one dropped on its way would stand in the chat with no
+    turn after it and nothing said."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br.client = _Noting(br, RESET, reply="Carrying on.")
     resume = _a_resume()
@@ -2082,9 +2072,9 @@ def test_on_while_the_resume_runs_arms_nothing_more(tmp_path, monkeypatch):
 
 def test_a_turn_into_the_limit_while_a_resume_is_on_its_way_arms_no_second(
         tmp_path, monkeypatch):
-    """Review: a background task's turn -- one the resume's turn waited out,
-    say -- ran into the limit again and armed a second resume, due at once:
-    queued, it un-mooted the first, and both went, back to back.  The one on
+    """A turn into the limit while a resume is on its way -- a background
+    task's turn the resume's turn waited out, say -- arms no second resume,
+    which, due at once, would go back to back with the first.  The one on
     its way goes, and its turn's end arms the next, with the backoff."""
     _due_now(monkeypatch)
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
@@ -2149,9 +2139,9 @@ def test_a_moot_resume_dropped_after_the_limit_came_back_arms_its_resume(
 
 
 def test_off_cancels_a_resume_already_on_its_way(tmp_path, monkeypatch):
-    """Review: off cancelled only a timer still waiting.  A resume queued, or
-    in a turn waiting behind a long ghost turn, still went -- after the user
-    had been told "/resume-after-limit off cancels it"."""
+    """Off cancels a resume on its way -- queued, or taken by a turn waiting
+    behind a long ghost turn -- as well as a timer still waiting, as the
+    user is told: "/resume-after-limit off cancels it"."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br.client = _Noting(br, RESET, reply="Carrying on.")
 
@@ -2209,9 +2199,9 @@ def test_on_does_not_send_one_the_session_carried_on_past_after_it_was_cancelled
 
 
 def test_an_interrupt_cancels_a_resume_on_its_way(tmp_path, monkeypatch):
-    """Review: the user interrupted the turn the resume waited behind -- so
-    took the session over, as a turn they stop arms no resume -- and the
-    resume went straight after it."""
+    """The user interrupting the turn the resume waits behind takes the
+    session over, as a turn they stop arms no resume: the resume does not
+    go straight after it."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br.client = _Noting(br, RESET, reply="Carrying on.")
 
@@ -2229,12 +2219,11 @@ def test_an_interrupt_cancels_a_resume_on_its_way(tmp_path, monkeypatch):
                                  "/queue clear"])
 def test_a_resume_taken_out_of_the_queue_is_no_longer_on_its_way(
         tmp_path, monkeypatch, how):
-    """Review: one the user deleted from the queue panel, or edited, or merged
-    into another, stayed on its way for good -- so neither a later limit nor
-    /resume-after-limit on armed a resume again.  Then (the Opus review of
-    5fb81d4..c30f0c5): the fix had the panel's endpoints each tell the
-    bridge, and /queue drop and /queue clear, which did not, stranded it as
-    before.  Whether one is on its way is read from the queue now."""
+    """One the user deleted from the queue panel, edited, merged into
+    another, or dropped or cleared with /queue is no longer on its way, so
+    a later limit, or /resume-after-limit on, arms a resume again.  Whether
+    one is on its way is read from the queue, so every way out of it
+    counts."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     monkeypatch.setattr(server, "state", st)
     monkeypatch.setattr(server, "bridge", br)
@@ -2371,11 +2360,11 @@ def test_one_sent_from_the_queue_during_a_turn_waits_first_as_the_users(
 
 
 def test_a_merged_queue_that_begins_with_a_resume_is_the_users(tmp_path, monkeypatch):
-    """The Opus review of 5fb81d4..c30f0c5: a resume was known by how its
-    text began, so the queue panel's merge with a resume first made one: its
-    turn into the limit counted as a resume's attempt, and taking it left
-    the "api-error" flag that only the user's message clears.  What the hub
-    sent by itself is known by what it is (HubPrompt), not by its words."""
+    """What the hub sent by itself is known by what it is (HubPrompt), not
+    by its words: the queue panel's merge with a resume first is the
+    user's prompt.  Its turn into the limit is no resume's attempt, and
+    taking it clears the "api-error" flag, as only the user's message
+    does."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     monkeypatch.setattr(server, "state", st)
     monkeypatch.setattr(server, "bridge", br)
@@ -2413,10 +2402,10 @@ class _Failing(_Noting):
 
 @pytest.mark.parametrize("where", ["before the send", "at the send"])
 def test_a_resume_whose_turn_fails_is_tried_again(tmp_path, monkeypatch, where):
-    """Review: a resume whose turn failed -- before its prompt went, or as it
-    went -- was dropped, with nothing said but "Turn failed": nothing armed
-    another, and a session nobody watched stayed stopped.  It counts as an
-    attempt, as one that ran back into the limit."""
+    """A resume whose turn failed -- before its prompt went, or as it went
+    -- is tried again, counted as an attempt, as one that ran back into
+    the limit: dropped with nothing said but "Turn failed", a session
+    nobody watched would stay stopped."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     reset = int(NOW) - 5
     br.client = _Failing(br, reset)
@@ -2462,10 +2451,10 @@ class _InterruptedThenDies(_Noting):
 @pytest.mark.parametrize("prompt", ["a resume", "the user's own"])
 def test_a_turn_the_user_interrupted_arms_nothing_when_it_then_fails(
         tmp_path, monkeypatch, prompt):
-    """The Opus review of 5fb81d4..c30f0c5: a failed turn was told nothing
-    of an interrupt, so one the user interrupted, whose wind-down then
-    failed, armed a resume -- for a resume, a failed attempt tried again two
-    minutes later -- though a turn the user stops arms none."""
+    """A failed turn is told of an interrupt: one the user interrupted,
+    whose wind-down then failed, arms no resume -- for a resume, no failed
+    attempt tried again two minutes later -- as a turn the user stops arms
+    none."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     reset = int(NOW) - 5
     br.client = _InterruptedThenDies(br, reset)
@@ -2491,12 +2480,11 @@ def test_a_turn_the_user_interrupted_arms_nothing_when_it_then_fails(
 @pytest.mark.parametrize("meanwhile", ["cleared", "moot"])
 def test_a_resume_unwanted_by_the_time_its_turn_fails_fails_as_its_drop(
         tmp_path, monkeypatch, meanwhile):
-    """The Opus review of 5fb81d4..c30f0c5: a resume taken off its way while
-    its turn waited, whose turn then failed, was tried again as a failed
-    attempt.  It goes as it would have been dropped: one whose conversation
-    a /clear ended arms nothing; one the session made moot is no attempt,
-    and arms only for a limit that has the session stopped again (here the
-    State's still says so)."""
+    """A resume taken off its way while its turn waited, whose turn then
+    fails, goes as it would have been dropped, not as a failed attempt:
+    one whose conversation a /clear ended arms nothing; one the session
+    made moot is no attempt, and arms only for a limit that has the
+    session stopped again (here the State's still says so)."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     reset = int(NOW) - 5
     br.client = _Noting(br, reset)
@@ -2529,10 +2517,9 @@ def test_a_resume_unwanted_by_the_time_its_turn_fails_fails_as_its_drop(
 
 def test_what_the_hub_sends_by_itself_leaves_the_api_error_flag_to_the_user(
         tmp_path, monkeypatch):
-    """Review: taken for a turn, a resume cleared it -- though nobody typed
-    it, and run_turn may yet drop it unsent; only the user's next message
-    is to.  So too a loop's wakeup (the Opus review of 5fb81d4..c30f0c5),
-    which run_turn may drop as well."""
+    """Taken for a turn, neither a resume nor a loop's wakeup clears it:
+    nobody typed either, and run_turn may yet drop it unsent.  Only the
+    user's next message is to."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
 
     async def go():
@@ -2570,10 +2557,10 @@ def _turn_then_a_moot_resume(br, client_cls, *also_queued):
 
 
 def test_after_a_moot_resume_the_turn_before_it_rings_done(tmp_path, monkeypatch):
-    """Review: a resume a turn's end handed out of the queue, then dropped,
-    sent the worker straight to wait: that turn never rang its turn-done
-    bell, which waited for the end of the turn the resume would have
-    started (nor trimmed the context or recycled the CLI)."""
+    """A resume a turn's end handed out of the queue, then dropped, leaves
+    that turn its duties, which waited for the end of the turn the resume
+    would have started: it rings its turn-done bell (and would trim the
+    context, or recycle the CLI)."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     st.bell_events = {"turn-done"}
     broadcast = br.broadcast
@@ -2628,9 +2615,9 @@ def test_after_an_unsent_prompt_a_stopping_bridge_does_nothing_more(
 def test_the_status_says_a_resume_is_on_its_way_or_running(tmp_path, monkeypatch):
     """Not "nothing is scheduled ... /resume-after-limit on schedules a
     resume", which on would then not do.  Nor for one on its way that is
-    not to go (the Opus review of 5fb81d4..c30f0c5): cancelled, which on
-    sends after all, or moot, which on does not send, and whose drop
-    schedules a resume for a limit that has the session stopped again."""
+    not to go: cancelled, which on sends after all, or moot, which on does
+    not send, and whose drop schedules a resume for a limit that has the
+    session stopped again."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
     resume = _a_resume()
@@ -2753,11 +2740,10 @@ def test_what_the_hub_queued_for_a_conversation_a_clear_ended_is_not_sent(
 @pytest.mark.parametrize("when", ["as it comes up", "in its turn's waits"])
 def test_an_unwanted_resume_is_dropped_before_anything_is_done_for_it(
         tmp_path, monkeypatch, when):
-    """The Opus review of 5fb81d4..c30f0c5: it was judged only after its
-    turn's waits, which do things for the turn -- drop a /move's record of
-    the session, restart the CLI for a changed compaction -- all for a
-    prompt then dropped.  One unwanted as it comes up is dropped before
-    them; one made so in the waits restarts nothing."""
+    """One unwanted as it comes up is dropped before its turn's waits, which
+    do things for the turn -- drop a /move's record of the session, restart
+    the CLI for a changed compaction; one made so in the waits restarts
+    nothing."""
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br.client = _Noting(br, RESET, reply="Carrying on.")
     done = []

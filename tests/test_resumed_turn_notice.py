@@ -182,9 +182,9 @@ def test_a_ghost_turn_after_a_real_prompt_is_not_announced():
 
 def test_sending_a_prompt_is_what_clears_it():
     """Sending a prompt is the event that makes later output attributable to
-    the user -- the send itself, not the start of a turn that first waits:
-    review, run_turn cleared it at its top, then waited out the very turn
-    the CLI was finishing, which then began unannounced."""
+    the user -- the send itself, not the start of a turn that first waits, which
+    may wait out the very turn the CLI is finishing: cleared then, that
+    turn would go on unannounced."""
     br, _state, sent = _bridge()
     _resumed(br)
     at_send: list[bool] = []

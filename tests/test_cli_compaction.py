@@ -344,10 +344,10 @@ def _made_ready_once(br, then):
 
 
 def test_nor_in_the_instant_after_a_tasks_end_as_the_turn_makes_ready(monkeypatch):
-    """Review: the restart came before the turn asked again whether the CLI
-    was free.  A task that ended in the turn's last awaits has the CLI
-    beginning a turn for it, which it says only 20-80 ms later, and the
-    restart killed that turn."""
+    """The restart for a compaction waits until the turn has asked again
+    whether the CLI is free: a task that ended in the turn's last awaits
+    has the CLI beginning a turn for it, which it says only 20-80 ms
+    later, and which a restart would kill."""
     monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", 0.2)
     br, st, _sent, connects = _changed()
     settle_left: list[float] = []
@@ -365,9 +365,9 @@ def test_nor_in_the_instant_after_a_tasks_end_as_the_turn_makes_ready(monkeypatc
 
 
 def test_nor_once_a_compaction_closed_turn_was_found_pending_this_turn(monkeypatch):
-    """Review: the turn found one pending and held the restart, then flushed
-    it; asking again (a task ended meanwhile) it found none, and
-    restarted."""
+    """Once the turn has found one pending and held the restart for it, it
+    does not restart after flushing it, though asking again (a task ended
+    meanwhile) it finds none."""
     monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", 0.05)
     br, st, _sent, connects = _changed()
     st.pending_compact_turn_end = {"subtype": "success", "started_at": 0.0}

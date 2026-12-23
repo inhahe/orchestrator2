@@ -38,7 +38,7 @@ from cli_stream import (                              # noqa: E402
     result as _result, send as _send, updated as _updated,
 )
 from config import parse_args                         # noqa: E402
-from hubkit import HANG_S                             # noqa: E402
+from hubkit import HANG_S, settle_left_at_the_queueing  # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import HubPrompt, init_state_from_config   # noqa: E402
 from tool_manager import register_bg_task             # noqa: E402
@@ -218,19 +218,11 @@ def test_a_loop_wakeup_due_while_the_cli_says_running_waits():
     br._cancel_wakeup()
 
 
-def _settle_left_at_the_queueing(br):
-    """What was left, each time anything is queued, of the moment after a
-    turn's or a task's end (_settle_left): 0 or less once it had passed."""
-    left = []
-    br.state.queued_prompts.add_listener(lambda: left.append(br._settle_left()))
-    return left
-
-
 def test_a_loop_wakeup_due_in_the_instant_after_a_tasks_end_waits():
-    """Review: due between a task's end and the CLI's "running" 20-80 ms
-    later, the wakeup went, and its turn waited out the turn the CLI began
-    for the task -- in which the loop may well go on.  It waits that moment
-    out, and the CLI's word, come meanwhile, puts it off."""
+    """Due between a task's end and the CLI's "running" 20-80 ms later, the
+    wakeup waits that moment out, and the CLI's word, come meanwhile, puts
+    it off: sent, its turn would wait out the turn the CLI began for the
+    task, in which the loop may well go on."""
     br, state, _sent = _bridge("b1")
     waited = br._wait_out_cli_turn_start
 
@@ -250,11 +242,11 @@ def test_a_loop_wakeup_due_in_the_instant_after_a_tasks_end_waits():
 
 
 def test_one_due_in_that_instant_goes_once_it_is_over_if_nothing_began():
-    """The Opus review of 5fb81d4..c30f0c5: it was put off a whole minute
-    for that moment, a deferral counted towards dropping the loop.  Asked
-    once the moment is over, with nothing begun, it goes."""
+    """Asked once that moment is over, with nothing begun, it goes: it is
+    not put off a whole minute for the moment, a deferral that counts
+    towards dropping the loop."""
     br, state, _sent = _bridge("b1")
-    left = _settle_left_at_the_queueing(br)
+    left = settle_left_at_the_queueing(br)
 
     async def go():
         await _send(br, _updated("b1"), _notified("b1"), gap=0)
@@ -279,11 +271,11 @@ async def _a_wakeup_on_its_way(br, prompt="Autonomous-loop wakeup"):
 
 @pytest.mark.parametrize("meanwhile", ["rescheduled", "stopped", "nothing"])
 def test_a_wakeup_on_its_way_goes_only_if_the_loop_still_needs_it(meanwhile):
-    """Review: judged only as its timer fired.  Its turn can wait out a turn
-    the CLI runs by itself, in which the model goes on with the loop and
-    schedules the next wakeup; sent after it, the nudge went to a loop not
-    stalled, and its turn cancelled the wakeup just scheduled.  Likewise a
-    loop stopped meanwhile (/loop off)."""
+    """Judged as it would be sent, not only as its timer fired.  Its turn
+    can wait out a turn the CLI runs by itself, in which the model goes on
+    with the loop and schedules the next wakeup: a nudge sent after it
+    would go to a loop not stalled, and its turn would cancel the wakeup
+    just scheduled.  Likewise a loop stopped meanwhile (/loop off)."""
     br, state, _sent = _bridge()
     sent_into: list[bool] = []
     br.client = _client_noting(br, br._cli_working, sent_into)
@@ -353,9 +345,9 @@ def test_an_interrupt_puts_off_a_wakeup_on_its_way():
 
 @pytest.mark.parametrize("stopped_by", ["/loop off", "ScheduleWakeup(stop=true)"])
 def test_nor_a_wakeup_of_a_loop_stopped_meanwhile(stopped_by):
-    """The Opus review of 5fb81d4..c30f0c5: after /loop off an interrupt
-    armed the wakeup on its way again -- saved to disk and counting down, so
-    the loop the user stopped ran again, after a hub restart too."""
+    """After /loop off an interrupt does not arm the wakeup on its way
+    again: saved to disk and counting down, it would run the loop the user
+    stopped, after a hub restart too."""
     br, state, _sent = _bridge()
 
     async def go():
@@ -374,11 +366,10 @@ def test_nor_a_wakeup_of_a_loop_stopped_meanwhile(stopped_by):
 
 @pytest.mark.parametrize("gone", ["its turn failed", "deleted from the queue"])
 def test_nor_one_no_longer_on_its_way(gone):
-    """The Opus review of 5fb81d4..c30f0c5: what said a wakeup was on its
-    way was cleared only where run_turn judged it, so one whose turn failed
-    first, or that the user deleted from the queue, stayed on its way for
-    good -- and an interrupt long after armed it: an unasked-for wakeup a
-    minute after the user took the session over."""
+    """One whose turn failed first, or that the user deleted from the queue,
+    is no longer on its way, so an interrupt long after arms nothing: it
+    would be an unasked-for wakeup a minute after the user took the
+    session over."""
     br, state, _sent = _bridge()
 
     async def go():
@@ -400,9 +391,9 @@ def test_nor_one_no_longer_on_its_way(gone):
 
 
 def test_a_wakeup_is_shown_as_it_is_sent_and_one_dropped_never():
-    """The Opus review of 5fb81d4..c30f0c5: shown as its timer fired (and
-    again as the user's, by the queue pop), a wakeup dropped on its way stood
-    in the chat with no turn after it, and nothing said why."""
+    """Shown once, as the hub's, as it is sent -- not as its timer fires,
+    nor as the user's: one dropped on its way would stand in the chat with
+    no turn after it, and nothing to say why."""
     br, state, sent = _bridge()
     sent_into: list[bool] = []
     br.client = _client_noting(br, br._cli_working, sent_into)
@@ -430,10 +421,10 @@ def test_a_wakeup_is_shown_as_it_is_sent_and_one_dropped_never():
 
 
 def test_a_typed_prompt_in_a_wakeups_words_is_the_users():
-    """The Opus review of 5fb81d4..c30f0c5: the hub knew its wakeup by its
-    words, so a prompt typed in the same words was taken for it -- dropped
-    beside it as the turn ended, and the wakeup then dropped as superseded,
-    since the model had scheduled the next."""
+    """The hub knows its wakeup by what it is (HubPrompt), not by its
+    words: a prompt typed in the same words is the user's, and goes, though
+    the wakeup beside it is dropped as superseded (the model scheduled the
+    next)."""
     br, state, _sent = _bridge()
     sent: list[str] = []
 
@@ -1063,10 +1054,11 @@ def test_nor_while_it_is_shown_starting():
 
 
 def test_a_tasks_end_routed_while_what_waits_is_handed_on_is_seen():
-    """Review: the dispatcher, finding the turn's flush of what came after
-    the last result under way, waited for it to end -- holding a task's end
-    the turn's asking could not see, so the prompt went in the instant after
-    it.  It joins the flush instead, and is handled before the asking."""
+    """A task's end the dispatcher routes while the turn's flush of what
+    came after the last result is under way joins that flush, and is
+    handled before the turn asks whether the CLI is free: held until the
+    flush ended, the asking could not see it, and the prompt would go in
+    the instant after it."""
     br, state, _sent = _bridge("b1")
     still_running: list[bool] = []
     br.client = _client_noting(br, lambda: "b1" in state.background_tasks,
@@ -1090,9 +1082,9 @@ def test_a_tasks_end_routed_while_what_waits_is_handed_on_is_seen():
 
 
 def test_a_turn_making_ready_as_the_bridge_stops_goes_no_further():
-    """Review: the settle's "the bridge is stopping" was ignored, and the turn
-    went on to wait out a turn of the CLI's -- for up to 30 minutes -- and
-    then sent its prompt to a CLI being torn down."""
+    """The settle's "the bridge is stopping" ends the making ready: the turn
+    does not go on to wait out a turn of the CLI's -- for up to 30 minutes
+    -- and then send its prompt to a CLI being torn down."""
     br, state, _sent = _bridge()
     sent_into: list[bool] = []
     br.client = _client_noting(br, br._cli_working, sent_into)
