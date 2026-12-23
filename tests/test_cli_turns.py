@@ -228,6 +228,76 @@ def _drained(queue):
     return out
 
 
+def test_a_loop_wakeup_due_in_the_instant_after_a_tasks_end_waits(monkeypatch):
+    """Review: due between a task's end and the CLI's "running" 20-80 ms
+    later, the wakeup went, and its turn waited out the turn the CLI began
+    for the task -- in which the loop may well go on."""
+    monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", HANG_S)
+    br, state, _sent = _bridge("b1")
+
+    async def go():
+        await _send(br, _updated("b1"), _notified("b1"), gap=0)
+        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
+        return [e for e in _drained(br.event_queue) if e[0] == "message"]
+
+    assert asyncio.run(go()) == [], "the wakeup went as the CLI began a turn"
+    assert br._wakeup_defers == 1
+    br._cancel_wakeup()
+
+
+@pytest.mark.parametrize("meanwhile", ["rescheduled", "stopped", "nothing"])
+def test_a_wakeup_on_its_way_goes_only_if_the_loop_still_needs_it(meanwhile):
+    """Review: judged only as its timer fired.  Its turn can wait out a turn
+    the CLI runs by itself, in which the model goes on with the loop and
+    schedules the next wakeup; sent after it, the nudge went to a loop not
+    stalled, and its turn cancelled the wakeup just scheduled.  Likewise a
+    loop stopped meanwhile (/loop off)."""
+    br, state, _sent = _bridge()
+    sent_into: list[bool] = []
+    br.client = _client_noting(br, br._cli_working, sent_into)
+
+    async def go():
+        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
+        _drained(br.event_queue)                   # on its way
+        if meanwhile == "rescheduled":
+            br._arm_wakeup(600, "Autonomous-loop wakeup")
+        elif meanwhile == "stopped":
+            br.stop_loop()
+        ran = await asyncio.wait_for(br.run_turn("Autonomous-loop wakeup"), HANG_S)
+        return ran, br._wakeup_task is not None
+
+    ran, armed = asyncio.run(go())
+    br._cancel_wakeup()
+
+    if meanwhile == "nothing":
+        assert ran is not None and sent_into == [False]
+    else:
+        assert ran is None and sent_into == [], "sent to a loop not stalled"
+        assert armed == (meanwhile == "rescheduled"), "the wakeup scheduled meanwhile went"
+
+
+def test_an_interrupt_puts_off_a_wakeup_on_its_way():
+    """Not straight after the interrupt, which takes the session over: the
+    loop's nudge waits a deferral, as for a turn still running."""
+    br, state, _sent = _bridge()
+    sent_into: list[bool] = []
+    br.client = _client_noting(br, br._cli_working, sent_into)
+
+    async def go():
+        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
+        _drained(br.event_queue)
+        await br.interrupt()
+        due = br._wakeup_fire_at
+        ran = await asyncio.wait_for(br.run_turn("Autonomous-loop wakeup"), HANG_S)
+        return ran, due
+
+    ran, due = asyncio.run(go())
+    br._cancel_wakeup()
+
+    assert ran is None and sent_into == [], "the nudge went straight after the interrupt"
+    assert due is not None and due - time.monotonic() > sdk_bridge.WAKEUP_MIN_DELAY / 2
+
+
 # --------------------------------------------------------------------------
 # Reconnects
 # --------------------------------------------------------------------------

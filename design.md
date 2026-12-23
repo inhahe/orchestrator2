@@ -1947,8 +1947,10 @@ so the turn ran on well past the scheduled time. `_wakeup_timer` then fired into
 that live turn and injected `"Resume work now…"` as a user message the model had
 to obey, mid-thought.
 
-`_wakeup_timer` now checks `state.busy` first. A running turn means the loop is
-not stalled, so it needs no nudge. It **re-arms** for `WAKEUP_MIN_DELAY` rather
+`_wakeup_timer` now checks first that no turn runs or may be starting
+(`_cli_busy_or_starting`: `state.busy`, the CLI's own word that it is working,
+or the instant after a turn's or a task's end, before the CLI says so). A
+running turn means the loop is not stalled, so it needs no nudge. It **re-arms** for `WAKEUP_MIN_DELAY` rather
 than dropping — a turn that ends without the model re-arming would otherwise
 strand the loop for good, with no pending wakeup and a model that considers its
 ScheduleWakeup call already made. The re-arm is **bounded** by
@@ -1960,6 +1962,19 @@ by cancelling the pending timer, which at that moment *is* the calling task.
 An unconditional `.cancel()` there would mark the running task cancelled and
 silently truncate everything after the re-arm — the exact shape that cost this
 hub 19 live CLI subprocesses, and left no trace when it did.
+
+**A wakeup that has fired is judged again as it would be sent.** Once fired it
+is on its way (`_wakeup_on_its_way`) -- on the event queue, among the queued
+prompts, or in a turn of ours whose waits (`_make_ready_to_send`) can wait out
+a turn the CLI runs by itself, in which the model may go on with the loop and
+schedule the next wakeup. Sent after that, the nudge would go to a loop not
+stalled, and its turn would cancel the wakeup just scheduled. So `run_turn`
+drops it (`_unwanted_now`, "superseded") when a wakeup has been armed since,
+or the loop was stopped since (`/loop off`, `ScheduleWakeup(stop=true)`). An
+interrupt while one is on its way puts it off a deferral (it is armed again
+for `WAKEUP_MIN_DELAY`, which supersedes it) rather than have it go straight
+after the interrupt: an interrupt takes the session over, though not the
+loop, which `/loop off` ends.
 
 `tests/test_compacting_status.py` pins both halves (13 tests, each verified
 against a mutant: the ranking removed, the change-guard removed, the stale-clear
@@ -2555,7 +2570,7 @@ gap into the CLI's turn:
   the queue, and the settle counted only from the last turn's end.
 - **A typed prompt.** `server.py` routes by `state.busy`, so it went straight
   to the CLI.
-- **A loop's wakeup.** It defers only while `state.busy`.
+- **A loop's wakeup.** It deferred only while `state.busy`.
 - **A `/model` (or `/effort`, `/thinking`) switch deferred until the tasks
   were done.** It was applied on `bg-all-done`, and its reconnect cut the task's
   turn off.
@@ -2601,11 +2616,14 @@ So:
   which just after a turn of ours waits a moment first, because that turn's
   "idle" may be on its way; the recycle asks again (`_cli_busy`) after
   announcing itself, before it reconnects. A loop's wakeup and the resume
-  after a usage limit put themselves off for it too (`_cli_busy`, the resume
-  again after its read of the last prompt): `run_turn` would hold either
-  behind the CLI's turn, but each is for a session that is not working, and
-  the wakeup's nudge would follow a turn that is the loop going on, the
-  resume one the session carried on in.
+  after a usage limit put themselves off for it too, and for the instant
+  after a turn's or a task's end (`_cli_busy_or_starting`, the resume again
+  after its read of the last prompt): `run_turn` would hold either behind
+  the CLI's turn, but each is for a session that is not working, and the
+  wakeup's nudge would follow a turn that is the loop going on, the resume
+  one the session carried on in. Both are judged again as they would be
+  sent, after `run_turn`'s waits (`_unwanted_now`: §6, "A wakeup that has
+  fired is judged again as it would be sent", and §6h).
 - **Nor in the instant after a task ends.** The CLI's "running" comes 20 to
   80 ms after. A turn of ours waits out `_wait_out_cli_turn_start` first, as
   a queued prompt does, so a prompt typed in that instant is not folded into
@@ -4114,20 +4132,41 @@ goes out as an open notice, and is put back among them while the resume waits
 not announced twice), so a tab attaching during the wait is told; the status
 label reads `rate limited · resumes 9:01pm`, then `idle · resumes …` for the
 minute after the reset. When due, `_limit_resume_timer` waits a minute at a
-time (`MAX_DEFERS` 30, then drops it, and says so) while a turn runs (one
-the CLI says it runs and has yet to show among them: `_cli_busy`), a
+time (`MAX_DEFERS` 30, then drops it, and says so) while a turn runs or may
+be starting (one the CLI says it runs and has yet to show, and the instant
+after a turn's or a task's end, among them: `_cli_busy_or_starting`), a
 connect is in flight or there is no CLI; reads the last prompt; checks again,
 since the read took time; and then does what a wakeup does: an
 `injected_prompt` broadcast and `("message", text)` on the event queue.
-It is on its way (`_limit_resume_queued`) until `run_turn` is about to send
-it, after its waits (`_make_ready_to_send`), which can wait out a turn the
-CLI runs by itself. If the model answers while it is on its way -- a
-background task's turn, while it was queued or while its turn waited -- it
-is moot, and `run_turn` drops it (returns None, which sends the worker back
-to waiting) and says so rather than ask a working session to pick its work
-back up; a turn that fails before the send takes it off its way too. And
-`/resume-after-limit on` arms nothing while a resume is on its way or
-running. A
+
+**Once queued, the resume is in one state** (`_limit_resume`), one resume at
+a time:
+
+| State | What it is | Ends |
+|---|---|---|
+| `"queued"` | on its way: on the event queue, among the queued prompts, or in a turn of ours that has yet to send it, after its waits (`_make_ready_to_send`), which can wait out a turn the CLI runs by itself | `"running"` as `run_turn` sends it (`_unwanted_now`); `"moot"`, `"cancelled"`; none, if its turn fails first, or the user takes it out of the queue panel (`queued_prompts_withdrawn`: deleted, edited, merged) |
+| `"moot"` | on its way, but the model answered meanwhile (`_note_limit_over`): the session carried on | dropped by `run_turn`, which says so rather than ask a working session to pick its work back up, and arms a resume for a limit that has the session stopped again since |
+| `"cancelled"` | on its way, but `/resume-after-limit off`, or an interrupt, took the session over (both say so) | dropped by `run_turn`; `/resume-after-limit on` meanwhile makes it `"queued"` again |
+| `"running"` | its prompt sent, its turn running | none, at its turn's end |
+
+None is armed while one is on its way or running (`_arm_limit_resume`): a
+background task's turn into the limit while one waited armed a second,
+due at once, which un-mooted the first, and both went. What ends one arms
+the next: its turn's end (`_after_limit_turn`, with the backoff below), its
+drop as moot, or its failure. A dropped one is not sent: `run_turn` returns
+None, and the worker goes on as if it had not been there
+(`_after_unsent_prompt`): the between-turns path whose queue pop handed it
+out finishes -- the turn-done bell, the trim, the recycle, which wait for the
+turn a popped prompt starts -- or the worker waits again. Nor does a resume
+taken for a turn clear the "api-error" flag (`needs_user_attention`), which
+only the user's message does. And `/resume-after-limit` says when one is on
+its way or running.
+
+A resume whose turn fails -- before its prompt went, or after
+(`_handle_turn_failure`) -- is a turn's end like any other: it counts as an
+attempt, as one that ran back into the limit, and is tried again with the
+backoff ("The resume failed (1 of 5); trying again at …"), so a session
+nobody watches is not left stopped by a CLI that died under its resume. A
 resume that runs straight back into the *same* reset is an attempt -- which turn is a resume, its prompt says, so a background
 task's turn ending first is not taken for it; the next
 waits 2, 4, 8, 16 minutes, and after `MAX_ATTEMPTS` (5) the session stops

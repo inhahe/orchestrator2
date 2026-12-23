@@ -4112,47 +4112,142 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        is_resume = False"),
 
     ("a resume that became moot on its way is sent anyway",
-     "            if self._limit_resume_moot:\n",
-     "            if False:\n"),
+     "            if was in (\"moot\", \"cancelled\"):\n",
+     "            if was == \"cancelled\":\n"),
+
+    ("a resume cancelled on its way is sent anyway",
+     "            if was in (\"moot\", \"cancelled\"):\n",
+     "            if was == \"moot\":\n"),
 
     ("a resume is taken for running from the start of its turn, so the "
      "model answering while the turn waits never makes it moot",
-     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n",
+     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n\n",
      "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n"
-     "        self._limit_resume_running = is_resume\n"),
+     "        if is_resume:\n"
+     "            self._limit_resume = \"running\"\n\n"),
 
     ("a resume sent stays on its way",
-     "        if is_resume and self._limit_resume_queued:\n"
-     "            self._limit_resume_queued = False\n",
-     "        if is_resume and self._limit_resume_queued:\n"),
+     "            was, self._limit_resume = self._limit_resume, \"running\"\n",
+     "            was = self._limit_resume\n"),
 
     ("a resume whose turn failed before the send stays on its way",
-     "                # It does not go: no longer on its way.\n"
-     "                self._limit_resume_queued = False\n",
-     "                # It does not go: no longer on its way.\n"
+     "                # again (_handle_turn_failure).\n"
+     "                self._limit_resume = None\n",
+     "                # again (_handle_turn_failure).\n"
      "                pass\n"),
+
+    ("a resume's turn that ended leaves it running",
+     "            if self._limit_resume == \"running\":\n"
+     "                self._limit_resume = None\n",
+     "            if False:\n"
+     "                self._limit_resume = None\n"),
 
     ("the worker takes a resume it did not send for a turn that ran",
      "                if ran is None:\n",
      "                if False:\n"),
 
     ("a resume goes to a CLI that says it is running a turn not yet shown",
-     "            if self._cli_busy() or st.connecting or self.client is None:\n",
-     "            if st.busy or st.connecting or self.client is None:\n"),
+     "            if self._cli_busy_or_starting() or st.connecting or self.client is None:\n",
+     "            if st.busy or self._settle_left() > 0 or st.connecting or self.client is None:\n"),
+
+    ("a resume goes in the instant after a task's end, as the CLI may be "
+     "beginning a turn for it",
+     "            if self._cli_busy_or_starting() or st.connecting or self.client is None:\n",
+     "            if self._cli_busy() or st.connecting or self.client is None:\n"),
 
     ("nor asked again after the read of the last prompt",
-     "                    or self._cli_busy() or st.connecting:\n",
+     "                    or self._cli_busy_or_starting() or st.connecting:\n",
      "                    or st.busy or st.connecting:\n"),
 
+    ("nor the instant after a task's end asked again after the read",
+     "                    or self._cli_busy_or_starting() or st.connecting:\n",
+     "                    or self._cli_busy() or st.connecting:\n"),
+
     ("the model answering never makes a queued resume moot",
-     "        if self._limit_resume_queued and not self._limit_resume_running:\n"
-     "            self._limit_resume_moot = True",
+     "        if self._limit_resume == \"queued\":\n"
+     "            self._limit_resume = \"moot\"",
      "        pass"),
 
     ("/resume-after-limit on while the resume runs arms a second one",
-     "        if self._limit_task is None and not (self._limit_resume_queued\n"
-     "                                             or self._limit_resume_running):",
-     "        if self._limit_task is None:"),
+     "        if self._limit_task is None and self._limit_resume is None:\n",
+     "        if self._limit_task is None:\n"),
+
+    ("a resume is armed while one is on its way or running, so two go back "
+     "to back -- the second un-mooting the first",
+     "        if self._limit_resume is not None:\n            return\n"
+     "        reset = int(stop[\"resets_at\"])\n",
+     "        reset = int(stop[\"resets_at\"])\n"),
+
+    ("a moot resume dropped leaves a limit that came back meanwhile with "
+     "no resume",
+     "                \"carried on before it went out.\"))\n"
+     "            await self._after_limit_turn()\n",
+     "                \"carried on before it went out.\"))\n"),
+
+    ("/resume-after-limit off leaves a resume on its way to go",
+     "            if self._limit_resume == \"queued\":\n"
+     "                self._limit_resume = \"cancelled\"\n",
+     ""),
+
+    ("/resume-after-limit on does not send one cancelled on its way",
+     "        if self._limit_resume == \"cancelled\":\n"
+     "            # Cancelled on its way",
+     "        if False:\n"
+     "            # Cancelled on its way"),
+
+    ("an interrupt leaves a resume on its way, to go straight after it",
+     "        resume_cancelled = self._limit_resume == \"queued\"\n",
+     "        resume_cancelled = False\n"),
+
+    ("a resume taken out of the queue by the user stays on its way for good",
+     "                and self._limit_resume in (\"queued\", \"moot\", \"cancelled\"):\n",
+     "                and False:\n"),
+
+    ("a resume whose turn failed is tried again by nothing",
+     "        await self._after_limit_turn(sent=resume, failed=True)\n",
+     ""),
+
+    ("the worker does not say a failed turn was a resume, so it is not "
+     "counted as an attempt",
+     "await self._handle_turn_failure(exc, resume=next_prompt.startswith(\n"
+     "                    limit_resume.PROMPT_PREFIX))",
+     "await self._handle_turn_failure(exc)"),
+
+    ("the notice of a failed resume tried again says it ran into the limit",
+     "failed=sent and failed)",
+     "failed=False)"),
+
+    ("taking a resume for a turn clears the api-error flag only the user's "
+     "message is to",
+     "        if not prompt.startswith(limit_resume.PROMPT_PREFIX):\n"
+     "            self.state.needs_user_attention = None\n",
+     "        self.state.needs_user_attention = None\n"),
+
+    ("after a prompt a turn's end handed out and did not send, that turn's "
+     "duties (its turn-done bell) are skipped",
+     "            self._owed_after_turn = (assistant_text, interrupted)\n",
+     ""),
+
+    ("the duties owed by a turn stay owed after a later turn has run",
+     "        config = self.config\n        self._owed_after_turn = None\n",
+     "        config = self.config\n"),
+
+    ("a stopping bridge does the duties an unsent prompt owed",
+     "        if self.stop_event.is_set():\n            return None\n"
+     "        owed, self._owed_after_turn",
+     "        owed, self._owed_after_turn"),
+
+    ("the status says nothing is scheduled while a resume is on its way",
+     "        if self._limit_resume == \"queued\":\n"
+     "            return (f\"Resume after limit: on. Stopped by the {limit}; the \"",
+     "        if False:\n"
+     "            return (f\"Resume after limit: on. Stopped by the {limit}; the \""),
+
+    ("the status says nothing is scheduled while a resume runs",
+     "        if self._limit_resume == \"running\":\n"
+     "            return f\"Resume after limit: on. The resume after the {limit} is running.\"",
+     "        if False:\n"
+     "            return f\"Resume after limit: on. The resume after the {limit} is running.\""),
 
     ("an old ghost interrupt outlives its turn and stops a later resume",
      "        # A new ghost turn is not one the user interrupted earlier: that one's\n"
@@ -4171,6 +4266,18 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 ]
 
 LIMITRESUME_SERVER_MUTATIONS = [
+    ("a resume deleted from the queue stays on its way for good",
+     "        br.queued_prompts_withdrawn([removed])\n",
+     "        pass\n"),
+
+    ("a resume edited in the queue stays on its way for good",
+     "        br.queued_prompts_withdrawn([old])\n",
+     "        pass\n"),
+
+    ("a resume merged into another in the queue stays on its way for good",
+     "        br.queued_prompts_withdrawn(parts)\n",
+     "        pass\n"),
+
     ("the hub's start reads the records on the event loop, which waits out "
      "no refusal: a record held for a moment is never scheduled",
      "        records = await asyncio.to_thread(lambda: list(limit_resume.iter_records()))\n",
@@ -9370,12 +9477,36 @@ CLITURN_MUTATIONS = [
 
     ("a loop's wakeup goes to a CLI that says it is running a turn not yet "
      "shown",
-     "        # the CLI's it has yet to show counts (_cli_busy): run_turn would hold\n"
-     "        # the nudge behind it and send it after, to a loop not stalled.\n"
-     "        if self._cli_busy():\n",
-     "        # the CLI's it has yet to show counts (_cli_busy): run_turn would hold\n"
-     "        # the nudge behind it and send it after, to a loop not stalled.\n"
-     "        if self.state.busy:\n"),
+     "        # into which the loop may go on by itself.\n"
+     "        if self._cli_busy_or_starting():\n",
+     "        # into which the loop may go on by itself.\n"
+     "        if self.state.busy or self._settle_left() > 0:\n"),
+
+    ("a loop's wakeup goes in the instant after a task's end",
+     "        # into which the loop may go on by itself.\n"
+     "        if self._cli_busy_or_starting():\n",
+     "        # into which the loop may go on by itself.\n"
+     "        if self._cli_busy():\n"),
+
+    ("what the hub sends by itself goes in the instant after a task's end",
+     "        return self._cli_busy() or self._settle_left() > 0\n",
+     "        return self._cli_busy()\n"),
+
+    ("a wakeup on its way goes after the model scheduled the next",
+     "            if self._wakeup_task is not None or self._loop_stopped:\n",
+     "            if self._loop_stopped:\n"),
+
+    ("a wakeup on its way goes after the loop was stopped",
+     "            if self._wakeup_task is not None or self._loop_stopped:\n",
+     "            if self._wakeup_task is not None:\n"),
+
+    ("a wakeup that fired is not known on its way",
+     "        self._wakeup_on_its_way = prompt\n",
+     ""),
+
+    ("an interrupt leaves a wakeup on its way to go straight after it",
+     "        if self._wakeup_on_its_way is not None and self._wakeup_task is None:\n",
+     "        if False:\n"),
 
     ("a CLI that says nothing of its state is not named",
      "                if self._cli_state is None:\n"

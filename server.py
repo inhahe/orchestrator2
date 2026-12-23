@@ -7134,6 +7134,8 @@ async def api_queue_delete(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": f"invalid index: {idx}"}
     removed = st.queued_prompts[idx]
     del st.queued_prompts[idx]
+    if br is not None:
+        br.queued_prompts_withdrawn([removed])
     await _broadcast_queue_update(rt)
     return {"ok": True, "removed": _truncate(removed, 80)}
 
@@ -7187,8 +7189,11 @@ async def api_queue_edit(body: dict[str, Any]) -> dict[str, Any]:
     if not text:
         return {"ok": False, "error": "text cannot be empty"}
     # Update text and clear editing lock in one step.
+    old = st.queued_prompts[idx]
     st.queued_prompts[idx] = text
     st.queue_editing_index = None
+    if text != old:
+        br.queued_prompts_withdrawn([old])
     await _broadcast_queue_update(rt)
     # Wake the bridge if idle so it can send the (now updated) prompt.
     if st.queued_prompts and not st.busy:
@@ -7554,14 +7559,17 @@ async def api_queue_editing(body: dict[str, Any]) -> dict[str, Any]:
 @_route("post", "/api/queue/merge")
 async def api_queue_merge(body: dict[str, Any]) -> dict[str, Any]:
     """Merge all queued prompts into one, separated by newlines."""
-    rt, st, _br = _resolve_queue_rt(body)
+    rt, st, br = _resolve_queue_rt(body)
     if st is None:
         return {"ok": False, "error": "not ready"}
     if len(st.queued_prompts) < 2:
         return {"ok": False, "error": "need at least 2 prompts to merge"}
-    merged = "\n".join(st.queued_prompts)
+    parts = list(st.queued_prompts)
+    merged = "\n".join(parts)
     st.queued_prompts.clear()
     st.queued_prompts.append(merged)
+    if br is not None:
+        br.queued_prompts_withdrawn(parts)
     await _broadcast_queue_update(rt)
     return {"ok": True, "count": 1}
 
