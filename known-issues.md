@@ -129,42 +129,6 @@ where they are and accept this.
 
 **Blocked on:** the user's choice between those two.
 
-## The hub exiting while a resume is on its way leaves the session stopped — OPEN (found 2026-12-22)
-
-A resume after a usage limit is on its way (design.md §6, "What the hub
-sends by itself is a `HubPrompt`, queued") from its timer's queueing it to
-`run_turn`'s sending it. That is milliseconds, unless the turn waits out a
-turn the CLI begins in that instant. Should the hub exit in that window,
-the timer has already erased the record (`limit_resume.clear`, by
-`_cancel_limit_resume`), so the hub's next start does not reopen the
-session for it (`_restore_limit_resumes`). Since `HubPrompt` (the Opus
-review of `5fb81d4..c30f0c5`) the resume waits among the queued prompts
-even when the session is idle, so the queue file keeps it, and it is sent
-when the session opens again -- but as the user's prompt (the file keeps
-text), and only if something opens the session: a session reopened anyway
-is resumed by itself only if the option is on for it without the record
-(`_limit_on_open`). Otherwise it stays stopped by the limit until the user
-looks.
-
-Found by reading the code while handling the reviews of `9d2a10a..4c547bf`;
-not seen in the hub's log. The fix: keep the record while the resume is on
-its way (the timer cancels with `forget=False`) and erase it as the resume
-leaves its way -- sent, dropped, or taken out of the queue by the user,
-which nothing tells the bridge of now (`_on_their_way` reads the queue), so
-the record would have to be judged against the queue wherever it is read;
-and have the queue file keep a `HubPrompt`'s origin, so that the resume it
-gives back is known for one on its way and the reopen's `_limit_on_open`
-arms no second beside it (the file's format changes, read by older hubs as
-nothing for those items).
-
-**Blocked on:** nothing; it is the next task, new design (what the hub
-sends by itself outliving the hub, in two records that must agree) with a
-review of its own. The other half of this entry -- a resume or a wakeup on
-its way going into the conversation a `/clear` started -- is fixed
-(resolved-issues.md, "What the Opus review of 5fb81d4..c30f0c5 changed"),
-and since 816f4c2 the queue file keeps no prompt the hub has judged
-unwanted.
-
 ## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 
 `run_turn` draws every message of a foreground agent (one the turn waits on)

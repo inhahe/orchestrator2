@@ -19,6 +19,54 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## The hub exiting while a resume is on its way leaves the session stopped, and a wakeup on its way loses the loop — FIXED (found 2026-12-22, fixed 2026-12-23)
+
+A resume after a usage limit is on its way (design.md §6, "What the hub
+sends by itself is a `HubPrompt`, queued") from its timer's queueing it to
+`run_turn`'s sending it. That is milliseconds, unless the turn waits out a
+turn the CLI begins in that instant. Should the hub exit in that window,
+the timer has already erased the record (`limit_resume.clear`, by
+`_cancel_limit_resume`), so the hub's next start does not reopen the
+session for it (`_restore_limit_resumes`). Since `HubPrompt` (the Opus
+review of `5fb81d4..c30f0c5`) the resume waits among the queued prompts
+even when the session is idle, so the queue file keeps it, and it is sent
+when the session opens again -- but as the user's prompt (the file keeps
+text), and only if something opens the session: a session reopened anyway
+is resumed by itself only if the option is on for it without the record
+(`_limit_on_open`). Otherwise it stays stopped by the limit until the user
+looks.
+
+Found by reading the code while handling the reviews of `9d2a10a..4c547bf`;
+not seen in the hub's log. The fix: keep the record while the resume is on
+its way (the timer cancels with `forget=False`) and erase it as the resume
+leaves its way -- sent, dropped, or taken out of the queue by the user,
+which nothing tells the bridge of now (`_on_their_way` reads the queue), so
+the record would have to be judged against the queue wherever it is read;
+and have the queue file keep a `HubPrompt`'s origin, so that the resume it
+gives back is known for one on its way and the reopen's `_limit_on_open`
+arms no second beside it (the file's format changes, read by older hubs as
+nothing for those items).
+
+**Fixed** (2026-12-23), more simply than the plan above, and for a loop's
+wakeup on its way as well, which lost its loop the same way (its record
+erased as it fired). What the hub sends by itself is carried across a
+restart by its record alone, never by the queue file: the record stays on
+disk while the prompt is on its way and wanted, and the queue file keeps no
+`HubPrompt` (`session.save_persisted_queue`), so there are not two records
+to agree. The hub's next start reopens the session from the record and
+re-arms the loop or the resume, judged as it is then -- a resume by
+`_limit_on_open`, which drops a record whose session has moved on. What
+takes one off its way erases the record: sent, or dropped by the turn that
+took it, or taken out of the queue (`_forget_records_left_behind`, which
+run_turn calls as it lets go of what it took and which listens to the
+queue -- the queue pop names what it takes before taking it out); a cancel
+(`_cancel_wakeup`); a resume judged unwanted (`_judge`, which writes it
+again for one wanted again). A bridge that is stopping erases none: a hub's
+exit keeps them, and a session's own stop erases them as it cancels.
+`PersistentDeque.persist`, which wrote the queue file again as a prompt on
+its way was judged (816f4c2), went with it. Design: design.md §6 ("What
+the hub sends by itself is a `HubPrompt`, queued") and §6h.
+
 ## Five tests of a ghost turn's quiet fail starved of the GIL — FIXED (found 2026-12-22, fixed 2026-12-23)
 
 In `tests/test_background_agent_stream.py`:
