@@ -9390,24 +9390,38 @@ ending each at once.
 
 **The bridge's clock, too, when a test holds that a window has not yet
 lapsed.** `hubkit.a_bridge_clock(monkeypatch)` makes up `sdk_bridge`'s
-`monotonic` (`a_hub_time`) and its `asyncio`'s `sleep` and `wait_for`
-(the module but for those two): each of its sleeps, and each `wait_for`'s
-timeout, ends only when the test moves the clock past it
-(`await clock.move(seconds)`, which first lets what is ready run at the
-clock as it was -- a task made just before the move begins its sleep then,
-as on a real clock -- then ends them in the order they are due, the clock
-reading each deadline as it does, and lets what each woke run before the
-next). `tests/test_bridge_clock.py` pins what it promises. So a settle, a quiet or a grace lapses when the test says,
-however late its thread runs: on the real clock, a test starved of the CPU
-(`tools/stress.py --mode gil`) saw the window lapse between its own steps,
-and the bridge did what a real lapse calls for. Made before the bridge, as
-the bridge stamps its clock from its start. A test on it moves the clock
-past every wait it lets run out, a settle after the last turn included;
-its own sleeps, `cli_stream.send`'s gaps and asyncio's loop keep the real
-clock. Every positive sleep ends later than it began, and a move ends what
-is due within `SLACK` (1 µs) of its target: the bridge's own arithmetic on
-the clock's floats (a window less what passed) can put a deadline an ulp
-past it, and a sleep that passed no time was a move that never ended.
+`monotonic` (`a_hub_time`) and gives it an `asyncio` that is the module
+itself for every name, looked up as asked for, but for the waits measured on
+the clock: each `sleep`, and each `wait_for`'s and `wait`'s timeout, ends
+only when the test moves the clock past it (`await clock.move(seconds)`).
+So a settle, a quiet or a grace lapses when the test says, however late its
+thread runs: on the real clock, a test starved of the CPU (`tools/stress.py
+--mode gil`) saw the window lapse between its own steps, and the bridge did
+what a real lapse calls for. `wait_for` is what asyncio's has been since
+3.12, `asyncio.timeout` around an await in the caller's own task (the SDK
+opens its task group in whichever task calls `connect()`): the task is
+cancelled when the clock passes the timeout and `TimeoutError` raised in the
+cancel's place -- unless a cancel of the caller's own came too, which stays
+a cancel, as `cancel_and_join` relies on. `asyncio.timeout` and
+`timeout_at` refuse, so the bridge's first use of one fails a test on the
+clock rather than measures a window on the real clock again; the bridge uses
+no `call_later`. A move first lets what is ready run at the clock as it was
+(a task made just before the move begins its wait then, as on a real clock),
+then ends the waits due in the order they are due, the clock reading each
+time as it does and never going back, and after each lets the loop run --
+and waits for the bridge's threads (`to_thread`, counted) to come back,
+so that what a thread hands back waits again at the clock's reading as it
+was, not one moved on meanwhile. Every positive wait ends later than it
+began, and a move ends what is due within `SLACK` (1 µs) of its target: the
+bridge's own arithmetic on the clock's floats (a window less what passed)
+can put a deadline an ulp past it. 10,000 waits in a row that each pass less
+than that are a spin, and fail the test rather than hang it. The clock is
+made before the bridge, which stamps it from its start; a test on it moves
+the clock past every wait it lets run out, a settle after the last turn
+included, and asserts what it expects done right after the move, as
+everything due has run by then. Its own sleeps, `cli_stream.send`'s gaps and
+asyncio's loop keep the real clock. `tests/test_bridge_clock.py` pins what
+it promises.
 
 **No test shows a window.** `tests/conftest.py`'s `_no_window_shown` sets
 `ORCH2_NO_DIALOG` for every test, and so for every process a test starts,

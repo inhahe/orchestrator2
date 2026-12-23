@@ -118,7 +118,8 @@ def test_a_queued_prompt_waits_for_the_turns_the_cli_runs_by_itself(monkeypatch)
         early.append(waiter.done())
         await _send(br, _output("Both done."), _result(TASK), _cli("idle"))
         await clock.move(SETTLE + 0.1)               # the settle after it
-        return early, await asyncio.wait_for(waiter, HANG_S)
+        assert waiter.done(), "the prompt waited past the settle after the turns"
+        return early, waiter.result()
 
     early, prompt = asyncio.run(go())
 
@@ -932,7 +933,8 @@ def test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end(monkeypatch):
         await _send(br, _cli("running"), _init(), _output(), _result(TASK), _cli("idle"))
         tasks_turn_ended = time.monotonic()
         await clock.move(SETTLE + 0.1)               # the settle after it
-        await asyncio.wait_for(turn, HANG_S)
+        assert turn.done(), "the turn waited past the settle after the task's"
+        turn.result()
         return tasks_turn_ended
 
     tasks_turn_ended = asyncio.run(go())

@@ -484,8 +484,8 @@ def test_ctrl_c_ends_a_ghost_turn_nothing_will_end(monkeypatch):
         await clock.move(QUIET / 2)
         early = state.busy
         await clock.move(QUIET + 4 * SETTLE)
-        prompt = await asyncio.wait_for(waiter, HANG_S)
-        return early, prompt
+        assert waiter.done(), "the prompt waited past the quiet and the settle"
+        return early, waiter.result()
 
     early, prompt = asyncio.run(go())
 
