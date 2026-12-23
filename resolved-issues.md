@@ -19,6 +19,134 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## What the Opus review of 5fb81d4..c30f0c5 changed — FIXED (2026-12-23)
+
+Opus, at `xhigh`, reviewed `5fb81d4..c30f0c5` -- the resume after a usage
+limit made one state (`_limit_resume`), and what the hub sends by itself
+judged again at the send: 14 findings, each checked against the code at
+`dcd642f`. Fixed in `17e6dfd..b6e63de`, one commit per change. Design:
+design.md §6 ("What the hub sends by itself is a `HubPrompt`, queued") and §6h
+("Once queued, the resume is on its way").
+
+**The root of five findings** (the first commit): the hub knew its own
+prompts by their text -- a wakeup by equality with `_wakeup_on_its_way`,
+a resume by its prefix -- and kept "on its way" beside the queue, in
+fields its writers had to keep in step. What it sends by itself is a
+`state.HubPrompt` now: a `str` with its origin and why it is no longer to
+go (`unwanted`), queued as agent comms queues a peer's message; on its
+way is read where it is (`_on_their_way`: the queue, and `_prompt_taken`
+from the queue pop to the send or the drop). Fixed by it:
+
+- **A prompt typed in a wakeup's words was taken for it**: dropped beside
+  it as a turn ended (`_between_turns`' dedup), then the wakeup dropped as
+  superseded. And the queue panel's merge with a resume first made the
+  user's prompt a resume: counted as an attempt, the api-error flag kept.
+- **On its way was told by the queue panel's endpoints**
+  (`queued_prompts_withdrawn`), against the codebase's own rule for the
+  queue (hook the container); `/queue drop` and `/queue clear` did not
+  tell, and stranded a resume as before. Gone, with its three calls.
+- **`_wakeup_on_its_way` went stale**: cleared only where `run_turn`
+  judged it, so one whose turn failed first, or that the user deleted,
+  stayed for good, and an interrupt long after armed it.
+- **`/clear` left a resume or a wakeup on its way to go into the new
+  conversation**, the resume repeating the wiped one's last prompt, and
+  the stale wakeup to be armed again by an interrupt: a new conversation
+  marks them "cleared". This was the second half of the OPEN entry "A
+  resume on its way is lost when the hub exits, and goes into the
+  conversation a /clear started"; its first half stays OPEN in
+  known-issues.md ("The hub exiting while a resume is on its way leaves
+  the session stopped").
+- **An interrupt armed the wakeup on its way again after `/loop off`**
+  (or `ScheduleWakeup(stop=true)`): saved to disk and counting down, so a
+  hub restart ran the stopped loop again. Not once the loop is stopped.
+
+Fixed with it, in the same commit, as the redesign made them one line
+each:
+
+- **Taking a wakeup for a turn cleared the api-error flag**, which only
+  the user's message is to; only a resume left it. Any `HubPrompt` does.
+- **A superseded wakeup was dropped without a word after it had been
+  shown** -- as an injected prompt when its timer fired, and again as the
+  user's when it came through the queue. A `HubPrompt` is shown as it is
+  sent, so one dropped on its way was never shown.
+- **A cancelled resume stayed cancelled when the model answered**, and
+  `/resume-after-limit on` -- which the interrupt's notice offers -- then
+  sent it into a session that had carried on. The model answering makes
+  it moot, cancelled or not.
+
+The others, each a commit of its own:
+
+- **The timers put themselves off a whole minute for the instant after a
+  task's end** (reuse finding): `_cli_busy_or_starting` counted it as busy,
+  and each such deferral counted towards dropping them. They wait it out
+  (`_wait_out_cli_turn_start`) and ask `_cli_busy` then; the function is
+  gone.
+- **`_owed_after_turn` kept a turn's text and interruption that nothing
+  read** (simplification): a flag.
+- **`/resume-after-limit` had no word for a resume on its way that was
+  cancelled or moot**, and offered `on` to schedule one, which it then
+  refused: it says which.
+- **A failed turn was told nothing of an interrupt**, so one the user
+  stopped -- a resume's included, tried again two minutes later -- armed a
+  resume; and a resume taken off its way while its turn waited was tried
+  again as a failed attempt. The worker counts interrupts across a turn
+  (`_interrupts`); a resume no longer wanted fails as its drop would have
+  gone.
+- **The drop came after the turn's waits had done their work** -- a
+  `/move` record dropped, a restart for a changed compaction -- for a
+  prompt then dropped. It is judged as it comes up too, and the restart is
+  skipped for one not to go.
+
+Dismissed:
+
+- **`_cli_busy_or_starting` "nearly duplicates" `not _turn_may_send()`,
+  which also covers an interrupt winding down**: the timers must count a
+  turn of ours running (`state.busy`), which `_turn_may_send` does not;
+  and an interrupted ghost turn holds `state.busy` until the wind-down's
+  result ends it, which `run_turn`'s own wait covers besides. The function
+  went for the other half of the finding.
+- **The drop deciding before every side effect of the waits**: one made
+  unwanted during them still has their flushes made -- the waits are what
+  reveal it, and the flushes are the previous turn's, due anyway; only the
+  restart is skipped.
+- **The convention finding** (`c30f0c5` carried several changes): noted;
+  this round's are a commit each.
+
+Tests, each failing with its fix reverted: `tests/test_resume_after_limit.py` 8 new
+(12 cases), 2 new cases of the queue-panel test (`/queue drop`, `/queue
+clear`), 2 rewritten (the instant after a task's end, now waited out and
+the last prompt read once; the api-error flag, now for a wakeup too), and
+the rest moved onto `HubPrompt` and the queue; `tests/test_cli_turns.py` 5
+new (7 cases) and the instant-after-a-task's-end test rewritten, the
+CLI's word now arriving as the wakeup waits rather than on a timer that
+could lose to the settle starved; `tests/test_compacting_status.py`'s
+wakeup tests read the queue. The structural findings -- the wakeup the
+user deleted, the prompt typed in a wakeup's words, the merged queue,
+`/clear` for a resume and for a wakeup, `/queue drop` -- were also written
+against `dcd642f`'s API and run there: all six fail.
+
+Mutants: 36 new, 25 re-anchored, 15 removed with what they
+undid (limitresume 27, 16 and 10; limitresume-server 1 new, 3 removed --
+the endpoints' calls; the new target limitresume-commands 1, for `/queue
+send`; cliturn 7, 6 and 2; resumenotice, loop and cutoff-bridge 1
+re-anchored each).
+
+Swept whole, the targets whose suites changed (limitresume,
+limitresume-server, limitresume-commands, limitresume-module,
+ratelimit-state, recstore, settings-state, cliturn), with the changed
+mutants of resumenotice, loop and cutoff-bridge: 162 of 163, the one
+survivor (the resume's timer not waiting out the instant after a task's
+end: its after-read check alone held it there, re-reading the transcript
+through the instant) caught once the test counts the reads -- the three
+mutants of that instant then 3 of 3. Full suite 4266 passed, 3 skipped.
+`tools/stress.py` on the three touched files: none 3/3 and cores 3/3 (225
+tests); gil 3/3 for `test_resume_after_limit.py` and
+`test_compacting_status.py` (171 tests), and for `test_cli_turns.py` 52
+of 54 in each of 3 runs, the two failing every run being those of the
+OPEN entry "Three tests of the moment after a task's end fail starved of
+the GIL", untouched here (the new tests of that file are driven by the
+bridge's own calls, not by sleeps against the settle, and pass starved).
+
 ## What the Opus and Fable reviews of 9d2a10a..4c547bf changed — FIXED (2026-12-22)
 
 Opus and Fable, each at `xhigh`, reviewed `9d2a10a..4c547bf`, the round the

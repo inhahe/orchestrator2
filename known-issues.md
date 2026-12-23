@@ -160,8 +160,8 @@ the follow-up to the reviews of `fe35d28..35ee9f7`.
 In `tests/test_cli_turns.py`:
 `test_a_queued_prompt_waits_for_the_turns_the_cli_runs_by_itself` and
 `test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end` fail in every
-run under `tools/stress.py --mode gil` (3 of 3 at `9d2a10a`, and 3 of 3 at
-`b558626`), and pass unstarved. Reproduce: `python tools/stress.py --mode
+run under `tools/stress.py --mode gil` (3 of 3 at `9d2a10a`, 3 of 3 at
+`b558626`, and 3 of 3 at `b6e63de`), and pass unstarved. Reproduce: `python tools/stress.py --mode
 gil --runs 3` with those two node ids. Each starts the bridge's real settle
 (`TURN_END_SETTLE_S`, set to 0.2 s by the module's fixture) and then sleeps
 (0.1 s and 0.05 s) before routing the CLI's "running" and `init`, which
@@ -215,40 +215,58 @@ only when the test says so.
 moment after a task's end fail starved of the GIL" above). Found while stressing
 the follow-up to the Opus review of `60e71bf..7f17b81`.
 
-## A resume on its way is lost when the hub exits, and goes into the conversation a /clear started — OPEN (found 2026-12-22)
+## The hub exiting while a resume is on its way leaves the session stopped — OPEN (found 2026-12-22)
 
-A resume after a usage limit is on its way (`_limit_resume`, design.md §6h)
-from its timer's queueing it to `run_turn`'s sending it. That is
-milliseconds, unless the turn waits out a turn the CLI begins in that
-instant. Two things go wrong in that window:
-
-- **The hub exits.** The timer erased the record (`limit_resume.clear`, by
-  `_cancel_limit_resume`) when it queued the resume, so the hub's next
-  start does not reopen the session for it (`_restore_limit_resumes`). A
-  session reopened anyway is resumed only if the option is on for it
-  without the record (`_limit_on_open`). Otherwise it stays stopped by the
-  limit until the user looks.
-- **`/clear`.** `_clear_context` takes the resume off its way
-  (`_limit_resume = None`), but one already among the queued prompts, or
-  still on the event queue behind the `/clear`, stays: taken later, it is
-  sent by its prefix into the new conversation, repeating the wiped one's
-  last prompt. A loop's wakeup on its way goes into it the same way.
+A resume after a usage limit is on its way (design.md §6, "What the hub
+sends by itself is a `HubPrompt`, queued") from its timer's queueing it to
+`run_turn`'s sending it. That is milliseconds, unless the turn waits out a
+turn the CLI begins in that instant. Should the hub exit in that window,
+the timer has already erased the record (`limit_resume.clear`, by
+`_cancel_limit_resume`), so the hub's next start does not reopen the
+session for it (`_restore_limit_resumes`). Since `HubPrompt` (the Opus
+review of `5fb81d4..c30f0c5`) the resume waits among the queued prompts
+even when the session is idle, so the queue file keeps it, and it is sent
+when the session opens again -- but as the user's prompt (the file keeps
+text), and only if something opens the session: a session reopened anyway
+is resumed by itself only if the option is on for it without the record
+(`_limit_on_open`). Otherwise it stays stopped by the limit until the user
+looks.
 
 Found by reading the code while handling the reviews of `9d2a10a..4c547bf`;
-neither has been seen in the hub's log. The fix, for the first: keep the
-record while the resume is on its way (the timer cancels with
-`forget=False`) and erase it as the resume leaves its way -- its turn's end
-(where `_after_limit_turn` may write the next), its drop, the queue panel
-taking it out; a session the user closes erases it already
-(`_shutdown`). For the second: tie what the hub sends by itself to the
-conversation it was sent in (`_conversation_epoch`, which `/clear` moves
-on), and have `_unwanted_now` drop it when that has ended, the resume
-then arming one for the new conversation if a limit has it stopped.
+not seen in the hub's log. The fix: keep the record while the resume is on
+its way (the timer cancels with `forget=False`) and erase it as the resume
+leaves its way -- sent, dropped, or taken out of the queue by the user,
+which nothing tells the bridge of now (`_on_their_way` reads the queue), so
+the record would have to be judged against the queue wherever it is read;
+and have the queue file keep a `HubPrompt`'s origin, so that the resume it
+gives back is known for one on its way and the reopen's `_limit_on_open`
+arms no second beside it (the file's format changes, read by older hubs as
+nothing for those items).
 
-**Blocked on:** a decision: the second is new design (what the hub sends by
-itself belonging to a conversation), found in a follow-up confined to the
-reviews' findings and pushed unreviewed, so it is to be its own task with a
-review of its own, after the next one (the test-moved clock, above).
+**Blocked on:** a decision: it is new design (what the hub sends by itself
+outliving the hub, in two records that must agree), found in a follow-up
+confined to the reviews' findings and pushed unreviewed, so it is to be its
+own task with a review of its own, after the next one (the test-moved
+clock, above). The other half of this entry -- a resume or a wakeup on its
+way going into the conversation a `/clear` started -- is fixed
+(resolved-issues.md, "What the Opus review of 5fb81d4..c30f0c5 changed").
+
+## `_between_turns` takes the turn's text, and nothing reads it — OPEN (found 2026-12-23)
+
+`SDKBridge._between_turns(assistant_text, interrupted)` never reads
+`assistant_text`; the worker loop unpacks it from `run_turn`'s result only
+to pass it there, and `_after_unsent_prompt` passes `""`. Found while
+making `_owed_after_turn` a flag (the Opus review of `5fb81d4..c30f0c5`,
+which named only that). The fix: drop the parameter, and the worker's
+`assistant_text` with it (`run_turn` keeps returning it); mechanical, but
+it rewrites some 28 calls in seven test files (`test_cli_compaction`,
+`test_cli_recycle`, `test_halt_surfacing`, `test_model_refused`,
+`test_queue_drain`, `test_reconnect_bg_tasks`, `test_session_name`), each
+of which is then to be stressed like any touched suite.
+
+**Blocked on:** a decision: kept out of the round it was found in, which
+was pushed unreviewed and confined to the review's findings; it fits the
+next round that touches the worker (the test-moved clock, above).
 
 ## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 
