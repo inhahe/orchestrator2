@@ -1115,7 +1115,9 @@ subprocess:
   cancel; a caller that retries lands the second one inside `disconnect()`.
 - **`disconnect()` is unconditional and verifies the kill.** It runs in a
   `finally` around the worker join (a wedged worker must not also cost the
-  subprocess), and it snapshots the CLI's pid + `create_time` *before*
+  subprocess), and the join in a `finally` around the steps before it (the
+  timers' and records' cancels, the registry's leave: one that raises must
+  not cost the worker or the CLI either), and it snapshots the CLI's pid + `create_time` *before*
   disconnecting, then reaps it if it is still alive rather than trusting the
   SDK. An SDK failure is logged, not swallowed.
 - **`cancel_and_join` is bounded** by `CANCEL_JOIN_TIMEOUT` (10 s) and on

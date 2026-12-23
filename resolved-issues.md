@@ -19,6 +19,64 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## What the Opus review of dcd642f..c2f0284 changed — FIXED (2026-12-23)
+
+Opus, at `xhigh`, reviewed `dcd642f..c2f0284` -- what the hub sends by
+itself made a `HubPrompt`, queued, and judged as it comes up: 8 findings,
+all real once checked against the code. Fixed in `816f4c2..1638d0f`.
+Design: design.md §6 ("What the hub sends by itself is a `HubPrompt`,
+queued") and §6h ("Once queued, the resume is on its way").
+
+- **A wakeup queued behind the user's prompt went after that prompt's
+  turn**, even when the turn did not re-arm the loop: "superseded" was
+  computed from a wakeup armed since or the loop stopped, while the turn
+  starting -- `run_turn`'s own reason to cancel the pending wakeup --
+  did not count. `_cancel_wakeup` now marks a wakeup on its way
+  "superseded" wherever it cancels the pending one, except on the hub
+  going down (`816f4c2`).
+- **What the hub had judged unwanted was saved in the queue file** and
+  came back after a restart or a reopen as the user's prompt: a
+  cancelled resume, a wakeup of a session the user closed, and, after an
+  interrupt re-armed a wakeup on its way, both its record and its text
+  (two nudges). The file keeps only what is to go, and every judgement
+  writes it again (`_judge`, `816f4c2`).
+- **`/clear` left the hub's queued prompts in the queue, marked
+  "cleared"**: shown in the panel, editable into the new conversation's
+  prompt, counted as queued work by the bell and the recycle. They leave
+  the queue now; only one a turn of ours has taken is marked
+  (`816f4c2`).
+- **The hub's own wakeup kept a failing connect retrying for good**: the
+  give-up check counted any queued prompt, and the wakeup's timer queues
+  during a connect. Only a prompt somebody queued counts (`20d796e`).
+- **A hub prompt sent from the queue panel during a turn stayed the
+  hub's**, and was dropped as it came up if the hub had judged it
+  unwanted, despite the click. It waits first in line as the user's text
+  (`6746508`).
+- **The OPEN entry "`_between_turns` takes the turn's text, and nothing
+  reads it" was blocked on scope**, which the global rules do not accept.
+  Fixed: the parameter is gone (`9677096`).
+- **27 test docstrings told how their bug was found**, and a test helper
+  was defined twice: restated as what each test holds, and the helper is
+  `hubkit.settle_left_at_the_queueing` (`0da956e`).
+
+Verified: each commit's tests on its own snapshot; the full suite; the
+mutants of every change, each seen caught (the one survivor, an
+interrupt re-cancelling a moot resume, caught by a test added for it);
+and a whole sweep of the targets whose suites changed, 174 of 174 once
+`1638d0f` tested what `_on_their_way`'s "cleared" exception is still for
+(a resume a `/clear` left a turn of ours holding holds back no resume of
+the new conversation). Not reviewed again, as these are a review's
+follow-ups.
+
+The full suite then failed three shutdown tests: their stand-in State had
+no queue, which `_cancel_wakeup` now reads, and the AttributeError skipped
+the worker's cancel and the disconnect (`ccfe276` gives the stand-in a
+queue). That a failing early step of `_shutdown` -- a timer's or a
+record's cancel, the registry's leave -- could leave `claude.exe` running
+was a trap of its own, though none raises on a real State: the worker's
+cancel and the disconnect run in a `finally` around them now
+(`ae775d0`).
+
 ## What the Opus review of 5fb81d4..c30f0c5 changed — FIXED (2026-12-23)
 
 Opus, at `xhigh`, reviewed `5fb81d4..c30f0c5` -- the resume after a usage
