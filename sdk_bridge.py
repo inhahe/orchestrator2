@@ -8290,7 +8290,10 @@ class SDKBridge:
                     # If the user queued prompt(s) while we were retrying,
                     # that's a clear signal to keep trying rather than make
                     # them re-type — restart the auto-retry (capped delay).
-                    if state.queued_prompts and not _fatal:
+                    # Not one the hub queued by itself (a loop's wakeup,
+                    # whose timer queues during a connect): nobody typed it.
+                    if not _fatal and any(not isinstance(p, HubPrompt)
+                                          for p in state.queued_prompts):
                         _connect_attempt = 0
                         _connect_delay = _MAX_CONNECT_DELAY
                         # Stay "connecting" so further typed prompts keep

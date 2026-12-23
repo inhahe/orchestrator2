@@ -1984,7 +1984,8 @@ one's). So the file keeps only what is still to go
 (`session.save_persisted_queue` skips a `HubPrompt` with `unwanted` set),
 and saying a prompt on its way is unwanted, or wanted again, writes it
 again (`_judge`, through `PersistentDeque.persist`, as no item was added
-or removed). What is shown of it in the chat is
+or removed). Nor does one keep a failing connect retrying past its
+attempts, which only a prompt somebody queued does. What is shown of it in the chat is
 shown as it is sent (`run_turn`, an `injected_prompt` after the send, not a
 `user_message` at the pop), so one dropped on its way was never shown and
 needs no word; while it waits it is in the queue panel. Nor does taking one

@@ -39,7 +39,7 @@ import server                                       # noqa: E402
 import hubkit                                        # noqa: E402
 from sdk_bridge import SDKBridge, UnusableCwd       # noqa: E402
 from config import parse_args                       # noqa: E402
-from state import init_state_from_config            # noqa: E402
+from state import HubPrompt, init_state_from_config  # noqa: E402
 
 
 # The exact path from the report, and what Windows silently turns it into.
@@ -351,6 +351,56 @@ def test_a_queued_prompt_does_not_restart_an_unfixable_connect(tmp_path):
             for m in sent if m.get("type") == "system_msg"]
     assert not any("Still can't connect" in m for m in msgs), \
         "the session entered the retry-forever loop on a permanent failure"
+
+
+class _NoBackoff(asyncio.Event):
+    """A stop event whose wait times out at once until it is set: the
+    connect retries' backoff, skipped."""
+
+    async def wait(self):
+        if self.is_set():
+            return True
+        await asyncio.sleep(0)
+        raise asyncio.TimeoutError
+
+
+@pytest.mark.parametrize("queued", ["typed", "the hub's"])
+def test_only_a_prompt_somebody_queued_keeps_a_failing_connect_trying(
+        tmp_path, queued):
+    """Ten attempts, then it gives up -- unless somebody queued a prompt
+    meanwhile.  Not the hub's own: a loop's wakeup, whose timer queues during
+    a connect, would have it spawn a CLI every 30 s for good."""
+    br, state, sent = _bridge(["--cwd", str(tmp_path)])
+    br.stop_event = _NoBackoff()
+    state.queued_prompts.append(
+        "continue" if queued == "typed"
+        else HubPrompt("Resume work now.", HubPrompt.WAKEUP))
+    attempts: list[int] = []
+
+    async def failing(*_a, **_k):
+        attempts.append(1)
+        if len(attempts) >= 15:
+            br.stop_event.set()             # still trying: enough to tell
+        raise RuntimeError("the CLI would not start")
+    br.connect = failing
+
+    async def go():
+        task = asyncio.ensure_future(br.worker_loop())
+        for _ in range(400):
+            await asyncio.sleep(0.005)
+            if task.done() or (not state.connecting and attempts):
+                break
+        br.event_queue.put_nowait(("quit", ""))
+        await asyncio.wait_for(task, 3.0)
+
+    asyncio.run(go())
+    msgs = [m.get("data", {}).get("message", "")
+            for m in sent if m.get("type") == "system_msg"]
+    if queued == "typed":
+        assert len(attempts) >= 15 and any("Still can't connect" in m for m in msgs)
+    else:
+        assert len(attempts) == 10, f"{len(attempts)} attempts for the hub's own prompt"
+        assert not any("Still can't connect" in m for m in msgs)
 
 
 def test_the_fatal_message_does_not_promise_a_retry():

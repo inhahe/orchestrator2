@@ -9474,6 +9474,20 @@ MD_TEXT_MUTATIONS = [
      ""),
 ]
 
+# A failing connect gives up after its attempts unless somebody queued a
+# prompt meanwhile.  tests/test_cwd_namespace.py.
+CONNECTRETRY_MUTATIONS = [
+    ("a prompt the hub queued by itself keeps a failing connect trying for good",
+     "                    if not _fatal and any(not isinstance(p, HubPrompt)\n"
+     "                                          for p in state.queued_prompts):\n",
+     "                    if not _fatal and state.queued_prompts:\n"),
+
+    ("a prompt somebody queued no longer keeps it trying",
+     "                    if not _fatal and any(not isinstance(p, HubPrompt)\n"
+     "                                          for p in state.queued_prompts):\n",
+     "                    if False:\n"),
+]
+
 # A turn the CLI runs by itself is a turn from the moment the CLI says so,
 # and nothing goes to the CLI while it says "running".
 # tests/test_cli_turns.py.
@@ -19179,6 +19193,8 @@ TARGETS = {
                    CWD_SERVER_MUTATIONS, "pytest"),
     "cliturn": ("sdk_bridge.py", "tests/test_cli_turns.py",
                 CLITURN_MUTATIONS, "pytest"),
+    "connectretry": ("sdk_bridge.py", "tests/test_cwd_namespace.py",
+                     CONNECTRETRY_MUTATIONS, "pytest"),
     "movewhole-copy": ("copy_session.py", "tests/test_move_delete_original.py",
                        MOVEWHOLE_COPY_MUTATIONS, "pytest"),
     "movewhole-trash": ("session.py", "tests/test_move_delete_original.py",
