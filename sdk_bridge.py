@@ -8463,7 +8463,6 @@ class SDKBridge:
 
         # --- Turn loop ---
         while next_prompt is not None and not self.stop_event.is_set():
-            assistant_text = ""
             interrupted = False
             interrupts = self._interrupts
 
@@ -8485,12 +8484,10 @@ class SDKBridge:
                 if ran is None:
                     next_prompt = await self._after_unsent_prompt()
                     continue
-                assistant_text, interrupted = ran
+                _, interrupted = ran
 
             # --- Between-turn processing ---
-            next_prompt = await self._between_turns(
-                assistant_text, interrupted,
-            )
+            next_prompt = await self._between_turns(interrupted)
 
         await self.broadcast({
             "type": "system_msg",
@@ -8562,14 +8559,10 @@ class SDKBridge:
         if self._owed_after_turn:
             # Owed only by a turn that was not interrupted, and the duties
             # read nothing else of it.
-            return await self._between_turns("", False)
+            return await self._between_turns(False)
         return await self._await_next_prompt()
 
-    async def _between_turns(
-        self,
-        assistant_text: str,
-        interrupted: bool,
-    ) -> str | None:
+    async def _between_turns(self, interrupted: bool) -> str | None:
         """Post-turn decision logic.  Returns the next prompt or None to stop."""
         state = self.state
         config = self.config

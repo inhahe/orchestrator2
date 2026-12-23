@@ -532,7 +532,7 @@ def _instrumented(argv=()):
 def test_the_check_runs_at_the_quiescent_end_of_a_turn():
     """The one moment in the loop where a CLI swap costs nothing."""
     br, state, sent, calls = _instrumented()
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert calls == [False]
 
 
@@ -545,21 +545,21 @@ def test_the_check_is_skipped_while_a_background_task_runs():
     """
     br, state, sent, calls = _instrumented()
     state.background_tasks["t1"] = {"name": "render"}
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert calls == []
 
 
 def test_the_check_is_skipped_when_a_prompt_is_waiting():
     br, state, sent, calls = _instrumented()
     state.queued_prompts.append("next thing")
-    assert asyncio.run(br._between_turns("done", False)) == "next thing"
+    assert asyncio.run(br._between_turns(False)) == "next thing"
     assert calls == []
 
 
 def test_an_interrupted_turn_does_not_recycle():
     """The user hit stop to say something, not to wait out a resume."""
     br, state, sent, calls = _instrumented()
-    asyncio.run(br._between_turns("partial", True))
+    asyncio.run(br._between_turns(True))
     assert calls == []
 
 
@@ -567,7 +567,7 @@ def test_recycle_now_issued_mid_turn_is_honoured_at_the_boundary():
     """It is queued while busy, so the drain has to remember it."""
     br, state, sent, calls = _instrumented()
     br.event_queue.put_nowait(("recycle", ""))
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert calls == [True], "a /recycle now issued during a turn was dropped"
 
 
@@ -576,7 +576,7 @@ def test_recycle_now_still_waits_for_a_background_task():
     br, state, sent, calls = _instrumented()
     state.background_tasks["t1"] = {"name": "render"}
     br.event_queue.put_nowait(("recycle", ""))
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert calls == []
 
 

@@ -434,7 +434,7 @@ def test_nor_does_the_end_of_a_turn():
     st.cli_compaction = (300_000, True)
     st._auto_compact = False
 
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
 
     assert connects == []
 
@@ -445,7 +445,7 @@ def test_orchestrator2_never_compacts_by_itself():
     st.context_tokens = 5_000_000
     st.turns = 50
 
-    assert asyncio.run(br._between_turns("done", False)) == _PARKED
+    assert asyncio.run(br._between_turns(False)) == _PARKED
     assert not [m for m in sent if "ompact" in str(m.get("data", {}).get("message", ""))]
 
 

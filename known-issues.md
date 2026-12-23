@@ -251,23 +251,6 @@ clock, above). The other half of this entry -- a resume or a wakeup on its
 way going into the conversation a `/clear` started -- is fixed
 (resolved-issues.md, "What the Opus review of 5fb81d4..c30f0c5 changed").
 
-## `_between_turns` takes the turn's text, and nothing reads it — OPEN (found 2026-12-23)
-
-`SDKBridge._between_turns(assistant_text, interrupted)` never reads
-`assistant_text`; the worker loop unpacks it from `run_turn`'s result only
-to pass it there, and `_after_unsent_prompt` passes `""`. Found while
-making `_owed_after_turn` a flag (the Opus review of `5fb81d4..c30f0c5`,
-which named only that). The fix: drop the parameter, and the worker's
-`assistant_text` with it (`run_turn` keeps returning it); mechanical, but
-it rewrites some 28 calls in seven test files (`test_cli_compaction`,
-`test_cli_recycle`, `test_halt_surfacing`, `test_model_refused`,
-`test_queue_drain`, `test_reconnect_bg_tasks`, `test_session_name`), each
-of which is then to be stressed like any touched suite.
-
-**Blocked on:** a decision: kept out of the round it was found in, which
-was pushed unreviewed and confined to the review's findings; it fits the
-next round that touches the worker (the test-moved clock, above).
-
 ## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 
 `run_turn` draws every message of a foreground agent (one the turn waits on)

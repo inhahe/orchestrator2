@@ -2241,7 +2241,7 @@ def test_a_rename_typed_during_a_turn_runs_when_it_ends():
     br.request_cli_command("/rename Lane A")
 
     async def go():
-        prompt = await asyncio.wait_for(br._between_turns("", False), HANG_S)
+        prompt = await asyncio.wait_for(br._between_turns(False), HANG_S)
         await cli.settle()
         return prompt
 

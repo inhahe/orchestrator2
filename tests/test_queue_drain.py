@@ -206,7 +206,7 @@ def test_interrupted_turn_still_sends_the_queued_prompt():
     # hang the suite rather than fail it.
     async def go():
         return await asyncio.wait_for(
-            br._between_turns("", interrupted=True), timeout=HANG_S)
+            br._between_turns(interrupted=True), timeout=HANG_S)
 
     prompt = asyncio.run(go())
 
@@ -220,7 +220,7 @@ def test_interrupt_with_nothing_queued_does_not_invent_a_prompt():
     br, _sent = _bridge()
 
     async def go():
-        task = asyncio.create_task(br._between_turns("", interrupted=True))
+        task = asyncio.create_task(br._between_turns(interrupted=True))
         await asyncio.sleep(0)          # let it reach the idle wait
         assert not task.done(), "returned a prompt out of an empty queue"
         br.stop_event.set()
@@ -237,7 +237,7 @@ def test_interrupt_does_not_auto_continue():
 
     async def go():
         return await asyncio.wait_for(
-            br._between_turns("", interrupted=True), timeout=HANG_S)
+            br._between_turns(interrupted=True), timeout=HANG_S)
 
     assert asyncio.run(go()) == "user text"
 
@@ -249,7 +249,7 @@ def test_normal_turn_end_drains_the_queue_too():
 
     async def go():
         return await asyncio.wait_for(
-            br._between_turns("some reply", interrupted=False), timeout=HANG_S)
+            br._between_turns(interrupted=False), timeout=HANG_S)
 
     prompt = asyncio.run(go())
 
@@ -318,7 +318,7 @@ def test_btw_typed_during_a_turn_jumps_the_queue():
     async def go():
         br.event_queue.put_nowait(("btw", "quick side question"))
         return await asyncio.wait_for(
-            br._between_turns("some reply", interrupted=False), timeout=HANG_S)
+            br._between_turns(interrupted=False), timeout=HANG_S)
 
     prompt = asyncio.run(go())
 
@@ -335,7 +335,7 @@ def test_btw_during_a_turn_does_not_displace_an_earlier_btw():
         br.event_queue.put_nowait(("btw", "first aside"))
         br.event_queue.put_nowait(("btw", "second aside"))
         return await asyncio.wait_for(
-            br._between_turns("reply", interrupted=False), timeout=HANG_S)
+            br._between_turns(interrupted=False), timeout=HANG_S)
 
     prompt = asyncio.run(go())
 

@@ -275,7 +275,7 @@ def _end_a_turn_with(br, connects, events):
         br.event_queue.put_nowait(ev)
 
     async def go():
-        task = asyncio.create_task(br._between_turns("", False))
+        task = asyncio.create_task(br._between_turns(False))
         for _ in range(50):
             await asyncio.sleep(0.01)
             if connects:

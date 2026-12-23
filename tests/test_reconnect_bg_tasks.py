@@ -308,7 +308,7 @@ def test_a_model_command_between_turns_is_deferred_not_applied():
     br, state, sent, connects = _looped()
     _bg(state, t1="alpha")
     br.event_queue.put_nowait(("model", "opus"))
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert connects == []
     assert br._deferred_reconnect == "model → opus"
 
@@ -325,7 +325,7 @@ def test_the_session_still_parks_in_bg_wait_after_a_model_switch():
     br, state, sent, connects = _looped()
     _bg(state, t1="alpha")
     br.event_queue.put_nowait(("model", "opus"))
-    result = asyncio.run(br._between_turns("done", False))
+    result = asyncio.run(br._between_turns(False))
     assert result is _PARKED, "dropped out of bg-wait"
     assert state.background_tasks, "the task the session is waiting for vanished"
 
@@ -336,7 +336,7 @@ def test_an_explicit_connect_is_not_deferred():
     state.session_id = "sess-abc"
     _bg(state, t1="alpha")
     br.event_queue.put_nowait(("connect", ""))
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert connects == ["sess-abc"]
     assert br._deferred_reconnect is None
     assert "alpha" in _warnings(sent), "orphaned without saying so"
@@ -354,7 +354,7 @@ def test_a_dead_transport_is_not_deferred():
 
     br._recover_dead_transport = fake_recover
     br.event_queue.put_nowait(("connect", _CONNECT_TRANSPORT_DEAD))
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert recovered, "a dead transport waited for a task it can no longer see"
     assert br._deferred_reconnect is None
 
@@ -383,7 +383,7 @@ def test_a_deferred_switch_lands_at_the_next_turn_boundary():
     """A task that drained mid-turn frees the switch as of that turn's end."""
     br, state, sent, connects = _looped()
     br._deferred_reconnect = "model → opus"
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert len(connects) == 1
     assert br._deferred_reconnect is None
 
@@ -394,7 +394,7 @@ def test_the_deferred_switch_lands_before_the_next_queued_prompt_runs():
     br, state, sent, connects = _looped()
     br._deferred_reconnect = "model → opus"
     state.queued_prompts.append("next thing")
-    assert asyncio.run(br._between_turns("done", False)) == "next thing"
+    assert asyncio.run(br._between_turns(False)) == "next thing"
     assert len(connects) == 1, "the prompt ran under the old settings"
 
 
@@ -481,7 +481,7 @@ def test_the_context_trim_is_skipped_while_tasks_run(monkeypatch):
     the reconnect would happen, so a postponed reconnect would leave
     state.session_id pointing at a session the live CLI is not resumed on."""
     br, state, sent, connects, trims = _trim_bridge(monkeypatch, bg=True)
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert trims == [], "trimmed under a running task"
     assert state.session_id == "sess-old"
     assert connects == []
@@ -498,7 +498,7 @@ def test_the_context_trim_is_skipped_under_a_turn_the_cli_goes_on_to(monkeypatch
 
     async def go():
         br._set_cli_state("running")
-        await br._between_turns("done", False)
+        await br._between_turns(False)
     asyncio.run(go())
 
     assert trims == [] and connects == []
@@ -508,7 +508,7 @@ def test_the_context_trim_is_skipped_under_a_turn_the_cli_goes_on_to(monkeypatch
 def test_the_context_trim_still_happens_when_nothing_is_running(monkeypatch):
     """The skip must not have disabled the rolling window outright."""
     br, state, sent, connects, trims = _trim_bridge(monkeypatch, bg=False)
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert trims == ["sess-old"]
     assert state.session_id == "sess-new"
     assert connects == ["sess-new"]
@@ -520,7 +520,7 @@ def test_the_trim_forgets_where_the_old_transcript_was_read_to(monkeypatch):
     br, state, sent, connects, trims = _trim_bridge(monkeypatch, bg=False)
     state.cost_mark_size, state.cost_mark_saved = 123_456, 0.5
     state.cost_reported, state.cost_carried = 0.75, 0.25
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert (state.cost_mark_size, state.cost_mark_saved) == (None, None)
     assert (state.cost_reported, state.cost_carried) == (0.75, 0.25)
 
@@ -533,7 +533,7 @@ def test_a_session_on_another_account_is_trimmed_in_that_account(monkeypatch, tm
     projects = []
     monkeypatch.setattr(sdk_bridge, "trim_session",
                         lambda sid, proj, max_ctx: projects.append(proj) or None)
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert projects and Path(projects[0]).is_relative_to(tmp_path / "acct-b"), projects
 
 

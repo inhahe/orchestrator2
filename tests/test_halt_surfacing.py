@@ -206,7 +206,7 @@ def test_a_trimmed_conversation_is_not_told_again(tmp_path, monkeypatch):
     br.reconnect = nothing
     br._maybe_recycle_cli = nothing
     br._await_next_prompt = nothing
-    asyncio.run(br._between_turns("done", False))
+    asyncio.run(br._between_turns(False))
     assert st.session_id == "sb-trimmed", "no trim ran"
     poll()
     assert list(st.queued_prompts) == []
