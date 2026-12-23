@@ -19,6 +19,45 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## A rolling context trim drops the session's chosen name — FIXED (found 2026-09-22, fixed 2026-12-23)
+
+`--max-context-tokens` (off by default) trims into a **new** session id
+whose file carries no `custom-title` record (`session.trim_session` copies
+only the `permission-mode` one), so after a trim the next connect finds no
+title, and the CLI comes up with an auto name: the name other sessions
+address it by, as well as the one it is listed under. Rename again after a
+trim if it matters. Still so on 2026-12-21. The likely fix is to carry the
+title record into the trimmed transcript, as the permission mode is.
+
+**Fixed** (2026-12-23): `trim_session` carries the session's last
+`custom-title` record into the trimmed transcript, after the kept turns,
+where a rename is appended and the CLI looks for it. Found with it: the trim
+carried the session's *first* `permission-mode` record, so a session
+switched to plan mode, say, went back to its first mode after a trim; it
+carries the last now. Tests: tests/test_trim_session.py (new), mutate target
+`trim`.
+
+## A loop too late to run is never mentioned — FIXED (found 2026-09-27, fixed 2026-12-23)
+
+A restored loop whose wakeup is later than its own cadence (1 min–1 h) is
+*paused*: left on disk and not run, which is right, because a plan that stale
+should not run unattended. `_resurrect_scheduled_wakeups`'s docstring says
+"opening that session is what surfaces it", but nothing does. No code reads a
+paused record when a session is opened. So after a long shutdown the loop is
+simply gone, with nothing in the session to say so; the only trace is a log
+line. Now that a restart actually keeps records, this is the path a slow
+restart takes.
+
+**Fixed** (2026-12-23): the session says so when it is next opened
+(`SDKBridge._wakeup_on_open`, called from `_announce_on_open` beside the
+limit's check): an open notice, warning, kept for a tab that attaches later,
+with when the wakeup was due and how late, that nothing was sent, and that
+`/loop on` starts it again with the prompt it had. The record goes with the
+saying, so it is said once; the bridge keeps the prompt until a wakeup is
+armed, `/loop off` or the model's `ScheduleWakeup(stop=true)`, and `/loop`
+shows the loop as paused meanwhile. A record still due is the restore's, and
+left be. Tests: tests/test_loop_control.py, the last section.
+
 ## The hub exiting while a resume is on its way leaves the session stopped, and a wakeup on its way loses the loop — FIXED (found 2026-12-22, fixed 2026-12-23)
 
 A resume after a usage limit is on its way (design.md §6, "What the hub

@@ -209,32 +209,6 @@ repeat of the same tab's drop at debug level.
 **Blocked on:** nothing. The look into Chrome's freezing above comes first;
 the repeat drop is still logged at info level (2026-12-21).
 
-## A loop too late to run is never mentioned — OPEN (found 2026-09-27)
-
-A restored loop whose wakeup is later than its own cadence (1 min–1 h) is
-*paused*: left on disk and not run, which is right, because a plan that stale
-should not run unattended. `_resurrect_scheduled_wakeups`'s docstring says
-"opening that session is what surfaces it", but nothing does. No code reads a
-paused record when a session is opened. So after a long shutdown the loop is
-simply gone, with nothing in the session to say so; the only trace is a log
-line. Now that a restart actually keeps records, this is the path a slow
-restart takes.
-
-**Blocked on:** nothing.
-
-## A rolling context trim drops the session's chosen name — OPEN (2026-09-22)
-
-`--max-context-tokens` (off by default) trims into a **new** session id
-whose file carries no `custom-title` record (`session.trim_session` copies
-only the `permission-mode` one), so after a trim the next connect finds no
-title, and the CLI comes up with an auto name: the name other sessions
-address it by, as well as the one it is listed under. Rename again after a
-trim if it matters. Still so on 2026-12-21. The likely fix is to carry the
-title record into the trimmed transcript, as the permission mode is.
-
-**Blocked on:** nothing. History: resolved-issues.md, "`/rename` set the
-title but not the name other sessions address".
-
 ## Upstream: Anthropic's bundled `claude.exe` leaks committed memory per turn — WORKED AROUND (2026-09-01)
 
 **Not our bug, and not fixable here** — the leak is inside the `claude.exe` the
