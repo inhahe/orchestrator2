@@ -2194,7 +2194,8 @@ def test_on_does_not_send_one_the_session_carried_on_past_after_it_was_cancelled
         st.queued_prompts.append(_a_resume())
         await br.interrupt()
         br._note_limit_over()                 # the turn it waited behind answered
-        await br.set_resume_after_limit(True)
+        said = await br.set_resume_after_limit(True)
+        assert "not needed any more" in said, said
         return await br.run_turn(await _taken(br))
 
     assert asyncio.run(go()) is None
@@ -2457,11 +2458,20 @@ def test_after_an_unsent_prompt_a_stopping_bridge_does_nothing_more(
 
 def test_the_status_says_a_resume_is_on_its_way_or_running(tmp_path, monkeypatch):
     """Not "nothing is scheduled ... /resume-after-limit on schedules a
-    resume", which on would then not do."""
+    resume", which on would then not do.  Nor for one on its way that is
+    not to go (the Opus review of 5fb81d4..c30f0c5): cancelled, which on
+    sends after all, or moot, which on does not send, and whose drop
+    schedules a resume for a limit that has the session stopped again."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
-    st.queued_prompts.append(_a_resume())
+    resume = _a_resume()
+    st.queued_prompts.append(resume)
     assert "the resume is on its way" in br.limit_resume_status()
+    resume.unwanted = "cancelled"
+    assert "/resume-after-limit on sends it after all" in br.limit_resume_status()
+    resume.unwanted = "moot"
+    said = br.limit_resume_status()
+    assert "not needed any more" in said and "schedules a resume." not in said
     st.queued_prompts.clear()
     br._limit_resume_running = True
     assert "is running" in br.limit_resume_status()

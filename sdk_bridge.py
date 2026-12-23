@@ -5303,6 +5303,15 @@ class SDKBridge:
                     f"/resume-after-limit off cancels it.")
         if self._limit_resume_running:
             return f"{said} The resume after the {limit} is running."
+        if "cancelled" in on_way:
+            return (f"{said} The resume on its way is cancelled, so it is not "
+                    f"sent; /resume-after-limit on sends it after all.")
+        if "moot" in on_way:
+            return (f"{said} The resume on its way is not needed any more: the "
+                    f"session carried on before it went out, so it is not sent"
+                    + ("; should a usage limit have stopped the session again "
+                       "by then, a resume is scheduled for that one."
+                       if on else "."))
         reset = limit_resume.when(stop["resets_at"]) if stop else None
         if stop and on:
             # It gave up, or the reset was too long past when it was opened.

@@ -4306,6 +4306,16 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        if False:\n"
      "            return f\"{said} The resume after the {limit} is running.\""),
 
+    ("the status says nothing is scheduled while the resume on its way is "
+     "cancelled, which on sends after all",
+     "        if \"cancelled\" in on_way:\n",
+     "        if False:\n"),
+
+    ("the status offers on to schedule a resume while the one on its way is "
+     "moot, which on then refuses",
+     "        if \"moot\" in on_way:\n",
+     "        if False:\n"),
+
     ("an old ghost interrupt outlives its turn and stops a later resume",
      "        # A new ghost turn is not one the user interrupted earlier: that one's\n"
      "        # result may never have arrived (the CLI died first).\n"

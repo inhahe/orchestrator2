@@ -4199,7 +4199,7 @@ there (`_after_unsent_prompt`): the between-turns path whose queue pop
 handed it out finishes -- the turn-done bell, the trim, the recycle, which
 wait for the turn a popped prompt starts (`_owed_after_turn`) -- or the
 worker waits again. And `/resume-after-limit` says when one is on its way
-or running.
+(still to go, cancelled, or moot) or running.
 
 A resume whose turn fails -- before its prompt went, or after
 (`_handle_turn_failure`) -- is a turn's end like any other: it counts as an
