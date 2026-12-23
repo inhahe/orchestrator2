@@ -927,14 +927,15 @@ def test_a_turn_making_ready_as_the_bridge_stops_goes_no_further():
     br, state, _sent = _bridge()
     sent_into: list[bool] = []
     br.client = _client_noting(br, br._cli_working, sent_into)
-    br._turn_ended_at = time.monotonic()          # in the settle
+    # A settle to wait out, by the turn's own count -- not the clock's,
+    # which a starved run lets lapse before the turn has begun.
+    settles = iter([0.01])
+    br._settle_left = lambda: next(settles, 0.0)
 
     async def go():
-        turn = asyncio.create_task(br.run_turn("typed meanwhile"))
-        await asyncio.sleep(0)
-        br.stop_event.set()
+        br.stop_event.set()                       # the bridge stops meanwhile
         br._set_cli_state("running")              # a turn it would wait out
-        return await asyncio.wait_for(turn, HANG_S)
+        return await asyncio.wait_for(br.run_turn("typed meanwhile"), HANG_S)
 
     assert asyncio.run(go()) is None
     assert sent_into == []
