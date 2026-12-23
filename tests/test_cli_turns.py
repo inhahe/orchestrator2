@@ -823,6 +823,66 @@ def test_nor_while_it_is_shown_starting():
     assert {"turn_start", "status_update"} <= {m.get("type") for m in sent}
 
 
+def test_a_tasks_end_routed_while_what_waits_is_handed_on_is_seen():
+    """Review: the dispatcher, finding the turn's flush of what came after
+    the last result under way, waited for it to end -- holding a task's end
+    the turn's asking could not see, so the prompt went in the instant after
+    it.  It joins the flush instead, and is handled before the asking."""
+    br, state, _sent = _bridge("b1")
+    still_running: list[bool] = []
+    br.client = _client_noting(br, lambda: "b1" in state.background_tasks,
+                               still_running)
+    marker = object()
+    br._after_result = [marker]
+    handle = br._handle_async_message
+
+    async def handing_on(msg):
+        if msg is not marker:
+            return await handle(msg)
+        # The task ends while this is handed on: the dispatcher routes it.
+        asyncio.create_task(_send(br, _updated("b1"), _notified("b1"), gap=0))
+        for _ in range(10):
+            await asyncio.sleep(0)
+    br._handle_async_message = handing_on
+
+    asyncio.run(asyncio.wait_for(br.run_turn("typed meanwhile"), HANG_S))
+
+    assert still_running == [False], "sent with the task's end still unhandled"
+
+
+def test_a_turn_making_ready_as_the_bridge_stops_goes_no_further():
+    """Review: the settle's "the bridge is stopping" was ignored, and the turn
+    went on to wait out a turn of the CLI's -- for up to 30 minutes -- and
+    then sent its prompt to a CLI being torn down."""
+    br, state, _sent = _bridge()
+    sent_into: list[bool] = []
+    br.client = _client_noting(br, br._cli_working, sent_into)
+    br._turn_ended_at = time.monotonic()          # in the settle
+
+    async def go():
+        turn = asyncio.create_task(br.run_turn("typed meanwhile"))
+        await asyncio.sleep(0)
+        br.stop_event.set()
+        br._set_cli_state("running")              # a turn it would wait out
+        return await asyncio.wait_for(turn, HANG_S)
+
+    assert asyncio.run(go()) is None
+    assert sent_into == []
+
+
+def test_nor_one_the_bridge_stops_under_after_its_waits():
+    br, state, _sent = _bridge()
+    sent_into: list[bool] = []
+    br.client = _client_noting(br, br._cli_working, sent_into)
+
+    async def made_ready():
+        br.stop_event.set()
+    br._note_worked_in = made_ready
+
+    assert asyncio.run(asyncio.wait_for(br.run_turn("typed meanwhile"), HANG_S)) is None
+    assert sent_into == [], "sent to a CLI being torn down"
+
+
 # --------------------------------------------------------------------------
 # A CLI that does not say
 # --------------------------------------------------------------------------

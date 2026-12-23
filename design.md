@@ -497,8 +497,11 @@ CLI. `_make_options` records what it gave the CLI (`state.cli_compaction`), and
 `_compaction_changed` compares that with the session's own. A change comes from
 `/autocompact`, a launch onto an open session, or a kept record merged in only
 after the CLI started. The restart happens in exactly one place:
-`_apply_compaction_before_turn`, called by `run_turn` after it has waited out
-any interrupt and any ghost turn, just before sending its prompt.
+`_apply_compaction_before_turn`, called by `run_turn` just before sending its
+prompt, once it has found the CLI free to send to (`_turn_may_send`: no
+interrupt winding down, no ghost turn, not the CLI's word, nor the instant
+after a turn's or a task's end), with nothing awaited since; then it asks
+again (`_make_ready_to_send`). At most once a turn.
 
 Every other moment risks killing a turn the CLI is starting by itself, before
 that turn's first output shows it: a finished background task's notification
@@ -506,8 +509,8 @@ being delivered, a peer's message, the continuation after its own compaction.
 Restarts tried at quiet points were found by review to do exactly that: at
 `bg-all-done`, at the end of a turn, and at the end of a ghost turn. Even at the
 start of our own turn, the restart waits for a later turn while the CLI says it
-is `running`, while a compaction-closed turn may go on
-(`pending_compact_turn_end`), while a background task runs (whose notices it
+is `running`, in a turn that found a compaction-closed turn pending, which may
+go on (`pending_compact_turn_end`), while a background task runs (whose notices it
 would orphan), or while the transport is dead (the recovery's new CLI takes the
 change anyway). Nothing is held between turns: each one compares the State with
 the CLI again, so a change undone in between costs nothing. The cost is one CLI
@@ -2152,8 +2155,10 @@ button, because the work may be old and no longer wanted.
 
 The signal is `_unprompted_resume_pending`, a single flag with three
 touchpoints: `_make_options()` arms it when the connect carries `resume=` *and
-finishes a cut-off turn*, `run_turn()` clears it the moment a prompt goes out,
-and the ghost-turn path consumes it. So it is true in exactly one window —
+finishes a cut-off turn*, `run_turn()` clears it the moment a prompt goes out
+-- as it sends, not as it starts: its waits can wait out the very turn the CLI
+is finishing, which must still be announced -- and the ghost-turn path
+consumes it. So it is true in exactly one window —
 *connected to finish a turn, have not asked for anything yet* — and a stream
 arriving in that window has no other possible author. That distinction matters
 because the **common** ghost turn is a background task's `<task-notification>`
@@ -2618,7 +2623,14 @@ So:
   for, so it can only fail for what came since, and they wait that out from
   the top -- and from that asking to `client.query()` it awaits nothing:
   `turn_active` is set in between, and the `turn_start` and status
-  broadcasts come after the send. What is left is what no asking can reach:
+  broadcasts come after the send. The compaction's restart comes after the
+  asking, since it would cut off a turn the CLI is beginning, and the loop
+  asks again after it; at most once a turn, and not in one that found a
+  compaction-closed turn pending, which the CLI may still be continuing. A
+  message the dispatcher is handed while `_flush_after_result` is under way
+  joins that flush rather than wait for it, so a task's end in it is seen by
+  the asking that follows. And the loop gives up, sending nothing, once the
+  bridge is stopping. What is left is what no asking can reach:
   the CLI reading its own queue in the milliseconds between our write and
   its reading it (`_announce_if_not_our_turn`), and a CLI that does not say
   it is working (below), for which the asking again covers the settle and a
@@ -3205,8 +3217,11 @@ came, once the turn lets go: at the end of `run_turn`'s `finally` (after the
 turn's own end is shown), after a `/rename` exchange, before anything claims
 the stream (`run_turn`'s last await before `turn_active`, and the `/rename`
 exchange's), and by `_route` itself for a message that finds it waiting. One
-flush at a time (`_after_result_lock`): what arrives during one waits for it,
-so nothing overtakes what came before it. A message after the result is
+flush at a time (`_after_result_lock`): what arrives during one joins it, at
+the end of what it hands on, so nothing overtakes what came before it -- and
+nothing waits in the dispatcher's hand, unseen, while a turn of ours that
+flushed asks whether it may send (it used to wait for the flush to end, and
+the prompt went in the instant after a task's end it held). A message after the result is
 between turns already, and judged as one as it arrives (`_after_cli_idle`).
 A `/rename` exchange that meets a turn of the model's leaves what it had read
 of that turn there too, ahead of the rest (*CLI-native commands are an

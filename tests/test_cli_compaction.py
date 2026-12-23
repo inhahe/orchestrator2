@@ -20,6 +20,7 @@ import json
 import math
 import os
 import sys
+import time
 
 import pytest
 
@@ -33,6 +34,7 @@ from claude_agent_sdk import (                          # noqa: E402
     SystemMessage,
 )
 from config import compaction_env, parse_args           # noqa: E402
+from hubkit import HANG_S                               # noqa: E402
 from sdk_bridge import SDKBridge                        # noqa: E402
 from session import save_session_compaction             # noqa: E402
 from state import State, init_state_from_config         # noqa: E402
@@ -240,7 +242,7 @@ def _turn(br):
     """Start a turn up to the point it sends its prompt."""
     br.client = _NoQuery()
     with pytest.raises(AttributeError):
-        asyncio.run(br.run_turn("next prompt"))
+        asyncio.run(asyncio.wait_for(br.run_turn("next prompt"), HANG_S))
 
 
 def _changed(argv=()):
@@ -323,6 +325,53 @@ def test_it_waits_while_a_compaction_closed_turn_may_go_on():
     own, whose first output may not have come yet."""
     br, st, _sent, connects = _changed()
     st.pending_compact_turn_end = {"subtype": "success", "started_at": 0.0}
+
+    _turn(br)
+
+    assert connects == []
+
+
+def _made_ready_once(br, then):
+    """Have the turn's last awaits before its send (here the thread hop that
+    drops a /move's record) do *then*, the first time only."""
+    done = []
+
+    async def made_ready():
+        if not done:
+            done.append(1)
+            then()
+    br._note_worked_in = made_ready
+
+
+def test_nor_in_the_instant_after_a_tasks_end_as_the_turn_makes_ready(monkeypatch):
+    """Review: the restart came before the turn asked again whether the CLI
+    was free.  A task that ended in the turn's last awaits has the CLI
+    beginning a turn for it, which it says only 20-80 ms later, and the
+    restart killed that turn."""
+    monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", 0.2)
+    br, st, _sent, connects = _changed()
+    settle_left: list[float] = []
+
+    async def connect(resume_id=None, *, recovering=False):
+        connects.append(resume_id)
+        settle_left.append(br._settle_left())
+    br.connect = connect
+    _made_ready_once(br, lambda: setattr(br, "_task_ended_at", time.monotonic()))
+
+    _turn(br)
+
+    assert connects == ["S1"]
+    assert settle_left[0] <= 0, "restarted in the instant after a task's end"
+
+
+def test_nor_once_a_compaction_closed_turn_was_found_pending_this_turn(monkeypatch):
+    """Review: the turn found one pending and held the restart, then flushed
+    it; asking again (a task ended meanwhile) it found none, and
+    restarted."""
+    monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", 0.05)
+    br, st, _sent, connects = _changed()
+    st.pending_compact_turn_end = {"subtype": "success", "started_at": 0.0}
+    _made_ready_once(br, lambda: setattr(br, "_task_ended_at", time.monotonic()))
 
     _turn(br)
 

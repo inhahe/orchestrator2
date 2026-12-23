@@ -51,7 +51,9 @@ from claude_agent_sdk import (  # noqa: E402
     TextBlock,
 )
 
+from cli_stream import cli as _cli, result as _result  # noqa: E402
 from config import parse_args  # noqa: E402
+from hubkit import HANG_S  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
 from state import init_state_from_config  # noqa: E402
 
@@ -178,16 +180,37 @@ def test_a_ghost_turn_after_a_real_prompt_is_not_announced():
     assert not _notices(sent), _notices(sent)
 
 
-def test_run_turn_is_what_clears_it():
-    """Pin the mechanism, not just the flag: sending a prompt is the event that
-    makes later output attributable to the user."""
-    src = inspect.getsource(SDKBridge.run_turn)
-    head = src.split("_prompt_preview")[0]
+def test_sending_a_prompt_is_what_clears_it():
+    """Sending a prompt is the event that makes later output attributable to
+    the user -- the send itself, not the start of a turn that first waits:
+    review, run_turn cleared it at its top, then waited out the very turn
+    the CLI was finishing, which then began unannounced."""
+    br, _state, sent = _bridge()
+    _resumed(br)
+    at_send: list[bool] = []
 
-    assert "_unprompted_resume_pending = False" in head, (
-        "run_turn must disarm the notice *before* it can stream anything, "
-        "or the first prompt of a resumed session gets labelled a recovery"
-    )
+    class Client:
+        async def query(self, _prompt):
+            at_send.append(br._unprompted_resume_pending)
+            br.turn_msg_queue.put_nowait(_result())
+
+        async def interrupt(self):  # pragma: no cover
+            pass
+    br.client = Client()
+
+    async def go():
+        br._set_cli_state("running")          # the CLI is finishing its turn
+        turn = asyncio.create_task(br.run_turn("typed meanwhile"))
+        await asyncio.sleep(0.05)             # ...which the prompt waits out
+        await br._route(_assistant())
+        await br._route(_result())
+        await br._route(_cli("idle"))
+        await asyncio.wait_for(turn, HANG_S)
+
+    asyncio.run(go())
+
+    assert any("interrupted" in n for n in _notices(sent)), _notices(sent)
+    assert at_send == [False], "the prompt's own turn is not the CLI's"
 
 
 def test_an_opened_session_never_announces_it():

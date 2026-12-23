@@ -1606,31 +1606,32 @@ class SDKBridge:
         cli = self.state.cli_compaction
         return cli is not None and compaction_env(*cli) != self._compaction_env()
 
-    async def _apply_compaction_before_turn(self) -> None:
+    async def _apply_compaction_before_turn(self) -> bool:
         """Called by ``run_turn`` before it sends its prompt: if the session's
         compaction has changed since its CLI started (``/autocompact``, a
         launch onto the session, a record merged in late), restart the CLI
-        to give it the new one.
+        to give it the new one.  True if it did, which awaited.
 
-        Only here, where orchestrator2 is about to use the CLI itself and has
-        just waited out any interrupt and ghost turn.  A restart at any other
-        moment risks killing a turn the CLI is starting by itself: one
+        Only here, where orchestrator2 is about to use the CLI itself, and
+        only once ``_make_ready_to_send`` has found the CLI free to send to
+        (``_turn_may_send``), with nothing awaited since.  A restart at any
+        other moment risks killing a turn the CLI is starting by itself: one
         delivering a finished background task's notification, or continuing
         after its own compaction, before its first output says so.  For the
-        same reason it waits for another turn while the CLI says it is
-        running, while a compaction-closed turn may still be continuing
-        (``pending_compact_turn_end``), and while a background task runs,
-        whose notices the restart would orphan.  Nothing is held: each turn
-        compares again, so a change undone in between costs nothing.
+        same reason it waits for another turn while a compaction-closed turn
+        may still be continuing -- the caller skips it in a turn that found
+        one pending (``pending_compact_turn_end``) -- and while a background
+        task runs, whose notices the restart would orphan.  Nothing is held:
+        each turn compares again, so a change undone in between costs
+        nothing.
         """
         if not self._compaction_changed():
-            return
+            return False
         state = self.state
         if (self._active_bg_tasks() or state.busy or state.connecting
                 or self._cli_working()
-                or state.pending_compact_turn_end is not None
                 or self.client is None or self._transport_dead):
-            return
+            return False
         # No await between the test and the restart: nothing can start in
         # between.
         await self.reconnect()
@@ -1639,6 +1640,7 @@ class SDKBridge:
                               "data": {"message": (
             f"Restarted the CLI to compact at ~{fmt_tok(at)} tok." if on else
             "Restarted the CLI to compact at its own default.")}})
+        return True
 
     def _make_options(self, resume_id: str | None = None, *,
                       recovering: bool = False) -> ClaudeAgentOptions:
@@ -3841,11 +3843,15 @@ class SDKBridge:
         self._track_stream(msg)
         if self._after_result is not None:
             # The turn stops reading at its result, and the between-turns
-            # path is not the stream's until the turn lets go of it.
-            if self.turn_active.is_set():
+            # path is not the stream's until the turn lets go of it.  Nor
+            # while a flush hands on what waits: this joins it, handled before
+            # the flush returns -- so a turn of ours that flushes before it
+            # asks whether it may send (_make_ready_to_send) sees it, rather
+            # than send while this waits for the flush to end.
+            if self.turn_active.is_set() or self._after_result_lock.locked():
                 self._after_result.append(msg)
                 return
-            # It has: what waits goes first (or has, if a flush is under way).
+            # It has: what waits goes first.
             await self._flush_after_result()
         if self.turn_active.is_set():
             await self.turn_msg_queue.put(msg)
@@ -3859,8 +3865,10 @@ class SDKBridge:
         ours' result while the turn still held the stream, what a /rename
         exchange let go of -- to the between-turns path, in the order it
         came, once the stream is let go of.  One flush at a time: a
-        second waits for the first, and so does what _route has in hand, so
-        nothing overtakes what came before it.  Called by whoever lets go of
+        second waits for the first, and what _route is handed meanwhile joins
+        the one under way, so nothing overtakes what came before it.  The
+        list is read until it is empty, with nothing awaited between its last
+        read and its release.  Called by whoever lets go of
         the stream, before anyone claims it, and by _route for a message that
         finds it waiting."""
         if self._after_result is None or self.turn_active.is_set():
@@ -6676,10 +6684,11 @@ class SDKBridge:
             log.warning("move: could not drop the moved record of %s", sid[:8],
                         exc_info=True)
 
-    async def _make_ready_to_send(self) -> None:
+    async def _make_ready_to_send(self) -> bool:
         """Wait until a turn of ours may send its prompt, doing on the way
         what must come before it claims the stream; on return nothing is
-        awaited before the send.
+        awaited before the send.  False, at once, if the bridge is stopping:
+        then nothing is to be sent.
 
         The prompt goes only to a CLI with no turn of its own under way or
         starting, asked once more after the last await here: each await is a
@@ -6687,6 +6696,11 @@ class SDKBridge:
         the CLI then begins a turn of its own that a prompt sent into it is
         folded into.  So whatever got in meanwhile is waited out from the
         top (_turn_may_send)."""
+        # Whether this turn may still restart the CLI for a changed compaction
+        # (_apply_compaction_before_turn): once at most, and not in a turn
+        # that found a compaction-closed turn pending, which the CLI may still
+        # be continuing.
+        may_restart = True
         while True:
             # An interrupt we issued against a ghost turn may still be winding
             # down; its terminating ResultMessage belongs to *that* stream, not
@@ -6697,7 +6711,8 @@ class SDKBridge:
             # Nor in the instant a turn or a background task has ended: the
             # CLI may be starting a turn of its own, which it says 20-80 ms
             # later.
-            await self._wait_out_cli_turn_start()
+            if not await self._wait_out_cli_turn_start():
+                return False
 
             # Likewise a ghost turn, which owns the stream without holding
             # ``turn_active``.  The park point already declines to pop a
@@ -6709,15 +6724,12 @@ class SDKBridge:
             # again: the session list stops pointing at the copy.
             await self._note_worked_in()
 
-            # The session's compaction, if its CLI does not have it yet.  Here
-            # and nowhere else: see _apply_compaction_before_turn.
-            await self._apply_compaction_before_turn()
-
             # If the previous turn ended on a compaction and its turn_end is
             # still pending (no ghost-turn continuation arrived), emit it now
             # — before this new turn's content — so the completed turn is
             # marked.
             if self.state.pending_compact_turn_end is not None:
+                may_restart = False
                 await self._flush_pending_compact_turn_end()
 
             # What came after the last turn's result goes where it belongs
@@ -6726,31 +6738,39 @@ class SDKBridge:
             # which the asking below then sees.
             await self._flush_after_result()
 
-            if self._turn_may_send():
-                return
-            log.info("run_turn: the CLI may have begun a turn of its own while "
-                     "this one made ready (interrupt settled=%s, ghost "
-                     "settled=%s, CLI quiet=%s, settle left=%.2fs) -- waiting "
-                     "for it", self._interrupt_settled.is_set(),
-                     self._ghost_settled.is_set(), self._cli_quiet.is_set(),
-                     max(self._settle_left(), 0.0))
+            if self.stop_event.is_set():
+                return False
+            if not self._turn_may_send():
+                log.info("run_turn: the CLI may have begun a turn of its own "
+                         "while this one made ready (interrupt settled=%s, "
+                         "ghost settled=%s, CLI quiet=%s, settle left=%.2fs) "
+                         "-- waiting for it", self._interrupt_settled.is_set(),
+                         self._ghost_settled.is_set(), self._cli_quiet.is_set(),
+                         max(self._settle_left(), 0.0))
+                continue
+
+            # The session's compaction, if its CLI does not have it yet: a
+            # restart, so only of the CLI just found free, and asked again
+            # after it.  Here and nowhere else: see
+            # _apply_compaction_before_turn.
+            if may_restart:
+                may_restart = False
+                if await self._apply_compaction_before_turn():
+                    continue
+            return True
 
     async def run_turn(self, prompt_text: str) -> tuple[str, bool] | None:
         """Send a prompt and process the full turn.
 
         Returns ``(assistant_text, was_interrupted)``, or None when the
-        prompt was not sent: a resume after a usage limit that the session
-        made moot by carrying on while it was on its way.
+        prompt was not sent: the bridge is stopping, or it is a resume after
+        a usage limit that the session made moot by carrying on while it was
+        on its way.
         """
         state = self.state
 
-        # Whatever streams from here on was asked for.
-        self._unprompted_resume_pending = False
         # A resume after a usage limit is known by its prompt.
         is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)
-        # And what the session had to say when it was opened is now history:
-        # a tab attaching from here on is not told it again.
-        state.open_notices = []
 
         # Diagnostic: log at the *very* top (before queue drain) so we
         # can prove this function actually started, distinct from the
@@ -6768,12 +6788,17 @@ class SDKBridge:
         )
 
         try:
-            await self._make_ready_to_send()
+            ready = await self._make_ready_to_send()
         except BaseException:
             if is_resume:
                 # It does not go: no longer on its way.
                 self._limit_resume_queued = False
             raise
+        if not ready:
+            # The bridge is stopping.
+            if is_resume:
+                self._limit_resume_queued = False
+            return None
 
         # A resume after a usage limit is on its way until here, and goes only
         # if the session has not carried on meanwhile -- the model answered
@@ -6790,6 +6815,13 @@ class SDKBridge:
                     "session carried on before it went out."))
                 return None
         self._limit_resume_running = is_resume
+
+        # The prompt goes now, with nothing awaited before the send.  So
+        # whatever streams from here on was asked for; and what the session
+        # had to say when it was opened is history: a tab attaching from here
+        # on is not told it again.
+        self._unprompted_resume_pending = False
+        state.open_notices = []
 
         # Drain stale messages from the queue.
         drained = 0

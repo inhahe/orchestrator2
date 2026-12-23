@@ -2264,10 +2264,15 @@ RESUMENOTICE_MUTATIONS = [
 
     ("sending a prompt no longer disarms it, so the user's own first turn "
      "on a resumed session is labelled a recovery",
-     "        # Whatever streams from here on was asked for.\n"
-     "        self._unprompted_resume_pending = False",
-     "        # Whatever streams from here on was asked for.\n"
-     "        pass"),
+     "        # on is not told it again.\n"
+     "        self._unprompted_resume_pending = False\n",
+     "        # on is not told it again.\n"),
+
+    ("it is disarmed as the turn starts, before its waits, so the CLI's "
+     "finishing turn they wait out begins unannounced",
+     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n\n",
+     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n"
+     "        self._unprompted_resume_pending = False\n\n"),
 
     ("the notice arrives after the UI has already flipped to working, so the "
      "output starts before the explanation",
@@ -7771,10 +7776,15 @@ CUTOFF_BRIDGE_MUTATIONS = [
      ""),
 
     ("a turn of ours leaves the open's notices to be replayed",
-     "        # And what the session had to say when it was opened is now history:\n"
-     "        # a tab attaching from here on is not told it again.\n"
+     "        self._unprompted_resume_pending = False\n"
      "        state.open_notices = []\n",
-     ""),
+     "        self._unprompted_resume_pending = False\n"),
+
+    ("a turn of ours ends them as it starts, so one whose prompt is not "
+     "sent leaves a tab attaching later untold",
+     "        # A resume after a usage limit is known by its prompt.\n",
+     "        state.open_notices = []\n"
+     "        # A resume after a usage limit is known by its prompt.\n"),
 ]
 
 CUTOFF_SERVER_MUTATIONS = [
@@ -8759,8 +8769,22 @@ COMPACTION_BRIDGE_MUTATIONS = [
      "        return compaction_env(*(cli or (0, False))) != self._compaction_env()\n"),
 
     ("a turn does not give the CLI a changed threshold",
-     "            await self._apply_compaction_before_turn()\n",
-     ""),
+     "                if await self._apply_compaction_before_turn():\n"
+     "                    continue\n",
+     "                pass\n"),
+
+    ("the restart comes before the turn asks whether the CLI is free, so a "
+     "turn the CLI is beginning in that instant is cut off",
+     "            await self._note_worked_in()\n\n",
+     "            await self._note_worked_in()\n"
+     "            if may_restart:\n"
+     "                may_restart = False\n"
+     "                await self._apply_compaction_before_turn()\n\n"),
+
+    ("a turn restarts the CLI for as long as the compaction reads changed",
+     "                may_restart = False\n"
+     "                if await self._apply_compaction_before_turn():\n",
+     "                if await self._apply_compaction_before_turn():\n"),
 
     ("a change restarts the CLI under a running background task",
      "        if (self._active_bg_tasks() or state.busy or state.connecting\n",
@@ -8768,12 +8792,13 @@ COMPACTION_BRIDGE_MUTATIONS = [
 
     ("a change cuts off a turn the CLI has begun by itself",
      "                or self._cli_working()\n"
-     "                or state.pending_compact_turn_end is not None\n",
-     "                or state.pending_compact_turn_end is not None\n"),
+     "                or self.client is None or self._transport_dead):\n",
+     "                or self.client is None or self._transport_dead):\n"),
 
     ("a change cuts off what the CLI does after compacting",
-     "                or state.pending_compact_turn_end is not None\n",
-     ""),
+     "            if self.state.pending_compact_turn_end is not None:\n"
+     "                may_restart = False\n",
+     "            if self.state.pending_compact_turn_end is not None:\n"),
 
     ("a change restarts a CLI that is already gone, past its recovery",
      "                or self.client is None or self._transport_dead):\n",
@@ -9275,13 +9300,33 @@ CLITURN_MUTATIONS = [
      "        if False:\n            # A turn of the CLI's began while that was said.\n"),
 
     ("a turn of ours goes in, in the instant after a task's end",
-     "            # later.\n            await self._wait_out_cli_turn_start()\n",
+     "            # later.\n"
+     "            if not await self._wait_out_cli_turn_start():\n"
+     "                return False\n",
      "            # later.\n"),
 
     ("a turn of ours does not ask again after its last await before the "
      "send, so a turn the CLI began meanwhile takes its prompt",
-     "            if self._turn_may_send():\n                return\n",
-     "            if True:\n                return\n"),
+     "            if not self._turn_may_send():\n                log.info(",
+     "            if False:\n                log.info("),
+
+    ("a turn of ours, the bridge stopping in its settle, goes on to wait "
+     "out a turn of the CLI's and sends",
+     "            # later.\n"
+     "            if not await self._wait_out_cli_turn_start():\n"
+     "                return False\n",
+     "            # later.\n"
+     "            await self._wait_out_cli_turn_start()\n"),
+
+    ("a turn of ours sends to a bridge that stopped during its last awaits",
+     "            if self.stop_event.is_set():\n                return False\n"
+     "            if not self._turn_may_send():",
+     "            if not self._turn_may_send():"),
+
+    ("a task's end that comes while what waits is handed on waits for the "
+     "hand-on to end, unseen by the turn asking",
+     "            if self.turn_active.is_set() or self._after_result_lock.locked():\n",
+     "            if self.turn_active.is_set():\n"),
 
     ("asked again, the instant after a task's end does not hold it",
      "        return (self._interrupt_settled.is_set() and self._settle_left() <= 0\n"
@@ -10981,9 +11026,9 @@ BGAGENT_MUTATIONS = [
      "            # which the asking below then sees.\n"),
 
     ("a message that finds what waits does not hand it on, and overtakes it",
-     "            # It has: what waits goes first (or has, if a flush is under way).\n"
+     "            # It has: what waits goes first.\n"
      "            await self._flush_after_result()\n",
-     "            # It has: what waits goes first (or has, if a flush is under way).\n"),
+     "            # It has: what waits goes first.\n"),
 
     ("a CLI command leaves what came after its result waiting",
      "        await self._flush_after_result()\n        if dispatcher_died:\n"

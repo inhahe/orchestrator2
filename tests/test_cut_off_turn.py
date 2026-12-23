@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
-import inspect
 import json
 import os
 import sys
@@ -601,10 +600,34 @@ def test_a_ghost_turn_ends_it(tmp_path):
     assert st.open_notices == []
 
 
-def test_a_turn_of_ours_ends_it():
-    head = inspect.getsource(SDKBridge.run_turn).split("_prompt_preview")[0]
+@pytest.mark.parametrize("sent", [True, False])
+def test_a_turn_of_ours_ends_it_as_its_prompt_goes(sent):
+    """Not as the turn starts: one whose prompt is not sent -- here the
+    bridge stops as it makes ready -- leaves them for a tab that attaches."""
+    from cli_stream import result
+    cfg = parse_args([])
+    st = init_state_from_config(cfg)
 
-    assert "state.open_notices = []" in head
+    async def bc(_m):
+        pass
+
+    br = SDKBridge(config=cfg, state=st, broadcaster=bc)
+
+    class Client:
+        async def query(self, _prompt):
+            br.turn_msg_queue.put_nowait(result())
+
+    br.client = Client()
+    if not sent:
+        async def stopping():
+            br.stop_event.set()
+        br._note_worked_in = stopping
+    notice = {"subtype": "warning", "data": {"message": "cut off"}}
+    st.open_notices = [notice]
+
+    asyncio.run(asyncio.wait_for(br.run_turn("go"), 60))
+
+    assert st.open_notices == ([] if sent else [notice])
 
 
 # --------------------------------------------------------------------------
