@@ -648,6 +648,49 @@ class PersistentDeque(deque):
         r = super().__iadd__(other); self._fire(); return r
 
 
+class HubPrompt(str):
+    """A prompt the hub sends by itself -- a loop's wakeup (``WAKEUP``), a
+    resume after a usage limit (``LIMIT_RESUME``) -- rather than one somebody
+    typed or sent: its text, and what made it, *origin*.
+
+    A ``str``, so it waits and goes as any prompt does -- among the queued
+    prompts, in the queue panel, into ``run_turn`` -- and reads as one; but
+    only this object is the hub's.  A prompt in the same words is not, nor
+    is what the queue panel's edit or merge makes of it, nor what the queue
+    file gives back after a restart: each is a plain ``str``.
+
+    *unwanted* is why it is no longer to be sent, once something has said so
+    while it was on its way (``SDKBridge._on_their_way``), and None while it
+    is wanted:
+
+    * ``"moot"`` -- a resume the session made unneeded by carrying on;
+    * ``"cancelled"`` -- a resume that ``/resume-after-limit off`` or an
+      interrupt took the session over from, which ``/resume-after-limit on``
+      revives;
+    * ``"cleared"`` -- either kind, made for a conversation that has since
+      ended (a ``/clear``).
+
+    ``run_turn`` judges it again as it would be sent (``SDKBridge._unwanted``).
+    """
+
+    WAKEUP = "wakeup"
+    LIMIT_RESUME = "limit-resume"
+
+    origin: str
+    unwanted: str | None
+
+    def __new__(cls, text: str, origin: str) -> "HubPrompt":
+        self = super().__new__(cls, text)
+        self.origin = origin
+        self.unwanted = None
+        return self
+
+    def __getnewargs__(self) -> tuple[str, str]:
+        # What copy and pickle rebuild it from: str's own gives the text
+        # alone, which __new__ does not take.
+        return str(self), self.origin
+
+
 # ---------------------------------------------------------------------------
 # State dataclass
 # ---------------------------------------------------------------------------
@@ -794,7 +837,8 @@ class State:
     # Active (foreground) tool calls
     active_tools: dict[str, dict[str, Any]] = field(default_factory=dict)
 
-    # Queued user prompts (typed while busy).  A PersistentDeque so the queue
+    # Queued prompts: typed while busy, another session's messages, and what
+    # the hub sends by itself (a HubPrompt).  A PersistentDeque so the queue
     # can be mirrored to disk on every change (survives a server restart); the
     # save callback is wired up by server.py once the cwd is known.
     queued_prompts: "PersistentDeque[str]" = field(default_factory=PersistentDeque)

@@ -40,7 +40,7 @@ from cli_stream import (                              # noqa: E402
 from config import parse_args                         # noqa: E402
 from hubkit import HANG_S                             # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
-from state import init_state_from_config              # noqa: E402
+from state import HubPrompt, init_state_from_config   # noqa: E402
 from tool_manager import register_bg_task             # noqa: E402
 
 SETTLE = 0.2
@@ -196,10 +196,7 @@ def test_a_loop_wakeup_due_then_waits():
     async def go():
         await _task_ends(br, "b1")
         await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
-        out = []
-        while not br.event_queue.empty():
-            out.append(br.event_queue.get_nowait())
-        return [e for e in out if e[0] == "message"]
+        return list(state.queued_prompts)
 
     assert asyncio.run(go()) == [], "the wakeup went into the task's turn"
     assert br._wakeup_defers == 1
@@ -214,18 +211,11 @@ def test_a_loop_wakeup_due_while_the_cli_says_running_waits():
 
     async def go():
         await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
-        return [e for e in _drained(br.event_queue) if e[0] == "message"]
+        return list(state.queued_prompts)
 
     assert asyncio.run(go()) == [], "the wakeup went to a CLI running a turn"
     assert br._wakeup_defers == 1
     br._cancel_wakeup()
-
-
-def _drained(queue):
-    out = []
-    while not queue.empty():
-        out.append(queue.get_nowait())
-    return out
 
 
 def test_a_loop_wakeup_due_in_the_instant_after_a_tasks_end_waits(monkeypatch):
@@ -238,11 +228,19 @@ def test_a_loop_wakeup_due_in_the_instant_after_a_tasks_end_waits(monkeypatch):
     async def go():
         await _send(br, _updated("b1"), _notified("b1"), gap=0)
         await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
-        return [e for e in _drained(br.event_queue) if e[0] == "message"]
+        return list(state.queued_prompts)
 
     assert asyncio.run(go()) == [], "the wakeup went as the CLI began a turn"
     assert br._wakeup_defers == 1
     br._cancel_wakeup()
+
+
+async def _a_wakeup_on_its_way(br, prompt="Autonomous-loop wakeup"):
+    """A wakeup fired, and taken from the queue for a turn of ours."""
+    await br._wakeup_timer(0.0, prompt)
+    taken = await br._pop_queued_prompt()
+    assert taken == prompt
+    return taken
 
 
 @pytest.mark.parametrize("meanwhile", ["rescheduled", "stopped", "nothing"])
@@ -257,13 +255,12 @@ def test_a_wakeup_on_its_way_goes_only_if_the_loop_still_needs_it(meanwhile):
     br.client = _client_noting(br, br._cli_working, sent_into)
 
     async def go():
-        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
-        _drained(br.event_queue)                   # on its way
+        wakeup = await _a_wakeup_on_its_way(br)
         if meanwhile == "rescheduled":
             br._arm_wakeup(600, "Autonomous-loop wakeup")
         elif meanwhile == "stopped":
             br.stop_loop()
-        ran = await asyncio.wait_for(br.run_turn("Autonomous-loop wakeup"), HANG_S)
+        ran = await asyncio.wait_for(br.run_turn(wakeup), HANG_S)
         return ran, br._wakeup_task is not None
 
     ran, armed = asyncio.run(go())
@@ -284,11 +281,10 @@ def test_an_interrupt_puts_off_a_wakeup_on_its_way():
     br.client = _client_noting(br, br._cli_working, sent_into)
 
     async def go():
-        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
-        _drained(br.event_queue)
+        wakeup = await _a_wakeup_on_its_way(br)
         await br.interrupt()
         due = br._wakeup_fire_at
-        ran = await asyncio.wait_for(br.run_turn("Autonomous-loop wakeup"), HANG_S)
+        ran = await asyncio.wait_for(br.run_turn(wakeup), HANG_S)
         return ran, due
 
     ran, due = asyncio.run(go())
@@ -296,6 +292,122 @@ def test_an_interrupt_puts_off_a_wakeup_on_its_way():
 
     assert ran is None and sent_into == [], "the nudge went straight after the interrupt"
     assert due is not None and due - time.monotonic() > sdk_bridge.WAKEUP_MIN_DELAY / 2
+
+
+@pytest.mark.parametrize("stopped_by", ["/loop off", "ScheduleWakeup(stop=true)"])
+def test_nor_a_wakeup_of_a_loop_stopped_meanwhile(stopped_by):
+    """The Opus review of 5fb81d4..c30f0c5: after /loop off an interrupt
+    armed the wakeup on its way again -- saved to disk and counting down, so
+    the loop the user stopped ran again, after a hub restart too."""
+    br, state, _sent = _bridge()
+
+    async def go():
+        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
+        if stopped_by == "/loop off":
+            br.stop_loop()
+        else:
+            br._maybe_arm_wakeup("ScheduleWakeup", {"stop": True})
+        await br.interrupt()
+        return br.loop_status()
+
+    status = asyncio.run(go())
+    br._cancel_wakeup()
+    assert status["armed"] is False and status["stopped"] is True
+
+
+@pytest.mark.parametrize("gone", ["its turn failed", "deleted from the queue"])
+def test_nor_one_no_longer_on_its_way(gone):
+    """The Opus review of 5fb81d4..c30f0c5: what said a wakeup was on its
+    way was cleared only where run_turn judged it, so one whose turn failed
+    first, or that the user deleted from the queue, stayed on its way for
+    good -- and an interrupt long after armed it: an unasked-for wakeup a
+    minute after the user took the session over."""
+    br, state, _sent = _bridge()
+
+    async def go():
+        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
+        if gone == "deleted from the queue":
+            del state.queued_prompts[0]
+        else:
+            async def broken():
+                raise OSError("the transcript could not be read")
+            br._note_worked_in = broken
+            with pytest.raises(OSError):
+                await br.run_turn(await br._pop_queued_prompt())
+        await br.interrupt()
+        return br._wakeup_task is not None
+
+    armed = asyncio.run(go())
+    br._cancel_wakeup()
+    assert not armed, "a wakeup no longer on its way was armed again"
+
+
+def test_a_wakeup_is_shown_as_it_is_sent_and_one_dropped_never():
+    """The Opus review of 5fb81d4..c30f0c5: shown as its timer fired (and
+    again as the user's, by the queue pop), a wakeup dropped on its way stood
+    in the chat with no turn after it, and nothing said why."""
+    br, state, sent = _bridge()
+    sent_into: list[bool] = []
+    br.client = _client_noting(br, br._cli_working, sent_into)
+
+    def shown():
+        return [m["content"] for m in sent if m.get("type") == "injected_prompt"]
+
+    async def go():
+        await br._wakeup_timer(0.0, "the first")
+        at_fire = shown()
+        first = await br._pop_queued_prompt()
+        br._arm_wakeup(600, "the next")           # the model scheduled the next
+        dropped = await br.run_turn(first)
+        br._cancel_wakeup()
+        ran = await asyncio.wait_for(
+            br.run_turn(await _a_wakeup_on_its_way(br, "the second")), HANG_S)
+        return at_fire, dropped, ran
+
+    at_fire, dropped, ran = asyncio.run(go())
+    assert at_fire == [], "shown before it was sent"
+    assert dropped is None and ran is not None
+    assert shown() == ["the second"]
+    assert not any(m.get("type") == "user_message" for m in sent), \
+        "shown as the user's"
+
+
+def test_a_typed_prompt_in_a_wakeups_words_is_the_users():
+    """The Opus review of 5fb81d4..c30f0c5: the hub knew its wakeup by its
+    words, so a prompt typed in the same words was taken for it -- dropped
+    beside it as the turn ended, and the wakeup then dropped as superseded,
+    since the model had scheduled the next."""
+    br, state, _sent = _bridge()
+    sent: list[str] = []
+
+    class Client:
+        async def query(self, prompt):
+            sent.append(prompt)
+            if prompt == "first":
+                # During the turn: the loop's wakeup comes due and the model
+                # schedules the next; the user types the same words.
+                state.queued_prompts.append(HubPrompt("continue", HubPrompt.WAKEUP))
+                br._arm_wakeup(600, "continue")
+                br.event_queue.put_nowait(("message", "continue"))
+            else:
+                br.event_queue.put_nowait(("quit", ""))
+            br.turn_msg_queue.put_nowait(_result())
+
+        async def interrupt(self):  # pragma: no cover
+            pass
+
+    async def no_recycle(*, force=False):
+        return False
+    br._maybe_recycle_cli = no_recycle
+    br.client = Client()
+
+    async def go():
+        br.event_queue.put_nowait(("message", "first"))
+        await asyncio.wait_for(br.worker_loop(skip_connect=True), HANG_S)
+
+    asyncio.run(go())
+    br._cancel_wakeup()
+    assert sent == ["first", "continue"], "the user's prompt was taken for the wakeup"
 
 
 # --------------------------------------------------------------------------

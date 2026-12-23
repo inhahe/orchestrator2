@@ -1291,7 +1291,8 @@ def _cmd_queue(payload: str, state: State, _config: Config) -> CommandResult:
         return CommandResult(
             messages=[_msg(f"Sending: {first}")],
             forward_to_sdk=True,
-            forward_payload=prompt,
+            # Sent by the user now, so theirs, even if the hub queued it.
+            forward_payload=str(prompt),
         )
     if parts[0].lower() == "clear":
         n = len(q)

@@ -1583,9 +1583,9 @@ LOOP_MUTATIONS = [
      '        self.state.wakeup_at = None\n'
      '        self.state.wakeup_defers = 0\n'
      '        clear_wakeup(self.config.cwd, self.state.session_id)\n'
-     '        log.info("wakeup fired: injecting scheduled prompt %r", prompt[:80])',
+     '        log.info("wakeup fired: queueing scheduled prompt %r", prompt[:80])',
      '        clear_wakeup(self.config.cwd, self.state.session_id)\n'
-     '        log.info("wakeup fired: injecting scheduled prompt %r", prompt[:80])'),
+     '        log.info("wakeup fired: queueing scheduled prompt %r", prompt[:80])'),
 
     ("a dropped wakeup leaves a countdown to a prompt that is never coming",
      "                self._wakeup_defers = 0\n"
@@ -2270,8 +2270,10 @@ RESUMENOTICE_MUTATIONS = [
 
     ("it is disarmed as the turn starts, before its waits, so the CLI's "
      "finishing turn they wait out begins unannounced",
-     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n\n",
-     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n"
+     "        is_resume = (isinstance(prompt_text, HubPrompt)\n"
+     "                     and prompt_text.origin == HubPrompt.LIMIT_RESUME)\n\n",
+     "        is_resume = (isinstance(prompt_text, HubPrompt)\n"
+     "                     and prompt_text.origin == HubPrompt.LIMIT_RESUME)\n"
      "        self._unprompted_resume_pending = False\n\n"),
 
     ("the notice arrives after the UI has already flipped to working, so the "
@@ -4108,39 +4110,62 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 
     ("a resume's own turn is not known for one, so a resume running back "
      "into its limit is never counted",
-     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)",
-     "        is_resume = False"),
+     "        is_resume = (isinstance(prompt_text, HubPrompt)\n",
+     "        is_resume = False and (isinstance(prompt_text, HubPrompt)\n"),
 
-    ("a resume that became moot on its way is sent anyway",
-     "            if was in (\"moot\", \"cancelled\"):\n",
-     "            if was == \"cancelled\":\n"),
+    ("a resume is known by how its text begins, so the user's prompt that "
+     "begins as one -- a merged queue -- counts as a resume's attempt",
+     "        is_resume = (isinstance(prompt_text, HubPrompt)\n"
+     "                     and prompt_text.origin == HubPrompt.LIMIT_RESUME)\n",
+     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n"),
 
-    ("a resume cancelled on its way is sent anyway",
-     "            if was in (\"moot\", \"cancelled\"):\n",
-     "            if was == \"moot\":\n"),
+    ("the resume is queued as the user's prompt, not the hub's",
+     "self.state.queued_prompts.append(HubPrompt(text, HubPrompt.LIMIT_RESUME))",
+     "self.state.queued_prompts.append(text)"),
 
-    ("a resume is taken for running from the start of its turn, so the "
-     "model answering while the turn waits never makes it moot",
-     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n\n",
-     "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n"
-     "        if is_resume:\n"
-     "            self._limit_resume = \"running\"\n\n"),
+    ("what was said of a prompt on its way is not heeded, so a resume moot, "
+     "cancelled or cleared is sent anyway",
+     "        return prompt.unwanted\n",
+     "        return None\n"),
 
-    ("a resume sent stays on its way",
-     "            was, self._limit_resume = self._limit_resume, \"running\"\n",
-     "            was = self._limit_resume\n"),
+    ("whether a resume is on its way is not read from the queue, so one "
+     "there is not known, nor one taken out of it",
+     "        return [p for p in (*self.state.queued_prompts, taken)\n",
+     "        return [p for p in (taken,)\n"),
 
-    ("a resume whose turn failed before the send stays on its way",
-     "                # again (_handle_turn_failure).\n"
-     "                self._limit_resume = None\n",
-     "                # again (_handle_turn_failure).\n"
-     "                pass\n"),
+    ("a prompt a /clear left behind is still on its way, and is put off "
+     "or cancelled again",
+     "                if isinstance(p, HubPrompt) and p.unwanted != \"cleared\"\n",
+     "                if isinstance(p, HubPrompt)\n"),
+
+    ("what the hub queued for a conversation a /clear ended goes into the "
+     "new one",
+     "        for p in self._on_their_way():\n"
+     "            p.unwanted = \"cleared\"\n",
+     ""),
+
+    ("a prompt a turn of ours takes is not on its way, so the model "
+     "answering while the turn waits never makes it moot",
+     "        self._prompt_taken = prompt_text\n",
+     ""),
+
+    ("a prompt the queue pop hands out is not on its way until its turn "
+     "begins, so a resume can be armed beside it",
+     "        self._prompt_taken = prompt\n",
+     ""),
+
+    ("a prompt let go of stays on its way",
+     "        finally:\n            self._prompt_taken = None\n",
+     "        finally:\n            pass\n"),
+
+    ("what the hub sends by itself is never shown",
+     "            if isinstance(prompt_text, HubPrompt):\n"
+     "                await self._broadcast_injected_prompt(prompt_text, during_turn=False)\n",
+     ""),
 
     ("a resume's turn that ended leaves it running",
-     "            if self._limit_resume == \"running\":\n"
-     "                self._limit_resume = None\n",
-     "            if False:\n"
-     "                self._limit_resume = None\n"),
+     "            self._limit_resume_running = False\n",
+     ""),
 
     ("the worker takes a resume it did not send for a turn that ran",
      "                if ran is None:\n",
@@ -4163,20 +4188,32 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "                    or self._cli_busy_or_starting() or st.connecting:\n",
      "                    or self._cli_busy() or st.connecting:\n"),
 
-    ("the model answering never makes a queued resume moot",
-     "        if self._limit_resume == \"queued\":\n"
-     "            self._limit_resume = \"moot\"",
-     "        pass"),
+    ("the model answering never makes a resume on its way moot",
+     "        for p in self._on_their_way(HubPrompt.LIMIT_RESUME):\n"
+     "            p.unwanted = \"moot\"\n",
+     ""),
+
+    ("the model answering makes moot only a resume still wanted, so on "
+     "revives a cancelled one the session carried on past",
+     "            p.unwanted = \"moot\"\n",
+     "            if p.unwanted is None:\n"
+     "                p.unwanted = \"moot\"\n"),
 
     ("/resume-after-limit on while the resume runs arms a second one",
-     "        if self._limit_task is None and self._limit_resume is None:\n",
-     "        if self._limit_task is None:\n"),
+     "        if self._limit_task is None and not on_way and not self._limit_resume_running:\n",
+     "        if self._limit_task is None and not on_way:\n"),
 
-    ("a resume is armed while one is on its way or running, so two go back "
-     "to back -- the second un-mooting the first",
-     "        if self._limit_resume is not None:\n            return\n"
-     "        reset = int(stop[\"resets_at\"])\n",
-     "        reset = int(stop[\"resets_at\"])\n"),
+    ("a resume is armed while one is on its way, so two go back to back",
+     "        if self._limit_resume_running or self._on_their_way(HubPrompt.LIMIT_RESUME):\n"
+     "            return\n",
+     "        if self._limit_resume_running:\n"
+     "            return\n"),
+
+    ("a resume is armed while one runs, beside it",
+     "        if self._limit_resume_running or self._on_their_way(HubPrompt.LIMIT_RESUME):\n"
+     "            return\n",
+     "        if self._on_their_way(HubPrompt.LIMIT_RESUME):\n"
+     "            return\n"),
 
     ("a moot resume dropped leaves a limit that came back meanwhile with "
      "no resume",
@@ -4185,23 +4222,20 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "                \"carried on before it went out.\"))\n"),
 
     ("/resume-after-limit off leaves a resume on its way to go",
-     "            if self._limit_resume == \"queued\":\n"
-     "                self._limit_resume = \"cancelled\"\n",
+     "            for p in wanted:\n"
+     "                p.unwanted = \"cancelled\"\n",
      ""),
 
     ("/resume-after-limit on does not send one cancelled on its way",
-     "        if self._limit_resume == \"cancelled\":\n"
-     "            # Cancelled on its way",
-     "        if False:\n"
-     "            # Cancelled on its way"),
+     "            for p in cancelled:\n"
+     "                p.unwanted = None\n",
+     "            for p in cancelled:\n"
+     "                pass\n"),
 
     ("an interrupt leaves a resume on its way, to go straight after it",
-     "        resume_cancelled = self._limit_resume == \"queued\"\n",
-     "        resume_cancelled = False\n"),
-
-    ("a resume taken out of the queue by the user stays on its way for good",
-     "                and self._limit_resume in (\"queued\", \"moot\", \"cancelled\"):\n",
-     "                and False:\n"),
+     "                    p.unwanted = \"cancelled\"\n"
+     "                    resume_cancelled = True\n",
+     "                    resume_cancelled = True\n"),
 
     ("a resume whose turn failed is tried again by nothing",
      "        await self._after_limit_turn(sent=resume, failed=True)\n",
@@ -4209,19 +4243,34 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 
     ("the worker does not say a failed turn was a resume, so it is not "
      "counted as an attempt",
-     "await self._handle_turn_failure(exc, resume=next_prompt.startswith(\n"
-     "                    limit_resume.PROMPT_PREFIX))",
-     "await self._handle_turn_failure(exc)"),
+     "                await self._handle_turn_failure(exc, resume=(\n"
+     "                    isinstance(next_prompt, HubPrompt)\n"
+     "                    and next_prompt.origin == HubPrompt.LIMIT_RESUME))",
+     "                await self._handle_turn_failure(exc)"),
 
     ("the notice of a failed resume tried again says it ran into the limit",
      "failed=sent and failed)",
      "failed=False)"),
 
-    ("taking a resume for a turn clears the api-error flag only the user's "
-     "message is to",
-     "        if not prompt.startswith(limit_resume.PROMPT_PREFIX):\n"
+    ("taking a prompt the hub sent by itself for a turn clears the "
+     "api-error flag only the user's message is to",
+     "        if not isinstance(prompt, HubPrompt):\n"
      "            self.state.needs_user_attention = None\n",
      "        self.state.needs_user_attention = None\n"),
+
+    ("only a resume leaves the api-error flag, not a loop's wakeup",
+     "        if not isinstance(prompt, HubPrompt):\n"
+     "            self.state.needs_user_attention = None\n",
+     "        if not (isinstance(prompt, HubPrompt)\n"
+     "                and prompt.origin == HubPrompt.LIMIT_RESUME):\n"
+     "            self.state.needs_user_attention = None\n"),
+
+    ("a prompt that begins as a resume leaves the api-error flag, though it "
+     "is the user's (a merged queue)",
+     "        if not isinstance(prompt, HubPrompt):\n"
+     "            self.state.needs_user_attention = None\n",
+     "        if not prompt.startswith(limit_resume.PROMPT_PREFIX):\n"
+     "            self.state.needs_user_attention = None\n"),
 
     ("after a prompt a turn's end handed out and did not send, that turn's "
      "duties (its turn-done bell) are skipped",
@@ -4238,16 +4287,14 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        owed, self._owed_after_turn"),
 
     ("the status says nothing is scheduled while a resume is on its way",
-     "        if self._limit_resume == \"queued\":\n"
-     "            return (f\"Resume after limit: on. Stopped by the {limit}; the \"",
-     "        if False:\n"
-     "            return (f\"Resume after limit: on. Stopped by the {limit}; the \""),
+     "        if None in on_way:\n",
+     "        if False:\n"),
 
     ("the status says nothing is scheduled while a resume runs",
-     "        if self._limit_resume == \"running\":\n"
-     "            return f\"Resume after limit: on. The resume after the {limit} is running.\"",
+     "        if self._limit_resume_running:\n"
+     "            return f\"{said} The resume after the {limit} is running.\"",
      "        if False:\n"
-     "            return f\"Resume after limit: on. The resume after the {limit} is running.\""),
+     "            return f\"{said} The resume after the {limit} is running.\""),
 
     ("an old ghost interrupt outlives its turn and stops a later resume",
      "        # A new ghost turn is not one the user interrupted earlier: that one's\n"
@@ -4266,17 +4313,10 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 ]
 
 LIMITRESUME_SERVER_MUTATIONS = [
-    ("a resume deleted from the queue stays on its way for good",
-     "        br.queued_prompts_withdrawn([removed])\n",
-     "        pass\n"),
-
-    ("a resume edited in the queue stays on its way for good",
-     "        br.queued_prompts_withdrawn([old])\n",
-     "        pass\n"),
-
-    ("a resume merged into another in the queue stays on its way for good",
-     "        br.queued_prompts_withdrawn(parts)\n",
-     "        pass\n"),
+    ("a prompt the hub queued, sent from the queue panel, goes as the hub's "
+     "rather than the user's",
+     "    await _enqueue_prompt(rt, str(prompt))\n",
+     "    await _enqueue_prompt(rt, prompt)\n"),
 
     ("the hub's start reads the records on the event loop, which waits out "
      "no refusal: a record held for a moment is never scheduled",
@@ -4340,6 +4380,13 @@ LIMITRESUME_SERVER_MUTATIONS = [
     ("sessions the user took over keep their places among the reopened",
      "            headless = [r for r in _limit_reopened if not runtimes[r].clients]",
      "            headless = list(_limit_reopened)"),
+]
+
+LIMITRESUME_COMMANDS_MUTATIONS = [
+    ("a prompt the hub queued, sent by /queue send, goes as the hub's rather "
+     "than the user's",
+     "            forward_payload=str(prompt),\n",
+     "            forward_payload=prompt,\n"),
 ]
 
 LIMITRESUME_MODULE_MUTATIONS = [
@@ -7889,9 +7936,9 @@ CUTOFF_BRIDGE_MUTATIONS = [
 
     ("a turn of ours ends them as it starts, so one whose prompt is not "
      "sent leaves a tab attaching later untold",
-     "        # A resume after a usage limit is known by its prompt.\n",
+     "        # A resume after a usage limit is the hub's prompt of that origin.\n",
      "        state.open_notices = []\n"
-     "        # A resume after a usage limit is known by its prompt.\n"),
+     "        # A resume after a usage limit is the hub's prompt of that origin.\n"),
 ]
 
 CUTOFF_SERVER_MUTATIONS = [
@@ -9462,6 +9509,10 @@ CLITURN_MUTATIONS = [
      "\n"
      "            # After the prompt is out, not before: each is an await, in which\n"
      "            # the CLI could begin a turn of its own that took the prompt.\n"
+     "            # What the hub sent by itself is shown here, as it goes: one\n"
+     "            # dropped on its way was never shown, so needs no word.\n"
+     "            if isinstance(prompt_text, HubPrompt):\n"
+     "                await self._broadcast_injected_prompt(prompt_text, during_turn=False)\n"
      "            await self.broadcast({\"type\": \"turn_start\", \"prompt\": prompt_text})\n"
      "            # Flip the toolbar to \"working\" now instead of waiting up to ~2s\n"
      "            # for the next status-ticker cycle (state.busy is already True).\n"
@@ -9493,20 +9544,46 @@ CLITURN_MUTATIONS = [
      "        return self._cli_busy()\n"),
 
     ("a wakeup on its way goes after the model scheduled the next",
-     "            if self._wakeup_task is not None or self._loop_stopped:\n",
-     "            if self._loop_stopped:\n"),
+     "                and (self._wakeup_task is not None or self._loop_stopped):\n",
+     "                and self._loop_stopped:\n"),
 
     ("a wakeup on its way goes after the loop was stopped",
-     "            if self._wakeup_task is not None or self._loop_stopped:\n",
-     "            if self._wakeup_task is not None:\n"),
+     "                and (self._wakeup_task is not None or self._loop_stopped):\n",
+     "                and self._wakeup_task is not None:\n"),
 
-    ("a wakeup that fired is not known on its way",
-     "        self._wakeup_on_its_way = prompt\n",
-     ""),
+    ("a wakeup that fired is queued as the user's prompt, not the hub's",
+     "self.state.queued_prompts.append(HubPrompt(prompt, HubPrompt.WAKEUP))",
+     "self.state.queued_prompts.append(prompt)"),
 
     ("an interrupt leaves a wakeup on its way to go straight after it",
-     "        if self._wakeup_on_its_way is not None and self._wakeup_task is None:\n",
-     "        if False:\n"),
+     "            elif self._wakeup_task is None and not self._loop_stopped:\n",
+     "            elif False:\n"),
+
+    ("an interrupt puts off the wakeup of a loop stopped meanwhile",
+     "            elif self._wakeup_task is None and not self._loop_stopped:\n",
+     "            elif self._wakeup_task is None:\n"),
+
+    ("a prompt let go of stays on its way, and a later interrupt puts it off",
+     "        finally:\n            self._prompt_taken = None\n",
+     "        finally:\n            pass\n"),
+
+    ("what the hub sends by itself is shown as the queue pop hands it out, "
+     "as the user's",
+     "        if not isinstance(prompt, HubPrompt):\n"
+     "            await self.broadcast({\"type\": \"user_message\", \"content\": prompt})\n",
+     "        if True:\n"
+     "            await self.broadcast({\"type\": \"user_message\", \"content\": prompt})\n"),
+
+    ("what the hub sends by itself is never shown",
+     "            if isinstance(prompt_text, HubPrompt):\n"
+     "                await self._broadcast_injected_prompt(prompt_text, during_turn=False)\n",
+     ""),
+
+    ("a prompt typed in the words of one the hub queued is taken for it, "
+     "and dropped beside it",
+     "                if not any(q == payload for q in state.queued_prompts\n"
+     "                           if not isinstance(q, HubPrompt)):\n",
+     "                if payload not in state.queued_prompts:\n"),
 
     ("a CLI that says nothing of its state is not named",
      "                if self._cli_state is None:\n"
@@ -18639,6 +18716,8 @@ TARGETS = {
                     LIMITRESUME_BRIDGE_MUTATIONS, "pytest"),
     "limitresume-server": ("server.py", "tests/test_resume_after_limit.py",
                            LIMITRESUME_SERVER_MUTATIONS, "pytest"),
+    "limitresume-commands": ("commands.py", "tests/test_resume_after_limit.py",
+                             LIMITRESUME_COMMANDS_MUTATIONS, "pytest"),
     "limitresume-module": ("limit_resume.py", "tests/test_resume_after_limit.py",
                            LIMITRESUME_MODULE_MUTATIONS, "pytest"),
     "carried": ("sdk_bridge.py",

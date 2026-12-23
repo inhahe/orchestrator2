@@ -7134,8 +7134,6 @@ async def api_queue_delete(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": f"invalid index: {idx}"}
     removed = st.queued_prompts[idx]
     del st.queued_prompts[idx]
-    if br is not None:
-        br.queued_prompts_withdrawn([removed])
     await _broadcast_queue_update(rt)
     return {"ok": True, "removed": _truncate(removed, 80)}
 
@@ -7166,8 +7164,9 @@ async def api_queue_send(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": True, "moved_to_front": True}
     del st.queued_prompts[idx]
     # REST call — the browser does no optimistic echo for the send arrow, so
-    # the backend owes the transcript this one.
-    await _enqueue_prompt(rt, prompt)
+    # the backend owes the transcript this one.  Sent by the user now, so
+    # theirs, even if the hub queued it (a HubPrompt's text alone).
+    await _enqueue_prompt(rt, str(prompt))
     await _broadcast_queue_update(rt)
     return {"ok": True, "sent": _truncate(prompt, 80)}
 
@@ -7189,11 +7188,8 @@ async def api_queue_edit(body: dict[str, Any]) -> dict[str, Any]:
     if not text:
         return {"ok": False, "error": "text cannot be empty"}
     # Update text and clear editing lock in one step.
-    old = st.queued_prompts[idx]
     st.queued_prompts[idx] = text
     st.queue_editing_index = None
-    if text != old:
-        br.queued_prompts_withdrawn([old])
     await _broadcast_queue_update(rt)
     # Wake the bridge if idle so it can send the (now updated) prompt.
     if st.queued_prompts and not st.busy:
@@ -7559,17 +7555,14 @@ async def api_queue_editing(body: dict[str, Any]) -> dict[str, Any]:
 @_route("post", "/api/queue/merge")
 async def api_queue_merge(body: dict[str, Any]) -> dict[str, Any]:
     """Merge all queued prompts into one, separated by newlines."""
-    rt, st, br = _resolve_queue_rt(body)
+    rt, st, _br = _resolve_queue_rt(body)
     if st is None:
         return {"ok": False, "error": "not ready"}
     if len(st.queued_prompts) < 2:
         return {"ok": False, "error": "need at least 2 prompts to merge"}
-    parts = list(st.queued_prompts)
-    merged = "\n".join(parts)
+    merged = "\n".join(st.queued_prompts)
     st.queued_prompts.clear()
     st.queued_prompts.append(merged)
-    if br is not None:
-        br.queued_prompts_withdrawn(parts)
     await _broadcast_queue_update(rt)
     return {"ok": True, "count": 1}
 

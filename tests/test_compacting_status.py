@@ -219,7 +219,7 @@ def test_wakeup_defers_when_a_turn_is_still_running():
 
     armed = asyncio.run(go())
 
-    assert br.event_queue.empty(), (
+    assert not br.state.queued_prompts, (
         "the wakeup prompt was injected into a live turn")
     assert not any(m.get("type") == "injected_prompt" for m in sent), (
         "announced an injection that must not happen")
@@ -235,8 +235,8 @@ def test_wakeup_injects_when_the_turn_has_ended():
 
     asyncio.run(br._wakeup_timer(0, "keep going"))
 
-    assert not br.event_queue.empty(), "an idle loop was left un-nudged"
-    assert br.event_queue.get_nowait() == ("message", "keep going")
+    assert list(br.state.queued_prompts) == ["keep going"], \
+        "an idle loop was left un-nudged"
     assert br._wakeup_task is None, "a fired timer is still marked pending"
 
 
@@ -247,7 +247,7 @@ def test_wakeup_is_dropped_once_shutdown_has_begun():
 
     asyncio.run(br._wakeup_timer(0, "keep going"))
 
-    assert br.event_queue.empty(), "queued a turn during shutdown"
+    assert not br.state.queued_prompts, "queued a turn during shutdown"
 
 
 # --------------------------------------------------------------------------

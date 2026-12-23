@@ -39,6 +39,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from claude_agent_sdk import AssistantMessage, ResultMessage, TextBlock  # noqa: E402
 from claude_agent_sdk.types import RateLimitEvent, RateLimitInfo  # noqa: E402
 
+import commands  # noqa: E402
 import limit_resume  # noqa: E402
 import sdk_bridge  # noqa: E402
 import server  # noqa: E402
@@ -49,7 +50,9 @@ from config import SLASH_COMMANDS, Config, parse_args  # noqa: E402
 from hubkit import HANG_S  # noqa: E402
 from sdk_bridge import SDKBridge  # noqa: E402
 from session import _classify_user_text  # noqa: E402
-from state import give_setting, init_state_from_config, state_to_status_dict  # noqa: E402
+from state import (  # noqa: E402
+    HubPrompt, give_setting, init_state_from_config, state_to_status_dict,
+)
 
 SID = "11111111-2222-3333-4444-555555555555"
 NEW_SID = "99999999-8888-7777-6666-555555555555"
@@ -570,6 +573,11 @@ def _stop_timers(br):
     br._cancel_limit_resume(forget=False)
 
 
+def _queued_by_the_hub(st):
+    """What the hub queued by itself (HubPrompt) among *st*'s queued prompts."""
+    return [p for p in st.queued_prompts if isinstance(p, HubPrompt)]
+
+
 def test_the_limit_message_does_not_wipe_the_rejection(tmp_path, monkeypatch):
     """The bug found on the way: the synthetic message was taken for the model
     answering, so the reset time was gone before the turn ended."""
@@ -741,14 +749,17 @@ def test_when_due_the_resume_is_sent_repeating_the_prompt(tmp_path, monkeypatch)
         await br._limit_on_open(SID, limit_resume.limit_stop_in(
             tmp_path / f"{SID}.jsonl"))
         await asyncio.wait_for(br._limit_task, 5)
-        return br.event_queue.get_nowait()
+        return list(st.queued_prompts)
 
-    kind, text = asyncio.run(go())
-    assert kind == "message" and text.startswith(limit_resume.PROMPT_PREFIX)
+    [text] = asyncio.run(go())
+    assert isinstance(text, HubPrompt) and text.origin == HubPrompt.LIMIT_RESUME
+    assert text.startswith(limit_resume.PROMPT_PREFIX)
     assert "render the flyby" in text
-    assert any(m.get("type") == "injected_prompt" and m["content"] == text for m in sent)
+    assert not any(m.get("type") == "injected_prompt" for m in sent), \
+        "shown before it was sent"
     assert limit_resume.load(str(tmp_path), SID) is None
-    assert st.limit_resume_at is None and br._limit_resume == "queued"
+    assert st.limit_resume_at is None
+    assert [p is text for p in br._on_their_way(HubPrompt.LIMIT_RESUME)] == [True]
 
 
 def test_a_resume_waits_for_a_running_turn(tmp_path, monkeypatch):
@@ -761,13 +772,13 @@ def test_a_resume_waits_for_a_running_turn(tmp_path, monkeypatch):
     async def go():
         await br._arm_limit_resume(br._stopped_by_limit())
         await asyncio.sleep(0.05)
-        assert br.event_queue.empty(), "sent into a running turn"
+        assert not st.queued_prompts, "sent into a running turn"
         assert br._limit_defers >= 1
         st.busy = False
         await asyncio.wait_for(br._limit_task, 5)
-        return br.event_queue.get_nowait()
+        return _queued_by_the_hub(st)
 
-    assert asyncio.run(go())[0] == "message"
+    assert len(asyncio.run(go())) == 1
 
 
 def test_a_resume_waits_while_the_cli_says_it_is_running(tmp_path, monkeypatch):
@@ -787,12 +798,12 @@ def test_a_resume_waits_while_the_cli_says_it_is_running(tmp_path, monkeypatch):
             while br._limit_defers < 1 and not timer.done():
                 await asyncio.sleep(0)
         await asyncio.wait_for(put_off_or_sent(), HANG_S)
-        assert br.event_queue.empty(), "sent to a CLI running a turn"
+        assert not st.queued_prompts, "sent to a CLI running a turn"
         br._set_cli_state("idle")
         await asyncio.wait_for(timer, HANG_S)
-        return br.event_queue.get_nowait()
+        return _queued_by_the_hub(st)
 
-    assert asyncio.run(go())[0] == "message"
+    assert len(asyncio.run(go())) == 1
 
 
 def test_nor_to_one_begun_while_it_read_the_last_prompt(tmp_path, monkeypatch):
@@ -829,17 +840,17 @@ def test_nor_to_one_begun_while_it_read_the_last_prompt(tmp_path, monkeypatch):
             while br._limit_defers < 1 and not timer.done():
                 await asyncio.sleep(0)
         await asyncio.wait_for(put_off_or_sent(), HANG_S)
-        assert br.event_queue.empty(), "sent to a CLI that began a turn"
+        assert not st.queued_prompts, "sent to a CLI that began a turn"
         br._set_cli_state("idle")
         await asyncio.wait_for(timer, HANG_S)
-        return br.event_queue.get_nowait()
+        return _queued_by_the_hub(st)
 
-    assert asyncio.run(go())[0] == "message"
+    assert len(asyncio.run(go())) == 1
 
 
 def _put_off_then_sent(br, go_on):
     """Wait until the armed resume puts itself off once (or is sent), then
-    *go_on*() and wait for it to be sent: what the event queue got first."""
+    *go_on*() and wait for it to be sent: what was queued first, and then."""
     async def go():
         await br._arm_limit_resume(br._stopped_by_limit())
         timer = br._limit_task
@@ -848,10 +859,10 @@ def _put_off_then_sent(br, go_on):
             while br._limit_defers < 1 and not timer.done():
                 await asyncio.sleep(0)
         await asyncio.wait_for(put_off_or_sent(), HANG_S)
-        first = None if br.event_queue.empty() else br.event_queue.get_nowait()
+        first = list(br.state.queued_prompts)
         go_on()
         await asyncio.wait_for(timer, HANG_S)
-        return first, br.event_queue.get_nowait()
+        return first, _queued_by_the_hub(br.state)
     return go()
 
 
@@ -867,8 +878,8 @@ def test_nor_in_the_instant_after_a_tasks_end(tmp_path, monkeypatch):
 
     first, then = asyncio.run(_put_off_then_sent(
         br, lambda: setattr(br, "_task_ended_at", None)))
-    assert first is None, "sent as the CLI may be beginning a turn"
-    assert then[0] == "message"
+    assert first == [], "sent as the CLI may be beginning a turn"
+    assert len(then) == 1
 
 
 def test_nor_after_a_task_ended_while_it_read_the_last_prompt(tmp_path, monkeypatch):
@@ -898,8 +909,8 @@ def test_nor_after_a_task_ended_while_it_read_the_last_prompt(tmp_path, monkeypa
             br, lambda: setattr(br, "_task_ended_at", None))
 
     first, then = asyncio.run(go())
-    assert first is None, "sent as the CLI may be beginning a turn"
-    assert then[0] == "message"
+    assert first == [], "sent as the CLI may be beginning a turn"
+    assert len(then) == 1
 
 
 def _resumes_into_the_limit(br, reset, n):
@@ -1653,10 +1664,10 @@ def test_a_login_meanwhile_does_not_drop_the_resume(tmp_path, monkeypatch):
         task = br._limit_task
         reset_rate_limit(st)                  # a /login in another tab
         await asyncio.wait_for(task, 5)
-        return br.event_queue.get_nowait()
+        return list(st.queued_prompts)
 
-    kind, text = asyncio.run(go())
-    assert kind == "message" and "5-hour session limit" in text
+    [text] = asyncio.run(go())
+    assert isinstance(text, HubPrompt) and "5-hour session limit" in text
     assert br._limit_task is None and st.limit_resume_at is None
     assert limit_resume.load(str(tmp_path), SID) is None
 
@@ -1898,7 +1909,7 @@ def test_only_the_resumes_own_turn_counts_as_its_outcome(tmp_path, monkeypatch):
     async def go():
         br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": None, "hit_at": None})
         br._limit_sent_for = int(NOW) - 5
-        br._limit_resume = "queued"         # a resume waits on the queue
+        st.queued_prompts.append(_a_resume())   # a resume waits on the queue
         await br._after_limit_turn()          # ...and a ghost turn ends first
         try:
             assert br._limit_attempts == 0, "the ghost turn was charged as the resume"
@@ -1921,8 +1932,21 @@ class _Noting(_Client):
 
 
 def _a_resume():
-    return limit_resume.build_resume_prompt(kind=None, hit_at=None,
-                                            resets_at=None, prompt=None)
+    """A resume after a usage limit, as the hub queues it."""
+    return HubPrompt(limit_resume.build_resume_prompt(kind=None, hit_at=None,
+                                                      resets_at=None, prompt=None),
+                     HubPrompt.LIMIT_RESUME)
+
+
+async def _taken(br):
+    """The head of the queue, taken for a turn as the worker takes it."""
+    prompt = await br._pop_queued_prompt()
+    assert prompt is not None, "nothing was taken from the queue"
+    return prompt
+
+
+async def _no_cli(*_a, **_k):
+    raise AssertionError("a real CLI was started")
 
 
 def test_a_resume_that_became_moot_is_not_sent(tmp_path, monkeypatch):
@@ -1932,14 +1956,14 @@ def test_a_resume_that_became_moot_is_not_sent(tmp_path, monkeypatch):
     br.client = _Noting(br, RESET, reply="Carrying on.")
 
     async def go():
-        br._limit_resume = "queued"
+        st.queued_prompts.append(_a_resume())
         br._note_limit_over()                 # the model answered meanwhile
-        return await br.run_turn(_a_resume())
+        return await br.run_turn(await _taken(br))
 
     assert asyncio.run(go()) is None, "a turn ran"
     assert br.client.prompts == []
     assert "was not sent" in _texts(sent)
-    assert br._limit_resume is None
+    assert br._on_their_way() == []
 
 
 def test_nor_one_made_moot_while_its_turn_waits(tmp_path, monkeypatch):
@@ -1952,7 +1976,6 @@ def test_nor_one_made_moot_while_its_turn_waits(tmp_path, monkeypatch):
                               model="claude-opus-5-5")
 
     async def go():
-        br._limit_resume = "queued"
         await br._begin_ghost_turn_if_needed()
         turn = asyncio.create_task(br.run_turn(_a_resume()))
         await asyncio.sleep(0)               # it waits for the task's turn
@@ -1966,17 +1989,19 @@ def test_nor_one_made_moot_while_its_turn_waits(tmp_path, monkeypatch):
 
 
 def test_a_resume_still_wanted_goes_out(tmp_path, monkeypatch):
-    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    """And is shown as it goes, as an injected prompt (the Opus review of
+    5fb81d4..c30f0c5: what the hub sends by itself was shown as its timer
+    queued it, so one dropped on its way stood in the chat with no turn
+    after it and nothing said)."""
+    br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br.client = _Noting(br, RESET, reply="Carrying on.")
     resume = _a_resume()
 
-    async def go():
-        br._limit_resume = "queued"
-        return await br.run_turn(resume)
-
-    assert asyncio.run(go()) is not None
+    assert asyncio.run(br.run_turn(resume)) is not None
     assert br.client.prompts == [resume]
-    assert br._limit_resume is None
+    assert not br._limit_resume_running
+    assert [m["content"] for m in sent if m.get("type") == "injected_prompt"] \
+        == [resume]
 
 
 def test_a_resume_that_cannot_wait_is_no_longer_on_its_way(tmp_path, monkeypatch):
@@ -1990,13 +2015,18 @@ def test_a_resume_that_cannot_wait_is_no_longer_on_its_way(tmp_path, monkeypatch
     br._apply_compaction_before_turn = broken
 
     async def go():
-        br._limit_resume = "queued"
         with pytest.raises(OSError):
-            await br.run_turn(_a_resume())
+            await br.run_turn(await _taken_after(br, _a_resume()))
 
     asyncio.run(go())
     assert br.client.prompts == []
-    assert br._limit_resume is None
+    assert br._on_their_way() == []
+
+
+async def _taken_after(br, prompt):
+    """*prompt* queued, then taken for a turn as the worker takes it."""
+    br.state.queued_prompts.append(prompt)
+    return await _taken(br)
 
 
 def test_the_worker_waits_on_after_a_resume_it_did_not_send(tmp_path, monkeypatch):
@@ -2006,9 +2036,8 @@ def test_the_worker_waits_on_after_a_resume_it_did_not_send(tmp_path, monkeypatc
     br.client = _Noting(br, RESET, reply="Done.")
 
     async def go():
-        br._limit_resume = "queued"
+        st.queued_prompts.append(_a_resume())
         br._note_limit_over()                 # the session carried on
-        br.event_queue.put_nowait(("message", _a_resume()))
         br.event_queue.put_nowait(("message", "the user's own"))
         br.event_queue.put_nowait(("quit", ""))
         await asyncio.wait_for(br.worker_loop(skip_connect=True), HANG_S)
@@ -2026,10 +2055,13 @@ def test_on_while_the_resume_runs_arms_nothing_more(tmp_path, monkeypatch):
 
     async def go():
         br._limit_attempts = 2                   # its own end counts on from here
-        br._limit_resume = "running"
+        br._limit_resume_running = True
         assert "is running" in await br.set_resume_after_limit(True)
         assert br._limit_task is None
-        br._limit_resume = "queued"
+        await br._after_limit_turn()             # nor does a turn's end beside it
+        assert br._limit_task is None
+        br._limit_resume_running = False
+        st.queued_prompts.append(_a_resume())
         assert "on its way" in await br.set_resume_after_limit(True)
         assert br._limit_task is None
         assert br._limit_attempts == 2, "the attempts were counted from 0 again"
@@ -2051,13 +2083,30 @@ def test_a_turn_into_the_limit_while_a_resume_is_on_its_way_arms_no_second(
     async def go():
         br._adopt_limit_stop({"resets_at": reset, "kind": None, "hit_at": None})
         br._limit_sent_for = reset
-        br._limit_resume = "queued"
+        st.queued_prompts.append(_a_resume())
         await br._after_limit_turn()               # the task's turn ends
         assert br._limit_task is None, "a second resume was armed"
-        await br.run_turn(_a_resume())
+        await br.run_turn(await _taken(br))
         try:
             assert br.client.prompts == [_a_resume()]
             assert br._limit_task is not None and br._limit_attempts == 1
+        finally:
+            _stop_timers(br)
+
+    asyncio.run(go())
+
+
+def test_nor_while_one_is_in_the_hands_of_its_turn(tmp_path, monkeypatch):
+    """Taken from the queue, it is still on its way until its turn sends it:
+    the queue pop's own awaits are moments a turn of the CLI's can end in."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+
+    async def go():
+        br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
+        await _taken_after(br, _a_resume())
+        await br._after_limit_turn()               # a task's turn into the limit
+        try:
+            assert br._limit_task is None, "a second resume was armed"
         finally:
             _stop_timers(br)
 
@@ -2073,12 +2122,12 @@ def test_a_moot_resume_dropped_after_the_limit_came_back_arms_its_resume(
     br.client = _Noting(br, RESET, reply="Carrying on.")
 
     async def go():
-        br._limit_resume = "queued"
+        st.queued_prompts.append(_a_resume())
         br._note_limit_over()                     # the model answered...
         br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
         await br._after_limit_turn()              # ...then that turn ran into one
         assert br._limit_task is None
-        assert await br.run_turn(_a_resume()) is None
+        assert await br.run_turn(await _taken(br)) is None
         try:
             assert br._limit_task is not None
             assert st.limit_resume_at == RESET + limit_resume.MARGIN_S
@@ -2096,13 +2145,13 @@ def test_off_cancels_a_resume_already_on_its_way(tmp_path, monkeypatch):
     br.client = _Noting(br, RESET, reply="Carrying on.")
 
     async def go():
-        br._limit_resume = "queued"
+        st.queued_prompts.append(_a_resume())
         said = await br.set_resume_after_limit(False)
         assert said.endswith("The pending resume is cancelled.")
-        return await br.run_turn(_a_resume())
+        return await br.run_turn(await _taken(br))
 
     assert asyncio.run(go()) is None
-    assert br.client.prompts == [] and br._limit_resume is None
+    assert br.client.prompts == [] and br._on_their_way() == []
     assert "was not sent" not in _texts(sent), "said twice, the second time wrongly"
 
 
@@ -2111,14 +2160,36 @@ def test_on_again_sends_the_cancelled_one_after_all(tmp_path, monkeypatch):
     br.client = _Noting(br, RESET, reply="Carrying on.")
 
     async def go():
-        br._limit_resume = "queued"
+        st.queued_prompts.append(_a_resume())
         await br.set_resume_after_limit(False)
         assert await br.set_resume_after_limit(True) == \
             "Resume after limit: on for this session."
-        return await br.run_turn(_a_resume())
+        return await br.run_turn(await _taken(br))
 
     assert asyncio.run(go()) is not None
     assert br.client.prompts == [_a_resume()]
+
+
+def test_on_does_not_send_one_the_session_carried_on_past_after_it_was_cancelled(
+        tmp_path, monkeypatch):
+    """The Opus review of 5fb81d4..c30f0c5: an interrupt cancelled the
+    resume on its way, saying "/resume-after-limit on sends it after all";
+    the model then answered in the turn it waited behind, which made moot
+    only a resume still wanted.  On revived it, and it went into a session
+    that had carried on."""
+    br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = _Noting(br, RESET, reply="Carrying on.")
+
+    async def go():
+        st.queued_prompts.append(_a_resume())
+        await br.interrupt()
+        br._note_limit_over()                 # the turn it waited behind answered
+        await br.set_resume_after_limit(True)
+        return await br.run_turn(await _taken(br))
+
+    assert asyncio.run(go()) is None
+    assert br.client.prompts == []
+    assert "was not sent" in _texts(sent)
 
 
 def test_an_interrupt_cancels_a_resume_on_its_way(tmp_path, monkeypatch):
@@ -2129,21 +2200,25 @@ def test_an_interrupt_cancels_a_resume_on_its_way(tmp_path, monkeypatch):
     br.client = _Noting(br, RESET, reply="Carrying on.")
 
     async def go():
-        br._limit_resume = "queued"
+        st.queued_prompts.append(_a_resume())
         await br.interrupt()
-        return await br.run_turn(_a_resume())
+        return await br.run_turn(await _taken(br))
 
     assert asyncio.run(go()) is None
     assert br.client.prompts == []
     assert "cancelled: the session was interrupted" in _texts(sent)
 
 
-@pytest.mark.parametrize("how", ["delete", "edit", "merge"])
+@pytest.mark.parametrize("how", ["delete", "edit", "merge", "/queue drop",
+                                 "/queue clear"])
 def test_a_resume_taken_out_of_the_queue_is_no_longer_on_its_way(
         tmp_path, monkeypatch, how):
     """Review: one the user deleted from the queue panel, or edited, or merged
     into another, stayed on its way for good -- so neither a later limit nor
-    /resume-after-limit on armed a resume again."""
+    /resume-after-limit on armed a resume again.  Then (the Opus review of
+    5fb81d4..c30f0c5): the fix had the panel's endpoints each tell the
+    bridge, and /queue drop and /queue clear, which did not, stranded it as
+    before.  Whether one is on its way is read from the queue now."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     monkeypatch.setattr(server, "state", st)
     monkeypatch.setattr(server, "bridge", br)
@@ -2151,13 +2226,17 @@ def test_a_resume_taken_out_of_the_queue_is_no_longer_on_its_way(
     st.queued_prompts.extend([_a_resume(), "the user's own"])
 
     async def go():
-        br._limit_resume = "queued"
-        said = await {
-            "delete": lambda: server.api_queue_delete({"index": 0}),
-            "edit": lambda: server.api_queue_edit({"index": 0, "text": "carry on"}),
-            "merge": lambda: server.api_queue_merge({}),
-        }[how]()
-        assert said["ok"], said
+        if how.startswith("/queue"):
+            await commands.run_immediate_command(
+                "queue", {"/queue drop": "drop 1", "/queue clear": "clear"}[how],
+                st, br.config)
+        else:
+            said = await {
+                "delete": lambda: server.api_queue_delete({"index": 0}),
+                "edit": lambda: server.api_queue_edit({"index": 0, "text": "carry on"}),
+                "merge": lambda: server.api_queue_merge({}),
+            }[how]()
+            assert said["ok"], said
         br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
         await br._after_limit_turn()             # the next turn into a limit
         try:
@@ -2166,6 +2245,65 @@ def test_a_resume_taken_out_of_the_queue_is_no_longer_on_its_way(
             _stop_timers(br)
 
     asyncio.run(go())
+
+
+def test_a_hub_prompt_the_user_sends_from_the_queue_is_theirs(tmp_path, monkeypatch):
+    """Sent from the queue -- the panel's arrow, /queue send -- it is the
+    user's own: shown as theirs, and sent whatever the hub would have judged
+    of it.  As the hub's it would be shown twice (as theirs as it was sent
+    to the bridge, as the hub's as it went) or dropped despite the click."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "bridge", br)
+    monkeypatch.setattr(server, "_default_runtime", None)
+    enqueued = []
+
+    async def enqueue(_rt, prompt, **_k):
+        enqueued.append(prompt)
+        return True
+    monkeypatch.setattr(server, "_enqueue_prompt", enqueue)
+    st.queued_prompts.extend([_a_resume(), _a_resume()])
+
+    async def go():
+        assert (await server.api_queue_send({"index": 0}))["ok"]
+        res = await commands.run_immediate_command("queue", "send", st, br.config)
+        return res.forward_payload
+
+    forwarded = asyncio.run(go())
+    assert enqueued == [_a_resume()] and forwarded == _a_resume()
+    assert [type(p) for p in (*enqueued, forwarded)] == [str, str]
+
+
+def test_a_merged_queue_that_begins_with_a_resume_is_the_users(tmp_path, monkeypatch):
+    """The Opus review of 5fb81d4..c30f0c5: a resume was known by how its
+    text began, so the queue panel's merge with a resume first made one: its
+    turn into the limit counted as a resume's attempt, and taking it left
+    the "api-error" flag that only the user's message clears.  What the hub
+    sent by itself is known by what it is (HubPrompt), not by its words."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    monkeypatch.setattr(server, "state", st)
+    monkeypatch.setattr(server, "bridge", br)
+    monkeypatch.setattr(server, "_default_runtime", None)
+    reset = int(NOW) - 5
+    br.client = _Noting(br, reset, event=False)  # its turn runs into the limit
+
+    async def go():
+        br._adopt_limit_stop({"resets_at": reset, "kind": None, "hit_at": None})
+        br._limit_sent_for = reset
+        st.needs_user_attention = "api-error"
+        st.queued_prompts.extend([_a_resume(), "and then this"])
+        assert (await server.api_queue_merge({}))["ok"]
+        merged = await _taken(br)
+        flag = st.needs_user_attention
+        await br.run_turn(merged)
+        try:
+            return flag, br._limit_attempts
+        finally:
+            _stop_timers(br)
+
+    flag, attempts = asyncio.run(go())
+    assert flag is None, "taking the user's prompt left the api-error flag"
+    assert attempts == 0, "the user's prompt was counted as a resume's attempt"
 
 
 class _Failing(_Noting):
@@ -2186,10 +2324,7 @@ def test_a_resume_whose_turn_fails_is_tried_again(tmp_path, monkeypatch, where):
     br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     reset = int(NOW) - 5
     br.client = _Failing(br, reset)
-
-    async def no_cli(*_a, **_k):
-        raise AssertionError("a real CLI was started")
-    br.connect = no_cli
+    br.connect = _no_cli
     if where == "before the send":
         async def broken():
             raise OSError("the transcript could not be read")
@@ -2198,8 +2333,7 @@ def test_a_resume_whose_turn_fails_is_tried_again(tmp_path, monkeypatch, where):
     async def go():
         br._adopt_limit_stop({"resets_at": reset, "kind": None, "hit_at": None})
         br._limit_sent_for = reset
-        br._limit_resume = "queued"
-        br.event_queue.put_nowait(("message", _a_resume()))
+        st.queued_prompts.append(_a_resume())
         br.event_queue.put_nowait(("quit", ""))
         await asyncio.wait_for(br.worker_loop(skip_connect=True), HANG_S)
         try:
@@ -2213,21 +2347,21 @@ def test_a_resume_whose_turn_fails_is_tried_again(tmp_path, monkeypatch, where):
     assert "The resume failed (1 of" in _texts(sent)
 
 
-def test_a_resume_leaves_the_api_error_flag_to_the_user(tmp_path, monkeypatch):
+def test_what_the_hub_sends_by_itself_leaves_the_api_error_flag_to_the_user(
+        tmp_path, monkeypatch):
     """Review: taken for a turn, a resume cleared it -- though nobody typed
     it, and run_turn may yet drop it unsent; only the user's next message
-    is to."""
+    is to.  So too a loop's wakeup (the Opus review of 5fb81d4..c30f0c5),
+    which run_turn may drop as well."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
 
     async def go():
         kept = []
         st.needs_user_attention = "api-error"
-        br.event_queue.put_nowait(("message", _a_resume()))
-        await br._await_next_prompt()
-        kept.append(st.needs_user_attention)
-        st.queued_prompts.append(_a_resume())
-        await br._pop_queued_prompt()
-        kept.append(st.needs_user_attention)
+        for prompt in (_a_resume(), HubPrompt("Resume work now.", HubPrompt.WAKEUP)):
+            st.queued_prompts.append(prompt)
+            await br._pop_queued_prompt()
+            kept.append(st.needs_user_attention)
         br.event_queue.put_nowait(("message", "the user's own"))
         await br._await_next_prompt()
         kept.append(st.needs_user_attention)
@@ -2244,15 +2378,13 @@ def _turn_then_a_moot_resume(br, client_cls, *also_queued):
     class Client(client_cls):
         async def query(self, prompt):
             if prompt == "first":
-                for text in (resume, *also_queued):
-                    br.event_queue.put_nowait(("message", text))
+                br.state.queued_prompts.extend([resume, *also_queued])
             await super().query(prompt)
 
     async def no_recycle(*, force=False):
         return False
     br._maybe_recycle_cli = no_recycle
     br.client = Client(br, RESET, reply="Done.")
-    br._limit_resume = "queued"
     br.event_queue.put_nowait(("message", "first"))
     return br.worker_loop(skip_connect=True)
 
@@ -2318,9 +2450,10 @@ def test_the_status_says_a_resume_is_on_its_way_or_running(tmp_path, monkeypatch
     resume", which on would then not do."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
-    br._limit_resume = "queued"
+    st.queued_prompts.append(_a_resume())
     assert "the resume is on its way" in br.limit_resume_status()
-    br._limit_resume = "running"
+    st.queued_prompts.clear()
+    br._limit_resume_running = True
     assert "is running" in br.limit_resume_status()
 
 
@@ -2374,8 +2507,9 @@ def test_a_resumes_turn_into_the_same_limit_is_counted(tmp_path, monkeypatch):
     """Through run_turn: its prompt says it is a resume."""
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
     reset = int(NOW) - 5
-    resume = limit_resume.build_resume_prompt(kind=None, hit_at=None,
-                                              resets_at=reset, prompt=None)
+    resume = HubPrompt(limit_resume.build_resume_prompt(kind=None, hit_at=None,
+                                                        resets_at=reset, prompt=None),
+                       HubPrompt.LIMIT_RESUME)
 
     async def go():
         br._adopt_limit_stop({"resets_at": reset, "kind": None, "hit_at": None})
@@ -2388,3 +2522,33 @@ def test_a_resumes_turn_into_the_same_limit_is_counted(tmp_path, monkeypatch):
             _stop_timers(br)
 
     asyncio.run(go())
+
+
+@pytest.mark.parametrize("origin", [HubPrompt.LIMIT_RESUME, HubPrompt.WAKEUP])
+def test_what_the_hub_queued_for_a_conversation_a_clear_ended_is_not_sent(
+        tmp_path, monkeypatch, origin):
+    """The Opus review of 5fb81d4..c30f0c5, and known-issues.md: a resume on
+    its way went into the conversation a /clear started, repeating the wiped
+    one's last prompt; so did a loop's wakeup, which a later interrupt could
+    also arm again."""
+    br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = _Noting(br, RESET, reply="Hello.")
+
+    async def nothing(*_a, **_k):
+        return None
+    br.connect = nothing
+    br.disconnect = nothing
+    prompt = (_a_resume() if origin == HubPrompt.LIMIT_RESUME
+              else HubPrompt("Resume work now.", HubPrompt.WAKEUP))
+
+    async def go():
+        st.queued_prompts.append(prompt)
+        await br._clear_context()
+        await br.interrupt()
+        armed = br._wakeup_task is not None
+        br._cancel_wakeup()
+        return await br.run_turn(await _taken(br)), armed
+
+    ran, armed = asyncio.run(go())
+    assert ran is None and br.client.prompts == [], "sent into the new conversation"
+    assert not armed, "a later interrupt armed the cleared wakeup again"

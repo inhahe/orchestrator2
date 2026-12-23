@@ -128,6 +128,7 @@ from config import (
     compaction_env,
 )
 from state import (
+    HubPrompt,
     State,
     addressable_name,
     apply_api_key_source,
@@ -1195,6 +1196,10 @@ class SDKBridge:
         # (_between_turns), owed if that prompt is not sent
         # (_after_unsent_prompt).
         self._owed_after_turn: tuple[str, bool] | None = None
+        # The prompt a queue pop handed to a turn of ours, from the pop until
+        # the turn sends it or lets it go (run_turn): with the queued prompts,
+        # where what the hub sends by itself waits (_on_their_way).
+        self._prompt_taken: str | None = None
         self._initial_resume_id: str | None = None
         # Told every session id the CLI gives this bridge, with the Config it
         # runs on: the hub remembers the session's API key under the id from
@@ -1294,10 +1299,6 @@ class SDKBridge:
         # Set by ScheduleWakeup(stop=true) or /loop off, so the UI can say the
         # loop was stopped rather than merely "nothing armed".
         self._loop_stopped = False
-        # The prompt of a wakeup that has fired and is on its way to a turn
-        # (_wakeup_timer), which run_turn drops if the loop no longer needs
-        # it by then.
-        self._wakeup_on_its_way: str | None = None
         # --resume-after-limit; see _arm_limit_resume.  What has the session
         # stopped is the State's rejection (_stopped_by_limit); this is a limit
         # read from the transcript on open whose reset was too long past to
@@ -1327,20 +1328,13 @@ class SDKBridge:
         # into that limit is an attempt, and the attempts are bounded
         # (_after_limit_turn).  Which turn is a resume, its prompt says.
         self._limit_sent_for: int | None = None
-        # The resume once its timer has queued it (before, it is _limit_task):
-        #   None         none;
-        #   "queued"     on its way -- on the event queue, among the queued
-        #                prompts, or in a turn of ours yet to send it;
-        #   "moot"       on its way, but the session carried on meanwhile
-        #                (_note_limit_over): run_turn drops it and says so;
-        #   "cancelled"  on its way, but /resume-after-limit off or an
-        #                interrupt took the session over: run_turn drops it,
-        #                unless /resume-after-limit on revives it;
-        #   "running"    its prompt sent, its turn running.
-        # One at a time: none is armed while one is on its way or running
+        # The resume sent, its turn running.  Before, it is _limit_task, then
+        # on its way: a HubPrompt among the queued prompts (_on_their_way),
+        # where what is said of it goes with it (HubPrompt.unwanted).  One at
+        # a time: none is armed while one is on its way or running
         # (_arm_limit_resume), and what ends it arms the next -- its turn's
         # end or failure (_after_limit_turn), or its drop as moot.
-        self._limit_resume: str | None = None
+        self._limit_resume_running = False
         self._limit_attempts = 0
         # The reset last hinted at when the option is off, so it is said once.
         self._limit_hinted_for: int | None = None
@@ -4544,10 +4538,9 @@ class SDKBridge:
     # ScheduleWakeup is a silent no-op: the loop only ever continued by accident
     # (compaction continuations), so it stalled whenever the model was idle —
     # most visibly while waiting on a background task.  We close that gap by
-    # arming our own timer and feeding the scheduled prompt back through the
-    # event queue as a normal turn — which works even while bg tasks run, since
-    # ``_await_next_prompt`` (the bg-wait park point) consumes ``message``
-    # events.
+    # arming our own timer and queueing the scheduled prompt (a HubPrompt) as
+    # a normal turn — which works even while bg tasks run, since the queue
+    # pokes the worker wherever it is parked (_poke_for_queued_prompt).
 
     def _maybe_arm_wakeup(self, name: str, inp: dict) -> None:
         """If *name* is ``ScheduleWakeup``, arm/replace the wakeup timer.
@@ -4764,7 +4757,7 @@ class SDKBridge:
             t.cancel()
 
     async def _wakeup_timer(self, delay: float, prompt: str) -> None:
-        """Sleep *delay* seconds, then inject *prompt* as a fresh turn."""
+        """Sleep *delay* seconds, then queue *prompt* as a fresh turn."""
         try:
             await asyncio.sleep(delay)
         except asyncio.CancelledError:
@@ -4823,18 +4816,12 @@ class SDKBridge:
         self.state.wakeup_at = None
         self.state.wakeup_defers = 0
         clear_wakeup(self.config.cwd, self.state.session_id)
-        log.info("wakeup fired: injecting scheduled prompt %r", prompt[:80])
-        # Surface the injected prompt so the user sees what triggered the turn,
-        # then queue it as a normal message.  When the worker is parked in
-        # _await_next_prompt (idle OR waiting on a background task) this wakes it
-        # and starts the next turn; when a turn is already live it is drained as
-        # a queued prompt at the next between-turns checkpoint.
-        try:
-            await self._broadcast_injected_prompt(prompt, during_turn=False)
-        except Exception as exc:
-            log.warning("wakeup injected-prompt broadcast failed: %r", exc)
-        self._wakeup_on_its_way = prompt
-        self.event_queue.put_nowait(("message", prompt))
+        log.info("wakeup fired: queueing scheduled prompt %r", prompt[:80])
+        # Queued as the hub's: the queue pokes the worker wherever it is
+        # parked (idle, or waiting on a background task), and a turn already
+        # live takes it at its end.  On its way until run_turn sends it --
+        # which is when it is shown -- or drops it (_unwanted).
+        self.state.queued_prompts.append(HubPrompt(prompt, HubPrompt.WAKEUP))
 
     # ------------------------------------------------------------------
     # --resume-after-limit
@@ -5005,12 +4992,14 @@ class SDKBridge:
         st.rate_limit_overage_resets_at = None
 
     def _note_limit_over(self) -> None:
-        """Someone carried the session on, so nothing is left to resume."""
+        """Someone carried the session on, so nothing is left to resume: not
+        a pending one, nor one on its way, even one cancelled (which
+        /resume-after-limit on would revive)."""
         if self._limit_task is not None:
             log.info("limit resume: the session is working again — cancelled")
             self._cancel_limit_resume()
-        if self._limit_resume == "queued":
-            self._limit_resume = "moot"
+        for p in self._on_their_way(HubPrompt.LIMIT_RESUME):
+            p.unwanted = "moot"
         self._limit_attempts = 0
         self._limit_gave_up_for = None
         self._opened_limit_stop = None
@@ -5065,8 +5054,8 @@ class SDKBridge:
         the session stopped, arm a resume -- or, with the option off, say
         once that one could be.
 
-        *sent*: the turn was a resume (its prompt says so; a ghost turn never
-        is).  *interrupted*: the user stopped the turn, and so took the
+        *sent*: the turn was a resume (its prompt is the hub's; a ghost turn
+        never is).  *interrupted*: the user stopped the turn, and so took the
         session over.  Nothing is armed, and a resume is not counted as one
         that ran back into the limit.  *failed*: the turn raised, before its
         prompt went or after (_handle_turn_failure); a resume's counts as one
@@ -5165,12 +5154,12 @@ class SDKBridge:
         into the limit, no sooner than a doubling wait.  A resume already
         waiting on the same reset is left alone, so the same limit reported
         by several turns is announced once; and none is armed while one is
-        on its way or running (``_limit_resume``): what ends that one arms
-        the next, so two never go back to back.  *opened* words the notice
-        for a session that was stopped before this connect; *failed*, for a
-        resume tried again because it failed.
+        on its way (``_on_their_way``) or running (``_limit_resume_running``):
+        what ends that one arms the next, so two never go back to back.
+        *opened* words the notice for a session that was stopped before this
+        connect; *failed*, for a resume tried again because it failed.
         """
-        if self._limit_resume is not None:
+        if self._limit_resume_running or self._on_their_way(HubPrompt.LIMIT_RESUME):
             return
         reset = int(stop["resets_at"])
         if self._limit_task is not None and self._limit_armed_for == reset:
@@ -5286,15 +5275,11 @@ class SDKBridge:
             self._limit_sent_for = self._limit_armed_for
             self._limit_task = None
             self._cancel_limit_resume()
-            self._limit_resume = "queued"
             log.info("limit resume: sending the resume (%d chars, %s)",
                      len(text), "repeats the last prompt" if prompt
                      else "no prompt to repeat")
-            try:
-                await self._broadcast_injected_prompt(text, during_turn=False)
-            except Exception as exc:
-                log.warning("limit-resume broadcast failed: %r", exc)
-            self.event_queue.put_nowait(("message", text))
+            # Queued as the hub's, as a loop's wakeup is (_wakeup_timer).
+            self.state.queued_prompts.append(HubPrompt(text, HubPrompt.LIMIT_RESUME))
             return
 
     def limit_resume_status(self) -> str:
@@ -5307,12 +5292,14 @@ class SDKBridge:
                     f"on by itself at "
                     f"{limit_resume.when(self.state.limit_resume_at)}. "
                     f"/resume-after-limit off cancels it.")
-        if self._limit_resume == "queued":
-            return (f"Resume after limit: on. Stopped by the {limit}; the "
-                    f"resume is on its way, and goes once the turn ahead of it "
-                    f"is done. /resume-after-limit off cancels it.")
-        if self._limit_resume == "running":
-            return f"Resume after limit: on. The resume after the {limit} is running."
+        said = f"Resume after limit: {'on' if on else 'off'}."
+        on_way = {p.unwanted for p in self._on_their_way(HubPrompt.LIMIT_RESUME)}
+        if None in on_way:
+            return (f"{said} Stopped by the {limit}; the resume is on its way, "
+                    f"and goes once the turn ahead of it is done. "
+                    f"/resume-after-limit off cancels it.")
+        if self._limit_resume_running:
+            return f"{said} The resume after the {limit} is running."
         reset = limit_resume.when(stop["resets_at"]) if stop else None
         if stop and on:
             # It gave up, or the reset was too long past when it was opened.
@@ -5339,24 +5326,29 @@ class SDKBridge:
         since that is being asked.  The schedule's own notice says when.
         """
         self.state.resume_after_limit = on
+        on_way = self._on_their_way(HubPrompt.LIMIT_RESUME)
         if not on:
-            had = self._limit_task is not None or self._limit_resume == "queued"
-            if self._limit_resume == "queued":
-                self._limit_resume = "cancelled"
+            wanted = [p for p in on_way if p.unwanted is None]
+            had = self._limit_task is not None or bool(wanted)
+            for p in wanted:
+                p.unwanted = "cancelled"
             self._limit_attempts = 0
             self._cancel_limit_resume()
             await self._broadcast_status()
             return ("Resume after limit: off for this session."
                     + (" The pending resume is cancelled." if had else ""))
-        if self._limit_resume == "cancelled":
-            # Cancelled on its way, and still on it: it goes after all.
-            self._limit_resume = "queued"
+        cancelled = [p for p in on_way if p.unwanted == "cancelled"]
+        if cancelled:
+            # Cancelled on its way, and still on it: it goes after all -- not
+            # one the session made moot meanwhile (_note_limit_over).
+            for p in cancelled:
+                p.unwanted = None
             log.info("limit resume: on again while the cancelled one was on "
                      "its way — it goes")
             return "Resume after limit: on for this session."
         # Not while a resume is on its way or running: what ends it schedules
         # the next (_arm_limit_resume).
-        if self._limit_task is None and self._limit_resume is None:
+        if self._limit_task is None and not on_way and not self._limit_resume_running:
             if self._stopped_by_limit() is None and self._opened_limit_stop:
                 self._adopt_limit_stop(self._opened_limit_stop)
             stop = self._stopped_by_limit()
@@ -5367,18 +5359,6 @@ class SDKBridge:
                     stop, earliest=time.time() + limit_resume.SETTLE_S)
                 return "Resume after limit: on for this session."
         return self.limit_resume_status()
-
-    def queued_prompts_withdrawn(self, texts: list[str]) -> None:
-        """The user took *texts* out of the queue panel -- deleted, edited,
-        merged into another: a resume after a usage limit among them is no
-        longer on its way, and nothing else would take it off it.  Called by
-        the queue's endpoints (server.py) with the prompts they removed or
-        replaced."""
-        if any(t.startswith(limit_resume.PROMPT_PREFIX) for t in texts) \
-                and self._limit_resume in ("queued", "moot", "cancelled"):
-            log.info("limit resume: taken out of the queue by the user — no "
-                     "longer on its way")
-            self._limit_resume = None
 
     async def _limit_on_open(self, sid: str, stop: dict | None) -> None:
         """What a connect found at the end of *sid*'s transcript.
@@ -6818,39 +6798,47 @@ class SDKBridge:
                     continue
             return True
 
-    def _unwanted_now(self, prompt_text: str, is_resume: bool) -> str | None:
-        """Take *prompt_text*, about to be sent, off its way if the hub sent
-        it by itself, and say why it is no longer wanted: "moot" or
-        "cancelled" for a resume after a usage limit (``_limit_resume``),
-        "superseded" for a loop's wakeup the model scheduled another after,
-        or that the loop was stopped since (``_wakeup_on_its_way``).  None
-        if it goes; a resume going is "running" from here.  *is_resume*: the
-        prompt is a resume, by its prefix.  Awaits nothing: what it decides
-        holds for the send."""
-        if is_resume:
-            was, self._limit_resume = self._limit_resume, "running"
-            if was in ("moot", "cancelled"):
-                self._limit_resume = None
-                return was
-        if self._wakeup_on_its_way is not None \
-                and prompt_text == self._wakeup_on_its_way:
-            self._wakeup_on_its_way = None
-            if self._wakeup_task is not None or self._loop_stopped:
-                return "superseded"
-        return None
+    def _on_their_way(self, origin: str | None = None) -> list[HubPrompt]:
+        """What the hub sent by itself (of *origin*, if given) that has yet
+        to go: among the queued prompts, or taken from them by a turn of ours
+        that has yet to send it (``_prompt_taken``) -- but not one made for a
+        conversation that has ended ("cleared"), which is on its way to
+        nothing.  Read where it is rather than kept beside it, so whatever
+        takes one out of the queue -- the queue panel's delete, edit or
+        merge, ``/queue`` -- takes it off its way."""
+        taken = self._prompt_taken
+        return [p for p in (*self.state.queued_prompts, taken)
+                if isinstance(p, HubPrompt) and p.unwanted != "cleared"
+                and (origin is None or p.origin == origin)]
+
+    def _unwanted(self, prompt: str) -> str | None:
+        """Why *prompt*, about to be sent, is no longer wanted, if the hub
+        sent it by itself -- what was said of it on its way
+        (``HubPrompt.unwanted``), or for a loop's wakeup "superseded": the
+        model scheduled another since, or the loop was stopped -- or None if
+        it goes.  Awaits nothing, so what it decides holds for the send."""
+        if not isinstance(prompt, HubPrompt):
+            return None
+        if prompt.origin == HubPrompt.WAKEUP \
+                and (self._wakeup_task is not None or self._loop_stopped):
+            return "superseded"
+        return prompt.unwanted
 
     async def _drop_unwanted(self, why: str) -> None:
-        """Let go of a prompt :meth:`_unwanted_now` found unwanted, for *why*.
-        A moot resume says so, and a limit that has the session stopped again
+        """Let go of a prompt :meth:`_unwanted` found unwanted, for *why*.  A
+        moot resume says so, and a limit that has the session stopped again
         since gets a resume of its own, which this one, on its way, held back
-        (_arm_limit_resume).  A cancelled one was announced as cancelled, and
-        a superseded wakeup leaves the loop as the model or the user set it."""
+        (_arm_limit_resume).  A cancelled one was announced as cancelled; a
+        superseded wakeup leaves the loop as the model or the user set it; a
+        cleared one, either, goes with the conversation it was for.  None was
+        shown: what the hub sends by itself is shown as it is sent."""
         log.info("run_turn: not sent, %s", {
             "moot": "the session carried on while the resume after the usage "
                     "limit was on its way",
             "cancelled": "the resume after the usage limit was cancelled",
             "superseded": "the loop scheduled another wakeup, or was stopped, "
-                          "while this one was on its way"}[why])
+                          "while this one was on its way",
+            "cleared": "the conversation it was for has ended"}[why])
         if why == "moot":
             await self._post_open_notice("info", (
                 "The resume after the usage limit was not sent: the session "
@@ -6863,12 +6851,13 @@ class SDKBridge:
         Returns ``(assistant_text, was_interrupted)``, or None when the
         prompt was not sent: the bridge is stopping, or it is a prompt the
         hub sent by itself that is no longer wanted by the time it would go
-        (_unwanted_now).
+        (_unwanted).
         """
         state = self.state
 
-        # A resume after a usage limit is known by its prompt.
-        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)
+        # A resume after a usage limit is the hub's prompt of that origin.
+        is_resume = (isinstance(prompt_text, HubPrompt)
+                     and prompt_text.origin == HubPrompt.LIMIT_RESUME)
 
         # Diagnostic: log at the *very* top (before queue drain) so we
         # can prove this function actually started, distinct from the
@@ -6885,22 +6874,18 @@ class SDKBridge:
             self.turn_msg_queue.qsize(), state.busy, _prompt_preview,
         )
 
+        # On its way until it is sent or let go (_on_their_way): a queue pop
+        # has said so already, from the moment it took it.
+        self._prompt_taken = prompt_text
         try:
-            ready = await self._make_ready_to_send()
-        except BaseException:
-            if is_resume:
-                # It does not go: no longer on its way.  A failure is tried
-                # again (_handle_turn_failure).
-                self._limit_resume = None
-            raise
-        if not ready:
-            # The bridge is stopping.
-            if is_resume:
-                self._limit_resume = None
-            return None
-        # What the hub sent by itself goes only if still wanted, judged here,
-        # after the waits, which can wait out a turn the CLI runs by itself.
-        why = self._unwanted_now(prompt_text, is_resume)
+            if not await self._make_ready_to_send():
+                return None     # the bridge is stopping
+            # What the hub sent by itself goes only if still wanted, judged
+            # here, after the waits, which can wait out a turn the CLI runs
+            # by itself.
+            why = self._unwanted(prompt_text)
+        finally:
+            self._prompt_taken = None
         if why is not None:
             await self._drop_unwanted(why)
             return None
@@ -6995,6 +6980,7 @@ class SDKBridge:
         # reads (design.md, "run_turn's try opens before the session is marked
         # working").
         try:
+            self._limit_resume_running = is_resume
             self.interrupt_event.clear()
             self._cancel_bg_done_bell()
             state.busy = True
@@ -7036,6 +7022,10 @@ class SDKBridge:
 
             # After the prompt is out, not before: each is an await, in which
             # the CLI could begin a turn of its own that took the prompt.
+            # What the hub sent by itself is shown here, as it goes: one
+            # dropped on its way was never shown, so needs no word.
+            if isinstance(prompt_text, HubPrompt):
+                await self._broadcast_injected_prompt(prompt_text, during_turn=False)
             await self.broadcast({"type": "turn_start", "prompt": prompt_text})
             # Flip the toolbar to "working" now instead of waiting up to ~2s
             # for the next status-ticker cycle (state.busy is already True).
@@ -7462,8 +7452,7 @@ class SDKBridge:
             # ensures state.busy can never get stuck True when the loop
             # has stopped.
             exit_exc = sys.exc_info()[1]
-            if self._limit_resume == "running":
-                self._limit_resume = None
+            self._limit_resume_running = False
             # Captured before the cleanup below nulls it — the two turn_end
             # markers this block can emit both need the turn's start time, and
             # reading it afterwards made every abnormal turn report ``0:00``.
@@ -7762,9 +7751,9 @@ class SDKBridge:
     def _take_attention(self, prompt: str) -> None:
         """A prompt is taken for a turn: the session no longer needs the user
         (``needs_user_attention``, an "api-error" included, which only the
-        user's next message clears) -- unless it is a resume after a usage
-        limit, which nobody typed, and which run_turn may yet drop."""
-        if not prompt.startswith(limit_resume.PROMPT_PREFIX):
+        user's next message clears) -- unless the hub sent it by itself,
+        which nobody typed, and which run_turn may yet drop."""
+        if not isinstance(prompt, HubPrompt):
             self.state.needs_user_attention = None
 
     async def _pop_queued_prompt(self) -> str | None:
@@ -7778,7 +7767,8 @@ class SDKBridge:
 
         * echo the prompt into the transcript (``user_message``) — the frontend
           skips its own optimistic echo while ``_isBusy``, which is exactly
-          when a prompt gets queued;
+          when a prompt gets queued (what the hub sent by itself is shown as
+          run_turn sends it, which may yet drop it);
         * clear ``queue_editing_index``, which is stale the moment the item it
           referred to leaves the queue;
         * **push a fresh ``queue_update``**.  The queue panel is rendered from
@@ -7809,11 +7799,15 @@ class SDKBridge:
         if self._held_by_a_turn():
             return None
         prompt = state.queued_prompts.popleft()
+        # Still on its way, now in the hands of the turn this hands it to.
+        self._prompt_taken = prompt
         state.queue_editing_index = None
         self._take_attention(prompt)
         # Close out the previous turn first — see flush_pending_turn_end().
         await self.flush_pending_turn_end()
-        await self.broadcast({"type": "user_message", "content": prompt})
+        # What the hub sent by itself is shown as it is sent (run_turn).
+        if not isinstance(prompt, HubPrompt):
+            await self.broadcast({"type": "user_message", "content": prompt})
         await self._broadcast_queue()
         return prompt
 
@@ -8456,8 +8450,9 @@ class SDKBridge:
                 log.warning("run_turn cancelled — worker_loop exiting")
                 raise
             except Exception as exc:
-                await self._handle_turn_failure(exc, resume=next_prompt.startswith(
-                    limit_resume.PROMPT_PREFIX))
+                await self._handle_turn_failure(exc, resume=(
+                    isinstance(next_prompt, HubPrompt)
+                    and next_prompt.origin == HubPrompt.LIMIT_RESUME))
                 # Fall through to await next input.
             else:
                 if ran is None:
@@ -8561,7 +8556,9 @@ class SDKBridge:
                 break
 
             if kind == "message":
-                if payload not in state.queued_prompts:
+                # Not the same prompt as one the hub sent in the same words.
+                if not any(q == payload for q in state.queued_prompts
+                           if not isinstance(q, HubPrompt)):
                     state.queued_prompts.append(payload)
             elif kind == "compact":
                 has_compact = True
@@ -8929,12 +8926,13 @@ class SDKBridge:
         # A scheduled wakeup belongs to the session we're wiping — drop it.
         self._cancel_wakeup()
         # So does a resume after a usage limit.  (The limit itself is the
-        # account's, and stays on the State until the model answers.)
+        # account's, and stays on the State until the model answers.)  One
+        # on its way goes with the conversation, as a wakeup on its way does
+        # (_new_conversation, below).
         self._cancel_limit_resume()
         self._opened_limit_stop = None
         self._limit_gave_up_for = None
         self._limit_attempts = 0
-        self._limit_resume = None
         # ...as does a reconnect we were holding for the background tasks: the
         # settings it carried are applied by the connect() at the bottom.
         # So, with it, does a turn the API refused, which is the wiped
@@ -9000,16 +8998,19 @@ class SDKBridge:
         next, as a turn the user stops arms no resume (_after_limit_turn): a
         resume after a usage limit on its way is cancelled, and a loop's
         wakeup on its way waits a turn's deferral again rather than go
-        straight after the interrupt."""
+        straight after the interrupt -- armed again, which supersedes it
+        (_unwanted), unless the loop was stopped or armed since."""
         self.interrupt_event.set()
-        resume_cancelled = self._limit_resume == "queued"
-        if resume_cancelled:
-            self._limit_resume = "cancelled"
-        if self._wakeup_on_its_way is not None and self._wakeup_task is None:
-            log.info("interrupt: the loop's wakeup on its way is put off %.0fs",
-                     WAKEUP_MIN_DELAY)
-            self._arm_wakeup(WAKEUP_MIN_DELAY, self._wakeup_on_its_way,
-                             _keep_defers=True)
+        resume_cancelled = False
+        for p in self._on_their_way():
+            if p.origin == HubPrompt.LIMIT_RESUME:
+                if p.unwanted is None:
+                    p.unwanted = "cancelled"
+                    resume_cancelled = True
+            elif self._wakeup_task is None and not self._loop_stopped:
+                log.info("interrupt: the loop's wakeup on its way is put off %.0fs",
+                         WAKEUP_MIN_DELAY)
+                self._arm_wakeup(WAKEUP_MIN_DELAY, str(p), _keep_defers=True)
         # Poke the run_turn loop awake.  Without this, an interrupt
         # while the SDK isn't streaming leaves ``run_turn`` blocked on
         # ``await turn_msg_queue.get()`` indefinitely — ``state.busy``
@@ -9409,10 +9410,15 @@ class SDKBridge:
 
     def _new_conversation(self) -> None:
         """The conversation this bridge runs is another from here on (a
-        /clear; a CLI that started another session).  It is told of halts
-        under a key of its own, so a halt prompt still queued for the last one
-        goes -- delivered, it would be told twice -- as does one a poll in
-        flight brings back for it (``_conversation_epoch``)."""
+        /clear; a CLI that started another session).  What the hub sent by
+        itself for the last one, on its way still, is not sent into this one
+        ("cleared": a resume would repeat the wiped conversation's last
+        prompt).  It is told of halts under a key of its own, so a halt
+        prompt still queued for the last one goes -- delivered, it would be
+        told twice -- as does one a poll in flight brings back for it
+        (``_conversation_epoch``)."""
+        for p in self._on_their_way():
+            p.unwanted = "cleared"
         self._unnamed_conversation = None
         self._conversation_epoch += 1
         if agent_comms is None:
