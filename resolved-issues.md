@@ -19,6 +19,50 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## A plain launch that finds its port busy serves on another, where no later launch finds it — FIXED (found 2026-08-28, fixed 2026-12-23)
+
+When the hub's port is held and no hub of the user's there can be joined, a
+plain launch on this machine -- no external access, no `--trust-tailscale`,
+no `--port` -- serves on a port the system picks, opens the browser there,
+and says where and why. Every other launch refuses instead, and a restart
+never changes the port. But discovery is still only "probe the configured
+port", so no later launch finds that hub, and each that meets the same busy
+port starts another. The proper fix: the serving hub writes a small record
+(port, pid, namespace, account) to a well-known file, and `_probe_hub`
+consults it when the configured port has no hub, checking that the pid is
+alive before trusting it. design.md §4, "A busy port".
+
+**Fixed** (2026-12-23), as planned but with the port's answer as the only
+proof: a hub that moves records where it went, under the port it left
+(`session.save_moved_hub`, in the default account's folder beside the local
+token). A later launch whose look at the port finds no hub of the user's
+looks there (`_join_moved_hub`, from `_look_and_join`) and joins the hub if
+it proves itself the user's, as one on the port itself does; a record where
+none answers is forgotten. Not the pid: a ⟳ Restart keeps the port under a
+new one, and a pid can be reused. Tests: tests/test_busy_port.py's last
+section; four mutants in `busy-port`.
+
+## A second launch of a session another hub holds parks there instead of sending the user to it — FIXED (found 2026-08-28, fixed 2026-12-23)
+
+Opening such a session from the lobby offers to go to the window that holds
+it (`session_elsewhere`, design.md §8). A launch from a terminal, which
+posts `/api/session/launch` (`api_session_launch`) and is how the case was
+first met, does not look: the runtime it opens parks with the
+connect-blocked message ("already open elsewhere") until the other holder
+is closed and `/connect` is run. Still so on 2026-12-21. What is left is to
+wire the same check (`_held_by_another`) into the launch's answer and the
+launcher's browser-open.
+
+**Fixed** (2026-12-23): the launch's answer checks it (`_session_launch`,
+`_held_by_another`, before the search for a runtime here): a session
+another process holds, and this hub has not open, is not opened but
+answered `elsewhere`, with what the lobby's `session_elsewhere` carries.
+The launch (`LaunchElsewhere`, `_go_to_holder`) prints the holder hub's
+address for opening that session (`/?open=<sid>`), opens it with `--open`,
+and exits 0; held by what is no hub, it says which process and stops.
+Tests: tests/test_launch_elsewhere.py (new), mutate target
+`launchelsewhere`.
+
 ## A rolling context trim drops the session's chosen name — FIXED (found 2026-09-22, fixed 2026-12-23)
 
 `--max-context-tokens` (off by default) trims into a **new** session id

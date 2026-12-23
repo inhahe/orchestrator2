@@ -311,36 +311,6 @@ string itself must go. History: resolved-issues.md, "Shipped with a
 hardcoded internet password, and a throttle that punished the first
 visit", part 2a.
 
-## A second launch of a session another hub holds parks there instead of sending the user to it — OPEN (2026-08-28)
-
-Opening such a session from the lobby offers to go to the window that holds
-it (`session_elsewhere`, design.md §8). A launch from a terminal, which
-posts `/api/session/launch` (`api_session_launch`) and is how the case was
-first met, does not look: the runtime it opens parks with the
-connect-blocked message ("already open elsewhere") until the other holder
-is closed and `/connect` is run. Still so on 2026-12-21. What is left is to
-wire the same check (`_held_by_another`) into the launch's answer and the
-launcher's browser-open.
-
-**Blocked on:** nothing. History: resolved-issues.md, "Duplicate-session
-refusal surfaced as "worker may be wedged"".
-
-## A plain launch that finds its port busy serves on another, where no later launch finds it — OPEN (2026-08-28)
-
-When the hub's port is held and no hub of the user's there can be joined, a
-plain launch on this machine -- no external access, no `--trust-tailscale`,
-no `--port` -- serves on a port the system picks, opens the browser there,
-and says where and why. Every other launch refuses instead, and a restart
-never changes the port. But discovery is still only "probe the configured
-port", so no later launch finds that hub, and each that meets the same busy
-port starts another. The proper fix: the serving hub writes a small record
-(port, pid, namespace, account) to a well-known file, and `_probe_hub`
-consults it when the configured port has no hub, checking that the pid is
-alive before trusting it. design.md §4, "A busy port".
-
-**Blocked on:** nothing. History: resolved-issues.md, "A server that falls
-back to a random port is orphaned forever".
-
 ## A bell may ring for another session's turn, and the page does not say whose — OPEN, unconfirmed (2026-08-16)
 
 Reported: the bell rang when no turn had just completed, no task had
