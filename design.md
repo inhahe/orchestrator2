@@ -1947,9 +1947,10 @@ so the turn ran on well past the scheduled time. `_wakeup_timer` then fired into
 that live turn and injected `"Resume work now…"` as a user message the model had
 to obey, mid-thought.
 
-`_wakeup_timer` now checks first that no turn runs or may be starting
-(`_cli_busy_or_starting`: `state.busy`, the CLI's own word that it is working,
-or the instant after a turn's or a task's end, before the CLI says so). A
+`_wakeup_timer` now waits out the instant after a turn's or a task's end,
+before the CLI says whether it began a turn (`_wait_out_cli_turn_start`), and
+then checks that no turn runs (`_cli_busy`: `state.busy`, or the CLI's own
+word that it is working). A
 running turn means the loop is not stalled, so it needs no nudge. It **re-arms** for `WAKEUP_MIN_DELAY` rather
 than dropping — a turn that ends without the model re-arming would otherwise
 strand the loop for good, with no pending wakeup and a model that considers its
@@ -2647,14 +2648,17 @@ So:
   which just after a turn of ours waits a moment first, because that turn's
   "idle" may be on its way; the recycle asks again (`_cli_busy`) after
   announcing itself, before it reconnects. A loop's wakeup and the resume
-  after a usage limit put themselves off for it too, and for the instant
-  after a turn's or a task's end (`_cli_busy_or_starting`, the resume again
-  after its read of the last prompt): `run_turn` would hold either behind
-  the CLI's turn, but each is for a session that is not working, and the
+  after a usage limit put themselves off for it too (`_cli_busy`), once
+  they have waited out the instant after a turn's or a task's end
+  (`_wait_out_cli_turn_start`; the resume asks of that instant again after
+  its read of the last prompt): `run_turn` would hold either behind the
+  CLI's turn, but each is for a session that is not working, and the
   wakeup's nudge would follow a turn that is the loop going on, the resume
-  one the session carried on in. Both are judged again as they would be
-  sent, after `run_turn`'s waits (`_unwanted`: §6, "What the hub sends by
-  itself", and §6h).
+  one the session carried on in. Waited out rather than counted as busy, the
+  instant costs a second and a half, not a minute's deferral counted towards
+  dropping them. Both are judged again as they would be sent, after
+  `run_turn`'s waits (`_unwanted`: §6, "What the hub sends by itself", and
+  §6h).
 - **Nor in the instant after a task ends.** The CLI's "running" comes 20 to
   80 ms after. A turn of ours waits out `_wait_out_cli_turn_start` first, as
   a queued prompt does, so a prompt typed in that instant is not folded into
@@ -4162,14 +4166,14 @@ goes out as an open notice, and is put back among them while the resume waits
 (`_remind_limit_notice`: a turn or a connect clears them, and the resume is
 not announced twice), so a tab attaching during the wait is told; the status
 label reads `rate limited · resumes 9:01pm`, then `idle · resumes …` for the
-minute after the reset. When due, `_limit_resume_timer` waits a minute at a
-time (`MAX_DEFERS` 30, then drops it, and says so) while a turn runs or may
-be starting (one the CLI says it runs and has yet to show, and the instant
-after a turn's or a task's end, among them: `_cli_busy_or_starting`), a
-connect is in flight or there is no CLI; reads the last prompt; checks again,
-since the read took time; and then does what a wakeup does: queues it as a
-`HubPrompt` (§6, "What the hub sends by itself is a `HubPrompt`, queued"),
-shown as it is sent.
+minute after the reset. When due, `_limit_resume_timer` waits out the instant
+after a turn's or a task's end (`_wait_out_cli_turn_start`), then waits a
+minute at a time (`MAX_DEFERS` 30, then drops it, and says so) while a turn
+runs (`_cli_busy`: one the CLI says it runs and has yet to show among them),
+a connect is in flight or there is no CLI; reads the last prompt; checks
+again, since the read took time; and then does what a wakeup does: queues
+it as a `HubPrompt` (§6, "What the hub sends by itself is a `HubPrompt`,
+queued"), shown as it is sent.
 
 **Once queued, the resume is on its way** (`_on_their_way`): among the
 queued prompts, or taken by a turn of ours that has yet to send it, whose

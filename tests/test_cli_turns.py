@@ -218,12 +218,26 @@ def test_a_loop_wakeup_due_while_the_cli_says_running_waits():
     br._cancel_wakeup()
 
 
-def test_a_loop_wakeup_due_in_the_instant_after_a_tasks_end_waits(monkeypatch):
+def _settle_left_at_the_queueing(br):
+    """What was left, each time anything is queued, of the moment after a
+    turn's or a task's end (_settle_left): 0 or less once it had passed."""
+    left = []
+    br.state.queued_prompts.add_listener(lambda: left.append(br._settle_left()))
+    return left
+
+
+def test_a_loop_wakeup_due_in_the_instant_after_a_tasks_end_waits():
     """Review: due between a task's end and the CLI's "running" 20-80 ms
     later, the wakeup went, and its turn waited out the turn the CLI began
-    for the task -- in which the loop may well go on."""
-    monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", HANG_S)
+    for the task -- in which the loop may well go on.  It waits that moment
+    out, and the CLI's word, come meanwhile, puts it off."""
     br, state, _sent = _bridge("b1")
+    waited = br._wait_out_cli_turn_start
+
+    async def the_cli_says_running_meanwhile():
+        br._set_cli_state("running")
+        return await waited()
+    br._wait_out_cli_turn_start = the_cli_says_running_meanwhile
 
     async def go():
         await _send(br, _updated("b1"), _notified("b1"), gap=0)
@@ -233,6 +247,26 @@ def test_a_loop_wakeup_due_in_the_instant_after_a_tasks_end_waits(monkeypatch):
     assert asyncio.run(go()) == [], "the wakeup went as the CLI began a turn"
     assert br._wakeup_defers == 1
     br._cancel_wakeup()
+
+
+def test_one_due_in_that_instant_goes_once_it_is_over_if_nothing_began():
+    """The Opus review of 5fb81d4..c30f0c5: it was put off a whole minute
+    for that moment, a deferral counted towards dropping the loop.  Asked
+    once the moment is over, with nothing begun, it goes."""
+    br, state, _sent = _bridge("b1")
+    left = _settle_left_at_the_queueing(br)
+
+    async def go():
+        await _send(br, _updated("b1"), _notified("b1"), gap=0)
+        await br._wakeup_timer(0.0, "Autonomous-loop wakeup")
+        return list(state.queued_prompts)
+
+    queued = asyncio.run(go())
+    br._cancel_wakeup()
+    assert queued == ["Autonomous-loop wakeup"], "put off for the moment"
+    assert isinstance(queued[0], HubPrompt) and queued[0].origin == HubPrompt.WAKEUP
+    assert left and left[0] <= 0, "it went before the moment was over"
+    assert br._wakeup_defers == 0
 
 
 async def _a_wakeup_on_its_way(br, prompt="Autonomous-loop wakeup"):

@@ -4172,21 +4172,31 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "                if False:\n"),
 
     ("a resume goes to a CLI that says it is running a turn not yet shown",
-     "            if self._cli_busy_or_starting() or st.connecting or self.client is None:\n",
-     "            if st.busy or self._settle_left() > 0 or st.connecting or self.client is None:\n"),
+     "            if self._cli_busy() or st.connecting or self.client is None:\n",
+     "            if st.busy or st.connecting or self.client is None:\n"),
 
     ("a resume goes in the instant after a task's end, as the CLI may be "
      "beginning a turn for it",
-     "            if self._cli_busy_or_starting() or st.connecting or self.client is None:\n",
-     "            if self._cli_busy() or st.connecting or self.client is None:\n"),
+     "                if not await self._wait_out_cli_turn_start():\n"
+     "                    return\n",
+     "                pass\n"),
+
+    ("a resume due in the instant after a task's end is put off a minute "
+     "for it, a deferral counted towards dropping it",
+     "                if not await self._wait_out_cli_turn_start():\n"
+     "                    return\n",
+     "                if self._settle_left() > 0:\n"
+     "                    self._limit_defers += 1\n"
+     "                    await asyncio.sleep(limit_resume.DEFER_S)\n"
+     "                    continue\n"),
 
     ("nor asked again after the read of the last prompt",
-     "                    or self._cli_busy_or_starting() or st.connecting:\n",
+     "                    or self._cli_busy() or st.connecting:\n",
      "                    or st.busy or st.connecting:\n"),
 
     ("nor the instant after a task's end asked again after the read",
-     "                    or self._cli_busy_or_starting() or st.connecting:\n",
-     "                    or self._cli_busy() or st.connecting:\n"),
+     "stop is None or self._settle_left() > 0 \\\n",
+     "stop is None \\\n"),
 
     ("the model answering never makes a resume on its way moot",
      "        for p in self._on_their_way(HubPrompt.LIMIT_RESUME):\n"
@@ -9528,20 +9538,36 @@ CLITURN_MUTATIONS = [
 
     ("a loop's wakeup goes to a CLI that says it is running a turn not yet "
      "shown",
-     "        # into which the loop may go on by itself.\n"
-     "        if self._cli_busy_or_starting():\n",
-     "        # into which the loop may go on by itself.\n"
-     "        if self.state.busy or self._settle_left() > 0:\n"),
+     "        # nudge behind it, into which the loop may go on by itself.\n"
+     "        if self._cli_busy():\n",
+     "        # nudge behind it, into which the loop may go on by itself.\n"
+     "        if self.state.busy:\n"),
 
     ("a loop's wakeup goes in the instant after a task's end",
-     "        # into which the loop may go on by itself.\n"
-     "        if self._cli_busy_or_starting():\n",
-     "        # into which the loop may go on by itself.\n"
-     "        if self._cli_busy():\n"),
+     "            await asyncio.sleep(delay)\n"
+     "            # Not in the instant a turn or a task has ended, which the CLI may\n"
+     "            # begin a turn of its own in, and says so only 20-80 ms later:\n"
+     "            # waited out, then asked below.\n"
+     "            if not await self._wait_out_cli_turn_start():\n"
+     "                return\n",
+     "            await asyncio.sleep(delay)\n"),
 
-    ("what the hub sends by itself goes in the instant after a task's end",
-     "        return self._cli_busy() or self._settle_left() > 0\n",
-     "        return self._cli_busy()\n"),
+    ("a loop's wakeup due in the instant after a task's end is put off a "
+     "minute for it, a deferral counted towards dropping the loop",
+     "            if not await self._wait_out_cli_turn_start():\n"
+     "                return\n"
+     "        except asyncio.CancelledError:\n"
+     "            return\n"
+     "        if self.stop_event.is_set():\n"
+     "            return\n",
+     "        except asyncio.CancelledError:\n"
+     "            return\n"
+     "        if self.stop_event.is_set():\n"
+     "            return\n"
+     "        if self._settle_left() > 0:\n"
+     "            self._wakeup_defers += 1\n"
+     "            self._arm_wakeup(WAKEUP_MIN_DELAY, prompt, _keep_defers=True)\n"
+     "            return\n"),
 
     ("a wakeup on its way goes after the model scheduled the next",
      "                and (self._wakeup_task is not None or self._loop_stopped):\n",

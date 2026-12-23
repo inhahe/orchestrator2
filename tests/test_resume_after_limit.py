@@ -848,46 +848,55 @@ def test_nor_to_one_begun_while_it_read_the_last_prompt(tmp_path, monkeypatch):
     assert len(asyncio.run(go())) == 1
 
 
-def _put_off_then_sent(br, go_on):
-    """Wait until the armed resume puts itself off once (or is sent), then
-    *go_on*() and wait for it to be sent: what was queued first, and then."""
-    async def go():
-        await br._arm_limit_resume(br._stopped_by_limit())
-        timer = br._limit_task
-
-        async def put_off_or_sent():
-            while br._limit_defers < 1 and not timer.done():
-                await asyncio.sleep(0)
-        await asyncio.wait_for(put_off_or_sent(), HANG_S)
-        first = list(br.state.queued_prompts)
-        go_on()
-        await asyncio.wait_for(timer, HANG_S)
-        return first, _queued_by_the_hub(br.state)
-    return go()
+def _settle_left_at_the_queueing(br):
+    """What was left, each time anything is queued, of the moment after a
+    turn's or a task's end (_settle_left): 0 or less once it had passed."""
+    left = []
+    br.state.queued_prompts.add_listener(lambda: left.append(br._settle_left()))
+    return left
 
 
-def test_nor_in_the_instant_after_a_tasks_end(tmp_path, monkeypatch):
+def test_in_the_instant_after_a_tasks_end_it_waits_that_out_then_goes(
+        tmp_path, monkeypatch):
     """Review: what it put itself off for left out the moment between a
-    task's end and the CLI's "running" for the turn it begins for it."""
+    task's end and the CLI's "running" for the turn it begins for it.  Then
+    (the Opus review of 5fb81d4..c30f0c5): it put itself off a whole minute
+    for that moment, a deferral counted towards giving up.  It waits the
+    moment out, and asks then: nothing began, so it goes, put off by
+    nothing -- and reads the last prompt once, not again and again through
+    the moment."""
     _due_now(monkeypatch)
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
-    monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", HANG_S)
+    monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", 0.3)
     br.client = object()
     br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": None, "hit_at": None})
-    br._task_ended_at = time.monotonic()
+    left = _settle_left_at_the_queueing(br)
+    reads = []
 
-    first, then = asyncio.run(_put_off_then_sent(
-        br, lambda: setattr(br, "_task_ended_at", None)))
-    assert first == [], "sent as the CLI may be beginning a turn"
-    assert len(then) == 1
+    def read():
+        reads.append(1)
+        return None
+    br._read_last_prompt = read
+
+    async def go():
+        br._task_ended_at = time.monotonic()
+        await br._arm_limit_resume(br._stopped_by_limit())
+        await asyncio.wait_for(br._limit_task, HANG_S)
+
+    asyncio.run(go())
+    assert len(_queued_by_the_hub(st)) == 1
+    assert left and left[0] <= 0, "sent as the CLI may be beginning a turn"
+    assert len(reads) == 1, "read the last prompt again and again through the moment"
+    assert br._limit_defers == 0, "put off for the moment, not waiting it out"
 
 
 def test_nor_after_a_task_ended_while_it_read_the_last_prompt(tmp_path, monkeypatch):
     _due_now(monkeypatch)
     br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
-    monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", HANG_S)
+    monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", 0.3)
     br.client = object()
     br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": None, "hit_at": None})
+    left = _settle_left_at_the_queueing(br)
 
     async def go():
         loop = asyncio.get_running_loop()
@@ -905,12 +914,13 @@ def test_nor_after_a_task_ended_while_it_read_the_last_prompt(tmp_path, monkeypa
             reads.append(1)
             return None
         br._read_last_prompt = read
-        return await _put_off_then_sent(
-            br, lambda: setattr(br, "_task_ended_at", None))
+        await br._arm_limit_resume(br._stopped_by_limit())
+        await asyncio.wait_for(br._limit_task, HANG_S)
 
-    first, then = asyncio.run(go())
-    assert first == [], "sent as the CLI may be beginning a turn"
-    assert len(then) == 1
+    asyncio.run(go())
+    assert len(_queued_by_the_hub(st)) == 1
+    assert left and left[0] <= 0, "sent as the CLI may be beginning a turn"
+
 
 
 def _resumes_into_the_limit(br, reset, n):
