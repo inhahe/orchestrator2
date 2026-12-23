@@ -2434,7 +2434,7 @@ def test_what_a_turn_owes_is_not_owed_once_a_later_turn_has_run(tmp_path, monkey
     asyncio.run(asyncio.wait_for(
         _turn_then_a_moot_resume(br, Quitting, "second"), HANG_S))
     assert br.client.prompts == ["first", "second"]
-    assert br._owed_after_turn is None
+    assert br._owed_after_turn is False
 
 
 def test_after_an_unsent_prompt_a_stopping_bridge_does_nothing_more(
@@ -2448,7 +2448,7 @@ def test_after_an_unsent_prompt_a_stopping_bridge_does_nothing_more(
         owed.append(args)
         return "the next"
     br._between_turns = between
-    br._owed_after_turn = ("done", False)
+    br._owed_after_turn = True
     br.stop_event.set()
 
     assert asyncio.run(br._after_unsent_prompt()) is None

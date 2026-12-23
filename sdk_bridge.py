@@ -1191,11 +1191,10 @@ class SDKBridge:
 
         self._dispatcher_task: asyncio.Task | None = None
         self._worker_task: asyncio.Task | None = None
-        # The (assistant_text, interrupted) of the turn whose between-turns
-        # duties wait for the turn of the prompt its queue pop handed out
-        # (_between_turns), owed if that prompt is not sent
-        # (_after_unsent_prompt).
-        self._owed_after_turn: tuple[str, bool] | None = None
+        # The between-turns duties of a turn wait for the turn of the prompt
+        # its queue pop handed out (_between_turns), and are owed if that
+        # prompt is not sent (_after_unsent_prompt).
+        self._owed_after_turn = False
         # The prompt a queue pop handed to a turn of ours, from the pop until
         # the turn sends it or lets it go (run_turn): with the queued prompts,
         # where what the hub sends by itself waits (_on_their_way).
@@ -8525,9 +8524,10 @@ class SDKBridge:
         (_poke_for_queued_prompt).  None if the bridge is stopping."""
         if self.stop_event.is_set():
             return None
-        owed, self._owed_after_turn = self._owed_after_turn, None
-        if owed is not None:
-            return await self._between_turns(*owed)
+        if self._owed_after_turn:
+            # Owed only by a turn that was not interrupted, and the duties
+            # read nothing else of it.
+            return await self._between_turns("", False)
         return await self._await_next_prompt()
 
     async def _between_turns(
@@ -8538,7 +8538,7 @@ class SDKBridge:
         """Post-turn decision logic.  Returns the next prompt or None to stop."""
         state = self.state
         config = self.config
-        self._owed_after_turn = None
+        self._owed_after_turn = False
 
         # Drain queued commands.
         has_compact = False
@@ -8684,7 +8684,7 @@ class SDKBridge:
                 return await self._await_next_prompt()
             # What follows here waits for the end of the turn it starts; if
             # it does not start one, it is owed (_after_unsent_prompt).
-            self._owed_after_turn = (assistant_text, interrupted)
+            self._owed_after_turn = True
             return prompt
 
         # --- Context trim (rolling window) ---

@@ -4284,17 +4284,17 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 
     ("after a prompt a turn's end handed out and did not send, that turn's "
      "duties (its turn-done bell) are skipped",
-     "            self._owed_after_turn = (assistant_text, interrupted)\n",
+     "            self._owed_after_turn = True\n",
      ""),
 
     ("the duties owed by a turn stay owed after a later turn has run",
-     "        config = self.config\n        self._owed_after_turn = None\n",
+     "        config = self.config\n        self._owed_after_turn = False\n",
      "        config = self.config\n"),
 
     ("a stopping bridge does the duties an unsent prompt owed",
      "        if self.stop_event.is_set():\n            return None\n"
-     "        owed, self._owed_after_turn",
-     "        owed, self._owed_after_turn"),
+     "        if self._owed_after_turn:",
+     "        if self._owed_after_turn:"),
 
     ("the status says nothing is scheduled while a resume is on its way",
      "        if None in on_way:\n",
