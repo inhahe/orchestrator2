@@ -2737,6 +2737,33 @@ def test_what_the_hub_queued_for_a_conversation_a_clear_ended_is_not_sent(
         and not isinstance(st.queued_prompts[0], HubPrompt)
 
 
+def test_a_resume_a_clear_left_its_turn_holding_holds_back_no_other(
+        tmp_path, monkeypatch):
+    """Taken by a turn of ours that has yet to drop it, one for a
+    conversation a /clear ended is on its way to nothing: a limit that stops
+    the new conversation meanwhile gets a resume of its own, as the drop of
+    a cleared one arms none."""
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+
+    async def nothing(*_a, **_k):
+        return None
+    br.connect = nothing
+    br.disconnect = nothing
+
+    async def go():
+        st.queued_prompts.append(_a_resume())
+        await _taken(br)
+        await br._clear_context()
+        br._adopt_limit_stop({"resets_at": RESET, "kind": None, "hit_at": None})
+        await br._after_limit_turn()             # the new conversation's turn
+        try:
+            assert br._limit_task is not None, "held back by the cleared resume"
+        finally:
+            _stop_timers(br)
+
+    asyncio.run(go())
+
+
 @pytest.mark.parametrize("when", ["as it comes up", "in its turn's waits"])
 def test_an_unwanted_resume_is_dropped_before_anything_is_done_for_it(
         tmp_path, monkeypatch, when):

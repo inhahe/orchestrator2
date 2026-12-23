@@ -4162,8 +4162,8 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        return [p for p in (*self.state.queued_prompts, taken)\n",
      "        return [p for p in (taken,)\n"),
 
-    ("a prompt a /clear left behind is still on its way, and is put off "
-     "or cancelled again",
+    ("a resume a /clear left a turn of ours holding is still on its way, "
+     "and holds back the new conversation's",
      "                if isinstance(p, HubPrompt) and p.unwanted != \"cleared\"\n",
      "                if isinstance(p, HubPrompt)\n"),
 
