@@ -38,7 +38,8 @@ from cli_stream import (                              # noqa: E402
     result as _result, send as _send, updated as _updated,
 )
 from config import parse_args                         # noqa: E402
-from hubkit import HANG_S, settle_left_at_the_queueing  # noqa: E402
+from hubkit import (                                  # noqa: E402
+    HANG_S, a_bridge_clock, settle_left_at_the_queueing)
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import HubPrompt, init_state_from_config   # noqa: E402
 from tool_manager import register_bg_task             # noqa: E402
@@ -98,24 +99,26 @@ def _bells(sent):
 # The report
 # --------------------------------------------------------------------------
 
-def test_a_queued_prompt_waits_for_the_turns_the_cli_runs_by_itself():
+def test_a_queued_prompt_waits_for_the_turns_the_cli_runs_by_itself(monkeypatch):
     """The report.  Two tasks end, and the CLI runs a turn for each, one
     straight after the other with no "idle" between; the prompt waits for
     both and then gets a turn of its own."""
+    clock = a_bridge_clock(monkeypatch)
     br, state, _sent = _bridge("b1", "b2")
 
     async def go():
         waiter = await _queued_during_a_turn(br, state)
-        await asyncio.sleep(SETTLE / 2)
+        await clock.move(SETTLE / 2)
         await _task_ends(br, "b1")
         await _send(br, _updated("b2"), _notified("b2"))
-        await asyncio.sleep(SETTLE + 0.1)            # the turn shows nothing yet
+        await clock.move(SETTLE + 0.1)               # the turn shows nothing yet
         early = [waiter.done()]
         await _send(br, _output(), _result(TASK), _init())   # b1's turn, then b2's
-        await asyncio.sleep(SETTLE + 0.1)
+        await clock.move(SETTLE + 0.1)
         early.append(waiter.done())
         await _send(br, _output("Both done."), _result(TASK), _cli("idle"))
-        return early, await asyncio.wait_for(waiter, SETTLE + 1)
+        await clock.move(SETTLE + 0.1)               # the settle after it
+        return early, await asyncio.wait_for(waiter, HANG_S)
 
     early, prompt = asyncio.run(go())
 
@@ -711,7 +714,11 @@ def test_not_when_the_turn_left_more_work_running():
     assert _bells(sent) == []
 
 
-def test_not_when_the_turn_was_interrupted():
+def test_not_when_the_turn_was_interrupted(monkeypatch):
+    """Neither the turn's bell nor the task's: the task's end is withdrawn
+    by the turn the CLI began for it, however long after its grace the test
+    looks."""
+    clock = a_bridge_clock(monkeypatch)
     br, state, sent = _bridge("b1")
 
     async def go():
@@ -719,6 +726,7 @@ def test_not_when_the_turn_was_interrupted():
         await _send(br, _output(),
                     _result(TASK, "error_during_execution", "aborted_streaming"),
                     _cli("idle"))
+        await clock.move(4 * sdk_bridge.BG_DONE_BELL_GRACE)
 
     asyncio.run(go())
 
@@ -908,10 +916,11 @@ def _answering_client(br, queried):
     return Client()
 
 
-def test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end():
+def test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end(monkeypatch):
     """The CLI says "running" 20-80 ms after a task ends: a prompt typed in
     between, while all looks idle, must not go in first and be folded into
     the task's turn."""
+    clock = a_bridge_clock(monkeypatch)
     br, state, sent = _bridge("b1")
     queried: list[float] = []
     br.client = _answering_client(br, queried)
@@ -919,10 +928,11 @@ def test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end():
     async def go():
         await _send(br, _updated("b1"), _notified("b1"))
         turn = asyncio.create_task(br.run_turn("typed meanwhile"))
-        await asyncio.sleep(0.05)
+        await clock.move(0.05)
         await _send(br, _cli("running"), _init(), _output(), _result(TASK), _cli("idle"))
         tasks_turn_ended = time.monotonic()
-        await asyncio.wait_for(turn, 5)
+        await clock.move(SETTLE + 0.1)               # the settle after it
+        await asyncio.wait_for(turn, HANG_S)
         return tasks_turn_ended
 
     tasks_turn_ended = asyncio.run(go())

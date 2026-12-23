@@ -19,6 +19,83 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## Five tests of a ghost turn's quiet fail starved of the GIL — FIXED (found 2026-12-22, fixed 2026-12-23)
+
+In `tests/test_background_agent_stream.py`:
+`test_a_cli_with_a_turn_open_is_not_taken_for_idle`,
+`test_ctrl_c_ends_a_ghost_turn_nothing_will_end`,
+`test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result`,
+`test_any_message_of_the_turn_shows_it_alive` and
+`test_a_second_ctrl_c_counts_the_quiet_from_itself` fail in nearly every run
+under `tools/stress.py --mode gil` (9 of 10 at `35ee9f7`, 2 runs; the same
+under the follow-up to its reviews), and pass unstarved. Reproduce:
+`python tools/stress.py --mode gil --runs 2` with those five node ids. Each
+measures the bridge's real clock against windows the module's fixture sets
+short (`INTERRUPT_QUIET_S` 0.3 s, `TURN_END_SETTLE_S` 0.2 s): it sends a
+message every `QUIET / 3` and expects the turn kept, or waits `QUIET * 0.6`
+and expects it still open. Starved, its own sleeps and sends run long, the
+window lapses between them, and the watch (`_close_ghost_turn_if_quiet`,
+`_cli_running_unseen`) does what a real lapse calls for: the code is right,
+the test cannot hold its timing. The fix: drive these from a clock the test
+moves, for `sdk_bridge`'s `time.monotonic` and its sleeps alone, as
+`hubkit.a_hub_clock` does for `server` (design.md §10, "A test makes up the
+hub's time"), so a window lapses only when the test says so.
+
+**Fixed** (2026-12-23): the tests run on the bridge's clock, which only the test moves (`hubkit.a_bridge_clock`: design.md §10, "The bridge's clock, too"; pinned by `tests/test_bridge_clock.py`), so the window lapses when the test moves the clock past it and not because its thread ran late. All ten passed 3 of 3 runs under `tools/stress.py --mode gil`, and the mutation targets of their suites were swept whole after the change (`bgagent`, `bgagent-state`, `cliturn`, `deadcli-btw`, `deadcli-limit`, `deadcli-recovery`: 139 of 139 caught).
+
+## Three tests of the moment after a task's end fail starved of the GIL — FIXED (found 2026-12-22, fixed 2026-12-23)
+
+In `tests/test_cli_turns.py`:
+`test_a_queued_prompt_waits_for_the_turns_the_cli_runs_by_itself` and
+`test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end` fail in every
+run under `tools/stress.py --mode gil` (3 of 3 at `9d2a10a`, 3 of 3 at
+`b558626`, and 3 of 3 at `b6e63de`), and pass unstarved. Reproduce: `python tools/stress.py --mode
+gil --runs 3` with those two node ids. Each starts the bridge's real settle
+(`TURN_END_SETTLE_S`, set to 0.2 s by the module's fixture) and then sleeps
+(0.1 s and 0.05 s) before routing the CLI's "running" and `init`, which
+are what should hold the prompt. Starved, the sleep and the routing run
+long -- the turn's prompt went 17 s before the task's turn ended -- the
+settle lapses first, and the prompt goes, as a real lapse calls for: the
+code is right, the test cannot hold its timing. The fix, as for the
+entries around this one: drive them from a clock the test moves --
+`sdk_bridge`'s `time.monotonic` and sleeps alone -- so the settle lapses
+only when the test says so. The tests that 6698a7a added beside the
+second one route the CLI's turn inside an await of the bridge's instead,
+and pass starved.
+
+The third, `test_not_when_the_turn_was_interrupted`, the same way with
+bg-done's grace (`BG_DONE_BELL_GRACE`, 0.3 s by the fixture): it is to
+lapse only after the `init` of the turn the CLI begins for the task, which
+withdraws the ring, and starved it lapses first (the task's end at 9.4 s,
+the `init` handled at 10.9 s, the ring at 10.5 s) and the ring goes. It
+failed 1 of 3 whole-file runs at `e8a362c`, and alone 3 of 38 there and
+0 of 38 at `4c547bf`, interleaved; with DEBUG logging, more work between
+the messages, 19 of 20 at `e8a362c` and 7 of 8 at `4c547bf`: the same
+test, as fragile at both. (The ring asks only `in_bg_wait`, not the CLI's
+"running", which came before it there; with the real 10 s grace and the
+`init` milliseconds after "running" that never matters.)
+
+**Fixed** (2026-12-23): the tests run on the bridge's clock, which only the test moves (`hubkit.a_bridge_clock`: design.md §10, "The bridge's clock, too"; pinned by `tests/test_bridge_clock.py`), so the window lapses when the test moves the clock past it and not because its thread ran late. All ten passed 3 of 3 runs under `tools/stress.py --mode gil`, and the mutation targets of their suites were swept whole after the change (`bgagent`, `bgagent-state`, `cliturn`, `deadcli-btw`, `deadcli-limit`, `deadcli-recovery`: 139 of 139 caught). `test_not_when_the_turn_was_interrupted` now also moves the clock four graces on after the turn, so it holds that no bell rings at all rather than ending before one could.
+
+## Two tests of the stderr drain fail starved of the GIL — FIXED (found 2026-12-22, fixed 2026-12-23)
+
+In `tests/test_dead_cli_recovery.py`:
+`test_a_crash_report_still_in_the_pipe_is_not_cut_off` and
+`test_lines_arriving_during_the_drain_extend_it` fail in every run under
+`tools/stress.py --mode gil` (3 of 3 at `7f17b81`, and 3 of 3 at
+`16b3562`), and pass unstarved and under `cores`. Reproduce:
+`python tools/stress.py --mode gil --runs 3` with those two node ids. Each
+races `_drain_stderr`'s real quiet window (`STDERR_DRAIN_QUIET`, 0.3 s)
+against a writer task that sleeps before each line (0.05 s, and
+`STDERR_DRAIN_QUIET * 0.4`). Starved, the writer wakes late, the window
+lapses with no line read, and the drain returns, as a real lapse calls for:
+the code is right, the test cannot hold its timing. The fix, as for the
+five tests of the entry above: drive these from a clock the test moves --
+`sdk_bridge`'s `time.monotonic` and sleeps alone -- so the window lapses
+only when the test says so.
+
+**Fixed** (2026-12-23): the tests run on the bridge's clock, which only the test moves (`hubkit.a_bridge_clock`: design.md §10, "The bridge's clock, too"; pinned by `tests/test_bridge_clock.py`), so the window lapses when the test moves the clock past it and not because its thread ran late. All ten passed 3 of 3 runs under `tools/stress.py --mode gil`, and the mutation targets of their suites were swept whole after the change (`bgagent`, `bgagent-state`, `cliturn`, `deadcli-btw`, `deadcli-limit`, `deadcli-recovery`: 139 of 139 caught).
+
 ## What the Opus review of dcd642f..c2f0284 changed — FIXED (2026-12-23)
 
 Opus, at `xhigh`, reviewed `dcd642f..c2f0284` -- what the hub sends by

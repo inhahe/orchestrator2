@@ -53,7 +53,7 @@ from cli_stream import (                              # noqa: E402
     result as _cli_result, send as _send, updated as _updated,
 )
 from config import parse_args                         # noqa: E402
-from hubkit import HANG_S                             # noqa: E402
+from hubkit import HANG_S, a_bridge_clock             # noqa: E402
 from sdk_bridge import SDKBridge                      # noqa: E402
 from state import init_state_from_config, state_to_panels_dict  # noqa: E402
 
@@ -67,6 +67,10 @@ DRAWN = {"assistant_text", "tool_use", "tool_result", "thinking"}
 
 @pytest.fixture(autouse=True)
 def short_waits(monkeypatch):
+    """The bridge's windows, short.  A test that holds that one has not yet
+    lapsed runs on the bridge's clock (a_bridge_clock, made before its
+    bridge), which lapses only as the test moves it: on the real clock, a
+    test starved of the CPU sees the window lapse between its own steps."""
     monkeypatch.setattr(sdk_bridge, "TURN_END_SETTLE_S", SETTLE)
     monkeypatch.setattr(sdk_bridge, "INTERRUPT_QUIET_S", QUIET)
     monkeypatch.setattr(sdk_bridge, "BG_DONE_BELL_GRACE", 0.3)
@@ -392,9 +396,10 @@ def test_a_running_cli_with_no_background_agent_still_gets_its_long_wait():
     assert asyncio.run(go()) == "running"
 
 
-def test_a_cli_with_a_turn_open_is_not_taken_for_idle():
+def test_a_cli_with_a_turn_open_is_not_taken_for_idle(monkeypatch):
     """Its init came into a turn of ours that was over: no ghost turn shows
     it yet, but the CLI is running it."""
+    clock = a_bridge_clock(monkeypatch)
     br, _state, _sent = _bridge()
 
     async def go():
@@ -403,7 +408,7 @@ def test_a_cli_with_a_turn_open_is_not_taken_for_idle():
         br.turn_active.set()
         await _send(br, _result(), _init())
         br.turn_active.clear()
-        await asyncio.sleep(4 * SETTLE)
+        await clock.move(4 * SETTLE)
         return br._cli_state
 
     assert asyncio.run(go()) == "running"
@@ -467,7 +472,8 @@ async def _open_stranded(br):
     await br._begin_ghost_turn_if_needed()
 
 
-def test_ctrl_c_ends_a_ghost_turn_nothing_will_end():
+def test_ctrl_c_ends_a_ghost_turn_nothing_will_end(monkeypatch):
+    clock = a_bridge_clock(monkeypatch)
     br, state, sent = _bridge()
 
     async def go():
@@ -475,9 +481,10 @@ def test_ctrl_c_ends_a_ghost_turn_nothing_will_end():
         state.queued_prompts.append("are you there?")
         waiter = asyncio.create_task(br._await_next_prompt())
         await br.interrupt()
-        await asyncio.sleep(QUIET / 2)
+        await clock.move(QUIET / 2)
         early = state.busy
-        prompt = await asyncio.wait_for(waiter, QUIET + 4 * SETTLE + 1)
+        await clock.move(QUIET + 4 * SETTLE)
+        prompt = await asyncio.wait_for(waiter, HANG_S)
         return early, prompt
 
     early, prompt = asyncio.run(go())
@@ -489,20 +496,21 @@ def test_ctrl_c_ends_a_ghost_turn_nothing_will_end():
     assert prompt == "are you there?"
 
 
-def test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result():
+def test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result(monkeypatch):
     """Its init not seen (it shows only from its output), so only its
     messages show it alive."""
+    clock = a_bridge_clock(monkeypatch)
     br, state, sent = _bridge("running")
 
     async def go():
         await _send(br, _said("working"))
         await br.interrupt()
         for _ in range(6):
-            await asyncio.sleep(QUIET / 3)
+            await clock.move(QUIET / 3)
             await _send(br, _said("winding down"))
         still = state.busy
         await _send(br, _result("error_during_execution"), _cli("idle"))
-        await asyncio.sleep(QUIET * 1.5)
+        await clock.move(QUIET * 1.5)
         return still
 
     still = asyncio.run(go())
@@ -518,16 +526,17 @@ def _retrying():
     return SystemMessage(subtype="api_retry", data={"error": "overloaded"})
 
 
-def test_any_message_of_the_turn_shows_it_alive():
+def test_any_message_of_the_turn_shows_it_alive(monkeypatch):
     """A slow wind-down may send only system messages of its own (a retry,
     a status): they count."""
+    clock = a_bridge_clock(monkeypatch)
     br, state, _sent = _bridge("running")
 
     async def go():
         await _send(br, _said("working"))
         await br.interrupt()
         for _ in range(6):
-            await asyncio.sleep(QUIET / 3)
+            await clock.move(QUIET / 3)
             await _send(br, _retrying())
         return state.busy
 
@@ -636,17 +645,18 @@ def test_the_watch_is_for_the_turn_it_was_started_on():
     assert asyncio.run(go()), "the next turn was closed by the last one's interrupt"
 
 
-def test_a_second_ctrl_c_counts_the_quiet_from_itself():
+def test_a_second_ctrl_c_counts_the_quiet_from_itself(monkeypatch):
+    clock = a_bridge_clock(monkeypatch)
     br, state, _sent = _bridge()
 
     async def go():
         await _open_stranded(br)
         await br.interrupt()
-        await asyncio.sleep(QUIET * 0.6)
+        await clock.move(QUIET * 0.6)
         await br.interrupt()
-        await asyncio.sleep(QUIET * 0.6)
+        await clock.move(QUIET * 0.6)
         between = state.busy
-        await asyncio.sleep(QUIET * 0.8)
+        await clock.move(QUIET * 0.8)
         return between
 
     between = asyncio.run(go())

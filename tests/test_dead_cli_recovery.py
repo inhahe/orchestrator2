@@ -45,6 +45,7 @@ from sdk_bridge import (                            # noqa: E402
     _is_transport_death,
 )
 from config import parse_args                       # noqa: E402
+from hubkit import HANG_S, a_bridge_clock           # noqa: E402
 from state import init_state_from_config            # noqa: E402
 
 
@@ -582,65 +583,66 @@ def test_the_connect_flag_is_cleared_only_by_a_real_connect():
 # drain below, the fix above would destroy the evidence for the bug it recovers
 # from.
 
-def test_a_crash_report_still_in_the_pipe_is_not_cut_off():
+def test_a_crash_report_still_in_the_pipe_is_not_cut_off(monkeypatch):
     """The drain must wait even when nothing has arrived yet.
 
     This is the exact shape of the lost report: at the moment we detect the
     death our tail is empty — not because the CLI was silent, but because its
     several-KB panic dump is sitting unread in the pipe. Returning immediately
     on an empty tail would reproduce the original bug inside its own fix.
+
+    On the bridge's clock, which the test moves (a_bridge_clock): the drain's
+    quiet lapses when the test says, however late the test's thread runs.
     """
     br, state, _ = _bridge()
+    clock = a_bridge_clock(monkeypatch)
 
     async def go():
-        async def late_panic():
-            # The SDK's reader task getting its turn, just after we start.
-            await asyncio.sleep(0.05)
-            for line in ("oh no: Bun has crashed. This indicates a bug in Bun,"
-                         " not your code.",
-                         "https://bun.report/1.3.13/e_11b55f1dmgggEuhogC2qj71Co1/"):
-                br._on_sdk_stderr(line)
+        drain = asyncio.ensure_future(br._drain_stderr())
+        await clock.move(0.05)    # the SDK's reader getting its turn, just after
+        waited = not drain.done()
+        for line in ("oh no: Bun has crashed. This indicates a bug in Bun,"
+                     " not your code.",
+                     "https://bun.report/1.3.13/e_11b55f1dmgggEuhogC2qj71Co1/"):
+            br._on_sdk_stderr(line)
+        await clock.move(sdk_bridge.STDERR_DRAIN_QUIET)
+        ended = drain.done()
+        await asyncio.wait_for(drain, HANG_S)
+        return waited, ended, list(br._stderr_tail)
 
-        task = asyncio.ensure_future(late_panic())
-        await br._drain_stderr()
-        # Snapshot *at the moment the drain returns*. Reading the tail after
-        # awaiting the writer would pass even if the drain returned instantly,
-        # which is the whole failure being tested for.
-        seen = list(br._stderr_tail)
-        await task
-        return seen
+    waited, ended, tail = asyncio.run(go())
 
-    tail = asyncio.run(go())
-
-    assert any("Bun has crashed" in ln for ln in tail), \
-        "the drain returned before the crash report was read"
+    assert waited, "the drain returned before the crash report was read"
+    assert ended, "the drain outlasted its quiet after the report"
+    assert any("Bun has crashed" in ln for ln in tail)
     assert any("bun.report" in ln for ln in tail), \
         "the report URL — the only actionable part — was cut off"
 
 
-def test_lines_arriving_during_the_drain_extend_it():
+def test_lines_arriving_during_the_drain_extend_it(monkeypatch):
     """A report arrives as a burst of lines, not all at once.
 
     A fixed sleep would truncate it mid-dump; the window has to restart on each
     line so the whole report is either read or hits the hard cap.
     """
     br, state, _ = _bridge()
+    clock = a_bridge_clock(monkeypatch)
 
     async def go():
-        async def dribble():
-            for i in range(6):
-                await asyncio.sleep(sdk_bridge.STDERR_DRAIN_QUIET * 0.4)
-                br._on_sdk_stderr(f"panic line {i}")
+        drain = asyncio.ensure_future(br._drain_stderr())
+        cut = None
+        for i in range(6):
+            await clock.move(sdk_bridge.STDERR_DRAIN_QUIET * 0.4)
+            if drain.done() and cut is None:
+                cut = i
+            br._on_sdk_stderr(f"panic line {i}")
+        await clock.move(sdk_bridge.STDERR_DRAIN_QUIET)
+        await asyncio.wait_for(drain, HANG_S)
+        return cut
 
-        task = asyncio.ensure_future(dribble())
-        await br._drain_stderr()
-        seen = list(br._stderr_tail)   # see the note in the test above
-        await task
-        return seen
-
-    tail = asyncio.run(go())
-    assert len(tail) == 6, \
-        f"drain stopped mid-report after {len(tail)} of 6 lines: {tail}"
+    cut = asyncio.run(go())
+    assert cut is None, f"drain stopped mid-report after {cut} of 6 lines"
+    assert len(br._stderr_tail) == 6
 
 
 def test_the_drain_cannot_park_the_recovery():

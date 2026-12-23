@@ -129,92 +129,6 @@ where they are and accept this.
 
 **Blocked on:** the user's choice between those two.
 
-## Five tests of a ghost turn's quiet fail starved of the GIL — OPEN (found 2026-12-22)
-
-In `tests/test_background_agent_stream.py`:
-`test_a_cli_with_a_turn_open_is_not_taken_for_idle`,
-`test_ctrl_c_ends_a_ghost_turn_nothing_will_end`,
-`test_a_ghost_turn_that_answers_the_interrupt_ends_on_its_result`,
-`test_any_message_of_the_turn_shows_it_alive` and
-`test_a_second_ctrl_c_counts_the_quiet_from_itself` fail in nearly every run
-under `tools/stress.py --mode gil` (9 of 10 at `35ee9f7`, 2 runs; the same
-under the follow-up to its reviews), and pass unstarved. Reproduce:
-`python tools/stress.py --mode gil --runs 2` with those five node ids. Each
-measures the bridge's real clock against windows the module's fixture sets
-short (`INTERRUPT_QUIET_S` 0.3 s, `TURN_END_SETTLE_S` 0.2 s): it sends a
-message every `QUIET / 3` and expects the turn kept, or waits `QUIET * 0.6`
-and expects it still open. Starved, its own sleeps and sends run long, the
-window lapses between them, and the watch (`_close_ghost_turn_if_quiet`,
-`_cli_running_unseen`) does what a real lapse calls for: the code is right,
-the test cannot hold its timing. The fix: drive these from a clock the test
-moves, for `sdk_bridge`'s `time.monotonic` and its sleeps alone, as
-`hubkit.a_hub_clock` does for `server` (design.md §10, "A test makes up the
-hub's time"), so a window lapses only when the test says so.
-
-**Blocked on:** nothing; it is the next task (see "Three tests of the
-moment after a task's end fail starved of the GIL" below). Found while stressing
-the follow-up to the reviews of `fe35d28..35ee9f7`.
-
-## Three tests of the moment after a task's end fail starved of the GIL — OPEN (found 2026-12-22)
-
-In `tests/test_cli_turns.py`:
-`test_a_queued_prompt_waits_for_the_turns_the_cli_runs_by_itself` and
-`test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end` fail in every
-run under `tools/stress.py --mode gil` (3 of 3 at `9d2a10a`, 3 of 3 at
-`b558626`, and 3 of 3 at `b6e63de`), and pass unstarved. Reproduce: `python tools/stress.py --mode
-gil --runs 3` with those two node ids. Each starts the bridge's real settle
-(`TURN_END_SETTLE_S`, set to 0.2 s by the module's fixture) and then sleeps
-(0.1 s and 0.05 s) before routing the CLI's "running" and `init`, which
-are what should hold the prompt. Starved, the sleep and the routing run
-long -- the turn's prompt went 17 s before the task's turn ended -- the
-settle lapses first, and the prompt goes, as a real lapse calls for: the
-code is right, the test cannot hold its timing. The fix, as for the
-entries around this one: drive them from a clock the test moves --
-`sdk_bridge`'s `time.monotonic` and sleeps alone -- so the settle lapses
-only when the test says so. The tests that 6698a7a added beside the
-second one route the CLI's turn inside an await of the bridge's instead,
-and pass starved.
-
-The third, `test_not_when_the_turn_was_interrupted`, the same way with
-bg-done's grace (`BG_DONE_BELL_GRACE`, 0.3 s by the fixture): it is to
-lapse only after the `init` of the turn the CLI begins for the task, which
-withdraws the ring, and starved it lapses first (the task's end at 9.4 s,
-the `init` handled at 10.9 s, the ring at 10.5 s) and the ring goes. It
-failed 1 of 3 whole-file runs at `e8a362c`, and alone 3 of 38 there and
-0 of 38 at `4c547bf`, interleaved; with DEBUG logging, more work between
-the messages, 19 of 20 at `e8a362c` and 7 of 8 at `4c547bf`: the same
-test, as fragile at both. (The ring asks only `in_bg_wait`, not the CLI's
-"running", which came before it there; with the real 10 s grace and the
-`init` milliseconds after "running" that never matters.)
-
-**Blocked on:** nothing; it is the next task, with the two entries beside it
-(one clock the test moves, for `sdk_bridge`, closes all ten), after the
-follow-up to the reviews of `9d2a10a..4c547bf` (resolved-issues.md, "What
-the Opus and Fable reviews of 9d2a10a..4c547bf changed"). Found while
-stressing the fix for "A turn of ours asks whether the CLI is free, then
-awaits before it sends" (resolved-issues.md).
-
-## Two tests of the stderr drain fail starved of the GIL — OPEN (found 2026-12-22)
-
-In `tests/test_dead_cli_recovery.py`:
-`test_a_crash_report_still_in_the_pipe_is_not_cut_off` and
-`test_lines_arriving_during_the_drain_extend_it` fail in every run under
-`tools/stress.py --mode gil` (3 of 3 at `7f17b81`, and 3 of 3 at
-`16b3562`), and pass unstarved and under `cores`. Reproduce:
-`python tools/stress.py --mode gil --runs 3` with those two node ids. Each
-races `_drain_stderr`'s real quiet window (`STDERR_DRAIN_QUIET`, 0.3 s)
-against a writer task that sleeps before each line (0.05 s, and
-`STDERR_DRAIN_QUIET * 0.4`). Starved, the writer wakes late, the window
-lapses with no line read, and the drain returns, as a real lapse calls for:
-the code is right, the test cannot hold its timing. The fix, as for the
-five tests of the entry above: drive these from a clock the test moves --
-`sdk_bridge`'s `time.monotonic` and sleeps alone -- so the window lapses
-only when the test says so.
-
-**Blocked on:** nothing; it is the next task (see "Three tests of the
-moment after a task's end fail starved of the GIL" above). Found while stressing
-the follow-up to the Opus review of `60e71bf..7f17b81`.
-
 ## The hub exiting while a resume is on its way leaves the session stopped — OPEN (found 2026-12-22)
 
 A resume after a usage limit is on its way (design.md §6, "What the hub
@@ -243,13 +157,13 @@ gives back is known for one on its way and the reopen's `_limit_on_open`
 arms no second beside it (the file's format changes, read by older hubs as
 nothing for those items).
 
-**Blocked on:** a decision: it is new design (what the hub sends by itself
-outliving the hub, in two records that must agree), found in a follow-up
-confined to the reviews' findings and pushed unreviewed, so it is to be its
-own task with a review of its own, after the next one (the test-moved
-clock, above). The other half of this entry -- a resume or a wakeup on its
-way going into the conversation a `/clear` started -- is fixed
-(resolved-issues.md, "What the Opus review of 5fb81d4..c30f0c5 changed").
+**Blocked on:** nothing; it is the next task, new design (what the hub
+sends by itself outliving the hub, in two records that must agree) with a
+review of its own. The other half of this entry -- a resume or a wakeup on
+its way going into the conversation a `/clear` started -- is fixed
+(resolved-issues.md, "What the Opus review of 5fb81d4..c30f0c5 changed"),
+and since 816f4c2 the queue file keeps no prompt the hub has judged
+unwanted.
 
 ## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 
