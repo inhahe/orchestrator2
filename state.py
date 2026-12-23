@@ -685,11 +685,15 @@ class HubPrompt(str):
 
     origin: str
     unwanted: str | None
+    #: For a resume, the reset of the limit it carries the session on past:
+    #: what its record is written again with, should it be wanted again.
+    resets_at: int | None
 
     def __new__(cls, text: str, origin: str) -> "HubPrompt":
         self = super().__new__(cls, text)
         self.origin = origin
         self.unwanted = None
+        self.resets_at = None
         return self
 
     def __getnewargs__(self) -> tuple[str, str]:

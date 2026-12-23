@@ -4118,8 +4118,8 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        is_resume = prompt_text.startswith(limit_resume.PROMPT_PREFIX)\n"),
 
     ("the resume is queued as the user's prompt, not the hub's",
-     "self.state.queued_prompts.append(HubPrompt(text, HubPrompt.LIMIT_RESUME))",
-     "self.state.queued_prompts.append(text)"),
+     "            self.state.queued_prompts.append(resume)\n",
+     "            self.state.queued_prompts.append(text)\n"),
 
     ("what was said of a prompt on its way is not heeded, so a resume moot, "
      "cancelled or cleared is sent anyway",
@@ -4128,24 +4128,17 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 
     ("a fired wakeup's record goes as it is queued, so a hub that exits "
      "before it goes loses the loop",
-     "        self._wakeup_record_kept = True\n"
+     "        self._wakeup_kept_under = self.state.session_id\n"
      "        self.state.queued_prompts.append(HubPrompt(prompt, HubPrompt.WAKEUP))",
      "        clear_wakeup(self.config.cwd, self.state.session_id)\n"
      "        self.state.queued_prompts.append(HubPrompt(prompt, HubPrompt.WAKEUP))"),
-
-    ("a resume's record goes as it is queued, so a hub that exits before "
-     "it goes leaves the session stopped",
-     "            self._cancel_limit_resume(forget=False)\n"
-     "            self._limit_on_way_for = reset\n"
-     "            self._limit_record_kept = True\n",
-     "            self._cancel_limit_resume()\n"),
 
     ("a turn of ours that lets go of what it held as the bridge stops "
      "erases its record, which the hub's exit was to keep",
      "        if self.stop_event.is_set():\n"
      "            return\n"
-     "        if self._wakeup_record_kept",
-     "        if self._wakeup_record_kept"),
+     "        cwd, sid = self.config.cwd, self.state.session_id\n",
+     "        cwd, sid = self.config.cwd, self.state.session_id\n"),
 
     ("the queue pop hands out a prompt before it is taken, so leaving the "
      "queue erases its record",
@@ -4156,38 +4149,61 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 
     ("a prompt taken out of the queue keeps its record, to be sent after a "
      "restart",
-     "            state.queued_prompts.add_listener(self._forget_records_left_behind)\n",
+     "            state.queued_prompts.add_listener(self._records_follow_their_way)\n",
      ""),
 
     ("a prompt a turn of ours lets go of keeps its record",
-     "            self._prompt_taken = None\n"
      "            # Off its way, sent or not: its record goes, as nothing is\n"
      "            # awaited between this and the send.\n"
-     "            self._forget_records_left_behind()\n",
-     "            self._prompt_taken = None\n"),
+     "            self._records_follow_their_way()\n",
+     ""),
 
     ("a resume judged unwanted on its way keeps its record, to be sent "
      "after a restart",
-     "        if why is not None and self._limit_record_kept:\n",
-     "        if False:\n"),
+     "        wanted = [p for p in self._on_their_way(HubPrompt.LIMIT_RESUME)\n"
+     "                  if p.unwanted is None]\n",
+     "        wanted = list(self._on_their_way(HubPrompt.LIMIT_RESUME))\n"),
+
+    ("a wakeup superseded on its way keeps its record, which then erases the "
+     "next one's",
+     "            if not any(p.unwanted is None\n"
+     "                       for p in self._on_their_way(HubPrompt.WAKEUP)):\n",
+     "            if not self._on_their_way(HubPrompt.WAKEUP):\n"),
 
     ("a resume wanted again on its way is not recorded again",
-     "            self._save_limit_record(time.time(), self._limit_on_way_for)\n"
-     "            self._limit_record_kept = True\n",
-     "            pass\n"),
+     "                self._save_limit_record(time.time(), wanted[0].resets_at)\n"
+     "                self._limit_kept_under = sid\n",
+     "                pass\n"),
 
-    ("a cancelled wakeup leaves the one it cancels counted as recorded, so "
-     "the next one's record goes with it",
-     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
-     "            self._wakeup_record_kept = False\n",
-     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"),
+    ("a resume's record stays under the id the conversation left at a trim",
+     "        elif kept != sid:\n"
+     "            limit_resume.rekey(cwd, kept, sid)\n"
+     "            self._limit_kept_under = sid\n",
+     "        elif kept != sid:\n"
+     "            self._limit_kept_under = sid\n"),
+
+    ("a wakeup's record stays under the id the conversation left at a trim",
+     "                rekey_wakeup(cwd, kept, sid)\n"
+     "                self._wakeup_kept_under = sid\n",
+     "                self._wakeup_kept_under = sid\n"),
+
+    ("an id the session takes leaves its records where they were",
+     "        # And what is on its way: its record moves with the conversation,\n"
+     "        # or goes with the one that ended (cleared by _new_conversation).\n"
+     "        self._records_follow_their_way()\n",
+     ""),
+
+    ("a judgement leaves the records as they were",
+     "            p.unwanted = why\n"
+     "        self._records_follow_their_way()\n",
+     "            p.unwanted = why\n"),
 
     ("a hub going down supersedes the wakeup on its way",
-     "            self._wakeup_record_kept = False\n"
+     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
      "            # A wakeup on its way is superseded as the pending one is: by a\n"
      "            # turn of ours starting, the loop armed again, stopped or ended.\n"
      "            self._judge(",
-     "            self._wakeup_record_kept = False\n"
+     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
      "        if True:\n"
      "            self._judge("),
 

@@ -2340,6 +2340,104 @@ def test_what_the_hub_sends_by_itself_keeps_its_record_through_a_hub_exit(
     assert prompt.unwanted is None
 
 
+def _recorded_under(tmp_path, origin, sid):
+    load = (limit_resume.load if origin == HubPrompt.LIMIT_RESUME
+            else wakeup_store.load_wakeup)
+    return load(str(tmp_path), sid) is not None
+
+
+@pytest.mark.parametrize("origin", [HubPrompt.LIMIT_RESUME, HubPrompt.WAKEUP])
+@pytest.mark.parametrize("where", ["queued", "taken by a turn of ours"])
+def test_its_record_moves_with_the_conversation_to_a_trims_new_id(
+        tmp_path, monkeypatch, origin, where):
+    """Left under the old id, nothing would erase it as the prompt goes, and
+    the next hub start would act on the transcript the session left."""
+    _due_now(monkeypatch)
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = object()
+
+    async def go():
+        await _on_its_way(br, origin)
+        if where == "taken by a turn of ours":
+            await _taken(br)
+        br._take_session_id(NEW_SID, same_conversation=True)
+        moved = (_recorded_under(tmp_path, origin, SID),
+                 _recorded_under(tmp_path, origin, NEW_SID))
+        if where == "queued":
+            del st.queued_prompts[0]                 # and then it leaves
+        else:
+            br._prompt_taken = None
+            br._records_follow_their_way()
+        _stop_timers(br)
+        return moved, _recorded_under(tmp_path, origin, NEW_SID)
+
+    moved, left = asyncio.run(go())
+    assert moved == (False, True), "the record stayed under the old id"
+    assert not left, "the record outlived its way under the new id"
+
+
+@pytest.mark.parametrize("origin", [HubPrompt.LIMIT_RESUME, HubPrompt.WAKEUP])
+@pytest.mark.parametrize("where", ["queued", "taken by a turn of ours"])
+def test_its_record_goes_with_a_conversation_that_ends(
+        tmp_path, monkeypatch, origin, where):
+    """The CLI started another session: what was on its way for the last
+    one is not sent into it, and its record goes under the id it was kept
+    under -- not the new one, where nothing is."""
+    _due_now(monkeypatch)
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = object()
+
+    async def go():
+        await _on_its_way(br, origin)
+        if where == "taken by a turn of ours":
+            await _taken(br)
+        br._take_session_id(NEW_SID)
+        _stop_timers(br)
+
+    asyncio.run(go())
+    assert not _recorded_under(tmp_path, origin, SID), \
+        "the ended conversation's record outlived it"
+
+
+@pytest.mark.parametrize("ended_by", ["another session", "/clear"])
+def test_a_resume_armed_beside_a_cleared_one_keeps_its_record(
+        tmp_path, monkeypatch, ended_by):
+    """A turn of ours holds a resume when the conversation ends, and a
+    limit stops the new one meanwhile: the new resume is armed, as the
+    cleared one is on its way to nothing.  The turn's letting go of the
+    cleared one leaves the new one's record be: the new conversation's id,
+    as the CLI names it (after a /clear, once it has)."""
+    _due_now(monkeypatch)
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = object()
+
+    async def nothing(*_a, **_k):
+        return None
+    br.connect = nothing
+    br.disconnect = nothing
+
+    async def go():
+        await _on_its_way(br, HubPrompt.LIMIT_RESUME)
+        taken = await _taken(br)
+        if ended_by == "/clear":
+            await br._clear_context()
+        br._take_session_id(NEW_SID)
+        monkeypatch.setattr(limit_resume, "MARGIN_S", 3600.0)
+        br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": "five_hour",
+                              "hit_at": None})
+        await br._arm_limit_resume(br._stopped_by_limit())
+        armed = br._limit_task is not None
+        assert await br.run_turn(taken) is None      # dropped, as cleared
+        try:
+            return armed, _recorded_under(tmp_path, HubPrompt.LIMIT_RESUME, NEW_SID)
+        finally:
+            _stop_timers(br)
+
+    armed, recorded = asyncio.run(go())
+    assert armed, "the cleared resume held back the new conversation's"
+    assert recorded, "the pending resume's record was erased"
+
+
 def test_a_wakeup_scheduled_after_one_on_its_way_keeps_its_own_record(
         tmp_path, monkeypatch):
     """The record is the new wakeup's once the model schedules it: what

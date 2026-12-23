@@ -1301,10 +1301,10 @@ class SDKBridge:
         # Set by ScheduleWakeup(stop=true) or /loop off, so the UI can say the
         # loop was stopped rather than merely "nothing armed".
         self._loop_stopped = False
-        # A wakeup that fired keeps its record on disk while it is on its
-        # way, so a hub that exits meanwhile re-arms it; what takes it off
-        # its way erases it (_cancel_wakeup, _forget_records_left_behind).
-        self._wakeup_record_kept = False
+        # The session a fired wakeup's record is kept under while the wakeup
+        # is on its way and wanted, so a hub that exits meanwhile re-arms the
+        # loop; None while no record is kept for one (_records_follow_their_way).
+        self._wakeup_kept_under: str | None = None
         # --resume-after-limit; see _arm_limit_resume.  What has the session
         # stopped is the State's rejection (_stopped_by_limit); this is a limit
         # read from the transcript on open whose reset was too long past to
@@ -1341,13 +1341,11 @@ class SDKBridge:
         # (_arm_limit_resume), and what ends it arms the next -- its turn's
         # end or failure (_after_limit_turn), or its drop as moot.
         self._limit_resume_running = False
-        # The reset of the resume on its way, from its timer's queueing it
-        # until it is sent or no longer on its way; and whether the record
-        # on disk still stands for it, as it does while it is wanted.  A hub
-        # that exits meanwhile reopens the session for the record
-        # (_forget_records_left_behind, _judge).
-        self._limit_on_way_for: int | None = None
-        self._limit_record_kept = False
+        # The session the record of the resume on its way is kept under,
+        # while it is wanted, so a hub that exits meanwhile reopens the
+        # session for it; None while no record is kept for one
+        # (_records_follow_their_way).
+        self._limit_kept_under: str | None = None
         self._limit_attempts = 0
         # The reset last hinted at when the option is off, so it is said once.
         self._limit_hinted_for: int | None = None
@@ -1446,7 +1444,7 @@ class SDKBridge:
         try:
             state.queued_prompts.add_listener(self._poke_for_queued_prompt)
             state.queued_prompts.add_listener(self._schedule_queue_push)
-            state.queued_prompts.add_listener(self._forget_records_left_behind)
+            state.queued_prompts.add_listener(self._records_follow_their_way)
         except AttributeError:
             # A plain deque (a test fixture, or a State built by older code).
             # Losing the poke degrades to the previous behaviour rather than
@@ -1519,6 +1517,9 @@ class SDKBridge:
             if self._limit_task is not None:
                 limit_resume.rekey(self.config.cwd, old, sid)
         self.state.session_id = sid
+        # And what is on its way: its record moves with the conversation,
+        # or goes with the one that ended (cleared by _new_conversation).
+        self._records_follow_their_way()
         self._report_session_id(sid)
 
     def _report_session_id(self, sid: str) -> None:
@@ -4755,7 +4756,6 @@ class SDKBridge:
         self.state.wakeup_defers = 0
         if forget:
             clear_wakeup(self.config.cwd, self.state.session_id)
-            self._wakeup_record_kept = False
             # A wakeup on its way is superseded as the pending one is: by a
             # turn of ours starting, the loop armed again, stopped or ended.
             self._judge([p for p in self._on_their_way(HubPrompt.WAKEUP)
@@ -4839,7 +4839,7 @@ class SDKBridge:
         # which is when it is shown -- or drops it (_unwanted).  Its record
         # stays on disk meanwhile, which the queue file does not keep it
         # for: a hub that exits before it goes re-arms the loop from it.
-        self._wakeup_record_kept = True
+        self._wakeup_kept_under = self.state.session_id
         self.state.queued_prompts.append(HubPrompt(prompt, HubPrompt.WAKEUP))
 
     # ------------------------------------------------------------------
@@ -5297,19 +5297,20 @@ class SDKBridge:
             text = limit_resume.build_resume_prompt(
                 kind=stop.get("kind"), hit_at=stop.get("hit_at"),
                 resets_at=stop.get("resets_at"), prompt=prompt)
-            reset = self._limit_sent_for = self._limit_armed_for
+            resume = HubPrompt(text, HubPrompt.LIMIT_RESUME)
+            resume.resets_at = self._limit_sent_for = self._limit_armed_for
             self._limit_task = None
             # Its record stays on disk while it is on its way, which the
             # queue file does not keep it for: a hub that exits before it
-            # goes reopens the session from it (_restore_limit_resumes).
+            # goes reopens the session from it (_restore_limit_resumes).  The
+            # queue's listener takes it for the one on its way as it is
+            # queued (_records_follow_their_way).
             self._cancel_limit_resume(forget=False)
-            self._limit_on_way_for = reset
-            self._limit_record_kept = True
             log.info("limit resume: sending the resume (%d chars, %s)",
                      len(text), "repeats the last prompt" if prompt
                      else "no prompt to repeat")
             # Queued as the hub's, as a loop's wakeup is (_wakeup_timer).
-            self.state.queued_prompts.append(HubPrompt(text, HubPrompt.LIMIT_RESUME))
+            self.state.queued_prompts.append(resume)
             return
 
     def limit_resume_status(self) -> str:
@@ -6852,45 +6853,62 @@ class SDKBridge:
     def _judge(self, prompts: list[HubPrompt], why: str | None) -> None:
         """Say of each of *prompts*, on its way, *why* it is no longer to be
         sent (``HubPrompt.unwanted``) -- or, with None, that it is again --
-        and have a resume's record follow: erased once it is not wanted, or
-        a hub that exits would reopen the session and send it after all;
-        written again once it is (/resume-after-limit on).  A wakeup's
-        record is _cancel_wakeup's, which judges it."""
+        and have the records follow (_records_follow_their_way)."""
         for p in prompts:
             p.unwanted = why
-        if not any(p.origin == HubPrompt.LIMIT_RESUME for p in prompts):
-            return
-        if why is not None and self._limit_record_kept:
-            limit_resume.clear(self.config.cwd, self.state.session_id)
-            self._limit_record_kept = False
-        elif why is None and self._limit_on_way_for is not None \
-                and not self._limit_record_kept:
-            self._save_limit_record(time.time(), self._limit_on_way_for)
-            self._limit_record_kept = True
+        self._records_follow_their_way()
 
-    def _forget_records_left_behind(self) -> None:
-        """Erase the record that what the hub sent by itself keeps on disk
-        while it is on its way (_wakeup_timer, _limit_resume_timer), once it
-        no longer is: taken out of the queue -- the panel's delete, edit,
-        merge or send, /queue -- or let go of by a turn of ours that did not
-        send it.  What sends it, drops it or cancels it sees to the record
-        itself (_cancel_wakeup, _judge).  A listener of the queue, and called
-        as a turn of ours lets go of what it took, sent or not.
+    def _records_follow_their_way(self) -> None:
+        """Keep the record of what the hub sent by itself on disk exactly
+        while it is on its way and wanted, under the session it is on its
+        way in, so that a hub that exits meanwhile carries it on: a fired
+        wakeup's (_wakeup_timer), a queued resume's (_limit_resume_timer).
+        Erased once it is not -- sent, or let go of by the turn that took
+        it; taken out of the queue (the panel's delete, edit, merge or send,
+        /queue); judged unwanted, superseded, or cleared with its
+        conversation -- under the session it was kept under; moved with the
+        session's id when that changes under it (a trim); and, for a resume
+        wanted again, written again.
 
-        Nothing once the bridge is stopping: a hub that exits keeps the
-        records -- they are what it carries on from -- and a session's own
-        stop erases them as it cancels the wakeup and the resume."""
+        No record is kept for one while a timer of its kind is pending,
+        whose record that is: a wakeup is armed through _cancel_wakeup,
+        which supersedes the one on its way first, and so lets its record go
+        here before the new one is written; a resume is armed only with none
+        on its way (_arm_limit_resume), and whatever takes one off its way
+        calls this before anything can arm another.
+
+        Called wherever any of that changes: a listener of the queue, and
+        from _judge, run_turn as it lets go of what it took, and
+        _take_session_id.  Nothing once the bridge is stopping: a hub that
+        exits keeps the records -- they are what it carries on from -- and
+        a session's own stop erases them as it cancels the wakeup and the
+        resume."""
         if self.stop_event.is_set():
             return
-        if self._wakeup_record_kept and not self._on_their_way(HubPrompt.WAKEUP):
-            self._wakeup_record_kept = False
-            clear_wakeup(self.config.cwd, self.state.session_id)
-        if self._limit_on_way_for is not None \
-                and not self._on_their_way(HubPrompt.LIMIT_RESUME):
-            self._limit_on_way_for = None
-            if self._limit_record_kept:
-                limit_resume.clear(self.config.cwd, self.state.session_id)
-            self._limit_record_kept = False
+        cwd, sid = self.config.cwd, self.state.session_id
+        kept = self._wakeup_kept_under
+        if kept is not None:
+            if not any(p.unwanted is None
+                       for p in self._on_their_way(HubPrompt.WAKEUP)):
+                clear_wakeup(cwd, kept)
+                self._wakeup_kept_under = None
+            elif kept != sid:
+                rekey_wakeup(cwd, kept, sid)
+                self._wakeup_kept_under = sid
+        kept = self._limit_kept_under
+        wanted = [p for p in self._on_their_way(HubPrompt.LIMIT_RESUME)
+                  if p.unwanted is None]
+        if not wanted:
+            if kept is not None:
+                limit_resume.clear(cwd, kept)
+                self._limit_kept_under = None
+        elif kept is None:
+            if sid and wanted[0].resets_at is not None:
+                self._save_limit_record(time.time(), wanted[0].resets_at)
+                self._limit_kept_under = sid
+        elif kept != sid:
+            limit_resume.rekey(cwd, kept, sid)
+            self._limit_kept_under = sid
 
     @staticmethod
     def _unwanted(prompt: str) -> str | None:
@@ -6966,7 +6984,7 @@ class SDKBridge:
             self._prompt_taken = None
             # Off its way, sent or not: its record goes, as nothing is
             # awaited between this and the send.
-            self._forget_records_left_behind()
+            self._records_follow_their_way()
         if why is not None:
             await self._drop_unwanted(why)
             return None
@@ -7881,7 +7899,7 @@ class SDKBridge:
             return None
         # Still on its way, now in the hands of the turn this hands it to --
         # from before it leaves the queue, whose listener reads where it is
-        # (_forget_records_left_behind).
+        # (_records_follow_their_way).
         self._prompt_taken = state.queued_prompts[0]
         prompt = state.queued_prompts.popleft()
         state.queue_editing_index = None

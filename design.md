@@ -1985,15 +1985,26 @@ it would give back as text, to go as the user's: what carries one across a
 restart is its record -- the loop's (`wakeup_store`), the resume's
 (`limit_resume`) -- which stays on disk while it is on its way and wanted,
 and from which the hub's next start reopens the session and re-arms it,
-judged as it is then. What takes one off its way erases the record: its
-send, or its drop by the turn that took it (`run_turn`, letting go of it,
-calls `_forget_records_left_behind`); its leaving the queue (the same
-function, a listener of the queue: the panel's delete, edit, merge or
-send, `/queue`); a cancel (`_cancel_wakeup`; a resume judged unwanted,
-`_judge`, which writes it again for one wanted again). The queue pop names
-what it takes (`_prompt_taken`) before taking it out, which the listener
-reads. A bridge that is stopping erases none: a hub's exit keeps them
-(`forget=False`), and a session's own stop erases them as it cancels. Nor
+judged as it is then. One function keeps it so (`_records_follow_their_way`),
+called wherever that can change -- as a listener of the queue, from
+`_judge`, from `run_turn` as it lets go of what it took (sent or not: nothing
+is awaited between that and the send), and from `_take_session_id` -- and
+it remembers the session each record was kept under
+(`_wakeup_kept_under`, `_limit_kept_under`): off its way (sent, dropped,
+taken out of the queue by the panel's delete, edit, merge or send or by
+`/queue`, judged unwanted, superseded, or cleared with its conversation),
+the record is erased under that session, not the one the bridge runs by
+then; across a trim's new id it moves with the conversation; a resume
+wanted again (`/resume-after-limit on`) has it written again, from the
+reset it carries (`HubPrompt.resets_at`). A record a timer has pending is
+the timer's, left be. The queue pop names what it takes (`_prompt_taken`)
+before taking it out, which the listener reads. A bridge that is stopping
+erases none: a hub's exit keeps them (`forget=False`), and a session's own
+stop erases them as it cancels. A crash in the moment between a prompt's
+send and its record's removal landing (a file lane, settled on every clean
+exit) leaves the record, and the next start sends it once more: for a
+resume, `_limit_on_open`'s look at the transcript drops it; a loop's
+wakeup goes again. Nor
 does one keep a failing connect retrying past its attempts, which only a
 prompt somebody queued does. What is shown of it in the chat is
 shown as it is sent (`run_turn`, an `injected_prompt` after the send, not a

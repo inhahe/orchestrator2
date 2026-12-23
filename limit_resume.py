@@ -585,10 +585,9 @@ def load(cwd: str, session_id: str | None) -> dict | None:
 
 
 def clear(cwd: str, session_id: str | None) -> None:
-    """Forget *session_id*'s record: its resume was sent, or is no longer
-    waiting nor on its way.  Not as the resume is queued: a hub that exits
-    before it goes reopens the session from this (SDKBridge._judge,
-    _forget_records_left_behind)."""
+    """Forget *session_id*'s record: there is no resume for the session
+    to carry on, pending or on its way.  Kept, the hub's next start reopens
+    the session for one."""
     _store.clear(cwd, session_id)
 
 

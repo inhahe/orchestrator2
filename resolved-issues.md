@@ -55,14 +55,14 @@ disk while the prompt is on its way and wanted, and the queue file keeps no
 `HubPrompt` (`session.save_persisted_queue`), so there are not two records
 to agree. The hub's next start reopens the session from the record and
 re-arms the loop or the resume, judged as it is then -- a resume by
-`_limit_on_open`, which drops a record whose session has moved on. What
-takes one off its way erases the record: sent, or dropped by the turn that
-took it, or taken out of the queue (`_forget_records_left_behind`, which
-run_turn calls as it lets go of what it took and which listens to the
-queue -- the queue pop names what it takes before taking it out); a cancel
-(`_cancel_wakeup`); a resume judged unwanted (`_judge`, which writes it
-again for one wanted again). A bridge that is stopping erases none: a hub's
-exit keeps them, and a session's own stop erases them as it cancels.
+`_limit_on_open`, which drops a record whose session has moved on. One
+function keeps the record exactly while its prompt is on its way and
+wanted (`_records_follow_their_way`, a listener of the queue, called too
+from `_judge`, from run_turn as it lets go of what it took, and from
+`_take_session_id`), under the session it was kept under: erased under
+that one as the prompt leaves its way, moved with a trim's new id, written
+again for a resume wanted again. A bridge that is stopping erases none: a
+hub's exit keeps them, and a session's own stop erases them as it cancels.
 `PersistentDeque.persist`, which wrote the queue file again as a prompt on
 its way was judged (816f4c2), went with it. Design: design.md §6 ("What
 the hub sends by itself is a `HubPrompt`, queued") and §6h.
