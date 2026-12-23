@@ -16541,6 +16541,22 @@ FILE_REPLACE_PICKER_MUTATIONS = [
 # what holds the port; --port 0 is a port the system picks.
 # tests/test_busy_port.py.
 BUSY_PORT_MUTATIONS = [
+    ("a hub that moves does not say where it went",
+     "        save_moved_hub(cfg.port, actual)\n",
+     "        pass\n"),
+
+    ("a later launch does not look where it went",
+     "        return _join_moved_hub(cfg, join_account) or hub\n",
+     "        return hub\n"),
+
+    ("a record where no hub of the user's answers is kept",
+     "        forget_moved_hub(cfg.port, port)\n",
+     ""),
+
+    ("the hub that moved is asked for the session on the port it left",
+     "    if not _join_hub(dataclasses.replace(cfg, port=port), join_account, hub):\n",
+     "    if not _join_hub(cfg, join_account, hub):\n"),
+
     ("a --detach launch starts its headless child signed out, binding its port with "
      "no sign-in first",
      "            _ensure_logged_in(block=True, api_key=config.api_key,\n"

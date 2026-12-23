@@ -309,7 +309,15 @@ says the same as it moves. `--trust-tailscale` is not in the brief of 2026-12-18
 (external access or `--port`), but its devices come by the port just the
 same. Any other launch -- on this machine, opening the browser wherever it
 serves -- starts on a port the system picks and says so, on the console and
-in the `--log-file`, with what held its port. A `--detach` launch does all
+in the `--log-file`, with what held its port -- and records where it went,
+under the port it moved off (`session.save_moved_hub`, in the default
+account's folder beside the local token, as a launch knows the port, not the
+account). A later launch whose look at the port finds no hub of the user's
+looks there (`_join_moved_hub`, from `_look_and_join`) and joins the hub
+that moved if it proves itself the user's, as on the port itself; a record
+where none answers is forgotten (`forget_moved_hub`). Nothing else is
+trusted of it, so nothing erases it as the hub exits: a ⟳ Restart keeps the
+port, and a hub gone leaves a record the next look forgets. A `--detach` launch does all
 this itself before starting its child (§10a). **`--port 0`** is a port the
 system picks: no port is busy and no hub is looked for, and the Config takes
 the port given, which a restart and a `--detach` child are then handed; a
@@ -7812,9 +7820,7 @@ on a port of its own. Any other
 -- a hub of the user's started by older code or before the token file was
 last replaced, or another user's hub or program -- stops the launch, saying so and how to
 run beside it (`LaunchRefused`, `_unproved_hub_message`): falling back to a
-hub of its own would leave the user two, one of them undiscoverable
-(known-issues.md, "A plain launch that finds its port busy serves on
-another, where no later launch finds it"). Anything
+hub of its own would leave the user two. Anything
 else -- a starting hub's splash (503), another web server -- is no hub, and
 the launch serves the session from a hub of its own on another port, as the
 README has said of a busy port since 2026-04-28 (when the old

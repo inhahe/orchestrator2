@@ -116,6 +116,47 @@ def local_token_path() -> Path:
     return _orch2_state_dir(str(default_dir())) / "local-token"
 
 
+def moved_hub_path(port: int) -> Path:
+    """Where a hub that a plain launch started on another port, *port*
+    being held, says which it serves (server._port_for_launch), so that a
+    later launch finds it: in the default account's folder, beside the local
+    token, as a launch looking for a hub knows the port, not the account."""
+    return _orch2_state_dir(str(default_dir())) / "moved-hubs" / f"{int(port)}.json"
+
+
+def save_moved_hub(port: int, serves: int) -> None:
+    """Say that the hub for *port* serves *serves* (moved_hub_path).
+    Trusted by nobody: a launch reads it only to look there, and joins only
+    a hub that proves itself the user's (server._join_moved_hub)."""
+    write_whole(moved_hub_path(port),
+                json.dumps({"port": int(serves), "pid": os.getpid(),
+                            "saved_at": time.time()}).encode("utf-8"))
+
+
+def load_moved_hub(port: int) -> int | None:
+    """The port the hub for *port* moved to, as its record says, or None:
+    no record, or none that names another port."""
+    try:
+        data = read_json(moved_hub_path(port))
+    except (OSError, ValueError):
+        return None
+    serves = data.get("port") if isinstance(data, dict) else None
+    if isinstance(serves, bool) or not isinstance(serves, int) \
+            or not 0 < serves < 65536 or serves == port:
+        return None
+    return serves
+
+
+def forget_moved_hub(port: int, serves: int) -> None:
+    """Erase the record for *port* if it still says *serves*: no hub of the
+    user's answers there any more."""
+    if load_moved_hub(port) == serves:
+        try:
+            remove(moved_hub_path(port))
+        except OSError:
+            pass
+
+
 def queue_file_for_cwd(cwd: str, session_id: str | None = None,
                        config_dir: str | None = None) -> Path:
     """Path to the persisted queue file for a session working in *cwd*.

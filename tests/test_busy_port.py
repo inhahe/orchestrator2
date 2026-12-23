@@ -55,7 +55,7 @@ def _held(*ports):
 
 def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
             looks=True, first_look=False, opens="s7", asked=None, requests=None,
-            looked=None, served=None):
+            looked=None, served=None, hubs=None):
     """Run main() on *argv*, its binds by *bind* (None: the real one), what
     holds a port named *holder* (None: the real lookup), and a hub of the
     user's that answers on its port from the second look on if *hub* (from
@@ -67,8 +67,9 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
     answers.  The hub's clock is made up (a_hub_clock, from 0, moved by its
     sleeps): each of the launch's waits is as long as it asks.
     With *served*, the launch goes on to the sockets it serves, the first of
-    them -- its port's -- put in that list.  (How it ended: the SystemExit,
-    or _Served.)"""
+    them -- its port's -- put in that list.  With *hubs*, a port's look
+    finds what *hubs* has for it (None: nothing), *hub* and *first_look*
+    aside.  (How it ended: the SystemExit, or _Served.)"""
     monkeypatch.setattr(server, "config", None)
     cfg = parse_args(["--cwd", str(tmp_path), "--no-continue", "--skip-auto-login", *argv])
     monkeypatch.setattr(server, "_parse_args_or_report", lambda: cfg)
@@ -78,6 +79,8 @@ def _launch(monkeypatch, tmp_path, argv, *, bind=None, holder=HOLDER, hub=None,
         if not looks:
             pytest.fail(f"looked for a hub on port {port}")
         seen.append(port)
+        if hubs is not None:
+            return hubs.get(port)
         return hub if first_look or len(seen) > 1 else None
 
     def launch(port, **kw):
@@ -661,3 +664,55 @@ def test_a_port_that_is_no_port_is_refused_by_argparse(value, why, capsys):
         parse_args(["--port", value])
     assert ei.value.code == 2
     assert f"argument --port: {why}" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# A hub that moved is found by the launches after it
+# ---------------------------------------------------------------------------
+
+def test_a_hub_that_moves_says_where_it_went(monkeypatch, tmp_path):
+    """Under the port it moved off, in the account folder every launch
+    looks in, wherever its session is -- a later launch for that port finds
+    it held too, and would start yet another hub."""
+    import session
+    bind, _asked = _held(DEFAULT_PORT)
+    _launch(monkeypatch, tmp_path, [], bind=bind)
+    assert session.load_moved_hub(DEFAULT_PORT) == 8555
+    assert str(session.moved_hub_path(DEFAULT_PORT)).startswith(
+        str(tmp_path.parent.parent)), "written outside the test's own folders"
+
+
+def test_a_later_launch_joins_the_hub_that_moved(monkeypatch, tmp_path, capsys):
+    import session
+    session.save_moved_hub(DEFAULT_PORT, 8555)
+    bind, _bound = _held(DEFAULT_PORT)
+    asked: list[int] = []
+    ended = _launch(monkeypatch, tmp_path, [], bind=bind, asked=asked,
+                    hubs={8555: {"app": "orchestrator2", "browser_host": "127.0.0.1"}})
+    assert isinstance(ended, SystemExit) and ended.code == 0
+    assert asked == [8555], "the session was not asked of the hub that moved"
+    assert "session s7 at http://127.0.0.1:8555/?rid=s7" in capsys.readouterr().out
+
+
+def test_a_record_where_no_hub_of_the_users_answers_is_forgotten(monkeypatch, tmp_path):
+    """And the launch goes on as with none: on a port the system picks,
+    which it records in its turn."""
+    import session
+    session.save_moved_hub(DEFAULT_PORT, 8999)
+    bind, _asked = _held(DEFAULT_PORT)
+    looked: list[int] = []
+    ended = _launch(monkeypatch, tmp_path, [], bind=bind, looked=looked, hubs={})
+    assert isinstance(ended, _Served)
+    assert 8999 in looked
+    assert session.load_moved_hub(DEFAULT_PORT) == 8555
+
+
+def test_the_record_goes_once_no_hub_answers_where_it_says(monkeypatch):
+    """Not kept to be looked at by every launch after: forgotten at once,
+    whatever the launch then does."""
+    import session
+    session.save_moved_hub(DEFAULT_PORT, 8999)
+    monkeypatch.setattr(server, "_hub_on", lambda port, dialog: None)
+    cfg = parse_args(["--no-continue"])
+    assert server._join_moved_hub(cfg, None) is None
+    assert session.load_moved_hub(DEFAULT_PORT) is None

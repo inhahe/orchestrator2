@@ -254,7 +254,8 @@ say, and taking it) either moves to a free port or refuses to start:
   in its own terminal, before starting anything.
 - **It moves** otherwise -- a plain launch on this machine, which opens the
   browser wherever its hub is -- to a port the system picks, and says so,
-  with what held its port.
+  with what held its port. It remembers where it went, so a later launch
+  that finds the port still busy joins that hub rather than start another.
 
 A hub of yours that took the launch's session and did not answer within a
 minute (busy, say) may still open it: the launch then stops and says so,
