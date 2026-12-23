@@ -594,17 +594,6 @@ class PersistentDeque(deque):
             self._listeners = []
         self._listeners.append(cb)
 
-    def persist(self) -> None:
-        """Mirror the queue to disk again, for a change in what one of its
-        items says (``HubPrompt.unwanted``) rather than in the queue: no
-        listener is told, as nothing was added."""
-        cb = self.on_change
-        if cb is not None:
-            try:
-                cb()
-            except Exception:
-                pass
-
     def _fire(self) -> None:
         cb = self.on_change
         if cb is not None:
@@ -685,8 +674,10 @@ class HubPrompt(str):
       queued then is removed instead.
 
     ``run_turn`` reads it as the prompt comes up and again as it would be
-    sent, and drops the prompt if it is set.  The queue file keeps only what
-    is to go (``session.save_persisted_queue``).
+    sent, and drops the prompt if it is set.  The queue file keeps none
+    (``session.save_persisted_queue``): what carries one across a restart is
+    the record of the loop or the resume it is for, which stays on disk
+    while it is on its way and wanted.
     """
 
     WAKEUP = "wakeup"

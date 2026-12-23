@@ -76,13 +76,14 @@ def test_order_is_preserved():
     assert load_persisted_queue(CWD, SID_A) == ["first", "second", "third"]
 
 
-def test_what_the_hub_judged_unwanted_is_not_saved():
-    """It would come back as plain text, and go as the user's prompt.  What
-    the hub queued by itself and still wants is saved, as its text."""
+def test_what_the_hub_sends_by_itself_is_not_saved():
+    """Wanted or not: it would come back as plain text, and go as the user's
+    prompt.  Its record -- the loop's, the resume's -- carries it across a
+    restart instead."""
     wanted = HubPrompt("Resume work now.", HubPrompt.WAKEUP)
     unwanted = HubPrompt("Continue where you left off.", HubPrompt.LIMIT_RESUME)
     unwanted.unwanted = "cancelled"
-    save_persisted_queue(CWD, ["mine", unwanted, wanted], SID_A)
+    save_persisted_queue(CWD, ["mine", unwanted, wanted, "Resume work now."], SID_A)
     assert load_persisted_queue(CWD, SID_A) == ["mine", "Resume work now."]
 
 

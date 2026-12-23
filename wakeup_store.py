@@ -113,12 +113,15 @@ def load_wakeup(cwd: str, session_id: str | None) -> dict | None:
 
 
 def clear_wakeup(cwd: str, session_id: str | None) -> None:
-    """Forget a wakeup, because it fired or was cancelled.
+    """Forget a wakeup: it was sent, cancelled or superseded, or left its
+    way otherwise (taken out of the queue).  Not as it fires: it is on its
+    way then, among the queued prompts, which the queue file does not keep
+    it for, and a hub that exits before it goes re-arms it from this.
 
-    Called on *every* exit from the armed state -- which the hub itself going
-    down is not: that ends the process, not the loop, so ``SDKBridge.stop``
-    leaves the record for the next start to restore.  A record that outlives
-    its wakeup is a turn waiting to be run twice.
+    Called on *every* exit from the armed state or from its way -- which the
+    hub itself going down is not: that ends the process, not the loop, so
+    ``SDKBridge.stop`` leaves the record for the next start to restore.  A
+    record that outlives its wakeup is a turn waiting to be run twice.
     """
     _store.clear(cwd, session_id)
 

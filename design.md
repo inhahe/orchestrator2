@@ -1979,15 +1979,23 @@ with the queue behind it (one prompt beginning with the resume's prefix),
 one the queue panel's edit rewrote -- each a plain `str` -- are the user's
 (the queue's dedup in `_between_turns` compares a typed prompt with the
 user's own only). So is one the user sends from the queue (its arrow,
-`/queue send`: the text alone, put first in line during a turn), and one
-the queue file gives back after a restart (it keeps text; what a
-`HubPrompt` could be dropped for is this hub's to judge, not the next
-one's). So the file keeps only what is still to go
-(`session.save_persisted_queue` skips a `HubPrompt` with `unwanted` set),
-and saying a prompt on its way is unwanted, or wanted again, writes it
-again (`_judge`, through `PersistentDeque.persist`, as no item was added
-or removed). Nor does one keep a failing connect retrying past its
-attempts, which only a prompt somebody queued does. What is shown of it in the chat is
+`/queue send`: the text alone, put first in line during a turn). The
+queue file keeps none of the hub's (`session.save_persisted_queue`), which
+it would give back as text, to go as the user's: what carries one across a
+restart is its record -- the loop's (`wakeup_store`), the resume's
+(`limit_resume`) -- which stays on disk while it is on its way and wanted,
+and from which the hub's next start reopens the session and re-arms it,
+judged as it is then. What takes one off its way erases the record: its
+send, or its drop by the turn that took it (`run_turn`, letting go of it,
+calls `_forget_records_left_behind`); its leaving the queue (the same
+function, a listener of the queue: the panel's delete, edit, merge or
+send, `/queue`); a cancel (`_cancel_wakeup`; a resume judged unwanted,
+`_judge`, which writes it again for one wanted again). The queue pop names
+what it takes (`_prompt_taken`) before taking it out, which the listener
+reads. A bridge that is stopping erases none: a hub's exit keeps them
+(`forget=False`), and a session's own stop erases them as it cancels. Nor
+does one keep a failing connect retrying past its attempts, which only a
+prompt somebody queued does. What is shown of it in the chat is
 shown as it is sent (`run_turn`, an `injected_prompt` after the send, not a
 `user_message` at the pop), so one dropped on its way was never shown and
 needs no word; while it waits it is in the queue panel. Nor does taking one
@@ -4203,8 +4211,11 @@ What is said of it meanwhile goes with it (`HubPrompt.unwanted`):
 | `"cancelled"` | `/resume-after-limit off`, or an interrupt, took the session over (both say so) | dropped by `run_turn`; `/resume-after-limit on` meanwhile takes it back, unless the session has made it moot since |
 | `"cleared"` | a `/clear` ended the conversation it was for, after a turn of ours took it (one still queued is removed) | dropped; no longer on its way |
 
-Each is a change the queue file is written again for (`_judge`): it keeps
-only what is still to go.
+Its record stays on disk while it is on its way and wanted (§6, "What the
+hub sends by itself is a `HubPrompt`, queued"): a hub that exits meanwhile
+reopens the session for it (`_restore_limit_resumes`, `_limit_on_open`). One
+judged unwanted loses it (`_judge`), as the hub would otherwise send it after
+a restart; one wanted again regains it.
 
 Taken out of the queue -- the panel's delete, edit or merge, `/queue drop`,
 `/queue clear` -- it is no longer on its way, with nothing to tell: it is

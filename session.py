@@ -180,9 +180,11 @@ def save_persisted_queue(cwd: str, items: Any,
     (``_keep_scoped``): removed when *items* is empty, so stale empties don't
     linger -- a queue left behind is sent again when the session next opens.
 
-    Only what is to go is written: not a prompt the hub sent by itself that
-    it has since judged unwanted (``HubPrompt.unwanted``), which comes back
-    as plain text and would be sent as the user's.
+    Only what somebody typed or sent is written, not what the hub sends by
+    itself (``HubPrompt``): written, it would come back as plain text and go
+    as the user's.  The record of its loop or its resume carries it across a
+    restart instead (wakeup_store, limit_resume), and the hub re-arms it
+    from that, judged as it is then.
 
     *session_id* is read at save time rather than bound once, so a session
     acquires persistence the moment it has an identity, without extra plumbing.
@@ -193,8 +195,7 @@ def save_persisted_queue(cwd: str, items: Any,
     if session_id is None:
         return
     _keep_scoped(queue_file_for_cwd(cwd, session_id, config_dir), cwd, session_id,
-                 "queue", [str(x) for x in items
-                           if not (isinstance(x, HubPrompt) and x.unwanted)])
+                 "queue", [str(x) for x in items if not isinstance(x, HubPrompt)])
 
 
 def _load_scoped(path: Path, session_id: str, key: str, max_age_s: float) -> list:

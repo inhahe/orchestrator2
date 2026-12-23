@@ -640,9 +640,9 @@ RECONNECT_MUTATIONS = [
 ]
 
 QUEUE_MUTATIONS = [
-    ("a prompt the hub judged unwanted is saved, and comes back as the user's",
-     "                           if not (isinstance(x, HubPrompt) and x.unwanted)])",
-     "                           ])"),
+    ("what the hub sends by itself is saved, and comes back as the user's",
+     "\"queue\", [str(x) for x in items if not isinstance(x, HubPrompt)])",
+     "\"queue\", [str(x) for x in items])"),
 
     ("the queue is keyed by cwd alone again (the original bug)",
      '    slot = _sanitize_cwd(session_id) if session_id else "new"\n'
@@ -1582,9 +1582,7 @@ LOOP_MUTATIONS = [
     ("a fired wakeup leaves its countdown running",
      '        self.state.wakeup_at = None\n'
      '        self.state.wakeup_defers = 0\n'
-     '        clear_wakeup(self.config.cwd, self.state.session_id)\n'
      '        log.info("wakeup fired: queueing scheduled prompt %r", prompt[:80])',
-     '        clear_wakeup(self.config.cwd, self.state.session_id)\n'
      '        log.info("wakeup fired: queueing scheduled prompt %r", prompt[:80])'),
 
     ("a dropped wakeup leaves a countdown to a prompt that is never coming",
@@ -4128,19 +4126,68 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "        return prompt.unwanted if isinstance(prompt, HubPrompt) else None\n",
      "        return None\n"),
 
-    ("judging a prompt on its way leaves the queue file as it was, so one "
-     "no longer wanted comes back after a restart as the user's",
-     "        if prompts:\n"
-     "            self.state.queued_prompts.persist()\n",
+    ("a fired wakeup's record goes as it is queued, so a hub that exits "
+     "before it goes loses the loop",
+     "        self._wakeup_record_kept = True\n"
+     "        self.state.queued_prompts.append(HubPrompt(prompt, HubPrompt.WAKEUP))",
+     "        clear_wakeup(self.config.cwd, self.state.session_id)\n"
+     "        self.state.queued_prompts.append(HubPrompt(prompt, HubPrompt.WAKEUP))"),
+
+    ("a resume's record goes as it is queued, so a hub that exits before "
+     "it goes leaves the session stopped",
+     "            self._cancel_limit_resume(forget=False)\n"
+     "            self._limit_on_way_for = reset\n"
+     "            self._limit_record_kept = True\n",
+     "            self._cancel_limit_resume()\n"),
+
+    ("a turn of ours that lets go of what it held as the bridge stops "
+     "erases its record, which the hub's exit was to keep",
+     "        if self.stop_event.is_set():\n"
+     "            return\n"
+     "        if self._wakeup_record_kept",
+     "        if self._wakeup_record_kept"),
+
+    ("the queue pop hands out a prompt before it is taken, so leaving the "
+     "queue erases its record",
+     "        self._prompt_taken = state.queued_prompts[0]\n"
+     "        prompt = state.queued_prompts.popleft()\n",
+     "        prompt = state.queued_prompts.popleft()\n"
+     "        self._prompt_taken = prompt\n"),
+
+    ("a prompt taken out of the queue keeps its record, to be sent after a "
+     "restart",
+     "            state.queued_prompts.add_listener(self._forget_records_left_behind)\n",
      ""),
 
-    ("a hub going down supersedes the wakeup on its way, which the queue "
-     "file then drops",
+    ("a prompt a turn of ours lets go of keeps its record",
+     "            self._prompt_taken = None\n"
+     "            # Off its way, sent or not: its record goes, as nothing is\n"
+     "            # awaited between this and the send.\n"
+     "            self._forget_records_left_behind()\n",
+     "            self._prompt_taken = None\n"),
+
+    ("a resume judged unwanted on its way keeps its record, to be sent "
+     "after a restart",
+     "        if why is not None and self._limit_record_kept:\n",
+     "        if False:\n"),
+
+    ("a resume wanted again on its way is not recorded again",
+     "            self._save_limit_record(time.time(), self._limit_on_way_for)\n"
+     "            self._limit_record_kept = True\n",
+     "            pass\n"),
+
+    ("a cancelled wakeup leaves the one it cancels counted as recorded, so "
+     "the next one's record goes with it",
      "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
+     "            self._wakeup_record_kept = False\n",
+     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"),
+
+    ("a hub going down supersedes the wakeup on its way",
+     "            self._wakeup_record_kept = False\n"
      "            # A wakeup on its way is superseded as the pending one is: by a\n"
      "            # turn of ours starting, the loop armed again, stopped or ended.\n"
      "            self._judge(",
-     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"
+     "            self._wakeup_record_kept = False\n"
      "        if True:\n"
      "            self._judge("),
 
@@ -4190,7 +4237,7 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
 
     ("a prompt the queue pop hands out is not on its way until its turn "
      "begins, so a resume can be armed beside it",
-     "        self._prompt_taken = prompt\n",
+     "        self._prompt_taken = state.queued_prompts[0]\n",
      ""),
 
     ("a prompt let go of stays on its way",
@@ -4846,8 +4893,8 @@ CLIQUEUE_BRIDGE_MUTATIONS = [
 
     ("it waits, but goes into the turn the CLI started anyway",
      "        if self._held_by_a_turn():\n            return None\n"
-     "        prompt = state.queued_prompts.popleft()",
-     "        prompt = state.queued_prompts.popleft()"),
+     "        # Still on its way, now in the hands of the turn this hands it to --",
+     "        # Still on its way, now in the hands of the turn this hands it to --"),
 
     ("a ghost turn's end does not start the settle",
      "        self._ghost_settled.set()\n        self._turn_ended_at = time.monotonic()\n"
@@ -4866,9 +4913,9 @@ CLIQUEUE_BRIDGE_MUTATIONS = [
     ("a head put under edit during the settle is sent half-typed",
      "        if not state.queued_prompts or state.queue_editing_index == 0:\n"
      "            return None\n        if self._held_by_a_turn():\n            return None\n"
-     "        prompt = state.queued_prompts.popleft()",
+     "        # Still on its way, now in the hands of the turn this hands it to --",
      "        if self._held_by_a_turn():\n            return None\n"
-     "        prompt = state.queued_prompts.popleft()"),
+     "        # Still on its way, now in the hands of the turn this hands it to --"),
 
     ("a peer's message is not recognised as one",
      "        if isinstance(origin, dict) and origin.get(\"kind\") == \"peer\":\n"

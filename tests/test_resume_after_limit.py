@@ -758,7 +758,9 @@ def test_when_due_the_resume_is_sent_repeating_the_prompt(tmp_path, monkeypatch)
     assert "render the flyby" in text
     assert not any(m.get("type") == "injected_prompt" for m in sent), \
         "shown before it was sent"
-    assert limit_resume.load(str(tmp_path), SID) is None
+    # Its record stays while it is on its way: a hub that exits before it
+    # goes reopens the session from it.
+    assert limit_resume.load(str(tmp_path), SID) is not None
     assert st.limit_resume_at is None
     assert [p is text for p in br._on_their_way(HubPrompt.LIMIT_RESUME)] == [True]
 
@@ -1671,7 +1673,8 @@ def test_a_login_meanwhile_does_not_drop_the_resume(tmp_path, monkeypatch):
     [text] = asyncio.run(go())
     assert isinstance(text, HubPrompt) and "5-hour session limit" in text
     assert br._limit_task is None and st.limit_resume_at is None
-    assert limit_resume.load(str(tmp_path), SID) is None
+    assert limit_resume.load(str(tmp_path), SID) is not None, \
+        "the record went while the resume was on its way"
 
 
 def test_an_older_limits_headers_do_not_outrank_a_later_text(tmp_path):
@@ -2279,58 +2282,144 @@ def test_a_hub_prompt_the_user_sends_from_the_queue_is_theirs(tmp_path, monkeypa
     assert [type(p) for p in (*enqueued, forwarded)] == [str, str]
 
 
-@pytest.mark.parametrize("judged_by", [
-    "/resume-after-limit off", "the session carried on", "an interrupt",
-    "/loop off", "the loop armed again", "the session closed"])
-def test_what_is_judged_unwanted_on_its_way_leaves_the_queue_file(
-        tmp_path, monkeypatch, judged_by):
-    """Saved, it would come back after a restart as plain text, and go as
-    the user's prompt.  /resume-after-limit on, reviving a cancelled resume,
-    saves it again."""
-    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
-    account = str(tmp_path / "account")
-    st.queued_prompts.on_change = lambda: save_persisted_queue(
-        str(tmp_path), list(st.queued_prompts), SID, account)
-    resume = judged_by in ("/resume-after-limit off", "the session carried on",
-                           "an interrupt")
-    prompt = _a_resume() if resume else HubPrompt("Resume work now.", HubPrompt.WAKEUP)
+async def _on_its_way(br, origin):
+    """A resume, or a loop's wakeup, armed, come due and queued: on its way,
+    its record on disk."""
+    if origin == HubPrompt.LIMIT_RESUME:
+        br._adopt_limit_stop({"resets_at": int(NOW) - 5, "kind": "five_hour",
+                              "hit_at": None})
+        await br._arm_limit_resume(br._stopped_by_limit())
+        await asyncio.wait_for(br._limit_task, HANG_S)
+    else:
+        br._arm_wakeup(0.01, "Resume work now.")
+        await asyncio.wait_for(br._wakeup_task, HANG_S)
+    [prompt] = br._on_their_way(origin)
+    return prompt
 
-    def saved():
-        return load_persisted_queue(str(tmp_path), SID, config_dir=account)
+
+def _recorded(tmp_path, origin):
+    """Whether the record of *origin*'s kind is on disk for the session."""
+    load = (limit_resume.load if origin == HubPrompt.LIMIT_RESUME
+            else wakeup_store.load_wakeup)
+    return load(str(tmp_path), SID) is not None
+
+
+@pytest.mark.parametrize("origin", [HubPrompt.LIMIT_RESUME, HubPrompt.WAKEUP])
+@pytest.mark.parametrize("where", ["queued", "taken by a turn of ours"])
+def test_what_the_hub_sends_by_itself_keeps_its_record_through_a_hub_exit(
+        tmp_path, monkeypatch, origin, where):
+    """On its way, and the hub goes down: the record stays, and the hub's
+    next start reopens the session and re-arms it from that (the queue file
+    keeps none of it, which would come back as the user's) -- also when a
+    turn of ours had taken it, and lets it go as the bridge stops."""
+    _due_now(monkeypatch)
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = object()
+
+    async def held_until_the_stop(_prompt):
+        await br.stop_event.wait()
+        return False
+    br._make_ready_to_send = held_until_the_stop
 
     async def go():
-        st.queued_prompts.extend(["mine", prompt])
-        before = saved()
-        if judged_by == "/resume-after-limit off":
-            await br.set_resume_after_limit(False)
-        elif judged_by == "the session carried on":
-            br._note_limit_over()
-        elif judged_by == "an interrupt":
-            await br.interrupt()
-        elif judged_by == "/loop off":
-            br.stop_loop()
-        elif judged_by == "the loop armed again":
-            br._arm_wakeup(600, "Resume work now.")
-        else:
-            br._cancel_wakeup()                 # as a session's stop does
-        after = saved()
-        revived = None
-        if judged_by == "/resume-after-limit off":
-            await br.set_resume_after_limit(True)
-            revived = saved()
-        _stop_timers(br)
-        return before, after, revived
+        prompt = await _on_its_way(br, origin)
+        turn = None
+        if where == "taken by a turn of ours":
+            turn = asyncio.ensure_future(br.run_turn(await _taken(br)))
+            await asyncio.sleep(0)
+        kept = _recorded(tmp_path, origin)
+        br.client = None
+        await br.stop(hub_exiting=True)
+        if turn is not None:
+            assert await asyncio.wait_for(turn, HANG_S) is None
+        return prompt, kept
 
-    before, after, revived = asyncio.run(go())
-    assert before == ["mine", str(prompt)]
-    assert after == ["mine"], "saved after it was judged unwanted"
-    if revived is not None:
-        assert revived == ["mine", str(prompt)], "not saved again once wanted again"
+    prompt, kept = asyncio.run(go())
+    assert kept, "its record went as it was queued, or taken"
+    assert _recorded(tmp_path, origin), "the hub's exit erased its record"
+    assert prompt.unwanted is None
+
+
+def test_a_wakeup_scheduled_after_one_on_its_way_keeps_its_own_record(
+        tmp_path, monkeypatch):
+    """The record is the new wakeup's once the model schedules it: what
+    the queue does after -- the old one leaving it -- leaves it be."""
+    br, st, _ = _bridge(tmp_path, monkeypatch)
+
+    async def go():
+        await _on_its_way(br, HubPrompt.WAKEUP)
+        br._arm_wakeup(600, "Resume work now.")      # the model's next
+        del st.queued_prompts[0]                     # the old one leaves
+        st.queued_prompts.append("the user's own")
+        return _recorded(tmp_path, HubPrompt.WAKEUP)
+
+    try:
+        assert asyncio.run(go()), "the pending wakeup's record was erased"
+    finally:
+        br._cancel_wakeup()
+
+
+@pytest.mark.parametrize("origin", [HubPrompt.LIMIT_RESUME, HubPrompt.WAKEUP])
+@pytest.mark.parametrize("how", ["sent", "deleted from the queue",
+                                 "its turn failed before it went",
+                                 "the session closed"])
+def test_its_record_goes_as_it_leaves_its_way(tmp_path, monkeypatch, origin, how):
+    """Kept, it would reopen the session and send it again, or send what
+    the user took out of the queue."""
+    _due_now(monkeypatch)
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = object()
+
+    async def go():
+        prompt = await _on_its_way(br, origin)
+        if how == "sent":
+            br.client = _Noting(br, RESET, reply="Carrying on.")
+            assert await br.run_turn(await _taken(br)) is not None
+        elif how == "deleted from the queue":
+            del st.queued_prompts[0]
+        elif how == "its turn failed before it went":
+            async def broken():
+                raise OSError("the transcript could not be read")
+            br._note_worked_in = broken
+            with pytest.raises(OSError):
+                await br.run_turn(await _taken(br))
+        else:
+            br.client = None
+            await br.stop()
+        _stop_timers(br)
+        return prompt
+
+    asyncio.run(go())
+    assert not _recorded(tmp_path, origin), "its record outlived its way"
+
+
+def test_a_resume_judged_unwanted_on_its_way_loses_its_record_until_wanted_again(
+        tmp_path, monkeypatch):
+    """Cancelled by an interrupt, its record goes -- a hub that exits then
+    would otherwise send it after all; /resume-after-limit on sends it after
+    all, and writes it again.  Made moot, it goes for good."""
+    _due_now(monkeypatch)
+    br, st, _ = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    br.client = object()
+    seen = []
+
+    async def go():
+        await _on_its_way(br, HubPrompt.LIMIT_RESUME)
+        await br.interrupt()
+        seen.append(_recorded(tmp_path, HubPrompt.LIMIT_RESUME))
+        await br.set_resume_after_limit(True)
+        seen.append(_recorded(tmp_path, HubPrompt.LIMIT_RESUME))
+        br._note_limit_over()                    # the session carried on
+        seen.append(_recorded(tmp_path, HubPrompt.LIMIT_RESUME))
+        _stop_timers(br)
+
+    asyncio.run(go())
+    assert seen == [False, True, False]
 
 
 def test_a_hub_going_down_leaves_a_wakeup_on_its_way_wanted(tmp_path, monkeypatch):
-    """Which ends neither the wakeup nor its loop, only the process: the
-    queue file keeps it."""
+    """Which ends neither the wakeup nor its loop, only the process: nothing
+    supersedes it, as its record, kept, re-arms it after."""
     br, st, _ = _bridge(tmp_path, monkeypatch)
     wakeup = HubPrompt("Resume work now.", HubPrompt.WAKEUP)
     st.queued_prompts.append(wakeup)
