@@ -1,0 +1,89 @@
+"""session.trim_session: what the trimmed transcript carries of the session
+besides its last turns.
+
+The rolling context trim (``--max-context-tokens``) forks the session's tail
+into a new transcript under a new id, which the CLI then resumes.  It reads
+what the session *is* -- its permission mode, its chosen name -- from that
+file, so the trim must carry the last of each: the name especially, which
+other sessions address it by, and which it was listed under.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+import session                                       # noqa: E402
+
+SID = "11111111-2222-3333-4444-555555555555"
+BIG = "x" * 4000                                     # about 1000 tokens
+
+
+def _turn(i, parent):
+    """A user turn and its answer, about 2000 tokens."""
+    u, a = f"u{i}", f"a{i}"
+    return [
+        {"type": "user", "message": {"role": "user", "content": f"turn {i} {BIG}"},
+         "uuid": u, "parentUuid": parent, "sessionId": SID},
+        {"type": "assistant",
+         "message": {"role": "assistant", "content": [{"type": "text", "text": BIG}]},
+         "uuid": a, "parentUuid": u, "sessionId": SID},
+    ], a
+
+
+def _session(tmp_path, *, renamed=True):
+    """Six turns; the mode set and the session named early, and changed
+    after the second turn: all of it before the cut a 2500-token trim makes."""
+    recs = [{"type": "permission-mode", "permissionMode": "default", "sessionId": SID}]
+    if renamed:
+        recs.append({"type": "custom-title", "customTitle": "First name",
+                     "sessionId": SID})
+    parent = None
+    for i in range(6):
+        turn, parent = _turn(i, parent)
+        recs += turn
+        if i == 1:
+            recs.append({"type": "permission-mode", "permissionMode": "plan",
+                         "sessionId": SID})
+            if renamed:
+                recs.append({"type": "custom-title", "customTitle": "OS A",
+                             "sessionId": SID})
+    (tmp_path / f"{SID}.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+
+
+def _trimmed(tmp_path):
+    new = session.trim_session(SID, tmp_path, target_tokens=2500)
+    assert new, "nothing was trimmed"
+    path = tmp_path / f"{new}.jsonl"
+    return new, path, [json.loads(ln) for ln in
+                       path.read_text(encoding="utf-8").splitlines()]
+
+
+def test_a_trim_keeps_the_sessions_chosen_name(tmp_path):
+    """The last one, after the kept turns, where a rename goes and the CLI
+    looks: without it the trimmed session comes up under an auto name."""
+    _session(tmp_path)
+    new, path, lines = _trimmed(tmp_path)
+    assert not any(r.get("uuid") == "u1" for r in lines), "the cut kept the rename's turn"
+    assert lines[-1] == {"type": "custom-title", "customTitle": "OS A",
+                         "sessionId": new}
+    assert session._resolve_title_raw(path)[0] == "OS A"
+
+
+def test_a_trim_keeps_the_last_permission_mode(tmp_path):
+    """Not the first: a session switched to plan mode stays in it."""
+    _session(tmp_path)
+    new, _path, lines = _trimmed(tmp_path)
+    modes = [r for r in lines if r.get("type") == "permission-mode"]
+    assert modes == [{"type": "permission-mode", "permissionMode": "plan",
+                      "sessionId": new}]
+
+
+def test_a_session_never_renamed_gets_no_name_from_the_trim(tmp_path):
+    _session(tmp_path, renamed=False)
+    _new, _path, lines = _trimmed(tmp_path)
+    assert not any(r.get("type") == "custom-title" for r in lines)

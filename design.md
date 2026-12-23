@@ -530,6 +530,14 @@ dispatcher too, not where the boundary is rendered, because the dispatcher
 sees messages in the order the CLI sent them, and the rendering can lag behind
 the next call.
 
+The trim (`session.trim_session`) forks the session's last turns into a new
+transcript under a new id, which the CLI then resumes, and carries what the
+session *is* with them, the last record of each as the CLI reads it: its
+permission mode ahead of the kept turns, and its chosen name (`custom-title`)
+after them, where a rename is appended -- without it the trimmed session
+came up under an auto name, the one other sessions address it by
+(`tests/test_trim_session.py`).
+
 **The hub can refuse a launch** (`"refused": true` in its answer, raised as
 `LaunchRefused` by `_launch_into_hub`), and that stops the launch with an
 error (`_stop_launch`). This is unlike a hub that could not open the session,

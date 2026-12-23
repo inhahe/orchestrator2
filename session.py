@@ -3805,12 +3805,23 @@ def trim_session(
             separators=(",", ":"),
         )
     )
-    for meta in records:
-        if meta.get("type") == "permission-mode":
-            m = dict(meta)
-            m["sessionId"] = new_session_id
-            output_lines.append(json.dumps(m, separators=(",", ":")))
-            break
+    def _last(kind: str) -> str | None:
+        """The last record of *kind* in the session, as the new one's: what
+        the CLI takes it to be now, which a trim must not change."""
+        for meta in reversed(records):
+            if meta.get("type") == kind:
+                m = dict(meta)
+                m["sessionId"] = new_session_id
+                return json.dumps(m, separators=(",", ":"))
+        return None
+
+    # The session's permission mode, ahead of the kept turns, as the CLI
+    # starts from it; and its chosen name, after them, where a rename is
+    # appended and the CLI looks for it -- without it, the trimmed session
+    # comes up under an auto name, which other sessions address it by.
+    mode, title = _last("permission-mode"), _last("custom-title")
+    if mode is not None:
+        output_lines.append(mode)
 
     prev_new_uuid: str | None = None
     for i, r in enumerate(kept):
@@ -3831,6 +3842,8 @@ def trim_session(
             new.pop(key, None)
         output_lines.append(json.dumps(new, separators=(",", ":")))
         prev_new_uuid = new.get("uuid") or prev_new_uuid
+    if title is not None:
+        output_lines.append(title)
 
     dest = project_dir / f"{new_session_id}.jsonl"
     try:

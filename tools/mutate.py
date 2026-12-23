@@ -639,6 +639,22 @@ RECONNECT_MUTATIONS = [
      ""),
 ]
 
+# What a rolling context trim carries into its new transcript besides the
+# kept turns.  tests/test_trim_session.py.
+TRIM_MUTATIONS = [
+    ("a trim drops the session's chosen name",
+     "    if title is not None:\n        output_lines.append(title)\n",
+     ""),
+
+    ("nor its permission mode",
+     "    if mode is not None:\n        output_lines.append(mode)\n",
+     ""),
+
+    ("a trim carries the first name and mode, not the last",
+     "        for meta in reversed(records):\n",
+     "        for meta in records:\n"),
+]
+
 QUEUE_MUTATIONS = [
     ("what the hub sends by itself is saved, and comes back as the user's",
      "\"queue\", [str(x) for x in items if not isinstance(x, HubPrompt)])",
@@ -18884,6 +18900,8 @@ TARGETS = {
             APP_MUTATIONS, "node"),
     "reconnect": ("sdk_bridge.py", "tests/test_reconnect_bg_tasks.py",
                   RECONNECT_MUTATIONS, "pytest"),
+    "trim": ("session.py", "tests/test_trim_session.py",
+             TRIM_MUTATIONS, "pytest"),
     "queue": ("session.py", "tests/test_queue_persistence.py",
               QUEUE_MUTATIONS, "pytest"),
     "queue-server": ("server.py", "tests/test_queue_persistence.py",
