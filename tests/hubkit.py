@@ -1,18 +1,21 @@
 """A hub with one session in it, for tests that drive ``server`` by message.
 
 ``conftest.hub`` is the fixture.  Tests import ``FakeWS`` from here to be a
-tab, ``a_hub_clock`` to make up the hub's clock, and ``a_hub_time`` to make
+tab, ``a_hub_clock`` to make up the hub's clock, ``a_hub_time`` to make
 up any other of its time module's functions, server's or another module's
-of the hub (``file_replace``'s).  ``server`` is imported only when a hub is
-made or its time made up: it is slow to import, and most of the suite never
-needs it.
+of the hub (``file_replace``'s), and ``a_bridge_clock`` to make up
+``sdk_bridge``'s clock and the sleeps and timeouts measured on it.
+``server`` is imported only when a hub is made or its time made up: it is
+slow to import, and most of the suite never needs it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import heapq
 import json
+import math
 import types
 
 #: How long a test waits for what takes milliseconds before calling it a
@@ -149,6 +152,121 @@ def a_hub_clock(monkeypatch, at, *, sleep_moves=False):
         made_up["sleep"] = lambda secs: now.__setitem__(0, now[0] + secs)
     a_hub_time(monkeypatch, **made_up)
     return now
+
+
+class BridgeClock:
+    """``sdk_bridge``'s clock, made up and still unless the test moves it
+    (``a_bridge_clock``): what its ``time.monotonic`` reads, and what its
+    ``asyncio.sleep`` and ``asyncio.wait_for`` timeouts are measured on.
+    asyncio's loop, pytest, the test's own sleeps and every other module
+    keep the real clock.  So a window of the bridge's -- a settle, a quiet,
+    a grace -- lapses when the test moves its clock past it, and never
+    because the test's thread was held up (tools/stress.py)."""
+
+    #: How many times :meth:`move` lets the loop run after it wakes a
+    #: sleep: enough for what the sleep woke to run to its next wait.
+    YIELDS = 50
+    #: How far past its target :meth:`move` ends a sleep: the bridge sums
+    #: and subtracts the clock's floats (a quiet "left" is the window less
+    #: what passed), and at 1e9 they are 1.2e-7 apart, so a sleep due at
+    #: the target by the bridge's arithmetic can land an ulp or two after it.
+    SLACK = 1e-6
+    #: Sleeps one move may end before it calls the bridge's sleeping
+    #: runaway rather than spin: no wait of the bridge's polls that often.
+    MAX_WAKES = 100_000
+
+    def __init__(self, at: float):
+        #: The clock's reading, in seconds.
+        self.now = at
+        self._sleeps: list = []      # heap of [deadline, order, future]
+        self._order = 0
+
+    def monotonic(self) -> float:
+        return self.now
+
+    async def sleep(self, delay, result=None):
+        """``asyncio.sleep`` as the bridge sees it: ends once the clock has
+        been moved *delay* seconds on -- and later than now, however small
+        *delay*, so that a sleep always passes time -- or at once (after a
+        yield) for 0."""
+        if delay <= 0:
+            await asyncio.sleep(0)
+            return result
+        fut = asyncio.get_running_loop().create_future()
+        self._order += 1
+        due = max(self.now + delay, math.nextafter(self.now, math.inf))
+        heapq.heappush(self._sleeps, [due, self._order, fut])
+        try:
+            await fut
+        finally:
+            fut.cancel()                # a no-op once it has ended
+        return result
+
+    async def wait_for(self, aw, timeout):
+        """``asyncio.wait_for`` as the bridge sees it: *aw*'s result, or
+        TimeoutError once the clock has been moved *timeout* seconds on, *aw*
+        then cancelled."""
+        if timeout is None:
+            return await aw
+        task = asyncio.ensure_future(aw)
+        timer = asyncio.ensure_future(self.sleep(timeout))
+        try:
+            await asyncio.wait({task, timer}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            task.cancel()
+            timer.cancel()
+            raise
+        timer.cancel()
+        if task.done():
+            return task.result()
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+        raise asyncio.TimeoutError
+
+    async def move(self, seconds: float) -> None:
+        """Move the clock *seconds* on, ending each sleep due meanwhile
+        (``SLACK``) in the order they are due -- the clock reading its
+        deadline as it does, and never going back -- and letting what it
+        woke run (``YIELDS``) before the next.  What is ready to run runs
+        first, at the clock as it was: a task made just before the move
+        begins its sleep now, as on a real clock."""
+        await self._let_run()
+        target = self.now + seconds
+        wakes = 0
+        while self._sleeps and self._sleeps[0][0] <= target + self.SLACK:
+            deadline, _order, fut = heapq.heappop(self._sleeps)
+            if fut.done():
+                continue                # cancelled meanwhile
+            wakes += 1
+            if wakes > self.MAX_WAKES:
+                raise AssertionError(
+                    f"the bridge slept {self.MAX_WAKES} times in one move of "
+                    f"{seconds}s, each sleep ending as it began: a wait that "
+                    f"never passes the clock")
+            self.now = max(self.now, deadline)
+            fut.set_result(None)
+            await self._let_run()
+        self.now = max(self.now, target)
+        await self._let_run()
+
+    async def _let_run(self) -> None:
+        for _ in range(self.YIELDS):
+            await asyncio.sleep(0)
+
+
+def a_bridge_clock(monkeypatch, at: float = 1e9) -> BridgeClock:
+    """Make up ``sdk_bridge``'s clock for the test (:class:`BridgeClock`):
+    its ``time`` by ``a_hub_time``, its ``asyncio`` by the module but for
+    ``sleep`` and ``wait_for``.  *at* as for ``a_hub_clock``.  Every wait of
+    the bridge's then ends only when the test moves the clock: ask for it
+    only in a test that moves it past each wait it lets run out."""
+    import sdk_bridge
+    clock = BridgeClock(at)
+    a_hub_time(monkeypatch, of=sdk_bridge, monotonic=clock.monotonic)
+    monkeypatch.setattr(sdk_bridge, "asyncio", types.SimpleNamespace(
+        **{**vars(asyncio), "sleep": clock.sleep, "wait_for": clock.wait_for}))
+    return clock
 
 
 #: The local token a stood-in hub holds: made up, and kept in the test's own
