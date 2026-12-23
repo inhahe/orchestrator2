@@ -2897,9 +2897,12 @@ def _pause_restored_loop(rec: dict, why: str,
     """Leave *rec*'s loop paused, for *why*: marked so on disk, unless it is
     already (wakeup_store.mark_paused), and never run.  Its session says so
     as it is next opened (SDKBridge._wakeup_on_open), or now if it is open
-    already (*live_rt*), whose open has looked."""
-    if not rec.get("paused"):
-        wakeup_store.mark_paused(rec, why)
+    already (*live_rt*), whose open has looked.  Nothing, if the record is
+    no longer the one read -- a session armed a loop since, or ended it."""
+    if not rec.get("paused") and not wakeup_store.mark_paused(rec, why):
+        log.info("wakeup restore: %s's record changed meanwhile — left as it is",
+                 (rec.get("session_id") or "?")[:8])
+        return
     br = getattr(live_rt, "bridge", None)
     if br is not None:
         asyncio.create_task(br.announce_paused_loop({**rec, "paused": why}),
@@ -8132,16 +8135,29 @@ async def _handle_loop(ws: WebSocket, bridge, payload: str) -> None:
         return
 
     if arg in ("off", "stop", "cancel", "end", "0"):
+        paused = bridge.loop_status()["paused"]
         was = bridge.stop_loop()
         await bridge.broadcast({
             "type": "system_msg", "subtype": "info",
             "data": {"message": (
                 "Wakeup loop stopped — no further scheduled prompts will be "
                 "injected." if was else
+                "The paused loop is forgotten; the wakeup loop is now "
+                "explicitly off." if paused else
                 "No wakeup loop was armed; it is now explicitly off.")},
         })
         return
 
+    if arg in ("on", "start"):
+        seconds = WAKEUP_DEFAULT_DELAY
+    else:
+        try:
+            seconds = float(arg)
+        except ValueError:
+            await send_to(ws, {"type": "system_msg", "subtype": "error",
+                               "data": {"message": (
+                                   "usage: /loop [status|off|on|<seconds>]")}})
+            return
     if not bridge.loop_status()["enabled"]:
         # What the status says, and what the model's own scheduling heeds.
         await send_to(ws, {"type": "system_msg", "subtype": "error",
@@ -8149,19 +8165,10 @@ async def _handle_loop(ws: WebSocket, bridge, payload: str) -> None:
                                "Wakeup loop: disabled for this session "
                                "(--no-wakeup), so nothing was armed.")}})
         return
-
     if arg in ("on", "start"):
-        d = bridge.start_loop(WAKEUP_DEFAULT_DELAY)
+        d = bridge.start_loop(seconds)
         await bridge.broadcast({"type": "system_msg", "subtype": "info",
                          "data": {"message": f"Wakeup loop armed: fires in {d:.0f}s."}})
-        return
-
-    try:
-        seconds = float(arg)
-    except ValueError:
-        await send_to(ws, {"type": "system_msg", "subtype": "error",
-                           "data": {"message": (
-                               "usage: /loop [status|off|on|<seconds>]")}})
         return
     d = bridge.start_loop(seconds)
     note = ""
@@ -9033,11 +9040,8 @@ def _rearm_carried_wakeup(rt: SessionRuntime, rec: dict | None) -> bool:
         # Carried as it was: paused, said in the copy, which /loop on starts
         # again there.
         sid = getattr(getattr(rt, "state", None), "session_id", None)
-        wakeup_store.save_wakeup(
-            rt.config.cwd, sid, due_at=rec["due_at"], prompt=rec["prompt"],
-            armed_at=rec.get("armed_at"),
-            config_dir=getattr(rt.config, "config_dir", None),
-            paused=rec["paused"])
+        wakeup_store.carry_wakeup(rec, rt.config.cwd, sid,
+                                  getattr(rt.config, "config_dir", None))
         asyncio.create_task(br.announce_paused_loop({**rec, "session_id": sid}),
                             name=f"wakeup-paused-notice-{rt.rid}")
         return False

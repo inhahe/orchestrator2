@@ -1592,9 +1592,15 @@ LOOP_MUTATIONS = [
 
     ("a reconnect, or the hub, says the paused loop again",
      "        if self._paused_loop is not None \\\n"
-     "                and self._paused_loop.get(\"due_at\") == rec.get(\"due_at\"):\n"
+     "                and self._paused_loop.get(\"due_at\") == rec.get(\"due_at\"):\n",
+     "        if False:\n"),
+
+    ("a notice said before the connect is lost for a later tab",
+     "                self.state.open_notices.append(\n"
+     "                    {\"subtype\": \"warning\", \"data\": {\"message\": text}})\n"
      "            return\n",
-     ""),
+     "                pass\n"
+     "            return\n"),
 
     ("an unmarked record is called paused",
      "        if not rec.get(\"paused\") or not getattr(self.config, \"wakeup_enabled\", True):\n",
@@ -1617,14 +1623,14 @@ LOOP_MUTATIONS = [
 
     ("/loop off leaves a paused loop for the next /loop on",
      "        self._loop_stopped = True\n"
-     "        self._paused_loop = None\n"
+     "        self._forget_paused_loop()\n"
      "        log.info(\"wakeup loop stopped by /loop off%s\",",
      "        self._loop_stopped = True\n"
      "        log.info(\"wakeup loop stopped by /loop off%s\","),
 
     ("nor does the model's own stop",
      "            self._loop_stopped = True\n"
-     "            self._paused_loop = None\n"
+     "            self._forget_paused_loop()\n"
      "            return\n",
      "            self._loop_stopped = True\n"
      "            return\n"),
@@ -1633,10 +1639,33 @@ LOOP_MUTATIONS = [
      "            self._paused_loop = None     # the loop goes on, as armed\n",
      ""),
 
-    ("a /clear leaves the wiped conversation's paused loop for the new one",
+    ("a session the CLI starts keeps the last one's paused loop for /loop on",
      "        # Nor is a loop the last one had paused this one's to start again.\n"
-     "        self._paused_loop = None\n",
+     "        self._paused_loop = self._paused_notice = None\n",
      ""),
+
+    ("a /clear leaves the wiped conversation's paused loop on disk",
+     "        # and a loop the hub's start left paused with it.\n"
+     "        self._cancel_wakeup()\n"
+     "        self._forget_paused_loop()\n",
+     "        # and a loop the hub's start left paused with it.\n"
+     "        self._cancel_wakeup()\n"),
+
+    ("a turn's start erases the paused loop's record, which it did not arm",
+     "            if armed:\n                clear_wakeup(self.config.cwd, self.state.session_id)\n",
+     "            clear_wakeup(self.config.cwd, self.state.session_id)\n"),
+
+    ("a session its user closes keeps its paused loop",
+     "                if not (hub_exiting or idle_teardown):\n"
+     "                    # Its user closing it ends a paused loop too; a teardown\n",
+     "                if False:\n"
+     "                    # Its user closing it ends a paused loop too; a teardown\n"),
+
+    ("an idle teardown ends a paused loop",
+     "                if not (hub_exiting or idle_teardown):\n"
+     "                    # Its user closing it ends a paused loop too; a teardown\n",
+     "                if not hub_exiting:\n"
+     "                    # Its user closing it ends a paused loop too; a teardown\n"),
 
     ("the status bar can no longer see an armed wakeup",
      "        self.state.wakeup_at = time.time() + delay",
@@ -1710,9 +1739,9 @@ LOOP_MUTATIONS = [
 
     ("/loop off is not remembered, so the UI cannot tell stopped from never-armed",
      "        self._loop_stopped = True\n"
-     "        self._paused_loop = None\n"
+     "        self._forget_paused_loop()\n"
      '        log.info("wakeup loop stopped by /loop off%s",',
-     "        self._paused_loop = None\n"
+     "        self._forget_paused_loop()\n"
      '        log.info("wakeup loop stopped by /loop off%s",'),
 
     ("start_loop does not clamp, so a 1-second loop is accepted",
@@ -1744,10 +1773,10 @@ LOOP_SERVER_MUTATIONS = [
      '    if arg in ("off", "stop", "cancel", "end"):'),
 
     ("a typo falls through and arms a loop after reporting the usage",
-     '                               "usage: /loop [status|off|on|<seconds>]")}})\n'
-     "        return\n",
-     '                               "usage: /loop [status|off|on|<seconds>]")}})\n'
-     "        seconds = WAKEUP_DEFAULT_DELAY\n"),
+     '                                   "usage: /loop [status|off|on|<seconds>]")}})\n'
+     "            return\n",
+     '                                   "usage: /loop [status|off|on|<seconds>]")}})\n'
+     "            seconds = WAKEUP_DEFAULT_DELAY\n"),
 
     ("one tab asking for status interrupts every other tab",
      '        await send_to(ws, {"type": "system_msg", "subtype": "info",\n'
@@ -1756,10 +1785,10 @@ LOOP_SERVER_MUTATIONS = [
      '                         "data": {"message": _fmt(bridge.loop_status())}})'),
 
     ("arming is only reported to the tab that typed it",
-     "        d = bridge.start_loop(WAKEUP_DEFAULT_DELAY)\n"
+     "        d = bridge.start_loop(seconds)\n"
      '        await bridge.broadcast({"type": "system_msg", "subtype": "info",\n'
      '                         "data": {"message": f"Wakeup loop armed: fires in {d:.0f}s."}})',
-     "        d = bridge.start_loop(WAKEUP_DEFAULT_DELAY)\n"
+     "        d = bridge.start_loop(seconds)\n"
      '        await send_to(ws, {"type": "system_msg", "subtype": "info",\n'
      '                           "data": {"message": f"Wakeup loop armed: fires in {d:.0f}s."}})'),
 
@@ -3090,8 +3119,18 @@ WAKESTORE_MUTATIONS = [
      '    if False:\n'),
 
     ("a paused record is kept for ever",
-     '        if age > PAUSED_MAX_AGE_S:\n',
+     '        if since > PAUSED_MAX_AGE_S:\n',
      '        if False:\n'),
+
+    ("a paused loop's month restarts as its record is saved again",
+     "        since = now - float(paused_at if isinstance(paused_at, (int, float))\n"
+     "                            else rec[\"saved_at\"])\n",
+     "        since = now - float(rec[\"saved_at\"])\n"),
+
+    ("marking overwrites a record armed since the start read it",
+     "    if now is None or any(now.get(k) != rec.get(k)\n"
+     "                          for k in (\"due_at\", \"armed_at\", \"prompt\")):\n",
+     "    if now is None:\n"),
 
     ("a record with no prompt or no session is treated as restorable",
      "    if not _valid(rec):\n"
@@ -3136,9 +3175,8 @@ WAKESTORE_MUTATIONS = [
 
 WAKEREVIVE_MUTATIONS = [
     ("a paused record is left unmarked, so its session never says so",
-     "    if not rec.get(\"paused\"):\n"
-     "        wakeup_store.mark_paused(rec, why)\n",
-     ""),
+     "    if not rec.get(\"paused\") and not wakeup_store.mark_paused(rec, why):\n",
+     "    if not rec.get(\"paused\"):\n"),
 
     ("an open session is not told its loop is paused",
      "    br = getattr(live_rt, \"bridge\", None)\n"
@@ -3159,8 +3197,7 @@ WAKEREVIVE_MUTATIONS = [
      "    if False:\n"
      "        # Carried as it was: paused, said in the copy, which /loop on starts\n"),
 
-    ("a stale record is thrown away instead of being left for the session to "
-     "surface when opened",
+    ("a paused loop is reopened and run unattended",
      "        if plan.action == wakeup_store.PAUSED:",
      "        if False:"),
 
@@ -5603,13 +5640,9 @@ LOOPKEEP_BRIDGE_MUTATIONS = [
      "            self._cancel_wakeup(forget=not hub_exiting)\n",
      "            self._cancel_wakeup()\n"),
 
-    ("no stop erases it, so a closed session comes back at the next start",
-     "            self._cancel_wakeup(forget=not hub_exiting)\n",
-     "            self._cancel_wakeup(forget=False)\n"),
-
     ("the record is erased whatever forget says",
-     "        if forget:\n            clear_wakeup(",
-     "        if True:\n            clear_wakeup("),
+     "        if forget:\n            # Only the record this bridge armed",
+     "        if True:\n            # Only the record this bridge armed"),
 
     ("stop() drops what it was told on the way to _shutdown",
      "        await asyncio.shield(self._shutdown(hub_exiting=hub_exiting,\n"

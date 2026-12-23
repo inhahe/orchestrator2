@@ -111,13 +111,32 @@ def save_wakeup(cwd: str, session_id: str | None, *, due_at: float,
     })
 
 
-def mark_paused(rec: dict, why: str) -> None:
+def mark_paused(rec: dict, why: str) -> bool:
     """Mark *rec*'s loop paused, for *why*: it is never run, and its session
-    says so as it is next opened, until ``/loop on`` starts it again (the
-    record replaced) or ``/loop off`` lets it go (erased).  The one place
-    that judges a restored record stale is the hub's start, which marks it;
-    the session only reads the mark."""
-    _store.update(rec, paused=why)
+    says so as it is opened, until ``/loop on`` starts it again (the record
+    replaced) or ``/loop off`` lets it go (erased).  The one place that
+    judges a restored record stale is the hub's start, which marks it; the
+    session only reads the mark.
+
+    *rec* is what the start read, before awaits of its own: marked only if
+    the record on disk is still that one -- not one a session armed since,
+    which marking would overwrite with the stale plan, nor none, which a
+    turn erased.  True if it was marked."""
+    now = load_wakeup(rec.get("cwd", ""), rec.get("session_id"))
+    if now is None or any(now.get(k) != rec.get(k)
+                          for k in ("due_at", "armed_at", "prompt")):
+        return False
+    _store.update(now, paused=why, paused_at=time.time())
+    return True
+
+
+def carry_wakeup(rec: dict, cwd: str, session_id: str | None,
+                 config_dir: str | None) -> None:
+    """Write *rec*, every field of it, under *session_id* in *cwd*: a loop
+    record a ``/move`` takes to the copy."""
+    if session_id:
+        _store.update({**rec, "cwd": cwd, "session_id": session_id},
+                      config_dir=config_dir)
 
 
 def load_wakeup(cwd: str, session_id: str | None) -> dict | None:
@@ -186,7 +205,12 @@ def plan_restore(rec: Any, *, now: float | None = None,
         return Plan(DISCARD, 0.0, "not a usable record")
     age = now - float(rec["saved_at"])
     if rec.get("paused"):
-        if age > PAUSED_MAX_AGE_S:
+        # From its pausing, which a trim's rekey or a move's carry, saving
+        # the record again, does not restart.
+        paused_at = rec.get("paused_at")
+        since = now - float(paused_at if isinstance(paused_at, (int, float))
+                            else rec["saved_at"])
+        if since > PAUSED_MAX_AGE_S:
             return Plan(DISCARD, 0.0, "paused over a month ago")
         return Plan(PAUSED, 0.0, str(rec["paused"]))
     if max_age_s > 0 and age > max_age_s:

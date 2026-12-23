@@ -1012,12 +1012,19 @@ opened, not at a reconnect (`SDKBridge._wakeup_on_open`, from
 reading the mark alone; an open session the start marks a record for is told
 directly (`server._pause_restored_loop` → `announce_paused_loop`). It is not
 said while the bridge runs a loop of its own, armed or on its way, nor with
-`--no-wakeup`. The record stays on disk, so an idle teardown, a restart or a
-`/move` (which carries it as paused) keeps it, and it is said at each open,
-until `/loop on` starts the loop again with its prompt (the arm's record
-replaces it) or `/loop off` or `ScheduleWakeup(stop=true)` erases it; `/loop`
-shows it as paused meanwhile, and a `/clear` lets it go with the
-conversation.
+`--no-wakeup`. The record stays on disk, so a turn, an idle teardown, a
+restart or a `/move` (which carries it whole, `wakeup_store.carry_wakeup`)
+keeps it, and it is said at each open -- put back among the open notices
+after a connect empties them, but not said twice -- until `/loop on` starts
+the loop again with its prompt (the arm's record replaces it) or something
+ends it on purpose (`_forget_paused_loop`): `/loop off`,
+`ScheduleWakeup(stop=true)`, a `/clear`, or its user closing the session.
+That rests on `_cancel_wakeup` erasing only a record its bridge armed, as a
+turn's start, a re-arm and every stop call it. `/loop` shows the loop as
+paused meanwhile. The start marks a record only while it is still the one it
+read (`mark_paused` compares it): one a session armed meanwhile is fresher.
+The month counts from the pausing (`paused_at`), which saving the record
+again -- a trim's rekey, a move's carry -- does not restart.
 
 *A stale tab is told what actually happened.* Teardowns record their reason
 (bounded at 32 entries) and the lobby banner reads it, because the old wording

@@ -1311,6 +1311,9 @@ class SDKBridge:
         # there is none.  It stays on disk, said at each open, until /loop
         # on replaces it or /loop off erases it.
         self._paused_loop: dict | None = None
+        # What was said of it, kept among the open notices, which a connect
+        # empties, for a tab that attaches later (announce_paused_loop).
+        self._paused_notice: str | None = None
         # --resume-after-limit; see _arm_limit_resume.  What has the session
         # stopped is the State's rejection (_stopped_by_limit); this is a limit
         # read from the transcript on open whose reset was too long past to
@@ -3195,16 +3198,24 @@ class SDKBridge:
             return
         if self._paused_loop is not None \
                 and self._paused_loop.get("due_at") == rec.get("due_at"):
+            # Said already, by the hub or this open's connect: not again, but
+            # kept among the open notices, which a connect empties.
+            text = self._paused_notice
+            if text and not any(n.get("data", {}).get("message") == text
+                                for n in self.state.open_notices):
+                self.state.open_notices.append(
+                    {"subtype": "warning", "data": {"message": text}})
             return
         self._paused_loop = rec
         log.info("wakeup: %s's loop is paused (%s) — said so",
                  (rec.get("session_id") or "?")[:8], rec["paused"])
         due = limit_resume.when(rec.get("due_at")) or "a while ago"
-        await self._post_open_notice("warning", (
+        self._paused_notice = (
             f"This session's scheduled loop is paused, so not run: its next "
             f"wakeup was due at {due} ({rec['paused']}). Nothing was sent. "
             f"/loop on starts it again, with the prompt it had; /loop off "
-            f"forgets it."))
+            f"forgets it.")
+        await self._post_open_notice("warning", self._paused_notice)
 
     async def _report_lost_bg_tasks(self, resume_sid: str | None) -> int:
         """Tell the user that the session being opened lost its background work.
@@ -4626,7 +4637,7 @@ class SDKBridge:
             log.info("wakeup loop stopped by ScheduleWakeup(stop=true)%s",
                      "" if had else " (none was armed)")
             self._loop_stopped = True
-            self._paused_loop = None
+            self._forget_paused_loop()
             return
 
         raw_delay = inp.get("delaySeconds", WAKEUP_DEFAULT_DELAY)
@@ -4713,10 +4724,19 @@ class SDKBridge:
         self._cancel_wakeup()
         self._wakeup_defers = 0
         self._loop_stopped = True
-        self._paused_loop = None
+        self._forget_paused_loop()
         log.info("wakeup loop stopped by /loop off%s",
                  "" if was else " (none was armed)")
         return was
+
+    def _forget_paused_loop(self) -> None:
+        """Let go of the session's loop record, the one the hub's start left
+        paused included: the loop was ended on purpose -- ``/loop off``,
+        ``ScheduleWakeup(stop=true)``, a ``/clear``, the session closed by
+        its user -- as no turn or teardown ends it (_cancel_wakeup)."""
+        clear_wakeup(self.config.cwd, self.state.session_id)
+        self._paused_loop = None
+        self._paused_notice = None
 
     def start_loop(self, delay: float, prompt: str | None = None) -> float:
         """Arm a wakeup in *delay* seconds, clamped like the tool's own,
@@ -4805,12 +4825,18 @@ class SDKBridge:
         worth making twice.
         """
         t = self._wakeup_task
+        armed = t is not None or self._wakeup_fire_at is not None
         self._wakeup_task = None
         self._wakeup_fire_at = None
         self.state.wakeup_at = None
         self.state.wakeup_defers = 0
         if forget:
-            clear_wakeup(self.config.cwd, self.state.session_id)
+            # Only the record this bridge armed (one kept for a wakeup on its
+            # way goes as it is superseded, below): a paused loop's, which the
+            # hub's start left, outlives a turn and a teardown, and only what
+            # ends the loop on purpose erases it (_forget_paused_loop).
+            if armed:
+                clear_wakeup(self.config.cwd, self.state.session_id)
             # A wakeup on its way is superseded as the pending one is: by a
             # turn of ours starting, the loop armed again, stopped or ended.
             self._judge([p for p in self._on_their_way(HubPrompt.WAKEUP)
@@ -9087,8 +9113,10 @@ class SDKBridge:
     async def _clear_context(self) -> None:
         """Clear session state and reconnect (implements /clear)."""
         state = self.state
-        # A scheduled wakeup belongs to the session we're wiping — drop it.
+        # A scheduled wakeup belongs to the session we're wiping — drop it,
+        # and a loop the hub's start left paused with it.
         self._cancel_wakeup()
+        self._forget_paused_loop()
         # So does a resume after a usage limit.  (The limit itself is the
         # account's, and stays on the State until the model answers.)  One
         # on its way goes with the conversation, as a wakeup on its way does
@@ -9592,7 +9620,7 @@ class SDKBridge:
         if isinstance(self._prompt_taken, HubPrompt):
             self._prompt_taken.unwanted = "cleared"
         # Nor is a loop the last one had paused this one's to start again.
-        self._paused_loop = None
+        self._paused_loop = self._paused_notice = None
         self._unnamed_conversation = None
         self._conversation_epoch += 1
         if agent_comms is None:
@@ -9849,6 +9877,10 @@ class SDKBridge:
                 self.stop_event.set()
                 self._cancel_compact_turn_end_timer()
                 self._cancel_wakeup(forget=not hub_exiting)
+                if not (hub_exiting or idle_teardown):
+                    # Its user closing it ends a paused loop too; a teardown
+                    # nobody asked for leaves it, to be said at the next open.
+                    self._forget_paused_loop()
                 self._cancel_limit_resume(forget=not (hub_exiting or idle_teardown))
                 self._cancel_bg_done_bell()
                 # Leave the registry before the slow part of the teardown: a

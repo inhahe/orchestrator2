@@ -62,14 +62,19 @@ an open notice, kept for a tab that attaches later, with when the wakeup was
 due and why it was paused, that nothing was sent, and that `/loop on`
 starts it again with its prompt and `/loop off` forgets it. Not while the
 bridge runs a loop of its own, nor with `--no-wakeup`, where `/loop on` now
-refuses to arm. The record stays until one of those, so an idle teardown, a
-restart or a `/move` (which carries it as paused) keeps it, and it is said
-at each open; `/loop` shows it paused; a `/clear` lets it go; a month after
-it was paused, it goes. A first version (1d7af55) erased the record as it
-said so and judged staleness again in the bridge; the Opus review of
-`f947bdc..c97e8b0` showed the notice could go unseen and the loop be lost
-again, and the two judgements disagree -- calling the bridge's own fired
-wakeup paused, mid-connect. Tests: tests/test_loop_control.py's last
+refuses to arm. The record stays until one of those, so a turn, an idle
+teardown, a restart or a `/move` (which carries it as paused) keeps it, and
+it is said at each open; `/loop` shows it paused; a `/clear` or its user's
+close lets it go; a month after it was paused, it goes. A first version
+(1d7af55) erased the record as it said so and judged staleness again in the
+bridge; the Opus review of `f947bdc..c97e8b0` showed the notice could go
+unseen and the loop be lost again, and the two judgements disagree --
+calling the bridge's own fired wakeup paused, mid-connect. The Opus review of
+`c97e8b0..4268249` then found every turn's start and the idle teardown still
+erasing the paused record (`_cancel_wakeup` erased the session's slot
+whether or not its bridge had armed it; it erases only its own now), a mark
+that could overwrite a record armed meanwhile, and a notice said before the
+connect lost from the open notices. Tests: tests/test_loop_control.py's last
 section, tests/test_wakeup_store.py's last.
 
 ## The hub exiting while a resume is on its way leaves the session stopped, and a wakeup on its way loses the loop — FIXED (found 2026-12-22, fixed 2026-12-23)

@@ -809,3 +809,77 @@ def test_a_session_without_wakeups_is_not_told_to_start_one(tmp_path):
     assert not _paused_notices(sent) and status["paused"] is None
     out = _run_loop_cmd(br, "on")
     assert "disabled" in out and not br.loop_status()["armed"]
+
+
+def test_a_turn_between_two_opens_keeps_the_paused_loop(bridge):
+    """A turn starting cancels a wakeup this bridge armed -- not the paused
+    record, which the hub's start left: the next open says it again."""
+    br, st, _ = bridge
+    st.session_id = SID
+    _a_record(br, late_s=8 * 3600)
+
+    async def go():
+        await br._announce_on_open(SID, None)
+        br._cancel_wakeup()                         # as a turn's start does
+    asyncio.run(go())
+    assert _recorded(br)["paused"] == WHY, "a turn erased the paused record"
+
+
+@pytest.mark.parametrize("closed_by", ["an idle teardown", "its user"])
+def test_a_paused_loop_outlives_a_teardown_not_a_close(bridge, closed_by):
+    br, st, _ = bridge
+    st.session_id = SID
+    _a_record(br, late_s=8 * 3600)
+
+    async def go():
+        await br._announce_on_open(SID, None)
+        await br.stop(idle_teardown=closed_by == "an idle teardown")
+    asyncio.run(go())
+    kept = _recorded(br) is not None
+    assert kept == (closed_by == "an idle teardown")
+
+
+def test_a_notice_said_before_the_connect_is_kept_for_a_later_tab(bridge):
+    """The hub's start told the bridge before its connect, whose open
+    empties the open notices: the notice is put back, and not said again."""
+    br, st, sent = bridge
+    st.session_id = SID
+    _a_record(br, late_s=8 * 3600)
+
+    async def go():
+        await br.announce_paused_loop(_recorded(br))
+        await br._announce_on_open(SID, None)        # the connect
+    asyncio.run(go())
+    assert len(_paused_notices(sent)) == 1, "said again by the connect"
+    assert any("loop is paused" in n["data"]["message"] for n in st.open_notices), \
+        "lost for a tab that attaches after the connect"
+
+
+def test_loop_off_says_the_paused_loop_is_forgotten(bridge):
+    br, st, _ = bridge
+    st.session_id = SID
+    _a_record(br, late_s=8 * 3600)
+    asyncio.run(br._announce_on_open(SID, None))
+    out = _run_loop_cmd(br, "off")
+    assert "paused loop is forgotten" in out
+    assert _recorded(br) is None
+
+
+def test_a_session_without_wakeups_still_says_what_a_typo_is(tmp_path):
+    br, st, _ = _bridge(["--no-wakeup"])
+    assert "usage" in _run_loop_cmd(br, "foo")
+
+
+def test_a_session_the_cli_starts_is_not_given_the_last_ones_paused_loop(bridge):
+    """Its record stays the last session's, said if that one is opened; the
+    new conversation's /loop on starts the autonomous loop."""
+    br, st, _ = bridge
+    st.session_id = SID
+    _a_record(br, late_s=8 * 3600)
+
+    async def go():
+        await br._announce_on_open(SID, None)
+        br._take_session_id("99999999-8888-7777-6666-555555555555")
+        return br.loop_status()["paused"]
+
+    assert asyncio.run(go()) is None

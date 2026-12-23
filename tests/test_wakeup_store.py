@@ -693,3 +693,37 @@ def test_a_move_carries_a_paused_loop_as_paused():
     assert asyncio.run(go()) is False
     assert wakeup_store.load_wakeup(CWD, "new-sid")["paused"] == "too late"
     assert told and told[0]["session_id"] == "new-sid"
+
+
+def test_marking_leaves_a_record_armed_since_the_start_read_it():
+    """The start reads every record, then awaits other sessions' reopens;
+    a session that arms its loop meanwhile writes a fresh record, which a
+    mark from the old read would overwrite with the stale plan."""
+    now = time.time()
+    save_wakeup(CWD, SID, due_at=now - 8 * 3600, prompt="old plan",
+                armed_at=now - 8 * 3600 - 1200)
+    read_then = wakeup_store.load_wakeup(CWD, SID)
+    save_wakeup(CWD, SID, due_at=now + 600, prompt="the fresh one",
+                armed_at=now)                        # armed meanwhile
+
+    assert wakeup_store.mark_paused(read_then, "too late") is False
+    rec = wakeup_store.load_wakeup(CWD, SID)
+    assert rec["prompt"] == "the fresh one" and not rec.get("paused")
+
+
+def test_a_paused_loops_month_runs_from_its_pausing_through_a_carry():
+    """A trim's rekey or a move's carry saves the record again: the month
+    after which a paused loop goes is not restarted by it."""
+    now = time.time()
+    save_wakeup(CWD, SID, due_at=now - 8 * 3600, prompt="p",
+                armed_at=now - 8 * 3600 - 1200)
+    assert wakeup_store.mark_paused(wakeup_store.load_wakeup(CWD, SID), "too late")
+    path = wakeup_file_for(CWD, SID)
+    rec = json.loads(path.read_text(encoding="utf-8"))
+    rec["paused_at"] = now - 31 * 24 * 3600
+    path.write_text(json.dumps(rec), encoding="utf-8")
+
+    wakeup_store.carry_wakeup(wakeup_store.load_wakeup(CWD, SID), CWD, "copy-sid", None)
+    carried = wakeup_store.load_wakeup(CWD, "copy-sid")
+    assert carried["paused"] == "too late"
+    assert plan_restore(carried).action == DISCARD
