@@ -6298,12 +6298,18 @@ focusable hub (a `claude --resume` in a terminal, an orphan), `port` is `None`
 and the UI explains rather than offering a dead link. `--allow-duplicate-session`
 bypasses the check. A launch from a terminal (`POST /api/session/launch`) is
 checked the same way (`_session_launch`, before its search for a runtime
-here, as no await may come between that and the open): a session another
-process holds, and this hub has not open, answers `elsewhere` with the same
-payload rather than opening a runtime to park; the launch
-(`LaunchElsewhere`, `_go_to_holder`) prints and, with `--open`, opens the
-holder hub's `/?open=<sid>`, and exits 0, or, held by what is no hub, says
-which process and stops (exit 2).
+here, as no await may come between that and the open), the process scan
+paid only for a session this hub has not open or has parked
+(`_parked_elsewhere`, which is no session to join): a session another
+process holds answers `elsewhere` with the same payload rather than
+opening a runtime to park. The launch (`LaunchElsewhere`, `_go_to_holder`)
+joins the holder hub as it joins the hub on its port (`_join_hub`), so its
+prompt, model and name reach the session there and the tab opens at that
+hub's browser host; one it cannot join it names, with its `/?open=<sid>`.
+Held by what is no hub: a launch that named the session says which process
+and stops (exit 2); one that did not choose it -- the directory's most
+recent -- gets a new session instead, the hub's answer noting why (`note`,
+printed).
 
 ### `/move` — a session's destination is an account *and* a directory
 

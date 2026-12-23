@@ -652,9 +652,29 @@ LAUNCHELSEWHERE_MUTATIONS = [
 
     ("a launch sent elsewhere goes nowhere",
      "    except LaunchElsewhere as exc:\n"
-     "        _go_to_holder(exc.holder, cfg.open_browser)\n",
+     "        _go_to_holder(exc.holder, cfg, join_account)\n",
      "    except LaunchElsewhere as exc:\n"
      "        return True\n"),
+
+    ("the holder hub is not joined, so what the launch carries is dropped",
+     "            _join_hub(dataclasses.replace(cfg, port=port), join_account, hub)\n",
+     "            pass\n"),
+
+    ("a runtime parked on the held session is joined, a dead end",
+     "    if existing is not None and holder is not None and _parked_elsewhere(existing):\n",
+     "    if False:\n"),
+
+    ("every launch scans every process, the session open here or not",
+     "              if target_sid and (seen is None or _parked_elsewhere(seen)) else None)\n",
+     "              if target_sid else None)\n"),
+
+    ("a launch that did not choose a held session stops rather than start one",
+     "        if holder.port is None and not resume and not no_continue:\n",
+     "        if False:\n"),
+
+    ("what the hub notes of the launch is not said",
+     "    if isinstance(data.get(\"note\"), str):\n        print(data[\"note\"])\n",
+     ""),
 
     ("the holder's hub is not opened in the browser",
      "        _open_in_browser(url)\n"

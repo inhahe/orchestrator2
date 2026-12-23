@@ -6711,19 +6711,36 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
     # Whether another process holds it, likewise before the search: opened
     # here, its CLI would refuse it and the runtime park "already open
     # elsewhere" -- the launch is sent to the holder instead, as the lobby's
-    # open is (_held_elsewhere).
-    holder = await _held_by_another(target_sid) if target_sid else None
+    # open is (_held_elsewhere).  Asked, and every process scanned, only of
+    # a session this hub has not open, or has parked so: one it runs is
+    # joined, whoever else may hold it.
+    seen = _live_runtime_for(target_sid)
+    holder = (await _held_by_another(target_sid)
+              if target_sid and (seen is None or _parked_elsewhere(seen)) else None)
     existing = _live_runtime_for(target_sid)
+    if existing is not None and holder is not None and _parked_elsewhere(existing):
+        existing = None                 # a dead end, not a session to join
+    note = None
     if existing is None and holder is not None:
-        log.warning("hub launch (%s): %s is held by pid %s (port %s) — the "
-                    "launch is sent there", asked, target_sid, holder.holder_pid,
-                    holder.port)
-        return {"ok": False, "error": "the session is open in another process",
-                "elsewhere": {"session_id": target_sid,
-                              "holder_pid": holder.holder_pid,
-                              "started": holder.started, "port": holder.port,
-                              "cwd": cwd or config.cwd,
-                              "account": config_dir or ""}}
+        if holder.port is None and not resume and not no_continue:
+            # Not a session the launch chose -- the directory's most recent
+            # -- and held by what is no hub to send it to (a claude in a
+            # terminal): a new one, as the launch is told.
+            note = (f"The most recent session here is open in another process "
+                    f"(pid {holder.holder_pid}), so this launch starts a new one.")
+            log.info("hub launch (%s): %s is held by pid %s, no hub -- a new "
+                     "session instead", asked, target_sid, holder.holder_pid)
+            no_continue, target_sid, disk = True, None, None
+        else:
+            log.warning("hub launch (%s): %s is held by pid %s (port %s) — the "
+                        "launch is sent there", asked, target_sid, holder.holder_pid,
+                        holder.port)
+            return {"ok": False, "error": "the session is open in another process",
+                    "elsewhere": {"session_id": target_sid,
+                                  "holder_pid": holder.holder_pid,
+                                  "started": holder.started, "port": holder.port,
+                                  "cwd": cwd or config.cwd,
+                                  "account": config_dir or ""}}
     # Before anything else is applied, so that a refused launch changes
     # nothing -- not even the key below.
     if disk is not None:
@@ -6870,7 +6887,14 @@ async def _session_launch(body: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
     log.info("hub launch (%s): opened as %s (session %s)",
              asked, rt.rid, target_sid or "new")
-    return {"ok": True, "rid": rt.rid}
+    return {"ok": True, "rid": rt.rid, **({"note": note} if note else {})}
+
+
+def _parked_elsewhere(rt: Any) -> bool:
+    """Whether runtime *rt* parked, its CLI refusing a session another
+    process holds (connect_blocked_msg, set for DuplicateSessionError
+    alone)."""
+    return bool(getattr(getattr(rt, "state", None), "connect_blocked_msg", None))
 
 
 @_route("get", "/api/completions")
@@ -10817,12 +10841,16 @@ def _announce_joined(port: int, rid: str, open_browser: bool, hub: dict) -> None
         print("(Not opened in a tab; --open does that.)")
 
 
-def _go_to_holder(holder: dict, open_browser: bool) -> NoReturn:
+def _go_to_holder(holder: dict, cfg: Config, join_account: str) -> NoReturn:
     """Send a launch whose session another process holds (LaunchElsewhere)
-    to it, as the lobby's open does (``session_elsewhere``): the hub that
-    holds it, at its address for opening that session, printed and opened
-    if asked to -- the launch is done; or, held by what is no hub (a stray
-    ``claude --resume``), say which process, and stop."""
+    to it: the hub that holds it is joined, as a launch joins the hub on its
+    port (_join_hub), so that what the launch carries -- its prompt, model,
+    name -- reaches the session there and the tab opens where that hub's
+    are; one it cannot join is named, with its address for opening the
+    session (``/?open=``, as the lobby's ``session_elsewhere`` offers).
+    Held by what is no hub (a ``claude --resume`` in a terminal): say which
+    process, and stop.  *cfg*: the launch's; *join_account*: the account it
+    sends."""
     from urllib.parse import quote
     since = f", running since {holder['started']}" if holder.get("started") else ""
     port = holder.get("port")
@@ -10831,13 +10859,23 @@ def _go_to_holder(holder: dict, open_browser: bool) -> NoReturn:
             f"This launch's session is already open in another process (pid "
             f"{holder.get('holder_pid', '?')}{since}), which is no orchestrator2 "
             f"hub this launch can send you to. Close it, then launch again.",
-            dialog=open_browser)
-    url = (f"http://127.0.0.1:{port}/?open={quote(str(holder.get('session_id') or ''))}"
+            dialog=cfg.open_browser)
+    hub = None
+    if port != cfg.port:
+        try:
+            hub = _probe_hub(port)
+        except LaunchRefused:
+            hub = None
+        if hub:
+            # Exits once that hub has opened -- reused -- the session.
+            _join_hub(dataclasses.replace(cfg, port=port), join_account, hub)
+    host = _browser_host_in(hub.get("browser_host") if isinstance(hub, dict) else None)
+    url = (f"http://{host}:{port}/?open={quote(str(holder.get('session_id') or ''))}"
            + (f"&cwd={quote(holder['cwd'])}" if holder.get("cwd") else "")
            + (f"&account={quote(holder['account'])}" if holder.get("account") else ""))
     print(f"This launch's session is already open in the orchestrator2 hub on "
-          f"port {port}{since}, where it is: {url}")
-    if open_browser:
+          f"port {port}{since}, which this launch could not join; it is there: {url}")
+    if cfg.open_browser:
         _open_in_browser(url)
     else:
         print("(Not opened in a tab; --open does that.)")
@@ -10868,7 +10906,10 @@ def _launch_into_hub(
     ``LaunchRefused`` when the hub declined it on purpose, what answers as
     a hub did not prove it is this user's (_hub_urlopen), or the hub was
     sent the session and did not answer in time (AnswerOverdue), and the
-    launch must stop.
+    launch must stop; ``LaunchElsewhere`` when another process holds the
+    session, for the launch to go there (_go_to_holder).  What the hub notes
+    of the launch (a new session, as the one it would have continued is
+    held) is printed.
 
     ``bell_on`` is forwarded for the same reason ``model``/``effort`` are: a
     launch that finds a hub already running never builds its own ``Config``,
@@ -10970,6 +11011,8 @@ def _launch_into_hub(
             print(f"Hub refused the session: {reason}")
         return None
     rid = data.get("rid")
+    if isinstance(data.get("note"), str):
+        print(data["note"])
     _file_log(logging.INFO, "launch: joined the hub on port %d, which %s %s "
               "(cwd=%s resume=%s name=%s)", port,
               "already had it open as" if data.get("reused") else "opened it as",
@@ -11160,7 +11203,7 @@ def _join_hub(cfg: Config, join_account: str, hub: dict) -> bool:
     except LaunchRefused as exc:
         _stop_launch(str(exc), dialog=cfg.open_browser)
     except LaunchElsewhere as exc:
-        _go_to_holder(exc.holder, cfg.open_browser)
+        _go_to_holder(exc.holder, cfg, join_account)
     except JoinUnanswered:
         return False
     if rid:

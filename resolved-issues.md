@@ -57,11 +57,15 @@ launcher's browser-open.
 `_held_by_another`, before the search for a runtime here): a session
 another process holds, and this hub has not open, is not opened but
 answered `elsewhere`, with what the lobby's `session_elsewhere` carries.
-The launch (`LaunchElsewhere`, `_go_to_holder`) prints the holder hub's
-address for opening that session (`/?open=<sid>`), opens it with `--open`,
-and exits 0; held by what is no hub, it says which process and stops.
-Tests: tests/test_launch_elsewhere.py (new), mutate target
-`launchelsewhere`.
+The launch (`LaunchElsewhere`, `_go_to_holder`) joins the holder hub as it
+joins the hub on its port, so its prompt, model and name go with it, and
+names one it cannot join, with its `/?open=<sid>`. Held by what is no hub, a
+launch that named the session says which process and stops; one that did
+not choose it gets a new session. A runtime parked on the held session is no
+session to join; the process scan is not paid for one open here. (The first
+version printed the link and dropped the rest of the launch; the Opus review
+of `1112305..d176c7e`.) Tests: tests/test_launch_elsewhere.py (new), mutate
+target `launchelsewhere`.
 
 ## A rolling context trim drops the session's chosen name — FIXED (found 2026-09-22, fixed 2026-12-23)
 
