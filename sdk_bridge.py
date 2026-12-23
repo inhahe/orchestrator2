@@ -9711,23 +9711,26 @@ class SDKBridge:
                         idle_teardown: bool = False) -> None:
         """The actual shutdown sequence.  Never raises; see :meth:`stop`."""
         try:
-            self.stop_event.set()
-            self._cancel_compact_turn_end_timer()
-            self._cancel_wakeup(forget=not hub_exiting)
-            self._cancel_limit_resume(forget=not (hub_exiting or idle_teardown))
-            self._cancel_bg_done_bell()
-            # Leave the registry before the slow part of the teardown: a clean
-            # exit should not look "live" to a sibling for the seconds it takes
-            # to reap a CLI (spec §4.2).
-            await self.deregister_agent()
-            self.event_queue.put_nowait(("quit", ""))
             try:
-                if self._worker_task and not self._worker_task.done():
-                    await cancel_and_join(self._worker_task, "worker")
+                self.stop_event.set()
+                self._cancel_compact_turn_end_timer()
+                self._cancel_wakeup(forget=not hub_exiting)
+                self._cancel_limit_resume(forget=not (hub_exiting or idle_teardown))
+                self._cancel_bg_done_bell()
+                # Leave the registry before the slow part of the teardown: a
+                # clean exit should not look "live" to a sibling for the
+                # seconds it takes to reap a CLI (spec §4.2).
+                await self.deregister_agent()
             finally:
-                # Unconditional: a worker that refuses to die must not also
-                # cost us the subprocess.
-                await self.disconnect()
+                # Whatever failed above, the worker and the CLI still go.
+                self.event_queue.put_nowait(("quit", ""))
+                try:
+                    if self._worker_task and not self._worker_task.done():
+                        await cancel_and_join(self._worker_task, "worker")
+                finally:
+                    # Unconditional: a worker that refuses to die must not
+                    # also cost us the subprocess.
+                    await self.disconnect()
         except Exception:
             # A shielded task's exception would otherwise surface as a bare
             # "Task exception was never retrieved" with no context.

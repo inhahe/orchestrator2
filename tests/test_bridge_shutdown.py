@@ -291,6 +291,30 @@ def test_stop_survives_a_caller_that_keeps_cancelling(victim):
     asyncio.run(go())
 
 
+def test_a_step_of_the_shutdown_that_fails_costs_neither_the_worker_nor_the_cli(
+        victim):
+    """Its steps before the worker's cancel and the disconnect -- the
+    timers, the records, the registry -- are not what the shutdown is for:
+    one that raises is logged, and the worker and the CLI still go."""
+    async def go():
+        br = make_bridge()
+        br.client = FakeClient(victim.pid)
+
+        async def working():
+            await asyncio.Event().wait()
+        br._worker_task = asyncio.ensure_future(working())
+        await asyncio.sleep(0)
+
+        def broken(**_k):
+            raise RuntimeError("the record could not be cleared")
+        br._cancel_limit_resume = broken
+
+        await asyncio.wait_for(br.stop(), timeout=15)
+        assert br._worker_task.cancelled(), "the worker outlived the shutdown"
+        assert await died(victim.pid), "the CLI outlived the shutdown"
+    asyncio.run(go())
+
+
 def test_stop_still_disconnects_when_the_worker_will_not_die(victim):
     """A worker that ignores cancellation must not cost us the subprocess either.
 
