@@ -151,10 +151,11 @@ moves, for `sdk_bridge`'s `time.monotonic` and its sleeps alone, as
 `hubkit.a_hub_clock` does for `server` (design.md §10, "A test makes up the
 hub's time"), so a window lapses only when the test says so.
 
-**Blocked on:** nothing; found while stressing the follow-up to the reviews
-of `fe35d28..35ee9f7`, outside what that follow-up was to change.
+**Blocked on:** nothing; it is the next task (see "Three tests of the
+moment after a task's end fail starved of the GIL" below). Found while stressing
+the follow-up to the reviews of `fe35d28..35ee9f7`.
 
-## Two tests of the settle after a task's end fail starved of the GIL — OPEN (found 2026-12-22)
+## Three tests of the moment after a task's end fail starved of the GIL — OPEN (found 2026-12-22)
 
 In `tests/test_cli_turns.py`:
 `test_a_queued_prompt_waits_for_the_turns_the_cli_runs_by_itself` and
@@ -174,9 +175,24 @@ only when the test says so. The tests that 6698a7a added beside the
 second one route the CLI's turn inside an await of the bridge's instead,
 and pass starved.
 
-**Blocked on:** nothing; found while stressing the fix for "A turn of ours
-asks whether the CLI is free, then awaits before it sends"
-(resolved-issues.md), outside what it was to change.
+The third, `test_not_when_the_turn_was_interrupted`, the same way with
+bg-done's grace (`BG_DONE_BELL_GRACE`, 0.3 s by the fixture): it is to
+lapse only after the `init` of the turn the CLI begins for the task, which
+withdraws the ring, and starved it lapses first (the task's end at 9.4 s,
+the `init` handled at 10.9 s, the ring at 10.5 s) and the ring goes. It
+failed 1 of 3 whole-file runs at `e8a362c`, and alone 3 of 38 there and
+0 of 38 at `4c547bf`, interleaved; with DEBUG logging, more work between
+the messages, 19 of 20 at `e8a362c` and 7 of 8 at `4c547bf`: the same
+test, as fragile at both. (The ring asks only `in_bg_wait`, not the CLI's
+"running", which came before it there; with the real 10 s grace and the
+`init` milliseconds after "running" that never matters.)
+
+**Blocked on:** nothing; it is the next task, with the two entries beside it
+(one clock the test moves, for `sdk_bridge`, closes all ten), after the
+follow-up to the reviews of `9d2a10a..4c547bf` (resolved-issues.md, "What
+the Opus and Fable reviews of 9d2a10a..4c547bf changed"). Found while
+stressing the fix for "A turn of ours asks whether the CLI is free, then
+awaits before it sends" (resolved-issues.md).
 
 ## Two tests of the stderr drain fail starved of the GIL — OPEN (found 2026-12-22)
 
@@ -195,8 +211,44 @@ five tests of the entry above: drive these from a clock the test moves --
 `sdk_bridge`'s `time.monotonic` and sleeps alone -- so the window lapses
 only when the test says so.
 
-**Blocked on:** nothing; found while stressing the follow-up to the Opus
-review of `60e71bf..7f17b81`, outside what that follow-up was to change.
+**Blocked on:** nothing; it is the next task (see "Three tests of the
+moment after a task's end fail starved of the GIL" above). Found while stressing
+the follow-up to the Opus review of `60e71bf..7f17b81`.
+
+## A resume on its way is lost when the hub exits, and goes into the conversation a /clear started — OPEN (found 2026-12-22)
+
+A resume after a usage limit is on its way (`_limit_resume`, design.md §6h)
+from its timer's queueing it to `run_turn`'s sending it. That is
+milliseconds, unless the turn waits out a turn the CLI begins in that
+instant. Two things go wrong in that window:
+
+- **The hub exits.** The timer erased the record (`limit_resume.clear`, by
+  `_cancel_limit_resume`) when it queued the resume, so the hub's next
+  start does not reopen the session for it (`_restore_limit_resumes`). A
+  session reopened anyway is resumed only if the option is on for it
+  without the record (`_limit_on_open`). Otherwise it stays stopped by the
+  limit until the user looks.
+- **`/clear`.** `_clear_context` takes the resume off its way
+  (`_limit_resume = None`), but one already among the queued prompts, or
+  still on the event queue behind the `/clear`, stays: taken later, it is
+  sent by its prefix into the new conversation, repeating the wiped one's
+  last prompt. A loop's wakeup on its way goes into it the same way.
+
+Found by reading the code while handling the reviews of `9d2a10a..4c547bf`;
+neither has been seen in the hub's log. The fix, for the first: keep the
+record while the resume is on its way (the timer cancels with
+`forget=False`) and erase it as the resume leaves its way -- its turn's end
+(where `_after_limit_turn` may write the next), its drop, the queue panel
+taking it out; a session the user closes erases it already
+(`_shutdown`). For the second: tie what the hub sends by itself to the
+conversation it was sent in (`_conversation_epoch`, which `/clear` moves
+on), and have `_unwanted_now` drop it when that has ended, the resume
+then arming one for the new conversation if a limit has it stopped.
+
+**Blocked on:** a decision: the second is new design (what the hub sends by
+itself belonging to a conversation), found in a follow-up confined to the
+reviews' findings and pushed unreviewed, so it is to be its own task with a
+review of its own, after the next one (the test-moved clock, above).
 
 ## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 

@@ -19,6 +19,127 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## What the Opus and Fable reviews of 9d2a10a..4c547bf changed — FIXED (2026-12-22)
+
+Opus and Fable, each at `xhigh`, reviewed `9d2a10a..4c547bf`, the round the
+entry below made: 11 and 10 findings, 19 once the same ones are merged,
+each checked against the code at `4c547bf`. Fixed in `e9602c1..e8a362c`.
+Design: design.md §6 ("A turn of ours asks again with nothing awaited
+before it sends", "What comes after a turn's result", "A wakeup that has
+fired is judged again as it would be sent") and §6h ("Once queued, the
+resume is in one state").
+
+The resume's lifecycle was three booleans (on its way, moot, running),
+which let invalid combinations through and leaked. It is one state now
+(`_limit_resume`: queued, moot, cancelled, running), one resume at a time
+(`c30f0c5`). Fixed with it:
+
+- **A second resume while one was on its way** (both): a turn into the
+  limit -- a task's turn the resume's turn waited out -- armed one due at
+  once; queued, it un-mooted the first, and both went, back to back. None
+  is armed while one is on its way or running; what ends it arms the next:
+  its turn's end, its drop as moot (for a limit that came back meanwhile),
+  its failure.
+- **`/resume-after-limit off` left one on its way to go** (Opus): it cancels
+  it now, and `on` sends it after all.
+- **One taken out of the queue panel stayed on its way for good** (Fable):
+  deleted, edited or merged, so nothing armed a resume again. The queue's
+  endpoints say so (`queued_prompts_withdrawn`).
+- **One whose turn failed was dropped without a word but "Turn failed"**
+  (Opus): a failed turn is a turn's end (`_handle_turn_failure`), and a
+  resume's counts as an attempt, tried again with the backoff ("The resume
+  failed (1 of 5); trying again at …").
+- **An interrupt of the turn it waited behind did not stop it** (Fable): it
+  cancels it now, and says so.
+- **A moot one a turn's queue pop handed out sent the worker straight to
+  wait** (Fable): that turn's turn-done bell, trim and recycle never came;
+  the worker goes back to them (`_after_unsent_prompt`). Not the other half
+  of the finding: prompts queued behind it were not stranded, since the pop
+  poked the worker for them (`_poke_for_queued_prompt`).
+- **A moot one cleared the "api-error" flag** (both): a resume, which nobody
+  typed, no longer clears it at all.
+- **`/resume-after-limit` said "nothing is scheduled" while one was on its
+  way or running**, which then refused `on`: it says which.
+
+A loop's wakeup (`c30f0c5`):
+
+- **Its timer, and the resume's, did not wait out the instant after a
+  task's end** (Fable), before the CLI says it is running: they do now
+  (`_cli_busy_or_starting`).
+- **It was judged only as its timer fired** (Opus): on its way, its turn
+  can wait out a turn the CLI runs, in which the model goes on with the
+  loop and schedules the next wakeup; it then nudged a loop not stalled,
+  and its turn cancelled that wakeup. `run_turn` drops one on its way once
+  another is armed or the loop was stopped, and an interrupt puts one on
+  its way off a deferral (Fable).
+
+A turn of ours between its waits and its send (`5fb81d4`, with its tests'
+follow-ups `09e2b4e` and `e8a362c`):
+
+- **The compaction's restart came before the asking** (both): it could cut
+  off a turn the CLI was beginning in the instant after a task's end; and a
+  second pass of the loop restarted in a turn whose first pass had held the
+  restart for a pending compaction end (Fable). It comes after
+  `_turn_may_send` now, at most once a turn, and not in a turn that found
+  one pending.
+- **It went on when the bridge was stopping** (Opus), into a wait of up to
+  30 minutes, then the send: it gives up, sending nothing.
+- **A message the dispatcher held while the turn's flush ran was unseen by
+  the asking** (Fable): it waited on `_after_result_lock`, and a task's end
+  there let the prompt go the instant after it. It joins the flush now.
+- **The resumed-turn notice was disarmed at `run_turn`'s top** (Opus), before
+  waits that can wait out the very turn the CLI is finishing: at the send
+  now, as are the open notices, which a prompt not sent no longer wipes.
+
+Tidying (`e9602c1`): `_held_by_a_turn` and `_reconnect_blocked` ask
+`_cli_busy` rather than spell it out (Opus); `run_turn`'s comment on its
+`try` says only what holds (Fable); design.md's lines on the wakeup's
+deferral are current (Fable).
+
+Dismissed:
+
+- **One predicate for "nothing may be sent to the CLI now"** (Fable), for
+  the timers, the restart and `_turn_may_send`: they differ for reasons --
+  a turn of ours asks it holding no turn of its own, the timers must count
+  a turn of ours that runs, `_cli_free` waits a moment first -- so they
+  share their parts (`_cli_busy`, `_settle_left`, `_turn_may_send`, which
+  now gates the restart) instead.
+- **A send-time check making the timers' own checks redundant** (Opus): the
+  timers defer a busy session's nudge a minute at a time, within a bound,
+  which a hold in `run_turn` behind a running turn is not.
+- **The OPEN entry for two tests starved of the GIL** (Opus, under the rule
+  that a found bug is fixed): it is the next task, with the seven of its
+  kind beside it (known-issues.md).
+
+Found on the way, by reading: a resume on its way is lost when the hub
+exits, and goes into the conversation a `/clear` started, as does a
+wakeup on its way (known-issues.md, OPEN).
+
+Tests, each failing with its fix reverted: `tests/test_resume_after_limit.py`
+14 new (17 cases) and 8 moved onto the state; `tests/test_cli_turns.py` 6
+new (8 cases); `tests/test_cli_compaction.py` 2 new, and its `_turn` times
+out rather than hang; `tests/test_resumed_turn_notice.py` and
+`tests/test_cut_off_turn.py` 1 new each, and their source checks of where
+`run_turn` disarms the notice and clears the open notices are behaviour
+now. Mutants: 35 new and 21 re-anchored (limitresume 19 and 8,
+limitresume-server 3 new, cliturn 9 and 5, compaction-bridge 2 and 3,
+resumenotice 1 and 1, cutoff-bridge 1 and 1, ghostqueue 2 re-anchored,
+bgagent 1 re-anchored);
+the targets whose suites changed swept whole, with the changed mutants of
+the others: 224 of 225, the one survivor ("sending a prompt no longer
+disarms it": 5fb81d4's test had the CLI's finishing turn disarm the
+notice by itself) caught by a test of its own (`09e2b4e`), resumenotice
+then 10 of 10. Full suite 4245 passed, 3 skipped. `tools/stress.py` on
+the five touched files: none 3/3 and cores 3/3 (301 tests); gil 3/3 for
+`test_resume_after_limit.py` and `test_cut_off_turn.py` (188 tests), and
+for the other three files but three tests of `test_cli_turns.py`, all
+from before this round and as fragile at `4c547bf` (known-issues.md,
+"Three tests of the moment after a task's end fail starved of the
+GIL"). One new test failed starved too: the turn that gives up as the
+bridge stops set its settle on the real clock, which lapsed before the
+turn began, and the prompt went; it counts the settle itself now
+(`e8a362c`), and still fails without the fix.
+
 ## A turn of ours asks whether the CLI is free, then awaits before it sends — FIXED (2026-12-22)
 
 `run_turn` holds its prompt back while a turn runs in the CLI or may be
