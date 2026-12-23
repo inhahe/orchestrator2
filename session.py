@@ -128,9 +128,7 @@ def save_moved_hub(port: int, serves: int) -> None:
     """Say that the hub for *port* serves *serves* (moved_hub_path).
     Trusted by nobody: a launch reads it only to look there, and joins only
     a hub that proves itself the user's (server._join_moved_hub)."""
-    write_whole(moved_hub_path(port),
-                json.dumps({"port": int(serves), "pid": os.getpid(),
-                            "saved_at": time.time()}).encode("utf-8"))
+    write_whole(moved_hub_path(port), json.dumps({"port": int(serves)}).encode("utf-8"))
 
 
 def load_moved_hub(port: int) -> int | None:

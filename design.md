@@ -312,12 +312,19 @@ serves -- starts on a port the system picks and says so, on the console and
 in the `--log-file`, with what held its port -- and records where it went,
 under the port it moved off (`session.save_moved_hub`, in the default
 account's folder beside the local token, as a launch knows the port, not the
-account). A later launch whose look at the port finds no hub of the user's
-looks there (`_join_moved_hub`, from `_look_and_join`) and joins the hub
-that moved if it proves itself the user's, as on the port itself; a record
-where none answers is forgotten (`forget_moved_hub`). Nothing else is
-trusted of it, so nothing erases it as the hub exits: a ⟳ Restart keeps the
-port, and a hub gone leaves a record the next look forgets. A `--detach` launch does all
+account). A later launch that finds the port held, no hub of the user's
+on it, and may serve elsewhere itself (not one `_launch_keeps_its_port`
+keeps) looks there first (`_join_moved_hub`, from `_port_for_launch`): it
+joins the hub that moved if it proves itself the user's, waiting up to
+`_JOIN_WAIT` while it may be starting (its splash answers as no hub yet, as
+one on the port itself does). The record is forgotten (`forget_moved_hub`)
+when nothing listens there, what does proves nothing (`LaunchRefused` from
+`_probe_hub`, which does not stop the launch), or nothing has become a hub
+by the wait's end; and a launch that moves in its turn records its own port
+over it, but not over one of a hub that answered (it could not open that
+launch's session). Nothing else is trusted of it, so nothing erases it as
+the hub exits: a ⟳ Restart keeps the port, and a hub gone leaves a record
+the next look forgets. A `--detach` launch does all
 this itself before starting its child (§10a). **`--port 0`** is a port the
 system picks: no port is busy and no hub is looked for, and the Config takes
 the port given, which a restart and a `--detach` child are then handed; a

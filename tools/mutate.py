@@ -16566,16 +16566,32 @@ BUSY_PORT_MUTATIONS = [
      "        pass\n"),
 
     ("a later launch does not look where it went",
-     "        return _join_moved_hub(cfg, join_account) or hub\n",
-     "        return hub\n"),
+     "    moved_live = moved is not None and _join_moved_hub(cfg, join_account, moved)\n",
+     "    moved_live = False\n"),
+
+    ("a launch that keeps its port goes where a hub moved",
+     "             if looked and not hub and not _launch_keeps_its_port(cfg) else None)\n",
+     "             if looked and not hub else None)\n"),
 
     ("a record where no hub of the user's answers is kept",
-     "        forget_moved_hub(cfg.port, port)\n",
-     ""),
+     "    forget_moved_hub(cfg.port, port)\n    return False\n",
+     "    return False\n"),
 
     ("the hub that moved is asked for the session on the port it left",
-     "    if not _join_hub(dataclasses.replace(cfg, port=port), join_account, hub):\n",
-     "    if not _join_hub(cfg, join_account, hub):\n"),
+     "            if _join_hub(dataclasses.replace(cfg, port=port), join_account, there):\n",
+     "            if _join_hub(cfg, join_account, there):\n"),
+
+    ("a moved hub still starting is forgotten, not waited for",
+     "        elif there is not None or _port_holder(port) is None:\n",
+     "        else:\n"),
+
+    ("what proves nothing where the hub moved stops the launch",
+     "        except LaunchRefused:\n            there = False               # never a hub of the user's\n",
+     "        except LaunchRefused as exc:\n            _stop_launch(str(exc), dialog=False)\n"),
+
+    ("a moved hub that could not open the session is recorded over",
+     "    if not moved_live:\n        try:\n            save_moved_hub(cfg.port, actual)\n",
+     "    if True:\n        try:\n            save_moved_hub(cfg.port, actual)\n"),
 
     ("a --detach launch starts its headless child signed out, binding its port with "
      "no sign-in first",

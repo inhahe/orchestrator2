@@ -707,12 +707,76 @@ def test_a_record_where_no_hub_of_the_users_answers_is_forgotten(monkeypatch, tm
     assert session.load_moved_hub(DEFAULT_PORT) == 8555
 
 
-def test_the_record_goes_once_no_hub_answers_where_it_says(monkeypatch):
-    """Not kept to be looked at by every launch after: forgotten at once,
-    whatever the launch then does."""
+def test_the_record_goes_once_nothing_listens_where_it_says(monkeypatch):
+    """Not kept to be looked at by every launch after, nor waited on:
+    forgotten at once, whatever the launch then does."""
     import session
     session.save_moved_hub(DEFAULT_PORT, 8999)
-    monkeypatch.setattr(server, "_hub_on", lambda port, dialog: None)
+    monkeypatch.setattr(server, "_probe_hub", lambda port: None)
+    monkeypatch.setattr(server, "_port_holder", lambda port: None)
     cfg = parse_args(["--no-continue"])
-    assert server._join_moved_hub(cfg, None) is None
+    assert server._join_moved_hub(cfg, None, 8999) is False
     assert session.load_moved_hub(DEFAULT_PORT) is None
+
+
+def test_a_moved_hub_still_starting_is_waited_for(monkeypatch):
+    """In its splash it answers as no hub yet (503), as one on the port
+    itself does, and is waited for as that one is -- not forgotten."""
+    import session
+    session.save_moved_hub(DEFAULT_PORT, 8999)
+    answers = [None, None, {"app": "orchestrator2"}]
+    monkeypatch.setattr(server, "_probe_hub", lambda port: answers.pop(0))
+    monkeypatch.setattr(server, "_port_holder", lambda port: "python.exe (pid 7)")
+    joined = []
+
+    def join(cfg, account, hub):
+        joined.append(cfg.port)
+        raise SystemExit(0)
+    monkeypatch.setattr(server, "_join_hub", join)
+    a_hub_clock(monkeypatch, at=0.0, sleep_moves=True)
+    with pytest.raises(SystemExit):
+        server._join_moved_hub(parse_args(["--no-continue"]), None, 8999)
+    assert joined == [8999]
+    assert session.load_moved_hub(DEFAULT_PORT) == 8999
+
+
+def test_what_proves_nothing_where_it_moved_does_not_stop_the_launch(monkeypatch):
+    """Another user's hub on the port since, say: the record is no proof of
+    anything, and goes; the launch goes on as with none."""
+    import session
+    session.save_moved_hub(DEFAULT_PORT, 8999)
+
+    def unproved(port):
+        raise server.LaunchRefused("did not prove it is yours")
+    monkeypatch.setattr(server, "_probe_hub", unproved)
+    assert server._join_moved_hub(parse_args(["--no-continue"]), None, 8999) is False
+    assert session.load_moved_hub(DEFAULT_PORT) is None
+
+
+@pytest.mark.parametrize("flags", [["--external-access", "on"], ["--port", "8420"]],
+                         ids=["external access", "--port"])
+def test_a_launch_that_keeps_its_port_does_not_go_where_a_hub_moved(monkeypatch, tmp_path,
+                                                                    flags):
+    """It refuses as ever: a hub elsewhere is not where it was asked to be,
+    nor one whoever comes from outside reaches."""
+    import session
+    session.save_moved_hub(DEFAULT_PORT, 8600)
+    bind, _asked = _held(DEFAULT_PORT)
+    looked: list[int] = []
+    ended = _launch(monkeypatch, tmp_path, flags, bind=bind, looked=looked, hubs={
+        8600: {"app": "orchestrator2", "browser_host": "127.0.0.1"}})
+    assert isinstance(ended, SystemExit) and ended.code == 1
+    assert 8600 not in looked
+
+
+def test_a_moved_hub_that_cannot_open_the_session_stays_the_one_recorded(monkeypatch,
+                                                                         tmp_path):
+    """The launch starts its own hub elsewhere, as one beside a hub on its
+    port that could not would; the record goes on naming the one there."""
+    import session
+    session.save_moved_hub(DEFAULT_PORT, 8600)
+    bind, _asked = _held(DEFAULT_PORT)
+    ended = _launch(monkeypatch, tmp_path, [], bind=bind, opens=None, hubs={
+        8600: {"app": "orchestrator2", "browser_host": "127.0.0.1"}})
+    assert isinstance(ended, _Served) and server.config.port == 8555
+    assert session.load_moved_hub(DEFAULT_PORT) == 8600

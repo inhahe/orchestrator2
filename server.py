@@ -11218,14 +11218,10 @@ def _look_and_join(cfg: Config, join_account: str) -> Any:
     left for _port_for_launch: the hub, when it answered that it could not
     open the session; None when it never answered, to be waited for as a
     hub starting is; else what the look found, something false -- nothing
-    there, or a hub this launch can never join (OTHER_NAMESPACE).  With no
-    hub of the user's there, the one a launch started on another port
-    because this one was held, if there is one (_join_moved_hub)."""
+    there, or a hub this launch can never join (OTHER_NAMESPACE)."""
     hub = _hub_on(cfg.port, cfg.open_browser)
     if not hub:
-        if hub is OTHER_NAMESPACE:
-            return hub
-        return _join_moved_hub(cfg, join_account) or hub
+        return hub
     if not _join_hub(cfg, join_account, hub):
         return None
     _file_log(logging.WARNING, "launch: the hub on port %d could not open the session",
@@ -11233,27 +11229,34 @@ def _look_and_join(cfg: Config, join_account: str) -> Any:
     return hub
 
 
-def _join_moved_hub(cfg: Config, join_account: str) -> Any:
-    """Join the hub a plain launch started on another port when *cfg*'s was
-    held (_port_for_launch, which recorded where: session.save_moved_hub),
-    if it answers there as the user's hub -- exiting once it has opened the
-    session (_join_hub).  The hub, if it answered that it could not; else
-    None: no record, or no hub of the user's where it says, which it then
-    no longer says."""
-    port = load_moved_hub(cfg.port)
-    if port is None:
-        return None
-    hub = _hub_on(port, cfg.open_browser)
-    if not hub:
-        _file_log(logging.INFO, "launch: no hub of the user's answers on port %d, "
-                  "where the hub for port %d moved -- forgotten", port, cfg.port)
-        forget_moved_hub(cfg.port, port)
-        return None
-    _file_log(logging.WARNING, "launch: port %d has no hub of the user's; joining the "
-              "one that moved to port %d", cfg.port, port)
-    if not _join_hub(dataclasses.replace(cfg, port=port), join_account, hub):
-        return None
-    return hub
+def _join_moved_hub(cfg: Config, join_account: str, port: int) -> bool:
+    """Join the hub a plain launch started on *port* when *cfg*'s was held
+    (_port_for_launch recorded it: session.save_moved_hub), if it answers
+    there as the user's hub -- waited for while it may be starting, up to
+    _JOIN_WAIT, as one on the port itself is -- exiting once it has opened
+    the session (_join_hub).  True if it answered that it could not, so
+    that the record of it stays; False when no hub of the user's answers
+    there -- nothing listens, or what does never proves itself the user's,
+    or is no hub by the wait's end -- and the record is forgotten."""
+    for left in _tries(_JOIN_WAIT):
+        try:
+            there = _probe_hub(port)
+        except LaunchRefused:
+            there = False               # never a hub of the user's
+        if there:
+            _file_log(logging.WARNING, "launch: port %d has no hub of the user's; "
+                      "joining the one that moved to port %d", cfg.port, port)
+            if _join_hub(dataclasses.replace(cfg, port=port), join_account, there):
+                return True
+        elif there is not None or _port_holder(port) is None:
+            break
+        if not left:
+            break
+        time.sleep(0.5)
+    _file_log(logging.INFO, "launch: no hub of the user's answers on port %d, where "
+              "the hub for port %d moved -- forgotten", port, cfg.port)
+    forget_moved_hub(cfg.port, port)
+    return False
 
 
 def _port_for_launch(cfg: Config, hub: Any, join_account: str
@@ -11282,6 +11285,13 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
     so (README).  ``--standalone`` and the browser picker join no
     hub."""
     looked = not cfg.standalone and cfg.resume != _PICKER_SENTINEL
+    # The hub an earlier launch started elsewhere, the port being held then
+    # too, if one did: looked for first -- the port's holder is what made
+    # it move -- by a launch that may serve elsewhere itself
+    # (_launch_keeps_its_port) and found no hub of the user's on the port.
+    moved = (load_moved_hub(cfg.port)
+             if looked and not hub and not _launch_keeps_its_port(cfg) else None)
+    moved_live = moved is not None and _join_moved_hub(cfg, join_account, moved)
     # Waited out only while nothing has answered: neither a hub of the
     # user's that could not open the session, nor one of another path
     # namespace, which comes to no hub to join however long it is waited
@@ -11325,12 +11335,15 @@ def _port_for_launch(cfg: Config, hub: Any, join_account: str
     _file_log(logging.WARNING, "launch: port %d is %s, so the hub serves on port %d "
               "instead", cfg.port, busy, actual)
     # Where a later launch for that port looks, as it finds it held too
-    # (_join_moved_hub): otherwise it would start yet another hub.
-    try:
-        save_moved_hub(cfg.port, actual)
-    except OSError as exc:
-        _file_log(logging.WARNING, "launch: could not record port %d as where the "
-                  "hub for port %d serves: %s", actual, cfg.port, exc)
+    # (_join_moved_hub): otherwise it would start yet another hub.  Not over
+    # a record of a hub of the user's that answered there (it could not
+    # open this session): that one stays the one to find.
+    if not moved_live:
+        try:
+            save_moved_hub(cfg.port, actual)
+        except OSError as exc:
+            _file_log(logging.WARNING, "launch: could not record port %d as where "
+                      "the hub for port %d serves: %s", actual, cfg.port, exc)
     return sock, dataclasses.replace(cfg, port=actual)
 
 

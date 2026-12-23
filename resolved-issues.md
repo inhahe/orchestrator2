@@ -35,12 +35,17 @@ alive before trusting it. design.md §4, "A busy port".
 **Fixed** (2026-12-23), as planned but with the port's answer as the only
 proof: a hub that moves records where it went, under the port it left
 (`session.save_moved_hub`, in the default account's folder beside the local
-token). A later launch whose look at the port finds no hub of the user's
-looks there (`_join_moved_hub`, from `_look_and_join`) and joins the hub if
-it proves itself the user's, as one on the port itself does; a record where
-none answers is forgotten. Not the pid: a ⟳ Restart keeps the port under a
-new one, and a pid can be reused. Tests: tests/test_busy_port.py's last
-section; four mutants in `busy-port`.
+token). A later launch that finds the port held, and may serve elsewhere
+itself, looks there first (`_join_moved_hub`, from `_port_for_launch`) and
+joins the hub if it proves itself the user's, waiting for it while it may be
+starting; a record where nothing listens, what does proves nothing, or no
+hub comes up in the wait is forgotten, and one of a hub that answered is not
+recorded over. Not the pid: a ⟳ Restart keeps the port under a new one, and
+a pid can be reused. The Opus review of `1112305..d176c7e` found the first
+version forgetting a hub still in its splash, a launch that keeps its port
+joining it, an unproved answer stopping the launch, and a live hub's record
+overwritten. Tests: tests/test_busy_port.py's last section; mutants in
+`busy-port`.
 
 ## A second launch of a session another hub holds parks there instead of sending the user to it — FIXED (found 2026-08-28, fixed 2026-12-23)
 
