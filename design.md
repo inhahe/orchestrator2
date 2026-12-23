@@ -4205,8 +4205,12 @@ A resume whose turn fails -- before its prompt went, or after
 (`_handle_turn_failure`) -- is a turn's end like any other: it counts as an
 attempt, as one that ran back into the limit, and is tried again with the
 backoff ("The resume failed (1 of 5); trying again at …"), so a session
-nobody watches is not left stopped by a CLI that died under its resume. A
-resume that runs straight back into the *same* reset
+nobody watches is not left stopped by a CLI that died under its resume.
+Not if the user interrupted it, or the session while it waited (counted by
+`_interrupts`): any turn the user stops arms nothing, failed or not. And one
+no longer wanted by the time it failed goes as its drop would have: a moot
+one is no attempt and arms only for a limit that came back, a cancelled or
+cleared one nothing. A resume that runs straight back into the *same* reset
 is an attempt -- which turn is a resume, its prompt says (a `HubPrompt` of
 that origin), so a background task's turn ending first is not taken for it;
 the next waits 2, 4, 8, 16 minutes, and after `MAX_ATTEMPTS` (5) the session

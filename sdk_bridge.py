@@ -1199,6 +1199,9 @@ class SDKBridge:
         # the turn sends it or lets it go (run_turn): with the queued prompts,
         # where what the hub sends by itself waits (_on_their_way).
         self._prompt_taken: str | None = None
+        # Counts the user's interrupts, so a turn that raised can tell
+        # whether one came while it was under way (worker_loop).
+        self._interrupts = 0
         self._initial_resume_id: str | None = None
         # Told every session id the CLI gives this bridge, with the Config it
         # runs on: the hub remembers the session's API key under the id from
@@ -8450,6 +8453,7 @@ class SDKBridge:
         while next_prompt is not None and not self.stop_event.is_set():
             assistant_text = ""
             interrupted = False
+            interrupts = self._interrupts
 
             try:
                 ran = await self.run_turn(next_prompt)
@@ -8462,9 +8466,8 @@ class SDKBridge:
                 log.warning("run_turn cancelled — worker_loop exiting")
                 raise
             except Exception as exc:
-                await self._handle_turn_failure(exc, resume=(
-                    isinstance(next_prompt, HubPrompt)
-                    and next_prompt.origin == HubPrompt.LIMIT_RESUME))
+                await self._handle_turn_failure(
+                    exc, next_prompt, interrupted=self._interrupts != interrupts)
                 # Fall through to await next input.
             else:
                 if ran is None:
@@ -8483,10 +8486,12 @@ class SDKBridge:
             "data": {},
         })
 
-    async def _handle_turn_failure(self, exc: BaseException, *,
-                                   resume: bool = False) -> None:
+    async def _handle_turn_failure(self, exc: BaseException,
+                                   prompt: str | None = None, *,
+                                   interrupted: bool = False) -> None:
         """Report a turn that raised, and recover the session if it has to.
-        *resume*: the turn's prompt was a resume after a usage limit.
+        *prompt*: the turn's.  *interrupted*: the user interrupted it, or the
+        session while it waited to send.
 
         Split out of ``worker_loop`` so the decision can be exercised directly:
         the whole bug was in this branch, and reaching it through the real
@@ -8501,8 +8506,12 @@ class SDKBridge:
         anything at all.
 
         And it is a turn's end like any other for a usage limit that has the
-        session stopped (_after_limit_turn): a resume that failed, before its
-        prompt went or after, is tried again rather than left to nobody.
+        session stopped (_after_limit_turn), interrupted or not: one the user
+        interrupted arms nothing.  A resume that failed, before its prompt
+        went or after, is tried again rather than left to nobody -- if still
+        wanted: one that is not fails as its drop would have gone
+        (_drop_unwanted), a moot one arming only for a limit that came back,
+        a cancelled or cleared one nothing.
         """
         log.exception("run_turn failed: %s", exc)
         await self.broadcast({
@@ -8521,7 +8530,12 @@ class SDKBridge:
                 await self.reconnect()
             except Exception:
                 log.exception("auto-reconnect after failed turn failed")
-        await self._after_limit_turn(sent=resume, failed=True)
+        why = prompt.unwanted if isinstance(prompt, HubPrompt) else None
+        resume = (isinstance(prompt, HubPrompt)
+                  and prompt.origin == HubPrompt.LIMIT_RESUME and why is None)
+        await self._after_limit_turn(
+            sent=resume, interrupted=interrupted or why in ("cancelled", "cleared"),
+            failed=True)
 
     async def _after_unsent_prompt(self) -> str | None:
         """The next prompt, after one run_turn did not send (it returned
@@ -9014,6 +9028,7 @@ class SDKBridge:
         straight after the interrupt -- armed again, which supersedes it
         (_unwanted), unless the loop was stopped or armed since."""
         self.interrupt_event.set()
+        self._interrupts += 1
         resume_cancelled = False
         for p in self._on_their_way():
             if p.origin == HubPrompt.LIMIT_RESUME:

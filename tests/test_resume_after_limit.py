@@ -2358,6 +2358,90 @@ def test_a_resume_whose_turn_fails_is_tried_again(tmp_path, monkeypatch, where):
     assert "The resume failed (1 of" in _texts(sent)
 
 
+class _InterruptedThenDies(_Noting):
+    """A CLI whose turn the user interrupts, and whose wind-down then fails:
+    the stream stops, and run_turn raises."""
+
+    async def query(self, prompt):
+        self.prompts.append(prompt)
+
+        async def stop_then_die():
+            await self.br.interrupt()
+            self.br.turn_msg_queue.put_nowait(sdk_bridge.DISPATCHER_DEAD)
+        self.task = asyncio.get_running_loop().create_task(stop_then_die())
+
+    async def interrupt(self):
+        pass
+
+
+@pytest.mark.parametrize("prompt", ["a resume", "the user's own"])
+def test_a_turn_the_user_interrupted_arms_nothing_when_it_then_fails(
+        tmp_path, monkeypatch, prompt):
+    """The Opus review of 5fb81d4..c30f0c5: a failed turn was told nothing
+    of an interrupt, so one the user interrupted, whose wind-down then
+    failed, armed a resume -- for a resume, a failed attempt tried again two
+    minutes later -- though a turn the user stops arms none."""
+    br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    reset = int(NOW) - 5
+    br.client = _InterruptedThenDies(br, reset)
+    br.connect = _no_cli
+
+    async def go():
+        br._adopt_limit_stop({"resets_at": reset, "kind": None, "hit_at": None})
+        br._limit_sent_for = reset
+        st.queued_prompts.append(_a_resume() if prompt == "a resume" else prompt)
+        br.event_queue.put_nowait(("quit", ""))
+        await asyncio.wait_for(br.worker_loop(skip_connect=True), HANG_S)
+        try:
+            return br._limit_task, br._limit_attempts
+        finally:
+            _stop_timers(br)
+
+    task, attempts = asyncio.run(go())
+    assert len(br.client.prompts) == 1, "its prompt was not sent"
+    assert "Turn failed" in _texts(sent)
+    assert task is None and attempts == 0, "a turn the user stopped armed a resume"
+
+
+@pytest.mark.parametrize("meanwhile", ["cleared", "moot"])
+def test_a_resume_unwanted_by_the_time_its_turn_fails_fails_as_its_drop(
+        tmp_path, monkeypatch, meanwhile):
+    """The Opus review of 5fb81d4..c30f0c5: a resume taken off its way while
+    its turn waited, whose turn then failed, was tried again as a failed
+    attempt.  It goes as it would have been dropped: one whose conversation
+    a /clear ended arms nothing; one the session made moot is no attempt,
+    and arms only for a limit that has the session stopped again (here the
+    State's still says so)."""
+    br, st, sent = _bridge(tmp_path, monkeypatch, "--resume-after-limit")
+    reset = int(NOW) - 5
+    br.client = _Noting(br, reset)
+    br.connect = _no_cli
+
+    async def meanwhile_then_fail():
+        if meanwhile == "cleared":
+            br._new_conversation()
+        else:
+            br._note_limit_over()
+        raise OSError("the transcript could not be read")
+    br._note_worked_in = meanwhile_then_fail
+
+    async def go():
+        br._adopt_limit_stop({"resets_at": reset, "kind": None, "hit_at": None})
+        br._limit_sent_for = reset
+        st.queued_prompts.append(_a_resume())
+        br.event_queue.put_nowait(("quit", ""))
+        await asyncio.wait_for(br.worker_loop(skip_connect=True), HANG_S)
+        try:
+            return br._limit_task, br._limit_attempts
+        finally:
+            _stop_timers(br)
+
+    task, attempts = asyncio.run(go())
+    assert "Turn failed" in _texts(sent)
+    assert attempts == 0 and "The resume failed" not in _texts(sent)
+    assert (task is None) == (meanwhile == "cleared")
+
+
 def test_what_the_hub_sends_by_itself_leaves_the_api_error_flag_to_the_user(
         tmp_path, monkeypatch):
     """Review: taken for a turn, a resume cleared it -- though nobody typed

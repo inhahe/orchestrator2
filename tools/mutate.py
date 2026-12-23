@@ -4247,16 +4247,35 @@ LIMITRESUME_BRIDGE_MUTATIONS = [
      "                    resume_cancelled = True\n",
      "                    resume_cancelled = True\n"),
 
-    ("a resume whose turn failed is tried again by nothing",
-     "        await self._after_limit_turn(sent=resume, failed=True)\n",
+    ("an interrupt is not counted, so a turn it stopped that then failed "
+     "arms a resume",
+     "        self._interrupts += 1\n",
      ""),
 
-    ("the worker does not say a failed turn was a resume, so it is not "
-     "counted as an attempt",
-     "                await self._handle_turn_failure(exc, resume=(\n"
-     "                    isinstance(next_prompt, HubPrompt)\n"
-     "                    and next_prompt.origin == HubPrompt.LIMIT_RESUME))",
-     "                await self._handle_turn_failure(exc)"),
+    ("a resume whose turn failed is tried again by nothing",
+     "        await self._after_limit_turn(\n"
+     "            sent=resume, interrupted=",
+     "        if False: await self._after_limit_turn(\n"
+     "            sent=resume, interrupted="),
+
+    ("the worker does not say which prompt failed, so a resume's failure is "
+     "not counted as an attempt",
+     "                    exc, next_prompt, interrupted=self._interrupts != interrupts)",
+     "                    exc, interrupted=self._interrupts != interrupts)"),
+
+    ("a failed turn is not told the user interrupted it, so one they "
+     "stopped arms a resume",
+     "interrupted=self._interrupts != interrupts)",
+     "interrupted=False)"),
+
+    ("a resume no longer wanted when its turn failed counts as a failed "
+     "attempt",
+     "                  and prompt.origin == HubPrompt.LIMIT_RESUME and why is None)\n",
+     "                  and prompt.origin == HubPrompt.LIMIT_RESUME)\n"),
+
+    ("a resume whose conversation ended before its turn failed arms another",
+     "interrupted=interrupted or why in (\"cancelled\", \"cleared\"),",
+     "interrupted=interrupted,"),
 
     ("the notice of a failed resume tried again says it ran into the limit",
      "failed=sent and failed)",
