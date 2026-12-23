@@ -647,12 +647,18 @@ TRIM_MUTATIONS = [
      ""),
 
     ("nor its permission mode",
-     "    if mode is not None:\n        output_lines.append(mode)\n",
+     "    if mode is not None:\n"
+     "        output_lines.append(json.dumps(mode, separators=(\",\", \":\")))\n",
      ""),
 
-    ("a trim carries the first name and mode, not the last",
-     "        for meta in reversed(records):\n",
-     "        for meta in records:\n"),
+    ("a trim carries the first permission mode, not the last",
+     "    mode = next((dict(m, sessionId=new_session_id) for m in reversed(records)\n",
+     "    mode = next((dict(m, sessionId=new_session_id) for m in records\n"),
+
+    ("a trim carries the file's last name, not the one the hub reads",
+     "    name = _apply_rename_pin(str(src_path), _resolve_title_raw(src_path)[0])\n",
+     "    name = next((m.get(\"customTitle\") for m in reversed(records)\n"
+     "                 if m.get(\"type\") == \"custom-title\"), None)\n"),
 ]
 
 QUEUE_MUTATIONS = [

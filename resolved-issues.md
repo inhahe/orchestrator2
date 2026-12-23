@@ -29,10 +29,13 @@ address it by, as well as the one it is listed under. Rename again after a
 trim if it matters. Still so on 2026-12-21. The likely fix is to carry the
 title record into the trimmed transcript, as the permission mode is.
 
-**Fixed** (2026-12-23): `trim_session` carries the session's last
-`custom-title` record into the trimmed transcript, after the kept turns,
-where a rename is appended and the CLI looks for it. Found with it: the trim
-carried the session's *first* `permission-mode` record, so a session
+**Fixed** (2026-12-23): `trim_session` carries the session's chosen name
+into the trimmed transcript, after the kept turns, where a rename is
+appended and the CLI looks for it: the name the hub reads
+(`read_human_title`'s, the file's custom title with the rename pin over it),
+not the file's last record, which can be a stale name the CLI stamped again
+or an empty one (the Opus review of `f947bdc..c97e8b0`). Found with it: the
+trim carried the session's *first* `permission-mode` record, so a session
 switched to plan mode, say, went back to its first mode after a trim; it
 carries the last now. Tests: tests/test_trim_session.py (new), mutate target
 `trim`.

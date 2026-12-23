@@ -3805,23 +3805,21 @@ def trim_session(
             separators=(",", ":"),
         )
     )
-    def _last(kind: str) -> str | None:
-        """The last record of *kind* in the session, as the new one's: what
-        the CLI takes it to be now, which a trim must not change."""
-        for meta in reversed(records):
-            if meta.get("type") == kind:
-                m = dict(meta)
-                m["sessionId"] = new_session_id
-                return json.dumps(m, separators=(",", ":"))
-        return None
-
-    # The session's permission mode, ahead of the kept turns, as the CLI
-    # starts from it; and its chosen name, after them, where a rename is
-    # appended and the CLI looks for it -- without it, the trimmed session
-    # comes up under an auto name, which other sessions address it by.
-    mode, title = _last("permission-mode"), _last("custom-title")
+    # The session's permission mode, its last, ahead of the kept turns, as
+    # the CLI starts from it; and its chosen name after them, where a rename
+    # is appended and the CLI looks for it -- without it, the trimmed session
+    # comes up under an auto name, which other sessions address it by.  The
+    # name is the one the hub reads (read_human_title): the file's custom
+    # title with the rename pin over it, as the file's last can be a stale
+    # one the CLI stamped again, or an empty one.
+    mode = next((dict(m, sessionId=new_session_id) for m in reversed(records)
+                 if m.get("type") == "permission-mode"), None)
     if mode is not None:
-        output_lines.append(mode)
+        output_lines.append(json.dumps(mode, separators=(",", ":")))
+    name = _apply_rename_pin(str(src_path), _resolve_title_raw(src_path)[0])
+    title = None if not name else json.dumps(
+        {"type": "custom-title", "customTitle": name, "sessionId": new_session_id},
+        separators=(",", ":"))
 
     prev_new_uuid: str | None = None
     for i, r in enumerate(kept):

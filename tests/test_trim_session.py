@@ -87,3 +87,28 @@ def test_a_session_never_renamed_gets_no_name_from_the_trim(tmp_path):
     _session(tmp_path, renamed=False)
     _new, _path, lines = _trimmed(tmp_path)
     assert not any(r.get("type") == "custom-title" for r in lines)
+
+
+def _stamped(tmp_path, title):
+    """A custom-title record at the end, as the CLI stamps one."""
+    with (tmp_path / f"{SID}.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps({"type": "custom-title", "customTitle": title,
+                            "sessionId": SID}) + "\n")
+
+
+def test_a_trim_keeps_the_pinned_name_over_a_stale_stamp(tmp_path):
+    """/rename appends its record and pins it; the CLI then stamps the name
+    it had cached at the end again.  The name the hub reads -- the pin's --
+    is what the trimmed session gets, not the file's last."""
+    _session(tmp_path)
+    session._pin_rename(tmp_path / f"{SID}.jsonl", "Renamed", "OS A")
+    _stamped(tmp_path, "OS A")                       # the CLI's stale stamp
+    _new, _path, lines = _trimmed(tmp_path)
+    assert lines[-1]["customTitle"] == "Renamed"
+
+
+def test_an_empty_last_name_does_not_cover_the_real_one(tmp_path):
+    _session(tmp_path)
+    _stamped(tmp_path, "")
+    _new, _path, lines = _trimmed(tmp_path)
+    assert lines[-1]["customTitle"] == "OS A"
