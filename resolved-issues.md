@@ -19,6 +19,98 @@ which list): a mutant inserted since shifts the numbers after it, as
 f009327's did to f9852f8's ("40 to 80" there is 41 to 81 in f009327's
 list, whose entry says 91, 95 and 96).
 
+## A turn of ours asks whether the CLI is free, then awaits before it sends — FIXED (2026-12-22)
+
+`run_turn` holds its prompt back while a turn runs in the CLI or may be
+starting (`_wait_out_cli_turn_start`, then `_await_ghost_settled`, which
+waits for `_cli_quiet`). Then it awaits more before `client.query` sends the
+prompt, and asks nothing again: `_note_worked_in` (a thread hop, at a
+session's first turn), `_apply_compaction_before_turn` (a reconnect, when the
+compaction changed), `_flush_pending_compact_turn_end`, `_flush_after_result`
+(which hands messages to the between-turns path), and, once `turn_active` is
+set, the `turn_start` and status broadcasts. A background task that ends in
+those milliseconds starts a turn of the CLI's, and the prompt goes into it:
+folded into that turn, or run after it, with `run_turn` ending on that turn's
+result (design.md, "The CLI says when it is working"). Found looking for
+other paths with the exposure of the `/rename` exchange's (the entry "A
+/rename that meets a turn of the model's ..." below). The exchange now gets
+through such a turn, but a turn of ours cannot hand it over that way: it
+reads the CLI's turn and its own from one queue. The fix: ask again, the
+settle and then `_cli_working()`, after the last of those awaits, with none
+between the asking and the send (the broadcasts after `client.query`, or
+before the asking), and go back to the waits if the CLI started working
+meanwhile.
+
+Reproduced with the dispatcher's own routing (`tests/test_cli_turns.py`),
+by events rather than timing: in the thread hop of `_note_worked_in` the
+CLI says "running" and sends the `init` of a turn of its own -- for a
+task's end, and for a peer's message -- and the prompt reached the fake CLI
+while that turn was open (`[True] == []`); a task's end handed on by
+`_flush_after_result` let the prompt go 0.2 s inside the settle after it;
+and a turn the CLI began during the `turn_start` broadcast took it too.
+
+Fix (`6698a7a`; design.md, "A turn of ours asks again with nothing awaited
+before it sends"): the waits and those awaits are a loop
+(`_make_ready_to_send`) that ends only when `_turn_may_send` holds after the
+last of them. That is exactly what the waits wait for -- an interrupt's
+wind-down, the settle, a ghost turn or the CLI working -- so it fails only
+for what came since, which the waits then wait out from the top, and the
+loop cannot spin. From that asking to the send nothing is awaited:
+`turn_active` is set in between, and the `turn_start` and status
+broadcasts go after `client.query` (a send that fails shows no
+`turn_start`). What no asking can reach is unchanged: the CLI taking a turn
+of its own in the milliseconds between our write and its reading it
+(`_announce_if_not_our_turn`), and a CLI that does not say it is working,
+for which this covers the settle and a turn that has shown itself
+(known-issues.md, "A CLI that does not report its state ...").
+
+The other senders of prompts. Every one reaches the CLI only through
+`run_turn`'s `client.query`, so the fold is closed for all of them by the
+one fix: the queue's pop (`_pop_queued_prompt`, which checks, then echoes
+and returns, and `run_turn` asks again), `/btw`'s fallback with nothing to
+fork (an ordinary prompt, at the front of the queue or returned from the
+idle wait), a loop's wakeup and the resume after a usage limit (both
+`("message", ...)` on the event queue), `/compact`, and the launch's
+initial prompt. `/btw` itself runs a CLI of its own, and the `/rename`
+exchange already asks with no await before its send. Two senders made a
+check of their own that had the same gap:
+
+- **The resume's moot check** (`14aa710`): "the session carried on, so do
+  not ask it to carry on" was decided where the parked worker took the
+  resume off the event queue, before `run_turn`'s waits, which can wait out
+  a turn of the CLI's the model answers in; it then went out anyway. And a
+  resume that reached `run_turn` through the queued prompts was never
+  checked, and its flag stayed set for good, so `/resume-after-limit on`
+  armed nothing after it. Now `run_turn` decides it after its waits, a
+  resume is on its way until then and running only once sent, and a moot
+  one is not sent (`run_turn` returns None, and the worker waits again).
+- **The wakeup's and the resume's "a turn is running"** (`0624a5a`): both
+  asked `state.busy` alone, which a turn of the CLI's not yet shown does
+  not set. `run_turn` would now hold either behind that turn, but then send
+  it after: a loop's nudge to a loop going on, a resume to a session that
+  carried on. They ask `_cli_busy` now, the resume again after its read of
+  the last prompt.
+
+Tests: `tests/test_cli_turns.py`, 5 new for the turn (a turn begun in the
+thread hop, for a task's end and for a peer's message; a task's end the
+flush hands on; an interrupt still winding down; a turn begun in the
+broadcasts) and 1 for the wakeup; `tests/test_resume_after_limit.py`, 3
+new and 2 moved onto `run_turn` for the moot check, and 2 new for the
+resume's put-off; each fails on the code before its commit, or without
+the part it guards. `test_turn_start_failure.py` and
+`test_carried_notifications.py` pin the new order of `turn_start` and the
+send, and `test_prompt_during_ghost_turn.py`'s source check looks into
+`_make_ready_to_send`. One of the new tests was itself racy (`fe5f1a7`):
+a callback a thread schedules with `call_soon_threadsafe` before returning
+does not always run before `to_thread`'s awaiter resumes (5 times in
+2000), so its read now waits until the loop has applied it. Mutants: 12
+new (6 `cliturn`, 6 `limitresume`) and 8 re-anchored; the 20 caught, and
+the 10 targets whose suites changed, swept whole, 123 of 123. Full suite
+4216 passed, 3 skipped. `tools/stress.py` on the five touched files: none
+3/3, cores 3/3, gil 3/3 for every test but two that also fail at
+`9d2a10a` (known-issues.md, "Two tests of the settle after a task's end
+fail starved of the GIL").
+
 ## What the Opus review of 60e71bf..7f17b81 changed — FIXED (2026-12-22)
 
 Opus, at `xhigh`, reviewed `60e71bf..7f17b81`, the round the entry below

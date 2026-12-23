@@ -154,6 +154,30 @@ hub's time"), so a window lapses only when the test says so.
 **Blocked on:** nothing; found while stressing the follow-up to the reviews
 of `fe35d28..35ee9f7`, outside what that follow-up was to change.
 
+## Two tests of the settle after a task's end fail starved of the GIL — OPEN (found 2026-12-22)
+
+In `tests/test_cli_turns.py`:
+`test_a_queued_prompt_waits_for_the_turns_the_cli_runs_by_itself` and
+`test_a_turn_of_ours_waits_out_the_instant_after_a_tasks_end` fail in every
+run under `tools/stress.py --mode gil` (3 of 3 at `9d2a10a`, and 3 of 3 at
+`b558626`), and pass unstarved. Reproduce: `python tools/stress.py --mode
+gil --runs 3` with those two node ids. Each starts the bridge's real settle
+(`TURN_END_SETTLE_S`, set to 0.2 s by the module's fixture) and then sleeps
+(0.1 s and 0.05 s) before routing the CLI's "running" and `init`, which
+are what should hold the prompt. Starved, the sleep and the routing run
+long -- the turn's prompt went 17 s before the task's turn ended -- the
+settle lapses first, and the prompt goes, as a real lapse calls for: the
+code is right, the test cannot hold its timing. The fix, as for the
+entries around this one: drive them from a clock the test moves --
+`sdk_bridge`'s `time.monotonic` and sleeps alone -- so the settle lapses
+only when the test says so. The tests that 6698a7a added beside the
+second one route the CLI's turn inside an await of the bridge's instead,
+and pass starved.
+
+**Blocked on:** nothing; found while stressing the fix for "A turn of ours
+asks whether the CLI is free, then awaits before it sends"
+(resolved-issues.md), outside what it was to change.
+
 ## Two tests of the stderr drain fail starved of the GIL — OPEN (found 2026-12-22)
 
 In `tests/test_dead_cli_recovery.py`:
@@ -173,32 +197,6 @@ only when the test says so.
 
 **Blocked on:** nothing; found while stressing the follow-up to the Opus
 review of `60e71bf..7f17b81`, outside what that follow-up was to change.
-
-## A turn of ours asks whether the CLI is free, then awaits before it sends — OPEN (found 2026-12-22)
-
-`run_turn` holds its prompt back while a turn runs in the CLI or may be
-starting (`_wait_out_cli_turn_start`, then `_await_ghost_settled`, which
-waits for `_cli_quiet`). Then it awaits more before `client.query` sends the
-prompt, and asks nothing again: `_note_worked_in` (a thread hop, at a
-session's first turn), `_apply_compaction_before_turn` (a reconnect, when the
-compaction changed), `_flush_pending_compact_turn_end`, `_flush_after_result`
-(which hands messages to the between-turns path), and, once `turn_active` is
-set, the `turn_start` and status broadcasts. A background task that ends in
-those milliseconds starts a turn of the CLI's, and the prompt goes into it:
-folded into that turn, or run after it, with `run_turn` ending on that turn's
-result (design.md, "The CLI says when it is working"). Found looking for
-other paths with the exposure of the `/rename` exchange's (resolved-issues.md,
-"A /rename that meets a turn of the model's ..."). The exchange now gets
-through such a turn, but a turn of ours cannot hand it over that way: it
-reads the CLI's turn and its own from one queue. The fix: ask again, the
-settle and then `_cli_working()`, after the last of those awaits, with none
-between the asking and the send (the broadcasts after `client.query`, or
-before the asking), and go back to the waits if the CLI started working
-meanwhile.
-
-**Blocked on:** nothing; it is the next task, after the follow-up to the
-reviews of `fe35d28..35ee9f7` (resolved-issues.md, "What the Opus and Fable
-reviews of fe35d28..35ee9f7 changed").
 
 ## A foreground agent's steps show live but not after a reload — OPEN (found 2026-12-15)
 
@@ -227,8 +225,12 @@ design.md, "The CLI says when it is working"). A session given an older CLI
 (`cli_path`) gets none, and has only the settle after a turn's or a task's end
 (`_wait_out_cli_turn_start`), which covers the 20-80 ms before the CLI would say
 "running" but not the seconds before its turn's first output. So a prompt sent
-then can go into that turn, unanswered. The hub says so once in the session
-(`_say_the_cli_is_wordless`) after a turn of ours with no word from the CLI.
+then can go into that turn, unanswered. (A turn of ours asks again just before
+it sends, with nothing awaited between: for such a CLI that covers the settle
+and a turn that has shown itself, not one yet to; resolved-issues.md, "A turn
+of ours asks whether the CLI is free, then awaits before it sends".) The hub
+says so once in the session (`_say_the_cli_is_wordless`) after a turn of ours
+with no word from the CLI.
 The fix is a newer CLI; a fallback (a task's end taken as the start of a turn
 until its first output, as before 9cbf9ab) would be a second mechanism kept
 for builds that may not be in use.
