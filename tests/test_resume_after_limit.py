@@ -27,6 +27,7 @@ import asyncio
 import json
 import os
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -808,7 +809,16 @@ def test_nor_to_one_begun_while_it_read_the_last_prompt(tmp_path, monkeypatch):
 
         def read():
             if not reads:
-                loop.call_soon_threadsafe(br._set_cli_state, "running")
+                # Applied on the loop before the read returns: a callback the
+                # thread only schedules can run after to_thread's awaiter
+                # resumes (5 times in 2000, measured).
+                said = threading.Event()
+
+                def running():
+                    br._set_cli_state("running")
+                    said.set()
+                loop.call_soon_threadsafe(running)
+                said.wait(HANG_S)
             reads.append(1)
             return None
         br._read_last_prompt = read
