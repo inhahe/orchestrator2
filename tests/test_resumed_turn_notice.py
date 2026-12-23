@@ -213,6 +213,30 @@ def test_sending_a_prompt_is_what_clears_it():
     assert at_send == [False], "the prompt's own turn is not the CLI's"
 
 
+def test_a_prompt_that_went_first_leaves_a_later_ghost_turn_unannounced():
+    """The other side of it: nothing of the CLI's came before the prompt,
+    so the first ghost turn after it -- a background task's -- is not a
+    recovery."""
+    br, _state, sent = _bridge()
+    _resumed(br)
+
+    class Client:
+        async def query(self, _prompt):
+            br.turn_msg_queue.put_nowait(_result())
+
+        async def interrupt(self):  # pragma: no cover
+            pass
+    br.client = Client()
+
+    async def go():
+        await asyncio.wait_for(br.run_turn("my first prompt"), HANG_S)
+        await br._begin_ghost_turn_if_needed()
+
+    asyncio.run(go())
+
+    assert not any("interrupted" in n for n in _notices(sent)), _notices(sent)
+
+
 def test_an_opened_session_never_announces_it():
     """Opening a session leaves its cut-off turn waiting, so whatever streams
     first has another author -- a peer's message, say.  Calling that a
